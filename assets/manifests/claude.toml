@@ -1,0 +1,16 @@
+# Claude Code. Con `gerterm integration install claude` el estado llega por
+# hooks y estas reglas quedan como respaldo.
+name = "claude"
+process = ["claude"]
+args = ["claude-code", "@anthropic-ai/claude"]
+lines = 30
+working = [
+  '(?i)esc to interrupt',
+  '(?i)ctrl\+c to interrupt',
+]
+blocked = [
+  '(?i)do you want to (proceed|make this edit|create|run|allow|continue)',
+  '(?m)^\s*[│ ]*\s*❯\s*1\.\s*Yes',
+  '(?i)would you like to proceed',
+  '(?i)allow .*(once|always)',
+]

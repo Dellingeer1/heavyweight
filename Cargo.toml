@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+gt-core = { path = "crates/gt-core" }
+gt-term = { path = "crates/gt-term" }
+gt-render = { path = "crates/gt-render" }
+gt-ui = { path = "crates/gt-ui" }
+alacritty_terminal = "0.26"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+objc2-core-text = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-foundation = "0.3"
+muda = { version = "0.17", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display", "std"] }
+libc = "0.2"
+rustc-hash = "2"
+bytemuck = { version = "1", features = ["derive"] }
+regex-lite = "0.1"
+log = "0.4"
+polling = "3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,16 @@
+[package]
+name = "gerterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gerterm"
+path = "src/main.rs"
+
+[dependencies]
+gt-core.workspace = true
+gt-term.workspace = true
+gt-ui.workspace = true
+log.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,12 @@
+name = "cursor-agent"
+process = ["cursor-agent", "agent"]
+args = ["cursor-agent"]
+working = [
+  '(?i)ctrl\+c to stop',
+  '(?i)esc to (interrupt|stop)',
+]
+blocked = [
+  '(?i)run this command\?',
+  '(?i)\(y\) ?(run|accept|allow)',
+  '(?i)waiting for approval',
+]

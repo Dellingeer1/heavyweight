@@ -1,0 +1,7 @@
+user
+agrega validación al formulario
+
+• Working (8s • esc to interrupt)
+
+▌ Ask Codex to do anything
+ ⏎ send   ⌃J newline   ⌃T transcript   ⌃C quit

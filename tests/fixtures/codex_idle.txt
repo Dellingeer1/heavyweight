@@ -1,0 +1,5 @@
+codex
+Agregué la validación con zod y actualicé los tests.
+
+▌ Ask Codex to do anything
+ ⏎ send   ⌃J newline   ⌃T transcript   ⌃C quit

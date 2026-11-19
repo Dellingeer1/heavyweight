@@ -1,0 +1,14 @@
+name = "codex"
+process = ["codex"]
+args = ["@openai/codex", "codex.js"]
+lines = 30
+working = [
+  '(?i)esc to interrupt',
+  '(?i)working \(',
+]
+blocked = [
+  '(?i)would you like to (run|make|apply|allow)',
+  '(?i)allow command\?',
+  '(?i)yes, proceed',
+  '(?i)approve this',
+]

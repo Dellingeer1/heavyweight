@@ -1,0 +1,8 @@
+• Proposed command
+  npm install zod
+
+Allow command?
+
+  > Yes, proceed
+    Always allow this command
+    No, tell Codex what to do

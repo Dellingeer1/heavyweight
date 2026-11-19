@@ -1,0 +1,12 @@
+name = "opencode"
+process = ["opencode"]
+args = ["opencode-ai", "opencode"]
+working = [
+  '(?i)esc\s+(to\s+)?interrupt',
+  '(?i)working\.\.\.',
+]
+blocked = [
+  '(?i)permission required',
+  '(?i)allow once',
+  '(?i)always allow',
+]

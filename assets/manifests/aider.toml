@@ -1,0 +1,9 @@
+name = "aider"
+process = ["aider"]
+args = ["aider"]
+working = [
+  '(?i)waiting for .*(response|llm)',
+]
+blocked = [
+  '\(Y\)es/\(N\)o',
+]

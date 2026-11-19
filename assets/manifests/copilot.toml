@@ -1,0 +1,10 @@
+name = "copilot"
+process = ["copilot"]
+args = ["@github/copilot"]
+working = [
+  '(?i)esc to (cancel|interrupt)',
+]
+blocked = [
+  '(?i)do you want to (run|allow|proceed)',
+  '(?m)^\s*❯\s*1\.\s*Yes',
+]

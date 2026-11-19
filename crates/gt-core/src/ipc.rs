@@ -1,0 +1,125 @@
+//! Protocolo IPC: una petición JSON por línea, una respuesta JSON por línea.
+//!
+//! Lo usan el CLI (`gerterm report …`), los hooks de los agentes y, en el
+//! futuro, la comunicación entre la UI y el daemon.
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::{AgentState, AgentStatus};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Request {
+    /// Un agente reporta su estado (hooks / autorreporte).
+    Report {
+        pane: u64,
+        state: AgentState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+    /// Deja de considerar el pane como agente reportado (vuelve a heurística).
+    Clear {
+        pane: u64,
+    },
+    ListAgents,
+    ListPanes,
+    /// Escribe texto en un pane (como si se tecleara).
+    SendText {
+        pane: u64,
+        text: String,
+    },
+    /// Abre un tab nuevo en el proyecto activo, opcionalmente con un comando.
+    NewTab {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
+    Focus {
+        pane: u64,
+    },
+    /// Depuración: guarda un PNG de la ventana (render fuera de pantalla).
+    Snapshot {
+        path: String,
+    },
+    /// Depuración/automatización: ejecuta atajos de la app ("cmd+t cmd+d").
+    Key {
+        keys: String,
+    },
+    /// Depuración: mueve el puntero virtual (puntos) para ver hovers/tooltips.
+    Mouse {
+        x: f32,
+        y: f32,
+    },
+    Ping,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentEntry {
+    pub pane: u64,
+    pub agent: String,
+    pub status: AgentStatus,
+    pub workspace: String,
+    pub tab: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneEntry {
+    pub pane: u64,
+    pub workspace: String,
+    pub tab: usize,
+    pub cwd: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Response {
+    Agents { agents: Vec<AgentEntry> },
+    Panes { panes: Vec<PaneEntry> },
+    Pane { ok: bool, pane: u64 },
+    Ok { ok: bool },
+    Error { ok: bool, error: String },
+}
+
+impl Response {
+    pub fn ok() -> Self {
+        Self::Ok { ok: true }
+    }
+
+    pub fn error(msg: impl Into<String>) -> Self {
+        Self::Error {
+            ok: false,
+            error: msg.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_json() {
+        let r: Request =
+            serde_json::from_str(r#"{"cmd":"report","pane":3,"state":"blocked","agent":"claude"}"#)
+                .unwrap();
+        assert_eq!(
+            r,
+            Request::Report {
+                pane: 3,
+                state: AgentState::Blocked,
+                agent: Some("claude".into()),
+                summary: None
+            }
+        );
+        let s = serde_json::to_string(&Request::ListAgents).unwrap();
+        assert_eq!(s, r#"{"cmd":"list_agents"}"#);
+    }
+}

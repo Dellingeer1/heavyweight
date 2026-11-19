@@ -1,0 +1,10 @@
+name = "amp"
+process = ["amp"]
+args = ["@sourcegraph/amp"]
+working = [
+  '(?i)esc to (cancel|interrupt)',
+]
+blocked = [
+  '(?i)allow (this|command|once)',
+  '(?i)approve\?',
+]
