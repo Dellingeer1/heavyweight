@@ -339,6 +339,12 @@ impl Renderer {
 
     /// Dibuja la escena. Devuelve `false` si no hubo drawable disponible.
     pub fn render(&mut self, scene: &Scene, clear: [f32; 4]) -> bool {
+        // Pool propio por frame: drawable, command buffer, encoder y descriptor
+        // se liberan al terminar el frame y no cuando AppKit vacía su pool.
+        objc2::rc::autoreleasepool(|_| self.render_inner(scene, clear))
+    }
+
+    fn render_inner(&mut self, scene: &Scene, clear: [f32; 4]) -> bool {
         let slot_idx = self.prepare(scene);
         let Some(drawable) = self.layer.nextDrawable() else {
             return false;

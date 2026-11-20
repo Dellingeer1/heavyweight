@@ -77,6 +77,16 @@ Medida al preparar el plan; sirve para detectar regresiones.
 | Agente falso trabajando, visible, panel expandido | ~14,5 fps, ~2,4 % CPU |
 | Agente falso trabajando, panel minimizado | ~10 fps |
 | Latencia de detección del agente | mediana 330–410 ms |
+| Con dibujo sostenido (agente trabajando a la vista) | ~110 MB: +49 MB de reserva fija del driver de Metal |
+| Costo por agente extra | ~1,1 MB (tras reducir la reserva de filas de alacritty) |
+
+**Reserva del driver de Metal:** mientras la ventana se redibuja de forma
+periódica (incluso a 1 fps), el driver mantiene ~49 MB (24 bloques de 2 MB,
+categoría "Owned physical footprint (unmapped) (graphics)"). No depende de la
+resolución, de la cantidad de drawables ni de los fps, y macOS la recupera
+~15 s después de que la ventana deja de dibujar. **No es una fuga**: las
+pruebas de memoria con agentes se comparan contra el estado con 1 agente
+dibujando, no contra el reposo.
 
 ## 3. Severidades
 
@@ -172,7 +182,7 @@ $H stop
 ```sh
 for i in 1 2 3; do $H start; sleep 3; $H raise; sleep 1; $H metrics 3; $H footprint; $H stop; done
 ```
-PASS (mediana): `footprint <= 65 MB`. Reportar IOSurface y MALLOC_SMALL.
+PASS (mediana): `footprint <= 65 MB`. Reportar IOSurface y MALLOC_SMALL. Este valor (en reposo, sin dibujo sostenido) es el `BASE` del bloque.
 
 ### E2.2 Costo por pane
 ```sh
@@ -230,7 +240,8 @@ for i in $(seq 1 10); do $H fake-agent --cycle working:6,idle:4 >> /tmp/gerterm-
 sleep 5; $H raise; $H cli agents
 for i in 1 2 3; do $H metrics 10; done
 ```
-PASS: `agents == 10`, `cpu_pct <= 10`, footprint `<= BASE + 30 MB`, `reactor_agent_checks / 10 s <= 50`.
+Medir también el footprint con 1 solo agente (`F1`, abrir primero uno, esperar 10 s y tomar `metrics`).
+PASS: `agents == 10`, `cpu_pct <= 10`, footprint(10) − `F1` `<= 18 MB` (≤ 2 MB por agente extra) y `reactor_agent_checks` `<= 5` por segundo y por agente (`<= 500` en 10 s con 10 agentes).
 
 ```sh
 $H stop
@@ -371,7 +382,7 @@ PASS: 0 transiciones perdidas, mediana `<= 600 ms`, p95 `<= 1000 ms` en los tres
 ```sh
 $H metrics 10        # con el agente de E5.1 todavía ciclando
 ```
-PASS: `reactor_agent_checks` `<= 50` en 10 s (como máximo 4–5 por segundo).
+PASS: `reactor_agent_checks` `<= 50` en 10 s con un solo agente (como máximo 4–5 por segundo).
 
 ### E5.3 Los hooks tienen prioridad
 ```sh

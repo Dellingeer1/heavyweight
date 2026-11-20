@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor/alacritty_terminal"]
 
 [workspace.package]
 version = "0.1.0"
@@ -44,3 +45,8 @@ debug = false
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Copia local de alacritty_terminal 0.26.0 con un solo cambio de eficiencia
+# (MAX_CACHE_SIZE en src/grid/storage.rs). Ver vendor/alacritty_terminal/GERTERM.md.
+[patch.crates-io]
+alacritty_terminal = { path = "vendor/alacritty_terminal" }

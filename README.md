@@ -118,7 +118,7 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/gt-core/src/i
 |---|---|
 | CPU en reposo | 0,0 %, unos 0,5 wake-ups/s |
 | Primer frame | ~85 ms (con la caché de shaders caliente) |
-| Memoria (footprint) | ~58 MB con 1 terminal; 33 MB son los 2 drawables Retina de Metal |
+| Memoria (footprint) | ~58 MB con 1 terminal en reposo (33 MB son los 2 drawables Retina); ~1,1 MB por agente extra. Mientras dibuja de forma sostenida, el driver de Metal reserva ~49 MB que se liberan ~15 s después |
 | Throughput | `cat` de 30 MB en ~0,25 s |
 | Binario / .app | 1,6 MB / 1,7 MB |
 | Hilos | 5 (principal, reactor y los del sistema), sin importar cuántas terminales haya |
