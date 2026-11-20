@@ -118,6 +118,7 @@ pub fn build(
         double: bool,
     }
     let mut decos: Vec<Deco> = Vec::new();
+    let mut fg_rects = Layer::default();
     let mut cursor_glyph: Option<(char, FontStyle, f32, f32, Rgb, bool)> = None;
 
     let cursor_color =
@@ -199,7 +200,7 @@ pub fn build(
         let c = cell.c;
         if c != ' ' && c != '\t' && !cell.flags.contains(Flags::HIDDEN) {
             let color = pack(fg, 255);
-            if !draw_box(layer, c, x, y, cw, chh, ctx.scale, color) {
+            if !draw_box(&mut fg_rects, c, x, y, cw, chh, ctx.scale, color) {
                 let g = match cell.zerowidth() {
                     Some(extra) if !extra.is_empty() => {
                         let mut s = String::with_capacity(8);
@@ -240,6 +241,8 @@ pub fn build(
         }
     }
     flush(layer, &mut run);
+    // Primer plano procedural (cajas/bloques) siempre sobre los fondos.
+    layer.rects.extend_from_slice(&fg_rects.rects);
 
     for d in decos {
         let th = ctx.underline_th;
@@ -487,6 +490,36 @@ pub fn draw_box(
         '▕' => {
             let ww = (w / 8.0).round().max(1.0);
             layer.rect(right - ww, y, ww, h, color)
+        }
+        // Cuadrantes (U+2596–U+259F): los usa, p. ej., el logo de Claude Code.
+        '▖'..='▟' => {
+            // Bits: 1 = arriba-izq, 2 = arriba-der, 4 = abajo-izq, 8 = abajo-der.
+            let bits: u8 = match c {
+                '▖' => 4,
+                '▗' => 8,
+                '▘' => 1,
+                '▙' => 1 | 4 | 8,
+                '▚' => 1 | 8,
+                '▛' => 1 | 2 | 4,
+                '▜' => 1 | 2 | 8,
+                '▝' => 2,
+                '▞' => 2 | 4,
+                _ => 2 | 4 | 8, // ▟
+            };
+            let mx = x + (w / 2.0).round();
+            let my = y + (h / 2.0).round();
+            if bits & 1 != 0 {
+                layer.rect(x, y, mx - x, my - y, color);
+            }
+            if bits & 2 != 0 {
+                layer.rect(mx, y, right - mx, my - y, color);
+            }
+            if bits & 4 != 0 {
+                layer.rect(x, my, mx - x, bottom - my, color);
+            }
+            if bits & 8 != 0 {
+                layer.rect(mx, my, right - mx, bottom - my, color);
+            }
         }
         _ => return false,
     }
