@@ -104,7 +104,11 @@ gerterm report --state blocked --agent mi-agente
 gerterm new-tab --cwd ~/Proyectos/x --command claude
 gerterm send --pane 12 "npm test"
 gerterm snapshot /tmp/gerterm.png            # depuración: PNG de la ventana
+gerterm stats                                # contadores internos (frames, reactor, atlas)
 ```
+
+Para agentes envueltos en scripts que GerTerm no reconoce por el nombre del
+proceso, se puede indicar el agente por entorno: `GERTERM_AGENT=claude mi-wrapper`.
 
 El protocolo es JSON por líneas sobre un socket Unix (ver `crates/gt-core/src/ipc.rs`).
 
@@ -119,5 +123,19 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/gt-core/src/i
 | Binario / .app | 1,6 MB / 1,7 MB |
 | Hilos | 5 (principal, reactor y los del sistema), sin importar cuántas terminales haya |
 
-`./scripts/bench.sh` repite estas mediciones. La arquitectura está en
+`./scripts/bench.sh` repite estas mediciones sobre una instancia aislada.
+
+## Pruebas
+
+- `scripts/gt-test.sh`: arnés que lanza y controla una **instancia aislada**
+  (config, sesión, socket y PID propios). Nunca toca el GerTerm que tengas
+  abierto. Ver `./scripts/gt-test.sh help`.
+- `scripts/fake_agent.py`: agente falso que imita la pantalla de Claude Code
+  (working, blocked, idle) para probar la detección sin gastar cuota.
+- `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–H), centrado en eficiencia,
+  con umbrales.
+- `.claude/agents/gerterm-tester.md`: subagente de Claude Code (Haiku) que
+  ejecuta el plan. Desde Claude Code en este repo: *"usa el subagente
+  gerterm-tester para ejecutar los bloques A y B de docs/TEST_PLAN.md"*.
+  Escribe el reporte en `test-results/REPORT.md`. La arquitectura está en
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

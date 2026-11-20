@@ -22,6 +22,12 @@ pub fn exe_path(pid: i32) -> Option<String> {
 
 /// Argumentos (`argv`) de un proceso vía `KERN_PROCARGS2`.
 pub fn args(pid: i32) -> Vec<String> {
+    args_and_env(pid).0
+}
+
+/// `argv` y las variables de entorno de un proceso (una sola llamada a sysctl).
+/// Solo se puede leer el entorno de procesos del mismo usuario.
+pub fn args_and_env(pid: i32) -> (Vec<String>, Vec<String>) {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size: libc::size_t = 0;
     unsafe {
@@ -34,7 +40,7 @@ pub fn args(pid: i32) -> Vec<String> {
             0,
         ) != 0
         {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
     }
     let mut buf = vec![0u8; size];
@@ -48,26 +54,34 @@ pub fn args(pid: i32) -> Vec<String> {
             0,
         ) != 0
         {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
     }
     buf.truncate(size);
     if buf.len() < 4 {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let argc = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]).max(0) as usize;
     let mut rest = &buf[4..];
     // Saltar la ruta del ejecutable y el relleno de NULs.
     let Some(end) = rest.iter().position(|&b| b == 0) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     rest = &rest[end..];
     let start = rest.iter().position(|&b| b != 0).unwrap_or(rest.len());
     rest = &rest[start..];
-    rest.split(|&b| b == 0)
+    let mut parts = rest.split(|&b| b == 0);
+    let args: Vec<String> = parts
+        .by_ref()
         .take(argc)
         .map(|s| String::from_utf8_lossy(s).into_owned())
-        .collect()
+        .collect();
+    // Tras argv viene el entorno, terminado por una cadena vacía.
+    let env: Vec<String> = parts
+        .take_while(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    (args, env)
 }
 
 /// Directorio de trabajo actual de un proceso.
@@ -109,6 +123,12 @@ mod tests {
         assert!(!exe.is_empty());
         let a = args(pid);
         assert!(!a.is_empty());
+        let (_, env) = args_and_env(pid);
+        assert!(
+            env.iter()
+                .any(|e| e.starts_with("PATH=") || e.starts_with("HOME=")),
+            "env: {env:?}"
+        );
         assert_eq!(cwd(pid).unwrap(), std::env::current_dir().unwrap());
     }
 }

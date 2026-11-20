@@ -152,7 +152,13 @@ impl Registry {
         ) {
             return None;
         }
-        let args = proc::args(pid);
+        let (args, env) = proc::args_and_env(pid);
+        // Pista explícita (como HERDR_AGENT): `GERTERM_AGENT=claude mi-wrapper`.
+        if let Some(name) = env.iter().find_map(|e| e.strip_prefix("GERTERM_AGENT="))
+            && let Some(m) = self.by_name(name.trim())
+        {
+            return Some(m);
+        }
         self.manifests.iter().find(|m| m.matches(&exe, &args))
     }
 }

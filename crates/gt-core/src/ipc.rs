@@ -40,6 +40,10 @@ pub enum Request {
     Focus {
         pane: u64,
     },
+    /// Diagnóstico: contadores de render, reactor, atlas y panes.
+    Stats,
+    /// Trae la ventana al frente y la activa.
+    Raise,
     /// Depuración: guarda un PNG de la ventana (render fuera de pantalla).
     Snapshot {
         path: String,
@@ -76,16 +80,42 @@ pub struct PaneEntry {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Pane enfocado del tab activo del proyecto activo.
+    #[serde(default)]
+    pub focused: bool,
+    /// Se está mostrando (tab activo del proyecto activo).
+    #[serde(default)]
+    pub visible: bool,
+    /// El proceso ya fue lanzado (los panes restaurados se lanzan al verse).
+    #[serde(default)]
+    pub spawned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Response {
-    Agents { agents: Vec<AgentEntry> },
-    Panes { panes: Vec<PaneEntry> },
-    Pane { ok: bool, pane: u64 },
-    Ok { ok: bool },
-    Error { ok: bool, error: String },
+    Agents {
+        agents: Vec<AgentEntry>,
+    },
+    Panes {
+        panes: Vec<PaneEntry>,
+    },
+    /// Debe ir antes de `Ok`: con `untagged` gana la primera variante que encaje.
+    Stats {
+        ok: bool,
+        stats: serde_json::Map<String, serde_json::Value>,
+    },
+    Pane {
+        ok: bool,
+        pane: u64,
+    },
+    Ok {
+        ok: bool,
+    },
+    Error {
+        ok: bool,
+        error: String,
+    },
 }
 
 impl Response {

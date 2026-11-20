@@ -138,6 +138,20 @@ pub struct App {
     first_frame_logged: bool,
     pending_actions: Vec<Action>,
     project_refresh_at: Option<Instant>,
+    stats: UiStats,
+}
+
+/// Contadores de render para `gerterm stats` (sin costo apreciable).
+#[derive(Default)]
+struct UiStats {
+    frames: u64,
+    build_us_total: u64,
+    build_us_max: u64,
+    render_us_total: u64,
+    render_us_max: u64,
+    instances_last: u64,
+    reactor_events: u64,
+    menu_events: u64,
 }
 
 /// Punto de entrada de la UI.
@@ -227,6 +241,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         first_frame_logged: false,
         pending_actions: Vec::new(),
         project_refresh_at: None,
+        stats: UiStats::default(),
         config,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
@@ -290,12 +305,14 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Reactor => {
+                self.stats.reactor_events += 1;
                 self.drain_reactor();
                 for a in std::mem::take(&mut self.pending_actions) {
                     self.action(a, el);
                 }
             }
             UserEvent::Menu(id) => {
+                self.stats.menu_events += 1;
                 if let Some(a) = self.menu.as_ref().and_then(|m| m.actions.get(&id).copied()) {
                     self.action(a, el);
                 }
@@ -510,11 +527,26 @@ impl App {
         if self.occluded || self.renderer.is_none() {
             return;
         }
+        let t0 = Instant::now();
         let scene = self.build_scene();
+        let t1 = Instant::now();
         let bg = self.theme.window_bg;
         if let Some(r) = &mut self.renderer {
             r.render(&scene, [bg.r, bg.g, bg.b, 1.0]);
         }
+        let build_us = t1.duration_since(t0).as_micros() as u64;
+        let render_us = t1.elapsed().as_micros() as u64;
+        let st = &mut self.stats;
+        st.frames += 1;
+        st.build_us_total += build_us;
+        st.build_us_max = st.build_us_max.max(build_us);
+        st.render_us_total += render_us;
+        st.render_us_max = st.render_us_max.max(render_us);
+        st.instances_last = scene
+            .layers
+            .iter()
+            .map(|l| l.rects.len() + l.glyphs.len() + l.color_glyphs.len())
+            .sum::<usize>() as u64;
         if !self.first_frame_logged {
             self.first_frame_logged = true;
             log::info!("primer frame en {:?}", self.startup.elapsed());
@@ -688,7 +720,9 @@ impl App {
                     }
                 }
                 ReactorEvent::Bell { pane } => {
-                    if !visible.contains(&pane) || !self.window_focused {
+                    if (!visible.contains(&pane) || !self.window_focused)
+                        && self.config.notify_bounce
+                    {
                         macos::request_attention();
                     }
                 }
@@ -755,7 +789,7 @@ impl App {
             if notify_sound {
                 macos::play_sound("Glass");
             }
-            if !self.window_focused {
+            if !self.window_focused && self.config.notify_bounce {
                 macos::request_attention();
             }
         }
@@ -835,6 +869,9 @@ impl App {
             }
             Request::ListPanes => {
                 let mut panes = Vec::new();
+                let focused = self.session.focused_pane();
+                let visible: Vec<PaneId> =
+                    self.visible_panes().into_iter().map(|(p, _)| p).collect();
                 for w in &self.session.workspaces {
                     for (ti, t) in w.tabs.iter().enumerate() {
                         for p in t.tree.leaves() {
@@ -850,6 +887,9 @@ impl App {
                                     .unwrap_or_default(),
                                 title: pu.and_then(|pu| pu.title.clone()).unwrap_or_default(),
                                 agent: pu.and_then(|pu| pu.agent.as_ref().map(|a| a.kind.clone())),
+                                focused: focused == Some(p),
+                                visible: visible.contains(&p),
+                                spawned: pu.is_some(),
                             });
                         }
                     }
@@ -884,6 +924,63 @@ impl App {
                 } else {
                     Response::error("pane inexistente")
                 }
+            }
+            Request::Raise => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(false);
+                    w.focus_window();
+                }
+                Response::ok()
+            }
+            Request::Stats => {
+                use serde_json::json;
+                let mut m = serde_json::Map::new();
+                let st = &self.stats;
+                m.insert(
+                    "uptime_ms".into(),
+                    json!(self.startup.elapsed().as_millis() as u64),
+                );
+                m.insert("frames".into(), json!(st.frames));
+                m.insert("build_us_total".into(), json!(st.build_us_total));
+                m.insert("build_us_max".into(), json!(st.build_us_max));
+                m.insert("render_us_total".into(), json!(st.render_us_total));
+                m.insert("render_us_max".into(), json!(st.render_us_max));
+                m.insert("instances_last_frame".into(), json!(st.instances_last));
+                m.insert("ui_reactor_events".into(), json!(st.reactor_events));
+                m.insert("ui_menu_events".into(), json!(st.menu_events));
+                m.insert("occluded".into(), json!(self.occluded));
+                m.insert("window_focused".into(), json!(self.window_focused));
+                for (k, v) in self.reactor.stats() {
+                    m.insert(k.into(), json!(v));
+                }
+                if let Some(r) = &self.renderer {
+                    let (aw, ah, ch, glyphs, fonts) = r.text.atlas_stats();
+                    m.insert("atlas_mono_w".into(), json!(aw));
+                    m.insert("atlas_mono_h".into(), json!(ah));
+                    m.insert("atlas_color_h".into(), json!(ch));
+                    m.insert("glyphs_cached".into(), json!(glyphs));
+                    m.insert("fonts_loaded".into(), json!(fonts));
+                    let mt = r.text.metrics;
+                    m.insert("cell_w".into(), json!(mt.width));
+                    m.insert("cell_h".into(), json!(mt.height));
+                }
+                let (mut lines, mut cells) = (0u64, 0u64);
+                for pu in self.panes.values() {
+                    let term = pu.handle.term.lock();
+                    let g = term.grid();
+                    lines += g.total_lines() as u64;
+                    cells += (g.total_lines() * g.columns()) as u64;
+                }
+                m.insert("panes_model".into(), json!(self.session.all_panes().len()));
+                m.insert("panes_spawned".into(), json!(self.panes.len()));
+                m.insert("workspaces".into(), json!(self.session.workspaces.len()));
+                m.insert("grid_lines_total".into(), json!(lines));
+                m.insert("grid_cells_total".into(), json!(cells));
+                m.insert(
+                    "agents".into(),
+                    json!(self.panes.values().filter(|p| p.agent.is_some()).count()),
+                );
+                Response::Stats { ok: true, stats: m }
             }
             Request::Snapshot { path } => {
                 let scene = self.build_scene();

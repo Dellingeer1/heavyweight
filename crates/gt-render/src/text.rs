@@ -251,6 +251,18 @@ impl TextSystem {
         self.generation += 1;
     }
 
+    /// (ancho, alto) del atlas mono, alto del atlas de color (0 si no existe),
+    /// glifos rasterizados y fuentes cargadas (incluye las de respaldo).
+    pub fn atlas_stats(&self) -> (usize, usize, usize, usize, usize) {
+        (
+            self.mono.width,
+            self.mono.height,
+            self.color.as_ref().map_or(0, |a| a.height),
+            self.glyph_cache.len(),
+            self.fonts.len(),
+        )
+    }
+
     /// Cambia cada vez que se invalidan los glifos (para cachés de la UI).
     pub fn generation(&self) -> u64 {
         self.generation

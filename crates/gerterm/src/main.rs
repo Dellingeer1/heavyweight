@@ -15,8 +15,8 @@ GerTerm — terminal nativa para programar con agentes
 
 USO:
   gerterm [CARPETA]                 Abre la app (y el proyecto CARPETA)
-  gerterm agents                    Lista agentes y su estado
-  gerterm panes                     Lista panes
+  gerterm agents [--json]           Lista agentes y su estado
+  gerterm panes [--json]            Lista panes (* enfocado, v visible, - sin lanzar)
   gerterm report --state S [--agent A] [--pane N] [--summary T]
                                     Reporta el estado de un agente (working|blocked|idle)
   gerterm clear [--pane N]          Vuelve a la detección por pantalla
@@ -25,6 +25,7 @@ USO:
   gerterm focus --pane N
   gerterm hook EVENTO               Para hooks de agentes (lee JSON de stdin)
   gerterm integration install|uninstall claude
+  gerterm stats                     (diagnóstico) contadores en JSON
   gerterm snapshot ARCHIVO.png      (depuración) PNG de la ventana
   gerterm key 'cmd+t cmd+d'         (automatización) ejecuta atajos
   gerterm --version | --help
@@ -48,9 +49,13 @@ fn main() {
             println!("gerterm {}", env!("CARGO_PKG_VERSION"));
             0
         }
+        Some("panes") if args.iter().any(|a| a == "--json") => cli_json(Request::ListPanes),
+        Some("agents") if args.iter().any(|a| a == "--json") => cli_json(Request::ListAgents),
         Some("agents") => cli(Request::ListAgents, true),
         Some("panes") => cli(Request::ListPanes, true),
         Some("ping") => cli(Request::Ping, true),
+        Some("stats") => cli(Request::Stats, true),
+        Some("raise") => cli(Request::Raise, false),
         Some("report") => report(&args[1..]),
         Some("clear") => match pane_arg(&args[1..]) {
             Some(pane) => cli(Request::Clear { pane }, false),
@@ -324,21 +329,50 @@ fn cli(req: Request, print: bool) -> i32 {
         }
         Ok(Response::Panes { panes }) => {
             for p in panes {
+                // Marcas: * enfocado, v visible, - sin lanzar todavía.
+                let flags = format!(
+                    "{}{}{}",
+                    if p.focused { "*" } else { "" },
+                    if p.visible { "v" } else { "" },
+                    if p.spawned { "" } else { "-" }
+                );
                 println!(
-                    "{:>4}  {:<16} tab {:<2} {:<10} {}",
+                    "{:>4}  {:<16} tab {:<2} {:<3} {:<10} {}",
                     p.pane,
                     p.workspace,
                     p.tab,
-                    p.agent.unwrap_or_default(),
+                    if flags.is_empty() { "." } else { &flags },
+                    p.agent.unwrap_or_else(|| ".".into()),
                     p.cwd
                 );
             }
+            0
+        }
+        Ok(Response::Stats { stats, .. }) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&stats).unwrap_or_default()
+            );
             0
         }
         Ok(r) => {
             if print {
                 println!("{}", serde_json::to_string(&r).unwrap_or_default());
             }
+            0
+        }
+        Err(e) => {
+            eprintln!("gerterm: {e}");
+            1
+        }
+    }
+}
+
+/// Respuesta en JSON tal cual (para scripts y pruebas automatizadas).
+fn cli_json(req: Request) -> i32 {
+    match request(&req, Duration::from_secs(3)) {
+        Ok(r) => {
+            println!("{}", serde_json::to_string(&r).unwrap_or_default());
             0
         }
         Err(e) => {

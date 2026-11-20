@@ -16,4 +16,5 @@ objc2-foundation.workspace = true
 objc2-app-kit = { workspace = true }
 muda.workspace = true
 log.workspace = true
+serde_json.workspace = true
 rustc-hash.workspace = true

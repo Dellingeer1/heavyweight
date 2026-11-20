@@ -48,6 +48,8 @@ pub struct Config {
     pub confirm_close_working: bool,
     /// Sonido al cambiar un agente en segundo plano a blocked o listo.
     pub notify_sound: bool,
+    /// Rebote del ícono en el Dock cuando un agente en segundo plano necesita atención.
+    pub notify_bounce: bool,
     pub colors: ColorOverrides,
     /// Atajos: `"cmd+t" = "new_tab"`. Se mezclan con los por defecto.
     pub keys: BTreeMap<String, String>,
@@ -83,6 +85,7 @@ impl Default for Config {
             new_tab_cwd: NewTabCwd::Pane,
             confirm_close_working: true,
             notify_sound: true,
+            notify_bounce: true,
             colors: ColorOverrides::default(),
             keys: BTreeMap::new(),
             agent_keys: default_agent_keys(),
@@ -136,6 +139,7 @@ sidebar_width = 240
 new_tab_cwd = "pane"       # "pane" o "project"
 confirm_close_working = true
 notify_sound = true
+notify_bounce = true       # rebote del Dock si la ventana no está activa
 
 [colors]
 # background = "#282c34"

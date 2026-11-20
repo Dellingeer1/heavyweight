@@ -9,6 +9,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -167,7 +168,19 @@ pub enum Command {
     Shutdown,
 }
 
+/// Contadores de diagnóstico (lectura barata con `Reactor::stats`).
+#[derive(Default)]
+struct Counters {
+    poll_wakeups: AtomicU64,
+    bytes_read: AtomicU64,
+    read_calls: AtomicU64,
+    ui_wakes: AtomicU64,
+    agent_checks: AtomicU64,
+    ipc_requests: AtomicU64,
+}
+
 struct Shared {
+    counters: Counters,
     commands: Mutex<Vec<Command>>,
     outbox: Mutex<Outbox>,
     term_events: Arc<Mutex<Vec<(PaneId, TermEvent)>>>,
@@ -181,6 +194,7 @@ impl Shared {
         if !ob.notified {
             ob.notified = true;
             drop(ob);
+            self.counters.ui_wakes.fetch_add(1, Ordering::Relaxed);
             (self.waker)();
         }
     }
@@ -204,6 +218,7 @@ impl Reactor {
     ) -> io::Result<Self> {
         let poller = Arc::new(Poller::new()?);
         let shared = Arc::new(Shared {
+            counters: Counters::default(),
             commands: Mutex::new(Vec::new()),
             outbox: Mutex::new(Outbox::default()),
             term_events: Arc::new(Mutex::new(Vec::new())),
@@ -333,6 +348,20 @@ impl Reactor {
         self.send(Command::Shutdown);
     }
 
+    /// Contadores acumulados desde el arranque (para `gerterm stats`).
+    pub fn stats(&self) -> Vec<(&'static str, u64)> {
+        let c = &self.shared.counters;
+        let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        vec![
+            ("reactor_poll_wakeups", g(&c.poll_wakeups)),
+            ("reactor_bytes_read", g(&c.bytes_read)),
+            ("reactor_read_calls", g(&c.read_calls)),
+            ("reactor_ui_wakes", g(&c.ui_wakes)),
+            ("reactor_agent_checks", g(&c.agent_checks)),
+            ("reactor_ipc_requests", g(&c.ipc_requests)),
+        ]
+    }
+
     /// Toma todo lo pendiente. La UI lo llama al recibir el wakeup.
     pub fn take(&self) -> Outbox {
         let mut ob = self.shared.outbox.lock().unwrap();
@@ -428,6 +457,10 @@ impl Inner {
                 log::error!("poll: {e}");
                 break;
             }
+            self.shared
+                .counters
+                .poll_wakeups
+                .fetch_add(1, Ordering::Relaxed);
 
             let cmds = std::mem::take(&mut *self.shared.commands.lock().unwrap());
             for cmd in cmds {
@@ -567,6 +600,10 @@ impl Inner {
                 Ok(0) => break,
                 Ok(n) => {
                     total += n;
+                    self.shared
+                        .counters
+                        .read_calls
+                        .fetch_add(1, Ordering::Relaxed);
                     let mut term = p.term.lock_unfair();
                     p.parser.advance(&mut *term, &self.buf[..n]);
                     drop(term);
@@ -583,6 +620,10 @@ impl Inner {
             }
         }
         if total > 0 {
+            self.shared
+                .counters
+                .bytes_read
+                .fetch_add(total as u64, Ordering::Relaxed);
             if p.check_at.is_none() {
                 p.check_at = Some(Instant::now() + AGENT_CHECK_DELAY);
             }
@@ -747,6 +788,10 @@ impl Inner {
 
     /// Identifica el agente en primer plano y evalúa su estado.
     fn check_agent(&mut self, pane: PaneId) {
+        self.shared
+            .counters
+            .agent_checks
+            .fetch_add(1, Ordering::Relaxed);
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
         };
@@ -886,6 +931,10 @@ impl Inner {
     }
 
     fn request(&mut self, client: u64, req: Request) {
+        self.shared
+            .counters
+            .ipc_requests
+            .fetch_add(1, Ordering::Relaxed);
         match req {
             Request::Ping => self.reply(client, &Response::ok()),
             Request::Report {
