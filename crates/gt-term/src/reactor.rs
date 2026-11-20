@@ -239,6 +239,7 @@ impl Reactor {
             registry,
             palette,
             buf: vec![0u8; READ_CHUNK].into_boxed_slice(),
+            reap: Vec::new(),
         };
         std::thread::Builder::new()
             .name("gt-reactor".into())
@@ -420,7 +421,6 @@ struct RPane {
     size: WindowSize,
     write_q: VecDeque<u8>,
     want_write: bool,
-    kill_deadline: Option<Instant>,
     agent: AgentTrack,
     check_at: Option<Instant>,
 }
@@ -428,7 +428,12 @@ struct RPane {
 struct Client {
     stream: UnixStream,
     buf: Vec<u8>,
+    /// Respuestas pendientes de escribir (el socket nunca se escribe bloqueando).
+    out: VecDeque<u8>,
 }
+
+/// Un cliente que acumula más que esto sin leer se desconecta.
+const MAX_CLIENT_OUT: usize = 4 * 1024 * 1024;
 
 struct Inner {
     poller: Arc<Poller>,
@@ -441,6 +446,10 @@ struct Inner {
     registry: Registry,
     palette: Palette,
     buf: Box<[u8]>,
+    /// Grupos de procesos de panes cerrados, pendientes de SIGKILL. Vive fuera
+    /// del pane: el hijo directo (login/shell) suele salir con el SIGHUP antes
+    /// que lo que corría dentro, y el pane se elimina con él.
+    reap: Vec<(Instant, Vec<i32>)>,
 }
 
 impl Inner {
@@ -484,7 +493,14 @@ impl Inner {
                         }
                     }
                     KIND_PROC => self.child_exited(PaneId(id)),
-                    KIND_CLIENT => self.read_client(id),
+                    KIND_CLIENT => {
+                        if ev.writable {
+                            self.flush_client(id);
+                        }
+                        if ev.readable {
+                            self.read_client(id);
+                        }
+                    }
                     _ if ev.key == KEY_LISTENER => self.accept(),
                     _ => {}
                 }
@@ -513,9 +529,11 @@ impl Inner {
                 best = Some(best.map_or(t, |b| b.min(t)));
             }
         };
+        for (t, _) in &self.reap {
+            consider(Some(*t));
+        }
         for p in self.panes.values() {
             consider(p.check_at);
-            consider(p.kill_deadline);
             consider(p.parser.sync_timeout().sync_timeout());
         }
         best
@@ -554,7 +572,6 @@ impl Inner {
                         size,
                         write_q: VecDeque::new(),
                         want_write: false,
-                        kill_deadline: None,
                         agent: AgentTrack::default(),
                         check_at: None,
                     },
@@ -579,9 +596,21 @@ impl Inner {
             }
             Command::Kill { pane } => {
                 if let Some(p) = self.panes.get_mut(&pane) {
+                    // Grupos a terminar: el de la sesión del pane (pgid = pid del
+                    // hijo, por setsid) y el que está en primer plano (lo que el
+                    // usuario corría, p. ej. un agente o un `sleep` con trap HUP).
                     let pid = p.pty.child().id() as i32;
+                    let mut groups = vec![pid];
+                    if let Some(fg) = proc::foreground_pgid(p.pty.file().as_raw_fd())
+                        && fg != pid
+                    {
+                        groups.push(fg);
+                    }
+                    for g in &groups {
+                        unsafe { libc::kill(-*g, libc::SIGHUP) };
+                    }
                     unsafe { libc::kill(pid, libc::SIGHUP) };
-                    p.kill_deadline = Some(Instant::now() + KILL_GRACE);
+                    self.reap.push((Instant::now() + KILL_GRACE, groups));
                 }
             }
             Command::IpcReply { client, response } => self.reply(client, &response),
@@ -746,16 +775,11 @@ impl Inner {
     fn timers(&mut self) {
         let now = Instant::now();
         let mut to_check = Vec::new();
-        let mut to_kill = Vec::new();
         let mut sync_done = Vec::new();
         for (id, p) in &mut self.panes {
             if p.check_at.is_some_and(|t| t <= now) {
                 p.check_at = None;
                 to_check.push(*id);
-            }
-            if p.kill_deadline.is_some_and(|t| t <= now) {
-                p.kill_deadline = None;
-                to_kill.push(p.pty.child().id() as i32);
             }
             if p.parser
                 .sync_timeout()
@@ -766,12 +790,21 @@ impl Inner {
                 sync_done.push(*id);
             }
         }
-        for pid in to_kill {
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-                libc::kill(pid, libc::SIGKILL);
+        // Escalada: lo que siga vivo en esos grupos tras la gracia recibe SIGKILL.
+        self.reap.retain(|(deadline, groups)| {
+            if *deadline > now {
+                return true;
             }
-        }
+            for g in groups {
+                unsafe {
+                    if libc::kill(-*g, 0) == 0 {
+                        log::debug!("SIGKILL al grupo {g} (ignoró SIGHUP)");
+                        libc::kill(-*g, libc::SIGKILL);
+                    }
+                }
+            }
+            false
+        });
         if !sync_done.is_empty() {
             self.shared.emit(|ob| {
                 for p in sync_done {
@@ -862,6 +895,7 @@ impl Inner {
                             Client {
                                 stream,
                                 buf: Vec::new(),
+                                out: VecDeque::new(),
                             },
                         );
                     }
@@ -908,11 +942,9 @@ impl Inner {
                 let line: Vec<u8> = c.buf.drain(..=pos).collect();
                 lines.push(line);
             }
-            if !closed {
-                let _ = self
-                    .poller
-                    .modify(&c.stream, Event::readable(key(id, KIND_CLIENT)));
-            }
+        }
+        if !closed {
+            self.rearm_client(id);
         }
         for line in lines {
             let text = String::from_utf8_lossy(&line);
@@ -925,8 +957,8 @@ impl Inner {
                 Err(e) => self.reply(id, &Response::error(format!("petición inválida: {e}"))),
             }
         }
-        if closed && let Some(c) = self.clients.remove(&id) {
-            let _ = self.poller.delete(&c.stream);
+        if closed {
+            self.drop_client(id);
         }
     }
 
@@ -988,14 +1020,68 @@ impl Inner {
         }
     }
 
+    /// Encola una respuesta y escribe lo que el socket acepte sin bloquear.
     fn reply(&mut self, client: u64, resp: &Response) {
-        if let Some(c) = self.clients.get_mut(&client) {
-            let mut line = serde_json::to_vec(resp).unwrap_or_default();
-            line.push(b'\n');
-            let _ = c.stream.set_nonblocking(false);
-            let _ = c.stream.set_write_timeout(Some(Duration::from_millis(200)));
-            let _ = c.stream.write_all(&line);
-            let _ = c.stream.set_nonblocking(true);
+        let Some(c) = self.clients.get_mut(&client) else {
+            return;
+        };
+        let mut line = serde_json::to_vec(resp).unwrap_or_default();
+        line.push(b'\n');
+        if c.out.len() + line.len() > MAX_CLIENT_OUT {
+            log::warn!("cliente IPC {client} no lee sus respuestas; se desconecta");
+            self.drop_client(client);
+            return;
+        }
+        c.out.extend(line);
+        self.flush_client(client);
+    }
+
+    fn flush_client(&mut self, id: u64) {
+        let mut broken = false;
+        if let Some(c) = self.clients.get_mut(&id) {
+            while !c.out.is_empty() {
+                let (a, _) = c.out.as_slices();
+                match c.stream.write(a) {
+                    Ok(0) => {
+                        broken = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        c.out.drain(..n);
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        broken = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if broken {
+            self.drop_client(id);
+        } else {
+            self.rearm_client(id);
+        }
+    }
+
+    /// Vuelve a pedir eventos del cliente (los registros son de un solo disparo):
+    /// lectura siempre y escritura solo si hay respuestas pendientes.
+    fn rearm_client(&mut self, id: u64) {
+        if let Some(c) = self.clients.get(&id) {
+            let k = key(id, KIND_CLIENT);
+            let interest = if c.out.is_empty() {
+                Event::readable(k)
+            } else {
+                Event::all(k)
+            };
+            let _ = self.poller.modify(&c.stream, interest);
+        }
+    }
+
+    fn drop_client(&mut self, id: u64) {
+        if let Some(c) = self.clients.remove(&id) {
+            let _ = self.poller.delete(&c.stream);
         }
     }
 }
@@ -1037,6 +1123,52 @@ mod tests {
             cell_width: 8,
             cell_height: 16,
         }
+    }
+
+    #[test]
+    fn kill_escalates_to_sigkill_for_hup_ignoring_process() {
+        let dir = std::env::temp_dir().join(format!("gt-reactor-kill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("k.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&gt_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let opts = SpawnOptions {
+            cwd: dir.clone(),
+            command: None,
+            shell: Some("/bin/sh".into()),
+            scrollback: 100,
+            size: size(),
+            socket: sock.clone(),
+        };
+        let pane = reactor.spawn(PaneId(9), &opts).unwrap();
+        // Un proceso en primer plano que ignora SIGHUP (como un agente mal portado).
+        reactor.write(PaneId(9), b"trap '' HUP; exec sleep 1000\n".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut victim = None;
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            if let Some(pg) = proc::foreground_pgid(pane.master_fd)
+                && proc::exe_path(pg).is_some_and(|e| e.ends_with("/sleep"))
+            {
+                victim = Some(pg);
+                break;
+            }
+        }
+        let victim = victim.expect("sleep debía quedar en primer plano");
+        reactor.kill(PaneId(9));
+        std::thread::sleep(KILL_GRACE + Duration::from_millis(1500));
+        let alive = unsafe { libc::kill(victim, 0) } == 0;
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !alive,
+            "el proceso que ignora SIGHUP debía recibir SIGKILL tras la gracia"
+        );
     }
 
     #[test]

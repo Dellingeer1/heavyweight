@@ -114,7 +114,7 @@ for i in 1 2 3; do $H metrics 10; done
 ```
 PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`.
 
-### E1.2 Reposo con 12 panes en 3 proyectos
+### E1.2 Reposo con ~12 panes en 3 proyectos
 ```sh
 $H cli key "cmd+t cmd+t cmd+d cmd+shift+d"      # proyecto 1: 3 tabs, uno con 3 splits
 $H cli key "cmd+n cmd+t cmd+d cmd+t"             # proyecto 2
@@ -348,8 +348,9 @@ PASS: arranca con una sesión nueva, existe `session.json.bad` y no crashea.
 
 ### E4.5 Config inválida y recarga
 ```sh
-$H stop; printf 'font_size = "grande"\n' > /tmp/gerterm-test-$USER/c.toml
-$H start --config /tmp/gerterm-test-$USER/c.toml; $H cli ping; $H log 50 | grep -i config
+$H stop; mkdir -p /tmp/gerterm-test-$USER-input   # `start` borra el directorio de prueba
+printf 'font_size = "grande"\n' > /tmp/gerterm-test-$USER-input/c.toml
+$H start --config /tmp/gerterm-test-$USER-input/c.toml; $H cli ping; $H log 50 | grep -i config
 printf 'font_size = 18.0\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/gerterm-test-$USER/cfg/gerterm/config.toml
 $H cli stats | grep cell_h; $H cli key cmd+shift+r; sleep 1; $H cli stats | grep cell_h
 ```
@@ -405,7 +406,11 @@ $H raise; $H cli key cmd+2; sleep 1; $H cli agents   # al verlo pasa a idle
 PASS: muestra `listo` mientras no se ve y `idle` después de enfocarlo con la ventana activa.
 
 ### E5.5 El agente termina
+`fake-agent` usa `exec` (el tab se cierra con el agente), así que aquí se corre dentro de un shell:
 ```sh
+$H cli send --pane $P $'\x03'; sleep 1
+$H cli key cmd+t; sleep 0.5; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
+$H run $P "GERTERM_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:60"; sleep 2; $H cli agents
 $H cli send --pane $P $'\x03'; sleep 1.5; $H cli agents; $H cli panes
 ```
 PASS: el agente desaparece de la lista en `<= 1.5 s` y el pane sigue vivo con su shell.
@@ -444,9 +449,18 @@ def worker():
 ts = [threading.Thread(target=worker) for _ in range(50)]
 [x.start() for x in ts]; [x.join() for x in ts]
 print("E6.3 concurrentes ok:", sum(res), "de", len(res))
-# E6.4 cliente lento: pide la lista de panes y nunca lee
-slow = socket.socket(socket.AF_UNIX); slow.connect(path); slow.sendall(b'{"cmd":"list_panes"}\n' * 200)
-t = time.time(); req(b'{"cmd":"ping"}\n'); print("E6.4 ping con cliente lento: %.0f ms" % ((time.time() - t) * 1000)); slow.close()
+# E6.4a cliente que nunca lee: ~8 MB de respuestas pendientes (llena el buffer del socket)
+slow = socket.socket(socket.AF_UNIX); slow.connect(path); slow.sendall(b'{"cmd":"list_panes"}\n' * 12000)
+time.sleep(1.0)
+t = time.time(); req(b'{"cmd":"ping"}\n', timeout=30); print("E6.4a ping con cliente que no lee: %.0f ms" % ((time.time() - t) * 1000)); slow.close()
+# E6.4b cliente lento que sí lee: debe recibir todo
+s2 = socket.socket(socket.AF_UNIX); s2.connect(path); s2.sendall(b'{"cmd":"list_panes"}\n' * 2000); s2.settimeout(5)
+data = b""
+while data.count(b"\n") < 2000:
+    ch = s2.recv(4096)
+    if not ch: break
+    data += ch; time.sleep(0.0005)
+print("E6.4b respuestas completas:", data.count(b"\n"), "de 2000"); s2.close()
 # E6.5 línea gigante sin salto
 big = socket.socket(socket.AF_UNIX); big.connect(path)
 try:
@@ -462,7 +476,8 @@ PASS:
 - **E6.1**: las tres respuestas tienen `"ok":false` y la app sigue viva.
 - **E6.2**: 1000 pings en `<= 2 s` (`<= 2 ms` cada uno).
 - **E6.3**: 1000 de 1000 respuestas correctas.
-- **E6.4**: el ping con un cliente lento tarda `<= 300 ms` (las respuestas usan un timeout de 200 ms). Si supera 1 s es S2: el reactor se bloquea por un cliente.
+- **E6.4a**: el ping con un cliente que no lee tarda `<= 50 ms` (las respuestas nunca bloquean al reactor) y el log muestra que ese cliente se desconectó ("no lee sus respuestas"). Si supera 1 s es S1: un cliente congela todas las terminales.
+- **E6.4b**: 2000 de 2000 respuestas completas.
 - **E6.5**: el servidor corta o descarta la línea gigante, el ping posterior responde y el footprint no queda +2 MB.
 
 ### E7.1 `exit` cierra el pane; sin panes queda el estado vacío
