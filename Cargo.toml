@@ -9,10 +9,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-gt-core = { path = "crates/gt-core" }
-gt-term = { path = "crates/gt-term" }
-gt-render = { path = "crates/gt-render" }
-gt-ui = { path = "crates/gt-ui" }
+vord-core = { path = "crates/vord-core" }
+vord-term = { path = "crates/vord-term" }
+vord-render = { path = "crates/vord-render" }
+vord-ui = { path = "crates/vord-ui" }
 alacritty_terminal = "0.26"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 raw-window-handle = "0.6"
@@ -47,6 +47,6 @@ debug = false
 opt-level = 2
 
 # Copia local de alacritty_terminal 0.26.0 con un solo cambio de eficiencia
-# (MAX_CACHE_SIZE en src/grid/storage.rs). Ver vendor/alacritty_terminal/GERTERM.md.
+# (MAX_CACHE_SIZE en src/grid/storage.rs). Ver vendor/alacritty_terminal/VORD.md.
 [patch.crates-io]
 alacritty_terminal = { path = "vendor/alacritty_terminal" }

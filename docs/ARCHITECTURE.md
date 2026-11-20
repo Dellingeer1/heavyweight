@@ -1,4 +1,4 @@
-# Arquitectura de GerTerm
+# Arquitectura de Vord
 
 ## Principios
 
@@ -8,22 +8,22 @@
    (AppKit, input, layout, Metal) y un reactor kqueue para toda la E/S.
 3. **Sin capas intermedias**: Metal y Core Text directos (objc2), sin wgpu, egui
    ni tokio.
-4. **Núcleo sin plataforma** (`gt-core`), que es la costura para un futuro daemon.
+4. **Núcleo sin plataforma** (`vord-core`), que es la costura para un futuro daemon.
 
 ## Crates
 
 | Crate | Responsabilidad | Depende de plataforma |
 |---|---|---|
-| `gt-core` | Modelo (proyecto → tab → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
-| `gt-term` | Reactor de E/S, PTYs y `Term` (alacritty_terminal), socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
-| `gt-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
-| `gt-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
-| `gerterm` | Binario: app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
+| `vord-core` | Modelo (proyecto → tab → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
+| `vord-term` | Reactor de E/S, PTYs y `Term` (alacritty_terminal), socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
+| `vord-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
+| `vord-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
+| `vord` | Binario: app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
 
 ## Flujo de datos
 
 ```
- teclado/mouse ─► gt-ui ──Command──► Reactor (kqueue) ──write──► PTY ─► shell/agente
+ teclado/mouse ─► vord-ui ──Command──► Reactor (kqueue) ──write──► PTY ─► shell/agente
                     ▲                    │
                     │     Outbox         │ read 64 KB ─► vte ─► Term (FairMutex)
                     └──── wakeup ◄───────┘   (+ sync DEC 2026, eventos de Term)
@@ -59,7 +59,7 @@
 
 Prioridad de las señales:
 
-1. **Autorreporte** por hooks o CLI (`gerterm report`, `gerterm hook …`).
+1. **Autorreporte** por hooks o CLI (`vord report`, `vord hook …`).
 2. **Proceso en primer plano**: `tcgetpgrp` y luego `proc_pidpath` y `KERN_PROCARGS2`.
    Se identifica por (pid, ejecutable) porque `zsh -c` hace `exec` del agente.
 3. **Pantalla**: las últimas N líneas contra los regex del manifest. `blocked`
@@ -74,7 +74,7 @@ que no estás mirando queda en verde y suma al badge del Dock hasta que lo ves.
 
 ## Persistencia
 
-`~/.config/gerterm/session.json` guarda proyectos, tabs, árbol de splits,
+`~/.config/vord/session.json` guarda proyectos, tabs, árbol de splits,
 ratios, cwd real de cada shell (vía `proc_pidinfo`) y el estado del panel. Se
 escribe de forma atómica (tmp + rename) con un debounce de 2 s.
 
@@ -83,7 +83,7 @@ escribe de forma atómica (tmp + rename) con un debounce de 2 s.
 La UI no toca los PTY: envía `Command`s, recibe `ReactorEvent`s y lee el grid
 con `PaneHandle.term`. Para separar en daemon:
 
-1. `gerterm daemon` ejecuta `Reactor` y el modelo.
+1. `vord daemon` ejecuta `Reactor` y el modelo.
 2. El socket IPC (ya existente) transporta los comandos y eventos, más los bytes
    crudos del PTY por pane.
 3. La UI mantiene un `Term` espejo por pane alimentado con esos bytes, más un

@@ -1,4 +1,4 @@
-// Shaders de GerTerm. Se compilan al arrancar con newLibraryWithSource
+// Shaders de Vord. Se compilan al arrancar con newLibraryWithSource
 // (macOS cachea el resultado). Todo se dibuja con quads instanciados.
 
 #include <metal_stdlib>

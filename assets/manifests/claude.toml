@@ -1,4 +1,4 @@
-# Claude Code. Con `gerterm integration install claude` el estado llega por
+# Claude Code. Con `vord integration install claude` el estado llega por
 # hooks y estas reglas quedan como respaldo.
 name = "claude"
 process = ["claude"]

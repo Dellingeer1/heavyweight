@@ -1,10 +1,10 @@
-# Plan de pruebas de GerTerm: eficiencia primero
+# Plan de pruebas de Vord: eficiencia primero
 
-Objetivo: medir con números el consumo de GerTerm (CPU, wake-ups, frames,
+Objetivo: medir con números el consumo de Vord (CPU, wake-ups, frames,
 memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
-Lo ejecuta el subagente `gerterm-tester` (`.claude/agents/gerterm-tester.md`)
+Lo ejecuta el subagente `vord-tester` (`.claude/agents/vord-tester.md`)
 por bloques. Cada prueba tiene ID, pasos con comandos exactos, qué medir y
 criterio de PASS.
 
@@ -12,27 +12,27 @@ criterio de PASS.
 
 ## 0. Reglas de seguridad (obligatorias)
 
-1. **Nunca tocar la instancia del usuario.** Toda interacción con GerTerm pasa
-   por `./scripts/gt-test.sh`, que usa una instancia aislada
-   (`/tmp/gerterm-test-$USER`: config, sesión, socket y PID propios).
+1. **Nunca tocar la instancia del usuario.** Toda interacción con Vord pasa
+   por `./scripts/vord-test.sh`, que usa una instancia aislada
+   (`/tmp/vord-test-$USER`: config, sesión, socket y PID propios).
 2. Prohibido: `pkill`, `killall`, `kill` a PIDs que no sean hijos de la
-   instancia de prueba, ejecutar `target/release/gerterm` o `gerterm` sin el
-   arnés, `open …GerTerm.app`, `scripts/bundle.sh`, tocar `~/.config/gerterm`,
-   `~/.claude`, `~/Applications`, hacer commits o push.
+   instancia de prueba, ejecutar `target/release/vord` o `vord` sin el
+   arnés, `open …Vord.app`, `scripts/bundle.sh`, tocar `~/.config/vord`,
+   `~/.claude`, `/Applications`, hacer commits o push.
 3. No modificar código del producto (`crates/`, `assets/`, `scripts/`). Solo se
    escribe en `test-results/`.
-4. Portapapeles: antes de usarlo, `pbpaste > /tmp/gerterm-test-$USER/clip.bak`;
-   al terminar, `pbcopy < /tmp/gerterm-test-$USER/clip.bak`.
+4. Portapapeles: antes de usarlo, `pbpaste > /tmp/vord-test-$USER/clip.bak`;
+   al terminar, `pbcopy < /tmp/vord-test-$USER/clip.bak`.
 5. Al terminar un bloque (o ante cualquier error que corte la ejecución):
-   `./scripts/gt-test.sh stop`.
-6. La ventana de prueba aparece en pantalla. `gt-test.sh raise` la trae al
+   `./scripts/vord-test.sh stop`.
+6. La ventana de prueba aparece en pantalla. `vord-test.sh raise` la trae al
    frente y le quita el foco al usuario: usarlo solo en las pruebas que lo piden.
 
 ## 1. Herramientas
 
 | Comando | Para qué |
 |---|---|
-| `H=./scripts/gt-test.sh` | Alias usado en todo el plan |
+| `H=./scripts/vord-test.sh` | Alias usado en todo el plan |
 | `$H start [--keep-session]` | Instancia limpia (o conservando la sesión). Imprime "listo en X ms" y "primer frame en …" |
 | `$H stop` / `$H kill9` | Cierre normal / crash simulado |
 | `$H raise` | Ventana al frente. **Una ventana tapada no dibuja**: sin `raise`, las pruebas de frames no valen |
@@ -101,7 +101,7 @@ dibujando, no contra el reposo.
 
 ### E0.1 Compilación y tests
 ```sh
-H=./scripts/gt-test.sh
+H=./scripts/vord-test.sh
 $H build 2>&1 | tail -2
 . ~/.cargo/env && cargo test 2>&1 | grep -E 'test result|FAILED|panicked'
 ```
@@ -236,7 +236,7 @@ PASS: Δfootprint `<= 10 MB` (los atlas viejos se liberan).
 
 ### E2.8 Diez agentes simultáneos
 ```sh
-for i in $(seq 1 10); do $H fake-agent --cycle working:6,idle:4 >> /tmp/gerterm-test-$USER/agents.txt; done
+for i in $(seq 1 10); do $H fake-agent --cycle working:6,idle:4 >> /tmp/vord-test-$USER/agents.txt; done
 sleep 5; $H raise; $H cli agents
 for i in 1 2 3; do $H metrics 10; done
 ```
@@ -269,19 +269,19 @@ PASS: tiempo similar a E3.1 (±30 %) y frames cercanos a 0 (`<= 5`).
 ```sh
 $H cli key "cmd+1 cmd+d"; sleep 0.5; $H cli panes
 # lanzar en ambos panes visibles, casi a la vez:
-$H run A "{ time cat /tmp/gerterm-test-$USER/big-100.txt; } 2> /tmp/gerterm-test-$USER/a.time" &
-$H run B "{ time cat /tmp/gerterm-test-$USER/big-100.txt; } 2> /tmp/gerterm-test-$USER/b.time"; wait
-sleep 6; cat /tmp/gerterm-test-$USER/a.time /tmp/gerterm-test-$USER/b.time
+$H run A "{ time cat /tmp/vord-test-$USER/big-100.txt; } 2> /tmp/vord-test-$USER/a.time" &
+$H run B "{ time cat /tmp/vord-test-$USER/big-100.txt; } 2> /tmp/vord-test-$USER/b.time"; wait
+sleep 6; cat /tmp/vord-test-$USER/a.time /tmp/vord-test-$USER/b.time
 ```
 (reemplazar A y B por los ids de los dos panes visibles; generar antes `big-100.txt` con E3.1)
 PASS: ambos terminan; la diferencia de tiempos es `<= 50 %`.
 
 ### E3.4 Latencia del IPC durante carga
 ```sh
-$H run $P "cat /tmp/gerterm-test-$USER/big-100.txt" &
+$H run $P "cat /tmp/vord-test-$USER/big-100.txt" &
 python3 -I - <<'PY'
 import socket, time, os
-path = f"/tmp/gerterm-test-{os.environ['USER']}/gt.sock"
+path = f"/tmp/vord-test-{os.environ['USER']}/gt.sock"
 lat = []
 for _ in range(50):
     t = time.time(); s = socket.socket(socket.AF_UNIX); s.connect(path)
@@ -294,12 +294,12 @@ PASS: p95 `<= 50 ms` mientras hay salida pesada.
 
 ### E3.5 Pegado grande
 ```sh
-pbpaste > /tmp/gerterm-test-$USER/clip.bak
+pbpaste > /tmp/vord-test-$USER/clip.bak
 python3 -I -c "import sys; sys.stdout.write(('linea de prueba ' * 8 + '\n') * 8000)" | pbcopy   # ~1 MB
 $H run $P 'cat > /dev/null'; sleep 0.5
 $H cli key cmd+v; for i in 1 2 3 4 5; do $H cli ping >/dev/null && echo "ping ok"; sleep 0.5; done
 $H cli send --pane $P $'\x04'
-pbcopy < /tmp/gerterm-test-$USER/clip.bak
+pbcopy < /tmp/vord-test-$USER/clip.bak
 $H cli ping; $H metrics 3
 ```
 PASS: la app responde al ping durante y después; `cpu_pct` vuelve a `<= 0.5` y no hay errores en el log.
@@ -341,17 +341,17 @@ PASS: la sesión restaurada tiene los panes creados antes del crash (con un máx
 
 ### E4.4 Sesión corrupta
 ```sh
-$H stop; echo '{basura' > /tmp/gerterm-test-$USER/cfg/gerterm/session.json
-$H start --keep-session; $H cli panes; ls /tmp/gerterm-test-$USER/cfg/gerterm/
+$H stop; echo '{basura' > /tmp/vord-test-$USER/cfg/vord/session.json
+$H start --keep-session; $H cli panes; ls /tmp/vord-test-$USER/cfg/vord/
 ```
 PASS: arranca con una sesión nueva, existe `session.json.bad` y no crashea.
 
 ### E4.5 Config inválida y recarga
 ```sh
-$H stop; mkdir -p /tmp/gerterm-test-$USER-input   # `start` borra el directorio de prueba
-printf 'font_size = "grande"\n' > /tmp/gerterm-test-$USER-input/c.toml
-$H start --config /tmp/gerterm-test-$USER-input/c.toml; $H cli ping; $H log 50 | grep -i config
-printf 'font_size = 18.0\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/gerterm-test-$USER/cfg/gerterm/config.toml
+$H stop; mkdir -p /tmp/vord-test-$USER-input   # `start` borra el directorio de prueba
+printf 'font_size = "grande"\n' > /tmp/vord-test-$USER-input/c.toml
+$H start --config /tmp/vord-test-$USER-input/c.toml; $H cli ping; $H log 50 | grep -i config
+printf 'font_size = 18.0\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/vord-test-$USER/cfg/vord/config.toml
 $H cli stats | grep cell_h; $H cli key cmd+shift+r; sleep 1; $H cli stats | grep cell_h
 ```
 PASS: con config inválida arranca con valores por defecto (y lo registra en el log); tras la recarga, `cell_h` aumenta.
@@ -359,10 +359,10 @@ PASS: con config inválida arranca con valores por defecto (y lo registra en el 
 ### E4.6 Nombre de proyecto automático
 ```sh
 P=$($H first-pane); $H run $P 'cd /tmp'; sleep 1.5; $H cli panes
-$H run $P "cd $PWD/crates/gt-ui"; sleep 1.5; $H cli panes
+$H run $P "cd $PWD/crates/vord-ui"; sleep 1.5; $H cli panes
 $H run $P 'cd ~'; sleep 1.5; $H cli panes
 ```
-PASS: el proyecto se llama `tmp`, luego `gerterm` (raíz git) y luego `~`.
+PASS: el proyecto se llama `tmp`, luego `vord` (raíz git) y luego `~`.
 
 ```sh
 $H stop
@@ -372,7 +372,7 @@ $H stop
 
 ### E5.1 Latencia de detección
 ```sh
-$H start; sleep 2; D=/tmp/gerterm-test-$USER
+$H start; sleep 2; D=/tmp/vord-test-$USER
 P=$($H fake-agent --cycle working:4,blocked:3,idle:3 --log $D/fa.log)
 $H watch-agents 65 $D/watch.log
 python3 -I scripts/agent_latency.py $D/fa.log $D/watch.log $P
@@ -410,7 +410,7 @@ PASS: muestra `listo` mientras no se ve y `idle` después de enfocarlo con la ve
 ```sh
 $H cli send --pane $P $'\x03'; sleep 1
 $H cli key cmd+t; sleep 0.5; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
-$H run $P "GERTERM_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:60"; sleep 2; $H cli agents
+$H run $P "VORD_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:60"; sleep 2; $H cli agents
 $H cli send --pane $P $'\x03'; sleep 1.5; $H cli agents; $H cli panes
 ```
 PASS: el agente desaparece de la lista en `<= 1.5 s` y el pane sigue vivo con su shell.
@@ -433,7 +433,7 @@ $H stop
 $H start; sleep 2
 python3 -I - <<'PY'
 import socket, os, time, threading
-path = f"/tmp/gerterm-test-{os.environ['USER']}/gt.sock"
+path = f"/tmp/vord-test-{os.environ['USER']}/gt.sock"
 def req(data, read=True, timeout=2.0):
     s = socket.socket(socket.AF_UNIX); s.settimeout(timeout); s.connect(path); s.sendall(data)
     out = s.recv(65536) if read else b""; s.close(); return out
@@ -490,10 +490,10 @@ PASS: sin panes la app no crashea y muestra el estado vacío; `cmd+t` crea un pr
 ### E7.2 Proceso que ignora SIGHUP
 ```sh
 $H cli key cmd+t; sleep 0.5; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
-$H run $P "bash -c \"trap '' HUP; exec -a gt-hup-test sleep 1000\""; sleep 1
-ps -A -o pid=,command= | grep gt-hup-test | grep -v grep
+$H run $P "bash -c \"trap '' HUP; exec -a vord-hup-test sleep 1000\""; sleep 1
+ps -A -o pid=,command= | grep vord-hup-test | grep -v grep
 $H cli key cmd+w; sleep 5
-ps -A -o pid=,command= | grep gt-hup-test | grep -v grep || echo "sin procesos huérfanos"
+ps -A -o pid=,command= | grep vord-hup-test | grep -v grep || echo "sin procesos huérfanos"
 $H metrics 3
 ```
 PASS: el proceso desaparece en `<= 4 s` (SIGKILL tras 3 s de gracia) y `zombies == 0`.
@@ -547,7 +547,7 @@ PASS: líneas continuas, sin huecos verticales, y esquinas redondeadas.
 
 ### E8.4 Apps de pantalla alternativa
 ```sh
-$H run $P 'vim -u NONE -c "set nocompatible" /tmp/gerterm-test-$USER/cfg/gerterm/config.toml'; sleep 1; $H snapshot e8-vim
+$H run $P 'vim -u NONE -c "set nocompatible" /tmp/vord-test-$USER/cfg/vord/config.toml'; sleep 1; $H snapshot e8-vim
 $H cli send --pane $P $'\x1b:q!\r'; sleep 0.5
 $H run $P 'seq 1 500 | less'; sleep 1; $H cli send --pane $P ' '; sleep 0.5; $H snapshot e8-less
 $H cli send --pane $P 'q'; sleep 0.5; $H snapshot e8-despues
@@ -564,19 +564,19 @@ PASS: el contenido sigue legible, el prompt queda abajo y no hay restos.
 
 ### E8.6 Seleccionar todo y copiar
 ```sh
-pbpaste > /tmp/gerterm-test-$USER/clip.bak
+pbpaste > /tmp/vord-test-$USER/clip.bak
 $H run $P 'echo MARCA-GT-123'; sleep 0.5; $H cli key "cmd+a cmd+c"; sleep 0.3
-pbpaste | grep -c MARCA-GT-123; pbcopy < /tmp/gerterm-test-$USER/clip.bak
+pbpaste | grep -c MARCA-GT-123; pbcopy < /tmp/vord-test-$USER/clip.bak
 ```
 PASS: imprime un número `>= 1`.
 
 ### E8.7 Pegado con bracketed paste (zsh)
 ```sh
-pbpaste > /tmp/gerterm-test-$USER/clip.bak
+pbpaste > /tmp/vord-test-$USER/clip.bak
 printf 'echo pegado-uno\necho pegado-dos' | pbcopy
 $H run $P 'clear'; $H cli key cmd+v; sleep 0.5; $H snapshot e8-pegado-antes-enter
 $H cli send --pane $P $'\r'; sleep 0.5; $H snapshot e8-pegado
-pbcopy < /tmp/gerterm-test-$USER/clip.bak
+pbcopy < /tmp/vord-test-$USER/clip.bak
 ```
 PASS: antes de Enter no se ejecutó nada (las dos líneas quedan en el prompt); después de Enter se ejecutan.
 
@@ -603,7 +603,7 @@ $H stop
 
 ### E10.1 30 minutos de carga mixta
 ```sh
-$H start; sleep 2; $H raise; D=/tmp/gerterm-test-$USER
+$H start; sleep 2; $H raise; D=/tmp/vord-test-$USER
 for c in working:5,idle:7 working:3,blocked:4,idle:5 working:8,idle:2 blocked:6,working:4; do $H fake-agent --cycle $c >> $D/soak-agents.txt; sleep 0.5; done
 $H cli key "cmd+n"; sleep 0.5; R=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
 $H run $R 'while true; do date; sleep 0.5; done'

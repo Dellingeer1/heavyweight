@@ -1,4 +1,4 @@
-# GerTerm
+# Vord
 
 Terminal nativa para macOS, escrita en Rust, para programar con agentes de IA
 (Claude Code, Codex, OpenCode, Gemini…). La idea es la de herdr, pero como
@@ -28,7 +28,7 @@ las iniciales de cada proyecto y un punto con el estado de sus agentes, y un
 ## Instalar
 
 ```sh
-./scripts/bundle.sh --install     # compila y copia GerTerm.app a ~/Applications
+./scripts/bundle.sh --install     # compila y copia Vord.app a /Applications
 ```
 
 Requisitos: macOS 14 o superior, Rust estable (`rustup`) y las Command Line
@@ -37,17 +37,17 @@ Tools de Xcode (no hace falta Xcode completo).
 Si vas a usar el CLI fuera de la app:
 
 ```sh
-ln -s ~/Applications/GerTerm.app/Contents/MacOS/gerterm /usr/local/bin/gerterm
+ln -s /Applications/Vord.app/Contents/MacOS/vord /usr/local/bin/vord
 ```
 
 ### Integración con Claude Code (recomendada)
 
 ```sh
-gerterm integration install claude      # agrega hooks a ~/.claude/settings.json (con backup)
-gerterm integration uninstall claude    # los quita y deja intacto lo demás
+vord integration install claude      # agrega hooks a ~/.claude/settings.json (con backup)
+vord integration uninstall claude    # los quita y deja intacto lo demás
 ```
 
-Con los hooks, el estado working, blocked o idle es exacto. Sin ellos, GerTerm
+Con los hooks, el estado working, blocked o idle es exacto. Sin ellos, Vord
 lee la pantalla del agente con reglas en `assets/manifests/*.toml`.
 
 ## Atajos
@@ -73,7 +73,7 @@ genera desde ese keymap.
 
 ## Configuración
 
-`~/.config/gerterm/config.toml` se crea la primera vez. Se recarga al volver a
+`~/.config/vord/config.toml` se crea la primera vez. Se recarga al volver a
 la ventana o con `⌘⇧R`. Las opciones principales son estas:
 
 - `font_family`, `font_size`, `line_height`: por defecto MesloLGS Nerd Font Mono 14, sin interlineado extra (misma proporción de celda que Ghostty).
@@ -86,31 +86,31 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   corre ese agente. Por defecto, en Claude, `ctrl+m` → `alt+p` (selector de
   modelo; Claude recibe Ctrl+M como Enter y no permite asignarlo).
 
-Las combinaciones con ⌘ que no son atajos de GerTerm llegan al programa si éste
+Las combinaciones con ⌘ que no son atajos de Vord llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
 bindings como `cmd+p` en `~/.claude/keybindings.json`.
 
-Los manifests propios de agentes van en `~/.config/gerterm/agents/<agente>.toml`
+Los manifests propios de agentes van en `~/.config/vord/agents/<agente>.toml`
 y tienen prioridad sobre los incluidos.
 
 ## CLI e IPC
 
-Dentro de cada pane están definidas `GERTERM_PANE_ID` y `GERTERM_SOCKET`.
+Dentro de cada pane están definidas `VORD_PANE_ID` y `VORD_SOCKET`.
 
 ```sh
-gerterm agents                               # agentes y estado
-gerterm panes                                # panes, cwd, agente
-gerterm report --state blocked --agent mi-agente
-gerterm new-tab --cwd ~/Proyectos/x --command claude
-gerterm send --pane 12 "npm test"
-gerterm snapshot /tmp/gerterm.png            # depuración: PNG de la ventana
-gerterm stats                                # contadores internos (frames, reactor, atlas)
+vord agents                               # agentes y estado
+vord panes                                # panes, cwd, agente
+vord report --state blocked --agent mi-agente
+vord new-tab --cwd ~/Proyectos/x --command claude
+vord send --pane 12 "npm test"
+vord snapshot /tmp/vord.png            # depuración: PNG de la ventana
+vord stats                                # contadores internos (frames, reactor, atlas)
 ```
 
-Para agentes envueltos en scripts que GerTerm no reconoce por el nombre del
-proceso, se puede indicar el agente por entorno: `GERTERM_AGENT=claude mi-wrapper`.
+Para agentes envueltos en scripts que Vord no reconoce por el nombre del
+proceso, se puede indicar el agente por entorno: `VORD_AGENT=claude mi-wrapper`.
 
-El protocolo es JSON por líneas sobre un socket Unix (ver `crates/gt-core/src/ipc.rs`).
+El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src/ipc.rs`).
 
 ## Rendimiento (MacBook Air M4, Retina)
 
@@ -132,15 +132,15 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/gt-core/src/i
 
 ## Pruebas
 
-- `scripts/gt-test.sh`: arnés que lanza y controla una **instancia aislada**
-  (config, sesión, socket y PID propios). Nunca toca el GerTerm que tengas
-  abierto. Ver `./scripts/gt-test.sh help`.
+- `scripts/vord-test.sh`: arnés que lanza y controla una **instancia aislada**
+  (config, sesión, socket y PID propios). Nunca toca el Vord que tengas
+  abierto. Ver `./scripts/vord-test.sh help`.
 - `scripts/fake_agent.py`: agente falso que imita la pantalla de Claude Code
   (working, blocked, idle) para probar la detección sin gastar cuota.
 - `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–H), centrado en eficiencia,
   con umbrales.
-- `.claude/agents/gerterm-tester.md`: subagente de Claude Code (Haiku) que
+- `.claude/agents/vord-tester.md`: subagente de Claude Code (Haiku) que
   ejecuta el plan. Desde Claude Code en este repo: *"usa el subagente
-  gerterm-tester para ejecutar los bloques A y B de docs/TEST_PLAN.md"*.
+  vord-tester para ejecutar los bloques A y B de docs/TEST_PLAN.md"*.
   Escribe el reporte en `test-results/REPORT.md`. La arquitectura está en
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

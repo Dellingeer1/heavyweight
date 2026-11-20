@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>GerTerm</string>
-  <key>CFBundleDisplayName</key><string>GerTerm</string>
-  <key>CFBundleIdentifier</key><string>dev.gerterm.app</string>
-  <key>CFBundleExecutable</key><string>gerterm</string>
+  <key>CFBundleName</key><string>Vord</string>
+  <key>CFBundleDisplayName</key><string>Vord</string>
+  <key>CFBundleIdentifier</key><string>io.github.dellingeer1.vord</string>
+  <key>CFBundleExecutable</key><string>vord</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>__VERSION__</string>

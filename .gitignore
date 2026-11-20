@@ -2,3 +2,4 @@
 *.png.tmp
 .DS_Store
 /test-results
+/vendor/alacritty_terminal/target

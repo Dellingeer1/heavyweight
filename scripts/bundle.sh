@@ -1,16 +1,16 @@
 #!/bin/sh
-# Construye GerTerm.app en target/release (firma ad-hoc).
-#   ./scripts/bundle.sh            → target/release/GerTerm.app
+# Construye Vord.app en target/release (firma ad-hoc).
+#   ./scripts/bundle.sh            → target/release/Vord.app
 #   ./scripts/bundle.sh --install  → además lo copia a /Applications
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-cargo build --release -p gerterm
+cargo build --release -p vord
 
-APP=target/release/GerTerm.app
+APP=target/release/Vord.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/gerterm "$APP/Contents/MacOS/gerterm"
+cp target/release/vord "$APP/Contents/MacOS/vord"
 sed "s/__VERSION__/$VERSION/g" assets/Info.plist > "$APP/Contents/Info.plist"
 
 # Ícono: PNG 1024 → iconset → icns.
@@ -28,9 +28,9 @@ codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "aviso: no se pudo firm
 echo "listo: $APP ($(du -sh "$APP" | cut -f1))"
 
 if [ "${1:-}" = "--install" ]; then
-  rm -rf "/Applications/GerTerm.app" "$HOME/Applications/GerTerm.app"
+  rm -rf "/Applications/Vord.app" "/Applications/GerTerm.app" "$HOME/Applications/GerTerm.app"
   cp -R "$APP" "/Applications/"
   mkdir -p "$HOME/.local/bin"
-  ln -sf "/Applications/GerTerm.app/Contents/MacOS/gerterm" "$HOME/.local/bin/gerterm"
-  echo "instalado en /Applications/GerTerm.app"
+  ln -sf "/Applications/Vord.app/Contents/MacOS/vord" "$HOME/.local/bin/vord"
+  echo "instalado en /Applications/Vord.app"
 fi

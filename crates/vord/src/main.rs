@@ -1,0 +1,622 @@
+//! Binario de Vord: sin argumentos abre la app; con subcomandos actúa como
+//! CLI del socket IPC (lo usan los hooks de los agentes).
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use vord_core::config::Config;
+use vord_core::ipc::{Request, Response};
+use vord_core::{AgentState, paths, persist};
+
+const HELP: &str = "\
+Vord — terminal nativa para programar con agentes
+
+USO:
+  vord [CARPETA]                 Abre la app (y el proyecto CARPETA)
+  vord agents [--json]           Lista agentes y su estado
+  vord panes [--json]            Lista panes (* enfocado, v visible, - sin lanzar)
+  vord report --state S [--agent A] [--pane N] [--summary T]
+                                    Reporta el estado de un agente (working|blocked|idle)
+  vord clear [--pane N]          Vuelve a la detección por pantalla
+  vord send --pane N TEXTO       Escribe TEXTO en un pane
+  vord new-tab [--cwd DIR] [--command CMD]
+  vord focus --pane N
+  vord hook EVENTO               Para hooks de agentes (lee JSON de stdin)
+  vord integration install|uninstall claude
+  vord stats                     (diagnóstico) contadores en JSON
+  vord snapshot ARCHIVO.png      (depuración) PNG de la ventana
+  vord key 'cmd+t cmd+d'         (automatización) ejecuta atajos
+  vord --version | --help
+
+Dentro de un pane, VORD_PANE_ID y VORD_SOCKET ya están definidos.";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // macOS agrega -psn_* al abrir desde Finder en versiones antiguas.
+    let args: Vec<String> = args
+        .into_iter()
+        .filter(|a| !a.starts_with("-psn_"))
+        .collect();
+    let code = match args.first().map(String::as_str) {
+        None => run_app(None),
+        Some("-h" | "--help" | "help") => {
+            println!("{HELP}");
+            0
+        }
+        Some("-V" | "--version") => {
+            println!("vord {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        Some("panes") if args.iter().any(|a| a == "--json") => cli_json(Request::ListPanes),
+        Some("agents") if args.iter().any(|a| a == "--json") => cli_json(Request::ListAgents),
+        Some("agents") => cli(Request::ListAgents, true),
+        Some("panes") => cli(Request::ListPanes, true),
+        Some("ping") => cli(Request::Ping, true),
+        Some("stats") => cli(Request::Stats, true),
+        Some("raise") => cli(Request::Raise, false),
+        Some("report") => report(&args[1..]),
+        Some("clear") => match pane_arg(&args[1..]) {
+            Some(pane) => cli(Request::Clear { pane }, false),
+            None => missing_pane(),
+        },
+        Some("send") => {
+            let pane = pane_arg(&args[1..]);
+            let text = positional(&args[1..]).join(" ");
+            match pane {
+                Some(pane) => cli(Request::SendText { pane, text }, false),
+                None => missing_pane(),
+            }
+        }
+        Some("new-tab") => cli(
+            Request::NewTab {
+                cwd: flag(&args[1..], "--cwd"),
+                command: flag(&args[1..], "--command"),
+            },
+            true,
+        ),
+        Some("focus") => match pane_arg(&args[1..]) {
+            Some(pane) => cli(Request::Focus { pane }, false),
+            None => missing_pane(),
+        },
+        Some("snapshot") => match args.get(1) {
+            Some(path) => {
+                let p = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+                cli(
+                    Request::Snapshot {
+                        path: p.display().to_string(),
+                    },
+                    false,
+                )
+            }
+            None => {
+                eprintln!("uso: vord snapshot ARCHIVO.png");
+                2
+            }
+        },
+        Some("key") => cli(
+            Request::Key {
+                keys: args[1..].join(" "),
+            },
+            false,
+        ),
+        Some("mouse") => {
+            let x = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(-1.0);
+            let y = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(-1.0);
+            cli(Request::Mouse { x, y }, false)
+        }
+        Some("hook") => hook(args.get(1).map(String::as_str).unwrap_or("")),
+        Some("integration") => integration(&args[1..]),
+        Some(path) if !path.starts_with('-') => {
+            let p = PathBuf::from(path);
+            let p = std::fs::canonicalize(&p).unwrap_or(p);
+            if p.is_dir() {
+                run_app(Some(p))
+            } else {
+                eprintln!("vord: comando o carpeta desconocida: {path}\n\n{HELP}");
+                2
+            }
+        }
+        Some(other) => {
+            eprintln!("vord: opción desconocida: {other}\n\n{HELP}");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+// ------------------------------------------------------------------ app
+
+fn run_app(open: Option<PathBuf>) -> i32 {
+    clean_env();
+    paths::migrate_legacy_config();
+    init_logger();
+    log::info!("Vord {} iniciando", env!("CARGO_PKG_VERSION"));
+    let cfg_path = paths::config_file();
+    if !cfg_path.exists() {
+        let _ = std::fs::create_dir_all(paths::config_dir());
+        let _ = std::fs::write(&cfg_path, Config::TEMPLATE);
+    }
+    let config = match Config::load(&cfg_path) {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!("config inválida ({e}); se usan valores por defecto");
+            Config::default()
+        }
+    };
+    let session = persist::load(&paths::session_file()).unwrap_or_default();
+    match vord_ui::run(config, session, open) {
+        Ok(()) => 0,
+        Err(e) => {
+            log::error!("{e}");
+            eprintln!("vord: {e}");
+            1
+        }
+    }
+}
+
+/// Quita variables heredadas que no deben pasar a los shells de Vord
+/// (p. ej. al lanzarlo desde otra terminal o desde una sesión de un agente).
+fn clean_env() {
+    let drop: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .filter(|k| {
+            k == "CLAUDECODE"
+                || k.starts_with("CLAUDE_CODE_")
+                || k == "TERM_SESSION_ID"
+                || k == "ITERM_SESSION_ID"
+                || k == "GHOSTTY_RESOURCES_DIR"
+                || k == "VORD_PANE_ID"
+                || k == "HERDR_PANE_ID"
+                || k == "TMUX"
+                || k == "TMUX_PANE"
+        })
+        .collect();
+    for k in drop {
+        // SAFETY: se llama al inicio, antes de crear otros hilos.
+        unsafe { std::env::remove_var(k) };
+    }
+}
+
+struct FileLogger {
+    file: std::sync::Mutex<std::fs::File>,
+    level: log::LevelFilter,
+}
+
+impl log::Log for FileLogger {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= self.level
+            && (m.target().starts_with("vord")
+                || m.level() <= log::Level::Warn)
+    }
+
+    fn log(&self, r: &log::Record) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        if let Ok(mut f) = self.file.lock() {
+            let _ = writeln!(
+                f,
+                "{}.{:03} {:5} {}: {}",
+                ts.as_secs(),
+                ts.subsec_millis(),
+                r.level(),
+                r.target(),
+                r.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn init_logger() {
+    let path = paths::log_file();
+    let _ = std::fs::create_dir_all(paths::config_dir());
+    // Rotación simple: si pasa de 1 MB se renombra.
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > 1 << 20)
+        .unwrap_or(false)
+    {
+        let _ = std::fs::rename(&path, path.with_extension("log.old"));
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    else {
+        return;
+    };
+    let level = match std::env::var("VORD_LOG").as_deref() {
+        Ok("debug") => log::LevelFilter::Debug,
+        Ok("trace") => log::LevelFilter::Trace,
+        Ok("warn") => log::LevelFilter::Warn,
+        Ok("error") => log::LevelFilter::Error,
+        _ => log::LevelFilter::Info,
+    };
+    let logger = Box::leak(Box::new(FileLogger {
+        file: std::sync::Mutex::new(file),
+        level,
+    }));
+    if log::set_logger(logger).is_ok() {
+        log::set_max_level(level);
+    }
+}
+
+// ------------------------------------------------------------------ CLI
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == name {
+            return it.next().cloned();
+        }
+        if let Some(v) = a.strip_prefix(&format!("{name}=")) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn positional(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a.starts_with("--") {
+            skip = !a.contains('=');
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
+fn pane_arg(args: &[String]) -> Option<u64> {
+    flag(args, "--pane")
+        .or_else(|| std::env::var("VORD_PANE_ID").ok())
+        .and_then(|p| p.trim().parse().ok())
+}
+
+fn missing_pane() -> i32 {
+    eprintln!("vord: falta --pane (o VORD_PANE_ID)");
+    2
+}
+
+fn request(req: &Request, timeout: Duration) -> Result<Response, String> {
+    let sock = paths::socket_path();
+    let mut s = UnixStream::connect(&sock)
+        .map_err(|e| format!("Vord no está corriendo ({}): {e}", sock.display()))?;
+    let _ = s.set_read_timeout(Some(timeout));
+    let _ = s.set_write_timeout(Some(timeout));
+    let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    s.write_all(&line).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(s);
+    let mut resp = String::new();
+    reader.read_line(&mut resp).map_err(|e| e.to_string())?;
+    serde_json::from_str(resp.trim()).map_err(|e| format!("respuesta inválida: {e}"))
+}
+
+fn cli(req: Request, print: bool) -> i32 {
+    match request(&req, Duration::from_secs(3)) {
+        Ok(Response::Error { error, .. }) => {
+            eprintln!("vord: {error}");
+            1
+        }
+        Ok(Response::Agents { agents }) => {
+            if agents.is_empty() {
+                println!("Sin agentes activos");
+            }
+            for a in agents {
+                println!(
+                    "{:>4}  {:<10} {:<8} {} · tab {}",
+                    a.pane,
+                    a.agent,
+                    a.status.label(),
+                    a.workspace,
+                    a.tab
+                );
+            }
+            0
+        }
+        Ok(Response::Panes { panes }) => {
+            for p in panes {
+                // Marcas: * enfocado, v visible, - sin lanzar todavía.
+                let flags = format!(
+                    "{}{}{}",
+                    if p.focused { "*" } else { "" },
+                    if p.visible { "v" } else { "" },
+                    if p.spawned { "" } else { "-" }
+                );
+                println!(
+                    "{:>4}  {:<16} tab {:<2} {:<3} {:<10} {}",
+                    p.pane,
+                    p.workspace,
+                    p.tab,
+                    if flags.is_empty() { "." } else { &flags },
+                    p.agent.unwrap_or_else(|| ".".into()),
+                    p.cwd
+                );
+            }
+            0
+        }
+        Ok(Response::Stats { stats, .. }) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&stats).unwrap_or_default()
+            );
+            0
+        }
+        Ok(r) => {
+            if print {
+                println!("{}", serde_json::to_string(&r).unwrap_or_default());
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("vord: {e}");
+            1
+        }
+    }
+}
+
+/// Respuesta en JSON tal cual (para scripts y pruebas automatizadas).
+fn cli_json(req: Request) -> i32 {
+    match request(&req, Duration::from_secs(3)) {
+        Ok(r) => {
+            println!("{}", serde_json::to_string(&r).unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            eprintln!("vord: {e}");
+            1
+        }
+    }
+}
+
+fn report(args: &[String]) -> i32 {
+    let Some(state) = flag(args, "--state").and_then(|s| AgentState::parse(&s)) else {
+        eprintln!("vord: --state debe ser working, blocked o idle");
+        return 2;
+    };
+    let Some(pane) = pane_arg(args) else {
+        return missing_pane();
+    };
+    cli(
+        Request::Report {
+            pane,
+            state,
+            agent: flag(args, "--agent"),
+            summary: flag(args, "--summary"),
+        },
+        false,
+    )
+}
+
+/// Hooks de agentes: nunca fallan ni bloquean al agente.
+fn hook(event: &str) -> i32 {
+    let Some(pane) = std::env::var("VORD_PANE_ID")
+        .ok()
+        .and_then(|p| p.parse::<u64>().ok())
+    else {
+        return 0; // Fuera de Vord: no hacer nada.
+    };
+    let mut input = String::new();
+    let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut input);
+    let json: serde_json::Value = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
+    let agent = std::env::var("VORD_HOOK_AGENT")
+        .ok()
+        .unwrap_or_else(|| "claude".into());
+    let report = |state| Request::Report {
+        pane,
+        state,
+        agent: Some(agent.clone()),
+        summary: None,
+    };
+    let req = match event {
+        "prompt" | "working" | "post-tool" => report(AgentState::Working),
+        "stop" | "idle" => report(AgentState::Idle),
+        "blocked" => report(AgentState::Blocked),
+        "notification" => {
+            let kind = json
+                .get("notification_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let msg = json.get("message").and_then(|v| v.as_str()).unwrap_or("");
+            let idle =
+                kind == "idle_prompt" || msg.to_lowercase().contains("waiting for your input");
+            let state = if idle {
+                AgentState::Idle
+            } else {
+                AgentState::Blocked
+            };
+            Request::Report {
+                pane,
+                state,
+                agent: Some(agent.clone()),
+                summary: (!msg.is_empty()).then(|| msg.to_string()),
+            }
+        }
+        "end" | "session-end" => Request::Clear { pane },
+        _ => return 0,
+    };
+    let _ = request(&req, Duration::from_millis(300));
+    0
+}
+
+// ------------------------------------------------------------ integración
+
+fn integration(args: &[String]) -> i32 {
+    match (
+        args.first().map(String::as_str),
+        args.get(1).map(String::as_str),
+    ) {
+        (Some("install"), Some("claude")) => match claude_hooks(true) {
+            Ok(p) => {
+                println!("Hooks de Vord agregados a {}", p.display());
+                println!("Claude Code reportará working / blocked / idle con precisión.");
+                0
+            }
+            Err(e) => {
+                eprintln!("vord: {e}");
+                1
+            }
+        },
+        (Some("uninstall"), Some("claude")) => match claude_hooks(false) {
+            Ok(p) => {
+                println!("Hooks de Vord quitados de {}", p.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("vord: {e}");
+                1
+            }
+        },
+        _ => {
+            eprintln!("uso: vord integration install|uninstall claude");
+            2
+        }
+    }
+}
+
+const HOOK_MARK: &str = " hook ";
+
+fn is_vord_hook(cmd: &str) -> bool {
+    // "gerterm": hooks instalados antes del cambio de nombre.
+    (cmd.contains("vord") || cmd.contains("gerterm")) && cmd.contains(HOOK_MARK)
+}
+
+fn claude_hooks(install: bool) -> Result<PathBuf, String> {
+    let path = paths::home().join(".claude").join("settings.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+    let mut root: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} no es JSON válido: {e}", path.display()))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    apply_claude_hooks(&mut root, &exe, install)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    if path.exists() {
+        let _ = std::fs::copy(&path, path.with_extension("json.vord-backup"));
+    }
+    let out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    std::fs::write(&path, out + "\n").map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn apply_claude_hooks(
+    root: &mut serde_json::Value,
+    exe: &Path,
+    install: bool,
+) -> Result<(), String> {
+    use serde_json::{Value, json};
+    let obj = root
+        .as_object_mut()
+        .ok_or("settings.json debe ser un objeto")?;
+    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
+    let hooks = hooks
+        .as_object_mut()
+        .ok_or("\"hooks\" debe ser un objeto")?;
+
+    // Quitar entradas previas de Vord (idempotente).
+    for (_, groups) in hooks.iter_mut() {
+        if let Some(arr) = groups.as_array_mut() {
+            for g in arr.iter_mut() {
+                if let Some(inner) = g.get_mut("hooks").and_then(Value::as_array_mut) {
+                    inner.retain(|h| {
+                        !h.get("command")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_vord_hook)
+                    });
+                }
+            }
+            arr.retain(|g| {
+                g.get("hooks")
+                    .and_then(Value::as_array)
+                    .is_none_or(|h| !h.is_empty())
+            });
+        }
+    }
+    hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
+
+    if install {
+        let exe = exe.display().to_string();
+        let quoted = if exe.contains(' ') {
+            format!("\"{exe}\"")
+        } else {
+            exe
+        };
+        let entries = [
+            ("UserPromptSubmit", None, "prompt"),
+            ("PostToolUse", Some("*"), "post-tool"),
+            ("Notification", None, "notification"),
+            ("Stop", None, "stop"),
+            ("SessionEnd", None, "end"),
+        ];
+        for (event, matcher, arg) in entries {
+            let mut group = json!({ "hooks": [{ "type": "command", "command": format!("{quoted} hook {arg}"), "timeout": 5 }] });
+            if let Some(m) = matcher {
+                group["matcher"] = json!(m);
+            }
+            hooks
+                .entry(event)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("hook inválido")?
+                .push(group);
+        }
+    }
+    if hooks.is_empty() {
+        obj.remove("hooks");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hooks_merge_and_remove() {
+        let mut v: serde_json::Value = serde_json::from_str(
+            r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#,
+        )
+        .unwrap();
+        let exe = Path::new("/Applications/Vord.app/Contents/MacOS/vord");
+        apply_claude_hooks(&mut v, exe, true).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert!(
+            v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("hook prompt")
+        );
+        // Idempotente.
+        apply_claude_hooks(&mut v, exe, true).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        // Desinstalar conserva lo del usuario.
+        apply_claude_hooks(&mut v, exe, false).unwrap();
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert!(v["hooks"].get("UserPromptSubmit").is_none());
+        assert_eq!(v["model"], "opus");
+    }
+
+    #[test]
+    fn arg_helpers() {
+        let a: Vec<String> = ["--pane", "4", "hola", "mundo", "--x=1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(flag(&a, "--pane").as_deref(), Some("4"));
+        assert_eq!(positional(&a), vec!["hola", "mundo"]);
+    }
+}

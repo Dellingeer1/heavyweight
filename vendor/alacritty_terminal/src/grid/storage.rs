@@ -11,7 +11,7 @@ use crate::index::Line;
 
 /// Maximum number of buffered lines outside of the grid for performance optimization.
 ///
-/// GerTerm: upstream usa 1_000. Cada fila se inicializa al reservarla, así que
+/// Vord: upstream usa 1_000. Cada fila se inicializa al reservarla, así que
 /// la primera línea de scrollback costaba ~2,25 MB por pane (1000 filas × ~94
 /// columnas × 24 B), aunque el historial tuviera una sola línea. Con 64 filas
 /// el crecimiento sigue siendo amortizado y el costo inicial baja a ~150 KB.
