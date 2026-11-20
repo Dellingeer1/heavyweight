@@ -1,7 +1,7 @@
 #!/bin/sh
 # Construye GerTerm.app en target/release (firma ad-hoc).
 #   ./scripts/bundle.sh            → target/release/GerTerm.app
-#   ./scripts/bundle.sh --install  → además lo copia a ~/Applications
+#   ./scripts/bundle.sh --install  → además lo copia a /Applications
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -28,8 +28,9 @@ codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "aviso: no se pudo firm
 echo "listo: $APP ($(du -sh "$APP" | cut -f1))"
 
 if [ "${1:-}" = "--install" ]; then
-  mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/GerTerm.app"
-  cp -R "$APP" "$HOME/Applications/"
-  echo "instalado en ~/Applications/GerTerm.app"
+  rm -rf "/Applications/GerTerm.app" "$HOME/Applications/GerTerm.app"
+  cp -R "$APP" "/Applications/"
+  mkdir -p "$HOME/.local/bin"
+  ln -sf "/Applications/GerTerm.app/Contents/MacOS/gerterm" "$HOME/.local/bin/gerterm"
+  echo "instalado en /Applications/GerTerm.app"
 fi
