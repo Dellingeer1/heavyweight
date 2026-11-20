@@ -76,11 +76,19 @@ genera desde ese keymap.
 `~/.config/gerterm/config.toml` se crea la primera vez. Se recarga al volver a
 la ventana o con `⌘⇧R`. Las opciones principales son estas:
 
-- `font_family`, `font_size`, `line_height`: por defecto MesloLGL Nerd Font Mono 14.
+- `font_family`, `font_size`, `line_height`: por defecto MesloLGS Nerd Font Mono 14, sin interlineado extra (misma proporción de celda que Ghostty).
 - `option_as_alt = "none"`: deja Option libre para `@ [ ] { } \ | ~` en el
   teclado latinoamericano. Usa `"left"` para que la Option izquierda sea Meta.
 - `scrollback = 5000`: cada 1000 líneas a 120 columnas ocupan unos 3 MB por terminal.
 - `cursor_blink = false`, `animations = true`, `notify_sound = true`.
+
+- `[agent_keys.<agente>]`: atajos que se traducen solo cuando el pane enfocado
+  corre ese agente. Por defecto, en Claude, `ctrl+m` → `alt+p` (selector de
+  modelo; Claude recibe Ctrl+M como Enter y no permite asignarlo).
+
+Las combinaciones con ⌘ que no son atajos de GerTerm llegan al programa si éste
+activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
+bindings como `cmd+p` en `~/.claude/keybindings.json`.
 
 Los manifests propios de agentes van en `~/.config/gerterm/agents/<agente>.toml`
 y tienen prioridad sobre los incluidos.

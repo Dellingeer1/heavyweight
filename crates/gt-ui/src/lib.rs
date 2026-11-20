@@ -42,7 +42,7 @@ use winit::platform::macos::{
 };
 use winit::window::{CursorIcon, Window, WindowId};
 
-use keys::{Action, EncodeOpts, Keymap};
+use keys::{Action, AgentKeys, EncodeOpts, Keymap};
 use view::{Hit, HitBox};
 
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
@@ -106,6 +106,7 @@ pub struct App {
     pub theme: Theme,
     pub palette: Palette,
     keymap: Keymap,
+    agent_keys: AgentKeys,
     pub session: Session,
     pub panes: FxHashMap<PaneId, PaneUi>,
     reactor: Reactor,
@@ -136,6 +137,7 @@ pub struct App {
     startup: Instant,
     first_frame_logged: bool,
     pending_actions: Vec<Action>,
+    project_refresh_at: Option<Instant>,
 }
 
 /// Punto de entrada de la UI.
@@ -170,6 +172,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
     }));
 
     let keymap = Keymap::new(&config.keys);
+    let agent_keys = AgentKeys::new(&config.agent_keys);
     let mut session = session;
     if let Some(path) = open {
         match session.workspaces.iter().position(|w| w.root == path) {
@@ -192,6 +195,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         theme,
         palette,
         keymap,
+        agent_keys,
         session,
         panes: FxHashMap::default(),
         reactor,
@@ -222,6 +226,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         startup: Instant::now(),
         first_frame_logged: false,
         pending_actions: Vec::new(),
+        project_refresh_at: None,
         config,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
@@ -393,6 +398,13 @@ impl ApplicationHandler<UserEvent> for App {
             self.sidebar_anim = None;
             self.invalidate_all();
         }
+        if let Some(t) = self.project_refresh_at {
+            if t <= now {
+                self.refresh_projects();
+            } else {
+                at(t);
+            }
+        }
         if let Some(t) = self.save_at {
             if t <= now {
                 self.save_session();
@@ -539,8 +551,8 @@ impl App {
 
     fn window_size_for(&self, content: Rect) -> WindowSize {
         let (cw, ch) = self.cell_metrics();
-        let cols = ((content.w / cw).floor() as u16).max(2);
-        let lines = ((content.h / ch).floor() as u16).max(1);
+        let cols = (((content.w + 0.5) / cw).floor() as u16).max(2);
+        let lines = (((content.h + 0.5) / ch).floor() as u16).max(1);
         WindowSize {
             num_lines: lines,
             num_cols: cols,
@@ -654,6 +666,10 @@ impl App {
     fn drain_reactor(&mut self) {
         let out = self.reactor.take();
         let visible: Vec<PaneId> = self.visible_panes().into_iter().map(|(p, _)| p).collect();
+        if !out.dirty.is_empty() && self.project_refresh_at.is_none() {
+            // Tras un `cd` el prompt se redibuja: revisar el cwd un poco después.
+            self.project_refresh_at = Some(Instant::now() + Duration::from_millis(400));
+        }
         for p in out.dirty {
             if let Some(pu) = self.panes.get_mut(&p) {
                 pu.dirty = true;
@@ -794,6 +810,7 @@ impl App {
     }
 
     fn after_layout_change(&mut self) {
+        self.refresh_projects();
         self.mark_seen_visible();
         self.invalidate_all();
         self.schedule_save();
@@ -939,15 +956,35 @@ impl App {
         self.after_layout_change();
     }
 
+    /// Nuevo espacio de trabajo, sin diálogos: arranca en la carpeta del pane
+    /// actual y su proyecto se deduce (y se actualiza) según su cwd.
     fn new_project(&mut self) {
-        if let Some(path) = macos::pick_folder() {
-            match self.session.workspaces.iter().position(|w| w.root == path) {
-                Some(i) => self.session.active = i,
-                None => {
-                    self.session.add_workspace(path);
-                }
+        let cwd = self.new_cwd();
+        self.session.add_workspace(cwd);
+        self.after_layout_change();
+    }
+
+    /// Recalcula raíz y nombre de cada proyecto según el cwd de su pane enfocado.
+    fn refresh_projects(&mut self) {
+        self.project_refresh_at = None;
+        let mut changed = false;
+        for w in &mut self.session.workspaces {
+            let Some(tab) = w.tabs.get(w.active_tab) else {
+                continue;
+            };
+            let Some(cwd) = self.panes.get(&tab.focused).and_then(|pu| pu.handle.cwd()) else {
+                continue;
+            };
+            let root = gt_core::project_root(&cwd);
+            if root != w.root {
+                w.name = gt_core::project_name(&root);
+                w.root = root;
+                changed = true;
             }
-            self.after_layout_change();
+        }
+        if changed {
+            self.schedule_save();
+            self.needs_redraw = true;
         }
     }
 
@@ -1237,6 +1274,7 @@ impl App {
         self.reactor.set_palette(self.palette.clone());
         self.theme = theme;
         self.keymap = Keymap::new(&cfg.keys);
+        self.agent_keys = AgentKeys::new(&cfg.agent_keys);
         self.menu = Some(menu::build(&self.keymap));
         if let Some(w) = &self.window {
             w.set_option_as_alt(option_as_alt(cfg.option_as_alt));
@@ -1264,8 +1302,18 @@ impl App {
                 self.action(a, el);
                 return;
             }
-            // Cmd+tecla sin atajo: no se envía a la terminal.
-            if self.modifiers.super_key() {
+            // Atajos traducidos según el agente del pane enfocado (p. ej. Ctrl+M en Claude).
+            if let Some(k) = keys::chord_key(&event)
+                && let Some(p) = self.session.focused_pane()
+                && let Some(pu) = self.panes.get(&p)
+                && let Some(agent) = pu.agent.as_ref().map(|a| a.kind.clone())
+                && let Some(target) = self.agent_keys.lookup(&agent, mods, &k).cloned()
+            {
+                let mode = *pu.handle.term.lock().mode();
+                if let Some(bytes) = keys::encode_chord(&target, mode) {
+                    self.scroll_to_bottom(p);
+                    self.reactor.write(p, bytes);
+                }
                 return;
             }
         }
@@ -1277,6 +1325,11 @@ impl App {
         };
         let Some(pu) = self.panes.get(&p) else { return };
         let mode = *pu.handle.term.lock().mode();
+        // Cmd+tecla sin atajo de GerTerm: solo llega a la terminal si el programa
+        // activó el protocolo kitty (que puede reportar Super); si no, se descarta.
+        if self.modifiers.super_key() && !mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
+            return;
+        }
         let opts = EncodeOpts {
             // winit ya decide qué Option es Alt (izquierda/derecha); si la tecla
             // llegó con Alt y la config lo permite, se trata como Meta.

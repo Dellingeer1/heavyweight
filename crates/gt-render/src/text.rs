@@ -327,6 +327,16 @@ impl TextSystem {
             underline_pos: (baseline - ul_pos as f32).round().min(height - 1.0),
             underline_thickness: (ul_th as f32).round().max(1.0),
         };
+        log::info!(
+            "celda {}x{} px (ascent {:.1}, descent {:.1}, leading {:.1}, extra {:.1}) fuente {}",
+            self.metrics.width,
+            self.metrics.height,
+            ascent,
+            descent,
+            leading,
+            extra,
+            unsafe { f.post_script_name() }
+        );
         for i in 0..4 {
             let f = &self.fonts[4 + i];
             let (a, d, l) = unsafe { (f.ascent(), f.descent(), f.leading()) };
@@ -581,7 +591,7 @@ impl TextSystem {
 }
 
 fn open_mono(family: &str, px: CGFloat) -> CFRetained<CTFont> {
-    let candidates = [family, "MesloLGL Nerd Font Mono", "SF Mono", "Menlo"];
+    let candidates = [family, "MesloLGS Nerd Font Mono", "SF Mono", "Menlo"];
     for name in candidates {
         if name.is_empty() {
             continue;

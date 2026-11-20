@@ -13,4 +13,6 @@ pub mod theme;
 
 pub use agent::{AgentState, AgentStatus};
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
-pub use model::{PaneId, PaneMeta, Session, Tab, TabId, Workspace, WorkspaceId};
+pub use model::{
+    PaneId, PaneMeta, Session, Tab, TabId, Workspace, WorkspaceId, project_name, project_root,
+};

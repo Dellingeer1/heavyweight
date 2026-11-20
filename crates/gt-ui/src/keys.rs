@@ -117,7 +117,7 @@ impl Action {
             Self::NextProject => "Proyecto siguiente".into(),
             Self::ToggleSidebar => "Mostrar/ocultar panel lateral".into(),
             Self::NextAttention => "Siguiente agente que necesita atención".into(),
-            Self::NewProject => "Abrir proyecto…".into(),
+            Self::NewProject => "Nuevo espacio de trabajo".into(),
             Self::CloseProject => "Cerrar proyecto".into(),
             Self::Zoom => "Zoom del pane".into(),
             Self::Clear => "Limpiar".into(),
@@ -308,6 +308,7 @@ impl Keymap {
         bind("cmd+shift+up", Action::PrevProject);
         bind("cmd+shift+down", Action::NextProject);
         bind("cmd+b", Action::ToggleSidebar);
+        bind("ctrl+1", Action::ToggleSidebar);
         bind("cmd+shift+a", Action::NextAttention);
         bind("cmd+n", Action::NewProject);
         bind("cmd+shift+w", Action::CloseProject);
@@ -689,6 +690,110 @@ fn kitty_encode(
     Some(out.into_bytes())
 }
 
+/// Codifica un atajo sintético (p. ej. "alt+p") como si se hubiera tecleado.
+/// Devuelve `None` si no es representable en el modo actual.
+pub fn encode_chord(chord: &Chord, mode: TermMode) -> Option<Vec<u8>> {
+    let kitty = mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL);
+    let m = 1
+        + (chord.mods & MOD_SHIFT != 0) as u8
+        + 2 * (chord.mods & MOD_ALT != 0) as u8
+        + 4 * (chord.mods & MOD_CTRL != 0) as u8
+        + 8 * (chord.mods & MOD_CMD != 0) as u8;
+    let named = |code: u32, legacy: &[u8]| -> Option<Vec<u8>> {
+        if kitty && m > 1 {
+            Some(format!("\x1b[{code};{m}u").into_bytes())
+        } else {
+            let mut v = legacy.to_vec();
+            if chord.mods & MOD_ALT != 0 {
+                v.insert(0, 0x1b);
+            }
+            Some(v)
+        }
+    };
+    let arrow = |f: char| -> Option<Vec<u8>> {
+        Some(
+            if m > 1 {
+                format!("\x1b[1;{m}{f}")
+            } else {
+                format!("\x1b[{f}")
+            }
+            .into_bytes(),
+        )
+    };
+    match chord.key.as_str() {
+        "enter" => named(13, b"\r"),
+        "tab" => named(9, b"\t"),
+        "escape" => named(27, b"\x1b"),
+        "space" => named(32, b" "),
+        "backspace" => named(127, &[0x7f]),
+        "up" => arrow('A'),
+        "down" => arrow('B'),
+        "right" => arrow('C'),
+        "left" => arrow('D'),
+        k => {
+            let mut chars = k.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            if kitty && m > 1 {
+                return Some(
+                    format!("\x1b[{};{m}u", c.to_lowercase().next().unwrap_or(c) as u32)
+                        .into_bytes(),
+                );
+            }
+            if chord.mods & MOD_CMD != 0 {
+                return None; // Sin protocolo kitty no hay forma de enviar Super.
+            }
+            let mut v = if chord.mods & MOD_CTRL != 0 {
+                vec![control_code(c)?]
+            } else if chord.mods & MOD_SHIFT != 0 {
+                c.to_uppercase().collect::<String>().into_bytes()
+            } else {
+                c.to_string().into_bytes()
+            };
+            if chord.mods & MOD_ALT != 0 {
+                v.insert(0, 0x1b);
+            }
+            Some(v)
+        }
+    }
+}
+
+/// Traducciones de atajos por agente, ya parseadas.
+pub struct AgentKeys {
+    pub map: BTreeMap<String, BTreeMap<Chord, Chord>>,
+}
+
+impl AgentKeys {
+    pub fn new(cfg: &BTreeMap<String, BTreeMap<String, String>>) -> Self {
+        let mut map = BTreeMap::new();
+        for (agent, binds) in cfg {
+            let mut m = BTreeMap::new();
+            for (from, to) in binds {
+                if to == "none" || to.is_empty() {
+                    continue;
+                }
+                match (Chord::parse(from), Chord::parse(to)) {
+                    (Some(f), Some(t)) => {
+                        m.insert(f, t);
+                    }
+                    _ => log::warn!("agent_keys.{agent}: atajo inválido {from} = {to}"),
+                }
+            }
+            map.insert(agent.clone(), m);
+        }
+        Self { map }
+    }
+
+    pub fn lookup(&self, agent: &str, mods: u8, key: &str) -> Option<&Chord> {
+        self.map.get(agent)?.get(&Chord {
+            mods,
+            key: key.to_string(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,6 +827,27 @@ mod tests {
         assert_eq!(k.lookup(MOD_CMD, "k"), None);
         assert_eq!(k.lookup(MOD_CMD | MOD_ALT, "3"), Some(Action::Project(3)));
         assert_eq!(Action::parse("tab_4"), Some(Action::Tab(4)));
+    }
+
+    #[test]
+    fn synthetic_chords() {
+        let alt_p = Chord::parse("alt+p").unwrap();
+        assert_eq!(encode_chord(&alt_p, TermMode::empty()).unwrap(), b"\x1bp");
+        let kitty = TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALTERNATE_KEYS;
+        assert_eq!(encode_chord(&alt_p, kitty).unwrap(), b"\x1b[112;3u");
+        let cmd_p = Chord::parse("cmd+p").unwrap();
+        assert_eq!(encode_chord(&cmd_p, kitty).unwrap(), b"\x1b[112;9u");
+        assert!(encode_chord(&cmd_p, TermMode::empty()).is_none());
+        let ctrl_c = Chord::parse("ctrl+c").unwrap();
+        assert_eq!(encode_chord(&ctrl_c, TermMode::empty()).unwrap(), vec![3]);
+        let mut cfg = BTreeMap::new();
+        cfg.insert(
+            "claude".to_string(),
+            BTreeMap::from([("ctrl+m".to_string(), "alt+p".to_string())]),
+        );
+        let ak = AgentKeys::new(&cfg);
+        assert_eq!(ak.lookup("claude", MOD_CTRL, "m"), Some(&alt_p));
+        assert_eq!(ak.lookup("codex", MOD_CTRL, "m"), None);
     }
 
     #[test]

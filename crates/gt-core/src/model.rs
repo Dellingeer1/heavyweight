@@ -75,6 +75,31 @@ impl Workspace {
     }
 }
 
+/// Raíz del proyecto para un cwd: el repositorio git que lo contiene (sin
+/// subir más allá del home) o, si no hay, la propia carpeta.
+pub fn project_root(cwd: &Path) -> PathBuf {
+    let home = crate::paths::home();
+    for dir in cwd.ancestors() {
+        if dir == home || dir.as_os_str().len() <= 1 {
+            break;
+        }
+        if dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+    }
+    cwd.to_path_buf()
+}
+
+/// Nombre visible de un proyecto ("~" para el home).
+pub fn project_name(root: &Path) -> String {
+    if root == crate::paths::home() {
+        return "~".into();
+    }
+    root.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.display().to_string())
+}
+
 pub fn initials(name: &str) -> String {
     let words: Vec<&str> = name
         .split(['-', '_', ' ', '.'])
@@ -194,13 +219,12 @@ impl Session {
     }
 
     /// Crea un proyecto con un tab y un pane. Devuelve el pane creado.
-    pub fn add_workspace(&mut self, root: PathBuf) -> PaneId {
-        let name = root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.display().to_string());
+    /// El proyecto (raíz y nombre) se deduce de `cwd`.
+    pub fn add_workspace(&mut self, cwd: PathBuf) -> PaneId {
+        let root = project_root(&cwd);
+        let name = project_name(&root);
         let wid = WorkspaceId(self.alloc_id());
-        let (tab, pane) = self.new_tab(&root);
+        let (tab, pane) = self.new_tab(&cwd);
         self.workspaces.push(Workspace {
             id: wid,
             name,
@@ -368,6 +392,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_detection() {
+        let base = std::env::temp_dir().join(format!("gt-proj-{}", std::process::id()));
+        let sub = base.join("repo/src/deep");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+        assert_eq!(project_root(&sub), base.join("repo"));
+        assert_eq!(project_name(&base.join("repo")), "repo");
+        assert_eq!(project_root(&base), base);
+        assert_eq!(project_name(&crate::paths::home()), "~");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn initials_work() {

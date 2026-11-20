@@ -51,15 +51,29 @@ pub struct Config {
     pub colors: ColorOverrides,
     /// Atajos: `"cmd+t" = "new_tab"`. Se mezclan con los por defecto.
     pub keys: BTreeMap<String, String>,
+    /// Atajos que GerTerm traduce solo cuando el pane enfocado corre ese
+    /// agente: `[agent_keys.claude] "ctrl+m" = "alt+p"`. `"none"` desactiva.
+    pub agent_keys: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// Traducciones por defecto para agentes conocidos.
+pub fn default_agent_keys() -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut claude = BTreeMap::new();
+    // Claude Code reserva Ctrl+M (lo recibe como Enter): se traduce a Meta+P,
+    // su atajo nativo para abrir el selector de modelo.
+    claude.insert("ctrl+m".to_string(), "alt+p".to_string());
+    let mut m = BTreeMap::new();
+    m.insert("claude".to_string(), claude);
+    m
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            font_family: "MesloLGL Nerd Font Mono".into(),
+            font_family: "MesloLGS Nerd Font Mono".into(),
             font_size: 14.0,
             ui_font_size: 13.0,
-            line_height: 2.0,
+            line_height: 0.0,
             scrollback: 5000,
             option_as_alt: OptionAsAlt::None,
             shell: String::new(),
@@ -71,6 +85,7 @@ impl Default for Config {
             notify_sound: true,
             colors: ColorOverrides::default(),
             keys: BTreeMap::new(),
+            agent_keys: default_agent_keys(),
         }
     }
 }
@@ -91,16 +106,23 @@ impl Config {
         c.line_height = c.line_height.clamp(-4.0, 20.0);
         c.sidebar_width = c.sidebar_width.clamp(160.0, 480.0);
         c.scrollback = c.scrollback.min(200_000);
+        // Las traducciones por defecto se mantienen salvo que el usuario las pise.
+        for (agent, defaults) in default_agent_keys() {
+            let entry = c.agent_keys.entry(agent).or_default();
+            for (k, v) in defaults {
+                entry.entry(k).or_insert(v);
+            }
+        }
         Ok(c)
     }
 
     /// Archivo de ejemplo que se escribe la primera vez.
     pub const TEMPLATE: &'static str = r##"# Configuración de GerTerm. Los cambios se aplican al guardar.
 
-font_family = "MesloLGL Nerd Font Mono"
+font_family = "MesloLGS Nerd Font Mono"
 font_size = 14.0
 ui_font_size = 13.0
-line_height = 2.0
+line_height = 0.0         # puntos extra entre líneas
 scrollback = 5000          # líneas por terminal (cada 1000 líneas ≈ 3 MB a 120 columnas)
 
 # "none" deja Option para escribir @ [ ] { } \ | ~ (teclado latinoamericano).
@@ -123,6 +145,11 @@ notify_sound = true
 [keys]
 # "cmd+t" = "new_tab"
 # "cmd+shift+a" = "next_attention"
+
+# Atajos que se traducen solo cuando el pane enfocado corre ese agente.
+# Claude Code recibe Ctrl+M como Enter; aquí abre el selector de modelo (Meta+P).
+[agent_keys.claude]
+"ctrl+m" = "alt+p"
 "##;
 }
 
@@ -135,6 +162,16 @@ mod tests {
         let c = Config::parse(Config::TEMPLATE).unwrap();
         assert_eq!(c.option_as_alt, OptionAsAlt::None);
         assert_eq!(c.scrollback, 5000);
+    }
+
+    #[test]
+    fn agent_keys_defaults_merge() {
+        let c = Config::parse("[agent_keys.claude]\n\"ctrl+k\" = \"alt+k\"").unwrap();
+        let claude = &c.agent_keys["claude"];
+        assert_eq!(claude["ctrl+m"], "alt+p");
+        assert_eq!(claude["ctrl+k"], "alt+k");
+        let off = Config::parse("[agent_keys.claude]\n\"ctrl+m\" = \"none\"").unwrap();
+        assert_eq!(off.agent_keys["claude"]["ctrl+m"], "none");
     }
 
     #[test]

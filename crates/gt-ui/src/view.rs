@@ -16,7 +16,7 @@ pub const GAP: f32 = 6.0;
 pub const RADIUS: f32 = 10.0;
 pub const RAIL_W: f32 = 52.0;
 pub const PAD_X: f32 = 10.0;
-pub const PAD_Y: f32 = 8.0;
+pub const PAD_Y: f32 = 6.0;
 const TRAFFIC_W: f32 = 78.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,13 +144,23 @@ impl App {
         tab.tree.layout(area, GAP * self.scale)
     }
 
+    /// Área de celdas dentro de una isla. El sobrante (alto o ancho que no
+    /// completa una celda) se reparte a ambos lados, como el "padding balance"
+    /// de Ghostty, para no dejar una franja vacía abajo.
     pub fn content_rect(&self, island: Rect) -> Rect {
         let s = self.scale;
+        let (cw, ch) = self.cell_metrics();
+        let avail_w = (island.w - 2.0 * PAD_X * s).max(cw);
+        let avail_h = (island.h - 2.0 * PAD_Y * s).max(ch);
+        let cols = (avail_w / cw).floor().max(2.0);
+        let lines = (avail_h / ch).floor().max(1.0);
+        let extra_w = (avail_w - cols * cw).max(0.0);
+        let extra_h = (avail_h - lines * ch).max(0.0);
         Rect::new(
-            island.x + PAD_X * s,
-            island.y + PAD_Y * s,
-            (island.w - 2.0 * PAD_X * s).max(1.0),
-            (island.h - 2.0 * PAD_Y * s).max(1.0),
+            (island.x + PAD_X * s + extra_w / 2.0).floor(),
+            (island.y + PAD_Y * s + extra_h / 2.0).floor(),
+            cols * cw,
+            lines * ch,
         )
     }
 
@@ -592,7 +602,7 @@ impl App {
         hits.push(HitBox {
             rect: pr,
             hit: Hit::NewProject,
-            tooltip: Some("Abrir proyecto (⌘N)".into()),
+            tooltip: Some("Nuevo espacio de trabajo (⌘N)".into()),
         });
         y += hh + 10.0 * s;
 
@@ -924,7 +934,7 @@ impl App {
         hits.push(HitBox {
             rect: pr,
             hit: Hit::NewProject,
-            tooltip: Some("Abrir proyecto (⌘N)".into()),
+            tooltip: Some("Nuevo espacio de trabajo (⌘N)".into()),
         });
 
         if agents.is_empty() {
@@ -1057,7 +1067,11 @@ impl App {
         let s = self.scale;
         let t = self.theme.clone();
         l.rounded(main.x, main.y, main.w, main.h, RADIUS * s, c(t.term_bg));
-        let lines = ["GerTerm", "⌘N  abrir un proyecto", "⌘T  nueva terminal"];
+        let lines = [
+            "GerTerm",
+            "⌘N  nuevo espacio de trabajo",
+            "⌘T  nueva terminal",
+        ];
         let mut y = main.y + main.h / 2.0 - 40.0 * s;
         for (i, line) in lines.iter().enumerate() {
             let style = if i == 0 {
