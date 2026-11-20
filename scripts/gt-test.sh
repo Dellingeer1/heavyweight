@@ -129,7 +129,9 @@ cmd_metrics() {
   local secs="${1:-10}" p; p="$(pid)"
   local s0 s1 topline fp fds zomb kids
   s0="$(cli stats)"
-  topline="$(top -l 2 -s "$secs" -pid "$p" -stats pid,cpu,idlew,threads 2>/dev/null | tail -1)"
+  # top da 2 muestras; IDLEW es acumulado desde que arrancó el proceso, así
+  # que los wake-ups del intervalo son la diferencia entre ambas.
+  topline="$(top -l 2 -s "$secs" -pid "$p" -stats pid,cpu,idlew,threads 2>/dev/null | awk -v p="$p" '$1==p' | tail -2 | tr '\n' ' ')"
   s1="$(cli stats)"
   fp="$(footprint "$p" 2>/dev/null | sed -n 's/.*Footprint: \([0-9.]* [KMG]B\).*/\1/p' | head -1)"
   fds="$(lsof -p "$p" 2>/dev/null | wc -l | tr -d ' ')"
@@ -139,10 +141,14 @@ cmd_metrics() {
 import json, os, re
 s0, s1 = json.loads(os.environ["S0"]), json.loads(os.environ["S1"])
 secs = float(os.environ["SECS"])
-top = os.environ["TOP"].split()
-cpu = float(top[1]) if len(top) > 1 else -1.0
-idlew = int(re.sub(r"\D", "", top[2]) or 0) if len(top) > 2 else -1
-threads = int(re.sub(r"\D", "", top[3].split("/")[0]) or 0) if len(top) > 3 else -1
+top = os.environ["TOP"].split()   # 2 muestras de 4 columnas: pid cpu idlew threads
+num = lambda s: int(re.sub(r"\D", "", s) or 0)
+if len(top) >= 8:
+    cpu = float(top[5])                          # %CPU del intervalo (2.ª muestra)
+    idlew = max(0, num(top[6]) - num(top[2]))    # delta de wake-ups en el intervalo
+    threads = num(top[7].split("/")[0])
+else:
+    cpu, idlew, threads = -1.0, -1, -1
 d = lambda k: s1.get(k, 0) - s0.get(k, 0)
 frames = d("frames")
 res = {

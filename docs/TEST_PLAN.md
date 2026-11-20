@@ -71,7 +71,7 @@ Medida al preparar el plan; sirve para detectar regresiones.
 
 | Métrica | Valor |
 |---|---|
-| Reposo, 1 pane | 0 fps, 0,0 % CPU, ~1 wake-up/s, 6 hilos, 58 MB |
+| Reposo, 1 pane | 0 fps, 0,0 % CPU, 0–0,2 wake-ups/s, 5–6 hilos, 58 MB |
 | Primer frame (tibio) | 80–120 ms |
 | `cat` de 30 MB | 0,18 s |
 | Agente falso trabajando, visible, panel expandido | ~14,5 fps, ~2,4 % CPU |
@@ -530,7 +530,13 @@ sleep 1; $H snapshot e8-colores
 $H run $P 'clear; printf "ascii|\n中文字|\nemoji 🚀🔥|\nfamilia 👨‍👩‍👧|\nbandera 🇨🇱|\ncombinado e\xcc\x81 n\xcc\x83|\nñandú ÁÉÍÓÚ ¿¡|\n"'
 sleep 1; $H snapshot e8-unicode
 ```
-PASS: las barras `|` quedan alineadas según el ancho real (los CJK y emoji ocupan 2 celdas).
+Además, combinantes sobre una base sin forma precompuesta:
+```sh
+$H run $P 'printf "X\xcc\x81Y| q\xcc\x83w|\n"'; sleep 0.5; $H snapshot e8-combinado
+```
+PASS: las barras `|` quedan alineadas según el ancho real (los CJK y emoji ocupan 2 celdas); los combinados se ven igual que los precompuestos (`é ñ`) y en `X́Y` el acento queda sobre la X, no sobre la Y.
+
+**Limitación conocida (OBS, no FAIL):** la bandera 🇨🇱 (indicadores regionales) y la familia 👨‍👩‍👧 (secuencia ZWJ) se ven como piezas separadas. `alacritty_terminal` pone cada parte en una celda distinta (no agrupa grafemas), así que no se pueden componer al dibujar. La propia Alacritty tiene la misma limitación.
 
 ### E8.3 Cajas y bloques
 ```sh
@@ -584,7 +590,8 @@ PASS: el snapshot muestra números anteriores y `grid_lines_total` baja después
 
 ### E8.9 Título por OSC
 ```sh
-$H run $P 'printf "\e]0;mi-titulo-gt\a"'; sleep 0.5; $H cli panes --json | grep -o '"title":"[^"]*"' | head -3; $H snapshot e8-titulo
+# zsh reescribe el título en cada prompt: se consulta mientras corre un comando.
+$H run $P 'printf "\e]0;mi-titulo-gt\a"; sleep 4'; sleep 1; $H cli panes --json | grep -o '"title":"[^"]*"' | head -3; $H snapshot e8-titulo
 ```
 PASS: el título del pane es `mi-titulo-gt` y la pestaña lo muestra.
 
@@ -600,16 +607,21 @@ $H start; sleep 2; $H raise; D=/tmp/gerterm-test-$USER
 for c in working:5,idle:7 working:3,blocked:4,idle:5 working:8,idle:2 blocked:6,working:4; do $H fake-agent --cycle $c >> $D/soak-agents.txt; sleep 0.5; done
 $H cli key "cmd+n"; sleep 0.5; R=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
 $H run $R 'while true; do date; sleep 0.5; done'
+# El throughput va en otro pane: en R el `cat` quedaría encolado detrás del bucle.
+$H cli key cmd+d; sleep 0.5; T=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
 : > test-results/soak.jsonl
+# Una llamada a Bash dura como máximo 10 min: ejecutar el bucle en 3 tandas de 5 iteraciones.
 for i in $(seq 1 15); do
   $H metrics 10 >> test-results/soak.jsonl
-  $H throughput $R 10 > /dev/null 2>&1 || echo "throughput falló en la iteración $i"
+  $H throughput $T 10 > /dev/null 2>&1 || echo "throughput falló en la iteración $i"
   sleep 100
 done
 $H cli agents; $H log 400 | grep -E 'ERROR|WARN' | sort | uniq -c | head
 ```
 Analizar `soak.jsonl`: primera muestra contra la última, y la tendencia de `footprint`, `fds`, `threads` y `zombies`.
-PASS: Δfootprint `<= 10 MB` sin tendencia creciente sostenida, Δ`fds == 0` (±2), `threads` estable, `zombies == 0`, `agents == 4` al final y sin errores nuevos en el log.
+El historial de las terminales crece durante la prueba (24 B por celda), así que se descuenta:
+`Δneto = Δfootprint − Δgrid_cells_total × 24 B`.
+PASS: `Δneto <= 10 MB`, sin crecimiento en las últimas 5 muestras (`<= 3 MB` entre la 11 y la 15), Δ`fds == 0` (±2), `threads` estable, `zombies == 0`, `agents == 4` al final y sin errores nuevos en el log. `idle_wakeups_per_s` debe ser estable (sin tendencia).
 
 ```sh
 $H stop

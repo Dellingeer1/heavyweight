@@ -5,11 +5,17 @@ use std::ptr::NonNull;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_core_foundation::{CFRange, CFRetained, CFString, CGFloat, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{
+    CFAttributedString, CFDictionary, CFRange, CFRetained, CFString, CFType, CGFloat, CGPoint,
+    CGRect, CGSize, kCFBooleanTrue,
+};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
-use objc2_core_text::{CTFont, CTFontOrientation, CTFontSymbolicTraits, CTFontUIFontType};
+use objc2_core_text::{
+    CTFont, CTFontOrientation, CTFontSymbolicTraits, CTFontUIFontType, CTLine,
+    kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
+};
 use objc2_metal::{
     MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLSize, MTLStorageMode, MTLTexture,
     MTLTextureDescriptor, MTLTextureUsage,
@@ -203,6 +209,7 @@ pub struct TextSystem {
     char_cache: FxHashMap<(char, FontStyle), (u16, u16)>,
     glyph_cache: FxHashMap<(u16, u16), Glyph>,
     fallback_cache: FxHashMap<(String, u16), u16>,
+    cluster_cache: FxHashMap<(String, u16), Glyph>,
     mono: Atlas,
     color: Option<Atlas>,
     pub metrics: CellMetrics,
@@ -222,6 +229,7 @@ impl TextSystem {
             char_cache: FxHashMap::default(),
             glyph_cache: FxHashMap::default(),
             fallback_cache: FxHashMap::default(),
+            cluster_cache: FxHashMap::default(),
             mono,
             color: None,
             metrics: CellMetrics {
@@ -247,6 +255,7 @@ impl TextSystem {
         self.char_cache.clear();
         self.glyph_cache.clear();
         self.fallback_cache.clear();
+        self.cluster_cache.clear();
         self.load_fonts(config);
         self.generation += 1;
     }
@@ -388,42 +397,155 @@ impl TextSystem {
         self.raster(font, gid)
     }
 
-    /// Glifo de un clúster (carácter base + combinantes, p. ej. emoji con selector).
+    /// Glifo de un clúster: carácter base más combinantes (acentos, selectores
+    /// de variación…). Core Text aplica el shaping y el clúster se rasteriza
+    /// como una sola imagen.
     pub fn cluster(&mut self, text: &str, style: FontStyle) -> Option<Glyph> {
         let mut chars = text.chars();
         let first = chars.next()?;
-        if chars
-            .as_str()
-            .chars()
-            .all(|c| c == '\u{FE0F}' || c == '\u{FE0E}')
-            && text.len() <= 8
-            && !text.contains('\u{FE0F}')
-        {
+        // Selector de texto (FE0E) o nada que componer: el glifo simple basta.
+        if chars.as_str().chars().all(|c| c == '\u{FE0E}') {
             return self.glyph(first, style);
         }
-        // Fuente de respaldo para la cadena completa; se usa el primer glifo.
         let key = (text.to_owned(), style as u16);
+        if let Some(g) = self.cluster_cache.get(&key) {
+            return Some(*g);
+        }
         let font = match self.fallback_cache.get(&key) {
             Some(f) => *f,
             None => {
                 let f = self.fallback_for(text, style as usize);
-                self.fallback_cache.insert(key, f);
+                self.fallback_cache.insert(key.clone(), f);
                 f
             }
         };
+        let g = self.rasterize_cluster(font, text);
+        self.cluster_cache.insert(key, g);
+        Some(g)
+    }
+
+    fn rasterize_cluster(&mut self, font_id: u16, text: &str) -> Glyph {
+        let font = self.fonts[font_id as usize].clone();
+        let color = self.font_is_color[font_id as usize];
+        let cf = CFString::from_str(text);
+        let font_ty: &CFType = &font;
+        let yes: &CFType = unsafe { kCFBooleanTrue }.expect("kCFBooleanTrue");
+        let keys: [&CFString; 2] = unsafe {
+            [
+                kCTFontAttributeName,
+                kCTForegroundColorFromContextAttributeName,
+            ]
+        };
+        let attrs = CFDictionary::<CFString, CFType>::from_slices(&keys, &[font_ty, yes]);
+        let Some(astr) =
+            (unsafe { CFAttributedString::new(None, Some(&cf), Some(attrs.as_opaque())) })
+        else {
+            return Glyph {
+                uv: [0; 4],
+                left: 0.0,
+                top: 0.0,
+                advance: 0.0,
+                color,
+            };
+        };
+        let line = unsafe { CTLine::with_attributed_string(&astr) };
+        let advance = unsafe {
+            line.typographic_bounds(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        let rect = unsafe { line.image_bounds(None) };
+
+        // Si la fuente no sabe posicionar la marca sobre esta base (p. ej. X +
+        // acento en Meslo), Core Text la deja después de la letra y caería en
+        // la celda siguiente: en ese caso se centra cada marca sobre la base.
+        if !color && let Some(g) = self.compose_marks(font_id, text, rect, advance) {
+            return g;
+        }
+        self.render_to_atlas(rect, advance as f32, color, |ctx, dx, dy| unsafe {
+            CGContext::set_text_position(Some(ctx), dx, dy);
+            line.draw(ctx);
+        })
+    }
+
+    /// Composición manual (base + marcas centradas). `None` si el shaping de
+    /// Core Text ya dejó todo dentro del ancho de la base.
+    fn compose_marks(
+        &mut self,
+        font_id: u16,
+        text: &str,
+        shaped: CGRect,
+        shaped_adv: f64,
+    ) -> Option<Glyph> {
+        let font = self.fonts[font_id as usize].clone();
         let units: Vec<u16> = text.encode_utf16().collect();
         let mut glyphs = vec![0u16; units.len()];
         let ok = unsafe {
-            self.fonts[font as usize].glyphs_for_characters(
+            font.glyphs_for_characters(
                 NonNull::new(units.as_ptr() as *mut u16).unwrap(),
                 NonNull::new(glyphs.as_mut_ptr()).unwrap(),
                 units.len() as _,
             )
         };
-        if !ok && glyphs[0] == 0 {
-            return self.glyph(first, style);
+        let glyphs: Vec<u16> = glyphs.into_iter().filter(|g| *g != 0).collect();
+        if !ok || glyphs.len() < 2 {
+            return None;
         }
-        self.raster(font, glyphs[0])
+        let mut base_adv = CGSize {
+            width: 0.0,
+            height: 0.0,
+        };
+        unsafe {
+            font.advances_for_glyphs(
+                CTFontOrientation::Horizontal,
+                NonNull::from(&glyphs[0]),
+                &mut base_adv,
+                1,
+            );
+        }
+        let base_w = base_adv.width.max(1.0);
+        // ¿El resultado del shaping se sale de la celda de la base?
+        let spills =
+            shaped.origin.x + shaped.size.width > base_w * 1.15 || shaped_adv > base_w * 1.15;
+        if !spills {
+            return None;
+        }
+        let mut rects = vec![CGRect::default(); glyphs.len()];
+        unsafe {
+            font.bounding_rects_for_glyphs(
+                CTFontOrientation::Horizontal,
+                NonNull::new(glyphs.as_ptr() as *mut u16).unwrap(),
+                rects.as_mut_ptr(),
+                glyphs.len() as _,
+            );
+        }
+        // Posiciones: base en 0; cada marca centrada horizontalmente sobre la base.
+        let mut positions = vec![CGPoint::new(0.0, 0.0); glyphs.len()];
+        let mut union = rects[0];
+        for i in 1..glyphs.len() {
+            let r = rects[i];
+            let dx = base_w / 2.0 - (r.origin.x + r.size.width / 2.0);
+            positions[i] = CGPoint::new(dx, 0.0);
+            let moved = CGRect::new(CGPoint::new(r.origin.x + dx, r.origin.y), r.size);
+            union = rect_union(union, moved);
+        }
+        let n = glyphs.len();
+        Some(
+            self.render_to_atlas(union, base_w as f32, false, |ctx, dx, dy| unsafe {
+                let pos: Vec<CGPoint> = positions
+                    .iter()
+                    .map(|p| CGPoint::new(p.x + dx, p.y + dy))
+                    .collect();
+                font.draw_glyphs(
+                    NonNull::new(glyphs.as_ptr() as *mut u16).unwrap(),
+                    NonNull::new(pos.as_ptr() as *mut CGPoint).unwrap(),
+                    n,
+                    ctx,
+                );
+            }),
+        )
     }
 
     fn resolve(&mut self, ch: char, style: FontStyle) -> (u16, u16) {
@@ -504,6 +626,21 @@ impl TextSystem {
                 1,
             );
         }
+        self.render_to_atlas(rect, adv.width as f32, color, |ctx, dx, dy| unsafe {
+            let pos = CGPoint::new(dx, dy);
+            font.draw_glyphs(NonNull::from(&gid), NonNull::from(&pos), 1, ctx);
+        })
+    }
+
+    /// Dibuja (con `draw`, que recibe el desplazamiento al origen) en un bitmap
+    /// BGRA del tamaño de `rect` y lo sube al atlas que corresponda.
+    fn render_to_atlas(
+        &mut self,
+        rect: CGRect,
+        advance: f32,
+        color: bool,
+        draw: impl FnOnce(&CGContext, CGFloat, CGFloat),
+    ) -> Glyph {
         let pad = 1.0;
         let x0 = (rect.origin.x - pad).floor();
         let y0 = (rect.origin.y - pad).floor();
@@ -515,7 +652,7 @@ impl TextSystem {
             uv: [0; 4],
             left: 0.0,
             top: 0.0,
-            advance: adv.width as f32,
+            advance,
             color,
         };
         if w == 0 || h == 0 || rect.size.width <= 0.0 || w > 1024 || h > 1024 {
@@ -554,8 +691,7 @@ impl TextSystem {
             );
             CGContext::set_rgb_fill_color(c, 1.0, 1.0, 1.0, 1.0);
         }
-        let pos = CGPoint::new(-x0, -y0);
-        unsafe { font.draw_glyphs(NonNull::from(&gid), NonNull::from(&pos), 1, &ctx) };
+        draw(&ctx, -x0, -y0);
         drop(ctx);
 
         let (data, atlas_is_color) = if color {
@@ -589,7 +725,7 @@ impl TextSystem {
             uv: [ax as u16, ay as u16, w as u16, h as u16],
             left: x0 as f32,
             top: y1 as f32,
-            advance: adv.width as f32,
+            advance,
             color,
         }
     }
@@ -600,6 +736,20 @@ impl TextSystem {
             .map(|c| self.glyph(c, style).map_or(0.0, |g| g.advance))
             .sum()
     }
+}
+
+fn rect_union(a: CGRect, b: CGRect) -> CGRect {
+    if a.size.width <= 0.0 || a.size.height <= 0.0 {
+        return b;
+    }
+    if b.size.width <= 0.0 || b.size.height <= 0.0 {
+        return a;
+    }
+    let x0 = a.origin.x.min(b.origin.x);
+    let y0 = a.origin.y.min(b.origin.y);
+    let x1 = (a.origin.x + a.size.width).max(b.origin.x + b.size.width);
+    let y1 = (a.origin.y + a.size.height).max(b.origin.y + b.size.height);
+    CGRect::new(CGPoint::new(x0, y0), CGSize::new(x1 - x0, y1 - y0))
 }
 
 fn open_mono(family: &str, px: CGFloat) -> CFRetained<CTFont> {
