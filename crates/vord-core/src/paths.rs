@@ -15,11 +15,12 @@ pub fn migrate_legacy_config() {
     let new = config_dir();
     let Some(parent) = new.parent() else { return };
     let old = parent.join("gerterm");
-    if !new.exists() && old.is_dir() {
-        if std::fs::rename(&old, &new).is_ok() {
-            let _ = std::fs::remove_file(new.join("gerterm.sock"));
-            let _ = std::fs::rename(new.join("gerterm.log"), new.join("vord.log"));
-        }
+    if !new.exists()
+        && old.is_dir()
+        && std::fs::rename(&old, &new).is_ok()
+    {
+        let _ = std::fs::remove_file(new.join("gerterm.sock"));
+        let _ = std::fs::rename(new.join("gerterm.log"), new.join("vord.log"));
     }
 }
 

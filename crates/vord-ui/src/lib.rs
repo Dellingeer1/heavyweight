@@ -24,7 +24,8 @@ use vord_core::config::{Config, NewTabCwd, OptionAsAlt};
 use vord_core::ipc::{AgentEntry, PaneEntry, Request, Response};
 use vord_core::theme::Theme;
 use vord_core::{
-    AgentState, AgentStatus, Direction, PaneId, Rect, Session, SplitDir, paths, persist,
+    AgentState, AgentStatus, Direction, PaneId, Rect, Session, SplitDir, TabId, WorkspaceId, paths,
+    persist,
 };
 use vord_render::{FontConfig, Renderer};
 use vord_term::agents::Registry;
@@ -85,6 +86,13 @@ pub struct PaneUi {
     scroll_acc: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingClose {
+    Pane(PaneId),
+    Tab(TabId),
+    Project(WorkspaceId),
+}
+
 enum Press {
     Divider {
         path: u64,
@@ -124,7 +132,7 @@ pub struct App {
     pub window_focused: bool,
     occluded: bool,
     pub toast: Option<(String, Instant)>,
-    pending_close: Option<(PaneId, Instant)>,
+    pending_close: Option<(PendingClose, Instant)>,
     save_at: Option<Instant>,
     needs_redraw: bool,
     pub preedit: Option<String>,
@@ -1100,7 +1108,7 @@ impl App {
     }
 
     fn action(&mut self, a: Action, el: &ActiveEventLoop) {
-        if !matches!(a, Action::Close) {
+        if !matches!(a, Action::Close | Action::CloseProject) {
             self.pending_close = None;
         }
         match a {
@@ -1123,11 +1131,9 @@ impl App {
             }
             Action::CloseProject => {
                 if let Some(ws) = self.session.active_workspace() {
+                    let ws_id = ws.id;
                     let panes: Vec<PaneId> = ws.tabs.iter().flat_map(|t| t.tree.leaves()).collect();
-                    for p in panes {
-                        self.kill_pane(p);
-                    }
-                    self.after_layout_change();
+                    self.close_panes(PendingClose::Project(ws_id), &panes, "⌘⇧W otra vez");
                 }
             }
             Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
@@ -1269,23 +1275,38 @@ impl App {
     }
 
     fn close_pane(&mut self, p: PaneId) {
-        let working = self
-            .panes
-            .get(&p)
-            .and_then(|pu| pu.agent.as_ref())
-            .is_some_and(|a| a.state == AgentState::Working);
-        if working && self.config.confirm_close_working {
+        self.close_panes(PendingClose::Pane(p), &[p], "⌘W otra vez");
+    }
+
+    fn close_panes(&mut self, target: PendingClose, panes: &[PaneId], repeat_hint: &str) {
+        let working = panes
+            .iter()
+            .filter(|p| {
+                self.panes
+                    .get(p)
+                    .and_then(|pu| pu.agent.as_ref())
+                    .is_some_and(|a| a.state == AgentState::Working)
+            })
+            .count();
+        if working > 0 && self.config.confirm_close_working {
             let confirmed = self
                 .pending_close
-                .is_some_and(|(pp, until)| pp == p && until > Instant::now());
+                .is_some_and(|(t, until)| t == target && until > Instant::now());
             if !confirmed {
-                self.pending_close = Some((p, Instant::now() + CLOSE_CONFIRM));
-                self.toast("Hay un agente trabajando — ⌘W otra vez para cerrar");
+                self.pending_close = Some((target, Instant::now() + CLOSE_CONFIRM));
+                let msg = if working == 1 {
+                    format!("Hay un agente trabajando — {repeat_hint} para cerrar")
+                } else {
+                    format!("Hay {working} agentes trabajando — {repeat_hint} para cerrar")
+                };
+                self.toast(msg);
                 return;
             }
         }
         self.pending_close = None;
-        self.kill_pane(p);
+        for &p in panes {
+            self.kill_pane(p);
+        }
         self.after_layout_change();
         self.update_badge();
     }
@@ -1687,7 +1708,11 @@ impl App {
         };
         self.last_click = Some((now, (x, y), clicks));
 
-        match self.hit_at(x, y) {
+        let hit = self.hit_at(x, y);
+        if !matches!(hit, Some(Hit::CloseTab(_))) {
+            self.pending_close = None;
+        }
+        match hit {
             Some(Hit::Titlebar) => {
                 if clicks == 2 {
                     if let Some(w) = &self.window {
@@ -1723,15 +1748,9 @@ impl App {
                 if let Some(ws) = self.session.active_workspace()
                     && let Some(tab) = ws.tabs.get(i)
                 {
+                    let tab_id = tab.id;
                     let panes = tab.tree.leaves();
-                    if panes.len() == 1 {
-                        self.close_pane(panes[0]);
-                    } else {
-                        for p in panes {
-                            self.kill_pane(p);
-                        }
-                        self.after_layout_change();
-                    }
+                    self.close_panes(PendingClose::Tab(tab_id), &panes, "clic otra vez");
                 }
             }
             Some(Hit::Divider {

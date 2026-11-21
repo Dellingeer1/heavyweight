@@ -40,7 +40,6 @@ pub struct Config {
     pub option_as_alt: OptionAsAlt,
     /// Shell a lanzar; vacío = `$SHELL`.
     pub shell: String,
-    pub cursor_blink: bool,
     pub animations: bool,
     pub sidebar_width: f32,
     pub new_tab_cwd: NewTabCwd,
@@ -79,7 +78,6 @@ impl Default for Config {
             scrollback: 5000,
             option_as_alt: OptionAsAlt::None,
             shell: String::new(),
-            cursor_blink: false,
             animations: true,
             sidebar_width: 240.0,
             new_tab_cwd: NewTabCwd::Pane,
@@ -133,7 +131,6 @@ scrollback = 5000          # líneas por terminal (cada 1000 líneas ≈ 3 MB a 
 option_as_alt = "none"
 
 shell = ""                 # vacío = $SHELL
-cursor_blink = false       # sin parpadeo = cero wake-ups en reposo
 animations = true
 sidebar_width = 240
 new_tab_cwd = "pane"       # "pane" o "project"
@@ -180,7 +177,7 @@ mod tests {
 
     #[test]
     fn partial_and_clamped() {
-        let c = Config::parse("font_size = 200\n[keys]\n\"cmd+j\" = \"new_tab\"").unwrap();
+        let c = Config::parse("font_size = 200\ncursor_blink = false\n[keys]\n\"cmd+j\" = \"new_tab\"").unwrap();
         assert_eq!(c.font_size, 72.0);
         assert_eq!(c.keys.get("cmd+j").map(String::as_str), Some("new_tab"));
         assert_eq!(c.font_family, Config::default().font_family);
