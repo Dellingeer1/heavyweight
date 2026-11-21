@@ -1,0 +1,133 @@
+# AGENTS.md
+
+Instrucciones para agentes que trabajan en **Vord**, una terminal nativa para
+macOS escrita en Rust cuyo objetivo principal es la máxima eficiencia.
+
+## Contexto
+
+- Solo macOS. El toolchain está fijado en `rust-toolchain.toml` (Rust 1.100,
+  edición 2024, con clippy y rustfmt).
+- Si `cargo` no aparece en un shell no interactivo:
+  `export PATH="$HOME/.cargo/bin:$PATH"`.
+- El proyecto está en español: comentarios, textos de la interfaz,
+  documentación y mensajes de commit.
+- Crates: `vord-core` (modelo, layout, config, IPC; sin código de plataforma),
+  `vord-term` (reactor kqueue, PTY, detección de agentes), `vord-render`
+  (Metal y Core Text), `vord-ui` (app winit) y `vord` (binario: app y CLI).
+  Detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- `vendor/alacritty_terminal` es alacritty_terminal 0.26.0 con un solo cambio,
+  documentado en `vendor/alacritty_terminal/VORD.md`.
+
+## Antes de empezar
+
+Revisar `git status`: puede haber cambios del usuario o de otro agente
+trabajando en el mismo árbol. No revertir, formatear ni commitear cambios que
+no hiciste. Si se cruzan con los tuyos, preguntar.
+
+## La instancia del usuario es intocable
+
+El usuario tiene su propio Vord abierto, a menudo con agentes trabajando
+dentro (quizá tú mismo).
+
+- No matar, reiniciar ni enviar señales al proceso `Vord` del usuario.
+- No ejecutar `vord` ni `target/release/vord` contra el socket: dentro de un
+  pane, `VORD_SOCKET` y `VORD_PANE_ID` apuntan a la instancia real, y
+  `send`, `new-tab`, `rename-tab`, `focus` o `key` actuarían sobre ella.
+  Para probar, usar siempre `./scripts/vord-test.sh` (instancia aislada en
+  `/tmp/vord-test-$USER`; ver `./scripts/vord-test.sh help`). El arnés usa
+  `target/release/vord`: recompilarlo con `./scripts/vord-test.sh build`.
+- No modificar `~/.config/vord` (config, `session.json`, socket). Leer
+  `vord.log` sí está permitido.
+- `vord integration install|uninstall` edita `~/.claude/settings.json` y
+  `~/.gemini/config/hooks.json`. Probarlo solo con un `HOME` temporal:
+  `HOME="$(mktemp -d)" target/release/vord integration install claude`.
+- Si una prueba usa el portapapeles, respaldarlo antes y restaurarlo al
+  terminar (ver `docs/TEST_PLAN.md`, §0).
+
+## Eficiencia
+
+- Metas: 0 fps y CPU prácticamente nula en reposo, ningún timer mientras no
+  haya actividad visible, memoria mínima por pane y fluidez con muchas
+  terminales y agentes activos. Los umbrales y la línea base están en
+  [docs/TEST_PLAN.md](docs/TEST_PLAN.md) (§2 y cada prueba); por ejemplo,
+  reposo con 1 pane: 0 fps, CPU ≤ 0,5 % y ≤ 2 wake-ups/s.
+- Mantener dos hilos propios (UI y reactor), sin importar cuántas terminales
+  haya.
+- No agregar dependencias pesadas (`tokio`, `wgpu`, `egui`, etc.). Cualquier
+  dependencia nueva debe justificarse por su costo en tamaño, hilos y
+  wake-ups.
+- Si el cambio puede afectar la eficiencia, correr con el arnés los bloques
+  del plan que correspondan, o pedírselo al subagente `vord-tester`:
+
+  | Si tocas… | Bloque |
+  |---|---|
+  | timers, animaciones, cuándo se redibuja | A (reposo) |
+  | memoria, scrollback, atlas de glifos | B |
+  | reactor, render, latencia | C |
+  | arranque, sesión, config | D |
+  | detección de agentes | E |
+  | IPC, ciclo de vida de procesos | F |
+  | emulación o dibujo de la terminal | G |
+
+## Verificar e instalar
+
+Aplica cuando cambias `crates/`, `assets/` o `vendor/`. En este orden, y cada
+paso debe pasar:
+
+1. `cargo fmt --all --check` sin diferencias en lo que tocaste. Si el árbol ya
+   tenía diferencias ajenas a tu cambio, no las corrijas dentro de él: avisa
+   al usuario (un reformateo general va en su propio commit).
+2. `cargo clippy --workspace --all-targets -- -D warnings`.
+3. `cargo test --workspace`. Los tests de `vord-term` abren PTYs y sockets
+   reales: dentro de un sandbox pueden fallar sin que sea un bug; en ese caso,
+   correrlos fuera del sandbox antes de seguir.
+4. Las pruebas del plan que correspondan (ver **Eficiencia**).
+5. `./scripts/bundle.sh --install`: compila en release, reemplaza
+   `/Applications/Vord.app` y actualiza `~/.local/bin/vord`.
+6. Avisar al usuario que ya puede reiniciar Vord. No reiniciarlo tú.
+
+No instalar si el usuario pidió no hacer cambios o no instalar, si falló algún
+paso anterior, o si el árbol tiene cambios a medio hacer de otro agente: el
+bundle los incluiría, así que hay que preguntar antes.
+
+Quien solo prueba (el subagente `vord-tester` o quien siga
+`docs/TEST_PLAN.md`) no instala ni hace commits: sigue las reglas del §0 del
+plan y solo escribe en `test-results/`.
+
+## Compatibilidad del IPC
+
+Después de instalar, `~/.local/bin/vord` ya es la versión nueva, pero la app
+del usuario sigue siendo la anterior hasta que la reinicie, y los hooks de sus
+agentes (`vord hook`, `vord report`, `vord clear`) hablan con ella.
+
+- En `vord_core::ipc`, agregar campos con `#[serde(default)]`; no renombrar
+  ni quitar variantes ni campos.
+- Una petición nueva falla con "petición inválida" en la app anterior: los
+  hooks no deben depender de peticiones nuevas.
+- `Response` es `#[serde(untagged)]`: gana la primera variante que encaje, así
+  que las más específicas van primero.
+
+## Documentación
+
+Actualizarla en el mismo cambio:
+
+- Hilos, flujo de datos, render, detección de agentes o persistencia →
+  `docs/ARCHITECTURE.md`.
+- Opciones de config → `Config::TEMPLATE` en `crates/vord-core/src/config.rs`
+  y la sección "Configuración" del README.
+- Atajos, comandos del CLI o integraciones → README.
+- Pruebas nuevas de eficiencia → `docs/TEST_PLAN.md`.
+- Cambios en `vendor/` (evitarlos si hay otra forma) →
+  `vendor/alacritty_terminal/VORD.md`.
+
+## Git
+
+- Commit y push solo cuando el usuario lo pida.
+- Los commits van solo a nombre del usuario (identidad global de Git). Nunca
+  agregar `Co-Authored-By` ni ninguna atribución a una IA en commits, PRs o
+  tags.
+- Mensaje: `Área: descripción` en español (`Render: …`, `IPC: …`, `Agentes:
+  …`), con un cuerpo en viñetas que explique qué cambia y por qué.
+- Un tema por commit; cada commit compila y pasa los tests por sí solo.
+- Nunca leer, imprimir, copiar ni commitear tokens, contraseñas ni
+  credenciales.
