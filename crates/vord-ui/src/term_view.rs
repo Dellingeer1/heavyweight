@@ -301,9 +301,7 @@ pub fn update(
                     }
                 }
             }
-            CursorShape::Beam => cache
-                .cursor
-                .rect(x, y, (2.0 * ctx.scale).round(), chh, cc),
+            CursorShape::Beam => cache.cursor.rect(x, y, (2.0 * ctx.scale).round(), chh, cc),
             CursorShape::Underline => {
                 let t = (2.0 * ctx.scale).round();
                 cache.cursor.rect(x, y + chh - t, w, t, cc);

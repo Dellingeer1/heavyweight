@@ -4,9 +4,9 @@
 
 use std::path::Path;
 
-use vord_core::AgentState;
 use regex_lite::Regex;
 use serde::Deserialize;
+use vord_core::AgentState;
 
 use crate::proc;
 
@@ -105,10 +105,7 @@ fn is_env_assignment(arg: &str) -> bool {
     let Some((k, _)) = arg.split_once('=') else {
         return false;
     };
-    !k.is_empty()
-        && !k.contains('/')
-        && k.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    !k.is_empty() && !k.contains('/') && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn is_wrapper_exe(base: &str) -> bool {
@@ -332,7 +329,11 @@ mod tests {
         assert!(agy.matches("/Users/x/.local/bin/agy", &["agy".into()]));
         assert!(agy.matches(
             "/usr/bin/caffeinate",
-            &["caffeinate".into(), "-i".into(), "/Users/x/.local/bin/agy".into()]
+            &[
+                "caffeinate".into(),
+                "-i".into(),
+                "/Users/x/.local/bin/agy".into()
+            ]
         ));
         assert!(!agy.matches("/bin/zsh", &["-zsh".into()]));
     }

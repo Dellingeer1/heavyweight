@@ -20,6 +20,8 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::test::TermSize;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use rustc_hash::FxHashMap;
 use vord_core::config::{Config, NewTabCwd, OptionAsAlt};
 use vord_core::ipc::{AgentEntry, PaneEntry, Request, Response};
 use vord_core::theme::Theme;
@@ -31,8 +33,6 @@ use vord_render::{FontConfig, Renderer};
 use vord_term::agents::Registry;
 use vord_term::palette::Palette;
 use vord_term::{PaneHandle, Reactor, ReactorEvent, SpawnOptions};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rustc_hash::FxHashMap;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -127,7 +127,13 @@ impl TabEdit {
     fn insert(&mut self, s: &str) {
         let clean: String = s
             .chars()
-            .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+            .map(|c| {
+                if c == '\n' || c == '\r' || c == '\t' {
+                    ' '
+                } else {
+                    c
+                }
+            })
             .filter(|c| !c.is_control())
             .collect();
         if clean.is_empty() {
@@ -1232,7 +1238,10 @@ impl App {
             }
             Request::RenameTab { pane, name } => {
                 let target = match pane {
-                    Some(id) => self.session.locate(PaneId(id)).map(|l| (l.workspace, l.tab)),
+                    Some(id) => self
+                        .session
+                        .locate(PaneId(id))
+                        .map(|l| (l.workspace, l.tab)),
                     None => self
                         .session
                         .active_workspace()

@@ -182,7 +182,9 @@ mod tests {
 
     #[test]
     fn partial_and_clamped() {
-        let c = Config::parse("font_size = 200\ncursor_blink = false\n[keys]\n\"cmd+j\" = \"new_tab\"").unwrap();
+        let c =
+            Config::parse("font_size = 200\ncursor_blink = false\n[keys]\n\"cmd+j\" = \"new_tab\"")
+                .unwrap();
         assert_eq!(c.font_size, 72.0);
         assert_eq!(c.keys.get("cmd+j").map(String::as_str), Some("new_tab"));
         assert_eq!(c.font_family, Config::default().font_family);

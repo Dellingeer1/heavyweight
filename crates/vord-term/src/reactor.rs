@@ -22,11 +22,11 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config as TermConfig, Osc52, Term};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
-use vord_core::ipc::{Request, Response};
-use vord_core::{AgentState, PaneId};
 use polling::os::kqueue::{PollerKqueueExt, Process, ProcessOps};
 use polling::{Event, Events, PollMode, Poller};
 use rustc_hash::FxHashMap;
+use vord_core::ipc::{Request, Response};
+use vord_core::{AgentState, PaneId};
 
 use crate::agents::Registry;
 use crate::palette::Palette;

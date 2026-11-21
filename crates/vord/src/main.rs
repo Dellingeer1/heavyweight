@@ -206,9 +206,7 @@ struct FileLogger {
 
 impl log::Log for FileLogger {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.level() <= self.level
-            && (m.target().starts_with("vord")
-                || m.level() <= log::Level::Warn)
+        m.level() <= self.level && (m.target().starts_with("vord") || m.level() <= log::Level::Warn)
     }
 
     fn log(&self, r: &log::Record) {
@@ -649,7 +647,10 @@ fn apply_claude_hooks(
 }
 
 fn agy_hooks(install: bool) -> Result<PathBuf, String> {
-    let path = paths::home().join(".gemini").join("config").join("hooks.json");
+    let path = paths::home()
+        .join(".gemini")
+        .join("config")
+        .join("hooks.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
     let mut root: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| format!("{} no es JSON válido: {e}", path.display()))?;
@@ -667,11 +668,7 @@ fn agy_hooks(install: bool) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn apply_agy_hooks(
-    root: &mut serde_json::Value,
-    exe: &Path,
-    install: bool,
-) -> Result<(), String> {
+fn apply_agy_hooks(root: &mut serde_json::Value, exe: &Path, install: bool) -> Result<(), String> {
     use serde_json::json;
     let obj = root
         .as_object_mut()

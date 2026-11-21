@@ -630,7 +630,15 @@ impl App {
                 px += label_w;
             } else {
                 let ts = self.ts();
-                let drawn_w = l.text(ts, &item.label, px, baseline, FontStyle::Ui, fg, max_label_w);
+                let drawn_w = l.text(
+                    ts,
+                    &item.label,
+                    px,
+                    baseline,
+                    FontStyle::Ui,
+                    fg,
+                    max_label_w,
+                );
                 px += drawn_w.min(label_w);
             }
 
@@ -1281,7 +1289,11 @@ impl App {
         };
         let ox = content.x.round();
         let oy = content.y.round();
-        if !pu.dirty && pu.cache.is_valid(ox, oy, focused, window_focused, generation) {
+        if !pu.dirty
+            && pu
+                .cache
+                .is_valid(ox, oy, focused, window_focused, generation)
+        {
             pu.cache.emit(l);
             return;
         }
@@ -1317,11 +1329,7 @@ impl App {
         let s = self.scale;
         let t = self.theme.clone();
         l.rounded(main.x, main.y, main.w, main.h, RADIUS * s, c(t.term_bg));
-        let lines = [
-            "Vord",
-            "⌘N  nuevo espacio de trabajo",
-            "⌘T  nueva terminal",
-        ];
+        let lines = ["Vord", "⌘N  nuevo espacio de trabajo", "⌘T  nueva terminal"];
         let mut y = main.y + main.h / 2.0 - 40.0 * s;
         for (i, line) in lines.iter().enumerate() {
             let style = if i == 0 {
@@ -1371,14 +1379,7 @@ impl App {
             border,
         );
         if let Some(col) = accent {
-            self.dot(
-                l,
-                x + 14.0 * s + dot_d / 2.0,
-                y + h / 2.0,
-                dot_d,
-                col,
-                None,
-            );
+            self.dot(l, x + 14.0 * s + dot_d / 2.0, y + h / 2.0, dot_d, col, None);
         }
         let ts = self.ts();
         l.text(
@@ -1498,9 +1499,7 @@ fn slice_around_cursor<'a>(
         if cur_w <= max_w {
             break;
         }
-        let adv = ts
-            .glyph(ch, FontStyle::Ui)
-            .map_or(0.0, |g| g.advance);
+        let adv = ts.glyph(ch, FontStyle::Ui).map_or(0.0, |g| g.advance);
         cur_w -= adv;
         start = idx + ch.len_utf8();
     }
@@ -1513,36 +1512,37 @@ fn slice_around_cursor<'a>(
 fn is_status_glyph(c: char) -> bool {
     matches!(
         c,
-        '\u{2800}'..='\u{28FF}'
-            | '✳'
-            | '✱'
-            | '✽'
-            | '✻'
-            | '✶'
-            | '✢'
-            | '·'
-            | '•'
-            | '●'
-            | '○'
-            | '◉'
-            | '◐'
-            | '◓'
-            | '◑'
-            | '◒'
-            | '✦'
-            | '✧'
-            | '★'
-            | '☆'
-            | '⏳'
-            | '⌛'
-            | '⚡'
-            | '✨'
-            | '▸'
-            | '▶'
-            | '❯'
-            | '›'
-            | '\u{FE0F}'
-            | '\u{200D}'
+        '\u{2800}'
+            ..='\u{28FF}'
+                | '✳'
+                | '✱'
+                | '✽'
+                | '✻'
+                | '✶'
+                | '✢'
+                | '·'
+                | '•'
+                | '●'
+                | '○'
+                | '◉'
+                | '◐'
+                | '◓'
+                | '◑'
+                | '◒'
+                | '✦'
+                | '✧'
+                | '★'
+                | '☆'
+                | '⏳'
+                | '⌛'
+                | '⚡'
+                | '✨'
+                | '▸'
+                | '▶'
+                | '❯'
+                | '›'
+                | '\u{FE0F}'
+                | '\u{200D}'
     )
 }
 
@@ -1684,10 +1684,12 @@ fn is_cli_invocation(cleaned: &str, agent_kind: &str) -> bool {
     if is_agent_cmd && second.starts_with('-') {
         return true;
     }
-    matches!(f.as_str(), "env" | "npx" | "bunx" | "node" | "python" | "python3")
-        && cleaned
-            .to_ascii_lowercase()
-            .contains(&agent_kind.to_ascii_lowercase())
+    matches!(
+        f.as_str(),
+        "env" | "npx" | "bunx" | "node" | "python" | "python3"
+    ) && cleaned
+        .to_ascii_lowercase()
+        .contains(&agent_kind.to_ascii_lowercase())
 }
 
 /// Extrae el título de chat útil emitido por un harness (vía OSC 0/2).
@@ -1705,7 +1707,10 @@ pub fn agent_chat_title(
         return None;
     }
     let cleaned = strip_harness_affixes(&normalized);
-    if cleaned.is_empty() || is_shell_or_path_title(cleaned) || is_cli_invocation(cleaned, agent_kind) {
+    if cleaned.is_empty()
+        || is_shell_or_path_title(cleaned)
+        || is_cli_invocation(cleaned, agent_kind)
+    {
         return None;
     }
     let lower = cleaned.to_ascii_lowercase();
@@ -1815,12 +1820,7 @@ mod tests {
             Some("Refactor tab titles".into())
         );
         assert_eq!(
-            agent_chat_title(
-                "claude",
-                "claude --resume abc",
-                Some(cwd),
-                Some("vord")
-            ),
+            agent_chat_title("claude", "claude --resume abc", Some(cwd), Some("vord")),
             None
         );
     }
@@ -1833,11 +1833,21 @@ mod tests {
             None
         );
         assert_eq!(
-            agent_chat_title("opencode", "OC | Fix auth race condition", Some(cwd), Some("vord")),
+            agent_chat_title(
+                "opencode",
+                "OC | Fix auth race condition",
+                Some(cwd),
+                Some("vord")
+            ),
             Some("Fix auth race condition".into())
         );
         assert_eq!(
-            agent_chat_title("antigravity", "Antigravity | Tab chat titles", Some(cwd), Some("vord")),
+            agent_chat_title(
+                "antigravity",
+                "Antigravity | Tab chat titles",
+                Some(cwd),
+                Some("vord")
+            ),
             Some("Tab chat titles".into())
         );
         assert_eq!(
@@ -1845,7 +1855,12 @@ mod tests {
             None
         );
         assert_eq!(
-            agent_chat_title("antigravity", "dell@mac:~/Proyectos/vord", Some(cwd), Some("vord")),
+            agent_chat_title(
+                "antigravity",
+                "dell@mac:~/Proyectos/vord",
+                Some(cwd),
+                Some("vord")
+            ),
             None
         );
         // Codex por defecto manda ["spinner", "project"] → igual al cwd/proyecto.
@@ -1860,7 +1875,12 @@ mod tests {
         );
         // Sufijo de harness se limpia también.
         assert_eq!(
-            agent_chat_title("claude", "Investigate Metal atlas — Claude Code", Some(cwd), Some("vord")),
+            agent_chat_title(
+                "claude",
+                "Investigate Metal atlas — Claude Code",
+                Some(cwd),
+                Some("vord")
+            ),
             Some("Investigate Metal atlas".into())
         );
     }
