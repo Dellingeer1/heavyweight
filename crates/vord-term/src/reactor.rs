@@ -389,11 +389,22 @@ fn bind_socket(path: &Path) -> Option<UnixListener> {
 
 #[derive(Default)]
 struct AgentTrack {
-    /// pgid evaluado la última vez y el índice de manifest asociado.
+    /// pgid evaluado la última vez, pid donde se detectó el agente (puede ser un
+    /// hijo dentro de un wrapper), firma del grupo y manifest asociado.
     pid: i32,
+    detected_pid: i32,
+    group_sig: u64,
     exe: String,
     manifest: Option<String>,
     snapshot: Option<AgentSnapshot>,
+}
+
+fn pgrp_sig(pids: &[i32]) -> u64 {
+    let mut h = pids.len() as u64;
+    for &p in pids {
+        h = h.wrapping_add((p as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    }
+    h
 }
 
 struct RPane {
@@ -881,12 +892,38 @@ impl Inner {
         let pgid = proc::foreground_pgid(p.pty.file().as_raw_fd()).unwrap_or(shell_pid);
 
         // El shell puede hacer `exec` del agente (mismo pid), así que se
-        // identifica por (pid, ejecutable) y no solo por pid.
+        // identifica por (pid, ejecutable). Si hay un wrapper en primer plano
+        // (`pgid != shell_pid`), también se inspeccionan los procesos del grupo.
         let exe = proc::exe_path(pgid).unwrap_or_default();
-        if pgid != p.agent.pid || exe != p.agent.exe {
+        let child_died = p.agent.detected_pid != 0
+            && p.agent.detected_pid != pgid
+            && unsafe { libc::kill(p.agent.detected_pid, 0) != 0 };
+        let base_changed = pgid != p.agent.pid || exe != p.agent.exe || child_died;
+        let pgrp = if pgid != shell_pid && (base_changed || p.agent.manifest.is_none()) {
+            proc::pgrp_pids(pgid)
+        } else {
+            Vec::new()
+        };
+        let sig = pgrp_sig(&pgrp);
+        if base_changed
+            || (pgid != shell_pid && p.agent.manifest.is_none() && sig != p.agent.group_sig)
+        {
             p.agent.pid = pgid;
-            p.agent.manifest = self.registry.identify(pgid).map(|m| m.name.clone());
             p.agent.exe = exe;
+            p.agent.group_sig = sig;
+            match self
+                .registry
+                .identify_group(pgid, shell_pid, &p.agent.exe, &pgrp)
+            {
+                Some((m, dpid)) => {
+                    p.agent.manifest = Some(m.name.clone());
+                    p.agent.detected_pid = dpid;
+                }
+                None => {
+                    p.agent.manifest = None;
+                    p.agent.detected_pid = 0;
+                }
+            }
         }
 
         let next = match &p.agent.manifest {

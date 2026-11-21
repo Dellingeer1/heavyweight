@@ -107,6 +107,29 @@ pub fn cwd(pid: i32) -> Option<PathBuf> {
     (!p.as_os_str().is_empty()).then_some(p)
 }
 
+/// PIDs vivos que pertenecen al grupo de procesos `pgid`.
+pub fn pgrp_pids(pgid: i32) -> Vec<i32> {
+    // <sys/proc_info.h>: #define PROC_PGRP_ONLY 2 (no exportado por `libc`).
+    const PROC_PGRP_ONLY: u32 = 2;
+    if pgid <= 0 {
+        return Vec::new();
+    }
+    let mut buf = [0 as libc::pid_t; 64];
+    let bytes = unsafe {
+        libc::proc_listpids(
+            PROC_PGRP_ONLY,
+            pgid as u32,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as i32,
+        )
+    };
+    if bytes <= 0 {
+        return Vec::new();
+    }
+    let count = (bytes as usize / std::mem::size_of::<libc::pid_t>()).min(buf.len());
+    buf[..count].iter().copied().filter(|&p| p > 0).collect()
+}
+
 /// PIDs vivos cuyo padre es `ppid`.
 pub fn child_pids(ppid: i32) -> Vec<i32> {
     // <sys/proc_info.h>: #define PROC_PPID_ONLY 6 (no exportado por `libc`).
@@ -153,6 +176,8 @@ mod tests {
             "env: {env:?}"
         );
         assert_eq!(cwd(pid).unwrap(), std::env::current_dir().unwrap());
+        let pgid = unsafe { libc::getpgrp() };
+        assert!(pgrp_pids(pgid).contains(&pid));
     }
 
     #[test]

@@ -1,0 +1,17 @@
+# Antigravity CLI (agy). Con `vord integration install agy` el estado llega
+# por hooks en ~/.gemini/config/hooks.json y estas reglas quedan como respaldo.
+name = "antigravity"
+process = ["agy", "antigravity"]
+args = ["antigravity-cli", "antigravity"]
+lines = 30
+working = [
+  '(?i)esc to (cancel|interrupt)',
+  '(?i)ctrl\+c to (cancel|interrupt)',
+  '(?i)(thinking|working|running)\.{3}',
+]
+blocked = [
+  '(?i)allow (once|always|command)',
+  '(?i)approve (this|command)',
+  '(?i)waiting for (approval|confirmation|your input)',
+  '(?i)press enter to (continue|confirm)',
+]

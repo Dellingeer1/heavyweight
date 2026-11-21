@@ -1,7 +1,7 @@
 # Vord
 
 Terminal nativa para macOS, escrita en Rust, para programar con agentes de IA
-(Claude Code, Codex, OpenCode, Gemini…). La idea es la de herdr, pero como
+(Claude Code, Antigravity CLI, Codex, OpenCode…). La idea es la de herdr, pero como
 **app propia con ventana nativa**:
 
 - `⌘T`, `⌘W`, `⌘D` y el resto de los atajos llegan siempre, porque no corre
@@ -40,11 +40,13 @@ Si vas a usar el CLI fuera de la app:
 ln -s /Applications/Vord.app/Contents/MacOS/vord /usr/local/bin/vord
 ```
 
-### Integración con Claude Code (recomendada)
+### Integración con Claude Code y Antigravity CLI (recomendada)
 
 ```sh
 vord integration install claude      # agrega hooks a ~/.claude/settings.json (con backup)
 vord integration uninstall claude    # los quita y deja intacto lo demás
+vord integration install agy         # agrega hooks a ~/.gemini/config/hooks.json (con backup)
+vord integration uninstall agy       # los quita y deja intacto lo demás
 ```
 
 Con los hooks, el estado working, blocked o idle es exacto. Sin ellos, Vord

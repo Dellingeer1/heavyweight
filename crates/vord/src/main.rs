@@ -23,8 +23,9 @@ USO:
   vord send --pane N TEXTO       Escribe TEXTO en un pane
   vord new-tab [--cwd DIR] [--command CMD]
   vord focus --pane N
-  vord hook EVENTO               Para hooks de agentes (lee JSON de stdin)
-  vord integration install|uninstall claude
+  vord hook EVENTO [--agent A] [--json]
+                                    Para hooks de agentes (lee JSON de stdin)
+  vord integration install|uninstall claude|agy
   vord stats                     (diagnóstico) contadores en JSON
   vord snapshot ARCHIVO.png      (depuración) PNG de la ventana
   vord key 'cmd+t cmd+d'         (automatización) ejecuta atajos
@@ -106,7 +107,10 @@ fn main() {
             let y = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(-1.0);
             cli(Request::Mouse { x, y }, false)
         }
-        Some("hook") => hook(args.get(1).map(String::as_str).unwrap_or("")),
+        Some("hook") => hook(
+            args.get(1).map(String::as_str).unwrap_or(""),
+            args.get(2..).unwrap_or(&[]),
+        ),
         Some("integration") => integration(&args[1..]),
         Some(path) if !path.starts_with('-') => {
             let p = PathBuf::from(path);
@@ -402,18 +406,29 @@ fn report(args: &[String]) -> i32 {
 }
 
 /// Hooks de agentes: nunca fallan ni bloquean al agente.
-fn hook(event: &str) -> i32 {
+fn hook(event: &str, args: &[String]) -> i32 {
+    let json_out = args.iter().any(|a| a == "--json");
+    let emit = || {
+        if json_out {
+            if event == "stop" {
+                println!(r#"{{"decision":"allow"}}"#);
+            } else {
+                println!("{{}}");
+            }
+        }
+    };
     let Some(pane) = std::env::var("VORD_PANE_ID")
         .ok()
         .and_then(|p| p.parse::<u64>().ok())
     else {
-        return 0; // Fuera de Vord: no hacer nada.
+        emit();
+        return 0; // Fuera de Vord: no hacer nada (pero respetar el contrato JSON).
     };
     let mut input = String::new();
     let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut input);
     let json: serde_json::Value = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
-    let agent = std::env::var("VORD_HOOK_AGENT")
-        .ok()
+    let agent = flag(args, "--agent")
+        .or_else(|| std::env::var("VORD_HOOK_AGENT").ok())
         .unwrap_or_else(|| "claude".into());
     let report = |state| Request::Report {
         pane,
@@ -446,9 +461,13 @@ fn hook(event: &str) -> i32 {
             }
         }
         "end" | "session-end" => Request::Clear { pane },
-        _ => return 0,
+        _ => {
+            emit();
+            return 0;
+        }
     };
     let _ = request(&req, Duration::from_millis(300));
+    emit();
     0
 }
 
@@ -480,8 +499,29 @@ fn integration(args: &[String]) -> i32 {
                 1
             }
         },
+        (Some("install"), Some("agy" | "antigravity")) => match agy_hooks(true) {
+            Ok(p) => {
+                println!("Hooks de Vord agregados a {}", p.display());
+                println!("Antigravity CLI (agy) reportará working / idle con precisión.");
+                0
+            }
+            Err(e) => {
+                eprintln!("vord: {e}");
+                1
+            }
+        },
+        (Some("uninstall"), Some("agy" | "antigravity")) => match agy_hooks(false) {
+            Ok(p) => {
+                println!("Hooks de Vord quitados de {}", p.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("vord: {e}");
+                1
+            }
+        },
         _ => {
-            eprintln!("uso: vord integration install|uninstall claude");
+            eprintln!("uso: vord integration install|uninstall claude|agy");
             2
         }
     }
@@ -581,6 +621,62 @@ fn apply_claude_hooks(
     Ok(())
 }
 
+fn agy_hooks(install: bool) -> Result<PathBuf, String> {
+    let path = paths::home().join(".gemini").join("config").join("hooks.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+    let mut root: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} no es JSON válido: {e}", path.display()))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    apply_agy_hooks(&mut root, &exe, install)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    if path.exists() {
+        let _ = std::fs::copy(&path, path.with_extension("json.vord-backup"));
+    }
+    let out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    std::fs::write(&path, out + "\n").map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn apply_agy_hooks(
+    root: &mut serde_json::Value,
+    exe: &Path,
+    install: bool,
+) -> Result<(), String> {
+    use serde_json::json;
+    let obj = root
+        .as_object_mut()
+        .ok_or("hooks.json debe ser un objeto")?;
+    obj.remove("vord");
+    if install {
+        let exe = exe.display().to_string();
+        let quoted = if exe.contains(' ') {
+            format!("\"{exe}\"")
+        } else {
+            exe
+        };
+        let cmd = |ev: &str| {
+            json!({
+                "type": "command",
+                "command": format!("{quoted} hook {ev} --agent antigravity --json"),
+                "timeout": 5
+            })
+        };
+        obj.insert(
+            "vord".into(),
+            json!({
+                "SessionStart": [cmd("idle")],
+                "PreInvocation": [cmd("working")],
+                "PostToolUse": [{ "matcher": "*", "hooks": [cmd("working")] }],
+                "Stop": [cmd("stop")],
+            }),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +704,31 @@ mod tests {
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
         assert!(v["hooks"].get("UserPromptSubmit").is_none());
         assert_eq!(v["model"], "opus");
+    }
+
+    #[test]
+    fn agy_hooks_merge_and_remove() {
+        let mut v: serde_json::Value = serde_json::from_str(
+            r#"{"mi-hook":{"Stop":[{"type":"command","command":"echo ok"}]}}"#,
+        )
+        .unwrap();
+        let exe = Path::new("/Applications/Vord.app/Contents/MacOS/vord");
+        apply_agy_hooks(&mut v, exe, true).unwrap();
+        assert!(v.get("mi-hook").is_some());
+        assert!(
+            v["vord"]["PreInvocation"][0]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("hook working --agent antigravity --json")
+        );
+        assert_eq!(v["vord"]["PostToolUse"][0]["matcher"], "*");
+        // Idempotente.
+        apply_agy_hooks(&mut v, exe, true).unwrap();
+        assert_eq!(v["vord"]["Stop"].as_array().unwrap().len(), 1);
+        // Desinstalar conserva lo del usuario.
+        apply_agy_hooks(&mut v, exe, false).unwrap();
+        assert!(v.get("vord").is_none());
+        assert!(v.get("mi-hook").is_some());
     }
 
     #[test]

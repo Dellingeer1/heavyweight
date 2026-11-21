@@ -75,26 +75,84 @@ impl Manifest {
             return true;
         }
         // argv[0] puede diferir del ejecutable (wrappers, `exec -a`).
-        if let Some(a0) = args.first()
-            && self.process.iter().any(|p| p == proc::basename(a0))
+        let a0_base = args.first().map(|a| proc::basename(a));
+        if let Some(a0) = a0_base
+            && self.process.iter().any(|p| p == a0)
         {
             return true;
         }
-        // Agentes que corren sobre node/bun/python: buscar en los argumentos.
-        !self.args.is_empty()
-            && args
-                .iter()
-                .skip(1)
-                .take(4)
-                .any(|a| self.args.iter().any(|needle| a.contains(needle.as_str())))
+        let wrapper = is_wrapper_exe(base) || a0_base.is_some_and(is_wrapper_exe);
+        // Saltar flags (`--max-old-space-size=...`, `-e`, etc.) y asignaciones `VAR=val`
+        // (como en `env FOO=1 claude`) para encontrar el script o binario real.
+        let non_flags = args
+            .iter()
+            .skip(1)
+            .filter(|a| !a.starts_with('-') && !is_env_assignment(a))
+            .take(8);
+        for a in non_flags {
+            if wrapper && self.process.iter().any(|p| p == proc::basename(a)) {
+                return true;
+            }
+            if !self.args.is_empty() && self.args.iter().any(|needle| a.contains(needle.as_str())) {
+                return true;
+            }
+        }
+        false
     }
+}
+
+fn is_env_assignment(arg: &str) -> bool {
+    let Some((k, _)) = arg.split_once('=') else {
+        return false;
+    };
+    !k.is_empty()
+        && !k.contains('/')
+        && k.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_wrapper_exe(base: &str) -> bool {
+    matches!(
+        base,
+        "node"
+            | "bun"
+            | "deno"
+            | "python"
+            | "python3"
+            | "ruby"
+            | "perl"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "env"
+            | "npx"
+            | "npm"
+            | "pnpm"
+            | "pnpx"
+            | "yarn"
+            | "bunx"
+            | "tsx"
+            | "uv"
+            | "uvx"
+            | "mise"
+            | "asdf"
+            | "direnv"
+            | "caffeinate"
+            | "time"
+            | "nice"
+            | "nohup"
+            | "timeout"
+            | "script"
+            | "rlwrap"
+    ) || base.starts_with("python3.")
 }
 
 const BUNDLED: &[&str] = &[
     include_str!("../../../assets/manifests/claude.toml"),
+    include_str!("../../../assets/manifests/antigravity.toml"),
     include_str!("../../../assets/manifests/codex.toml"),
     include_str!("../../../assets/manifests/opencode.toml"),
-    include_str!("../../../assets/manifests/gemini.toml"),
     include_str!("../../../assets/manifests/cursor-agent.toml"),
     include_str!("../../../assets/manifests/amp.toml"),
     include_str!("../../../assets/manifests/aider.toml"),
@@ -144,12 +202,17 @@ impl Registry {
     /// Identifica el agente del proceso `pid`, si es uno conocido.
     pub fn identify(&self, pid: i32) -> Option<&Manifest> {
         let exe = proc::exe_path(pid)?;
-        let base = proc::basename(&exe);
-        // Evita la llamada a sysctl en el caso común (shell en primer plano).
-        if matches!(
-            base,
-            "zsh" | "bash" | "fish" | "sh" | "login" | "tmux" | "vim" | "nvim" | "less" | "git"
-        ) {
+        self.identify_with_exe(pid, &exe)
+    }
+
+    /// Igual que [`Self::identify`], reutilizando `exe` ya consultado.
+    pub fn identify_with_exe(&self, pid: i32, exe: &str) -> Option<&Manifest> {
+        if exe.is_empty() {
+            return None;
+        }
+        let base = proc::basename(exe);
+        // Evita la llamada a sysctl en procesos comunes que nunca son agentes.
+        if matches!(base, "login" | "tmux" | "vim" | "nvim" | "less" | "git") {
             return None;
         }
         let (args, env) = proc::args_and_env(pid);
@@ -159,7 +222,38 @@ impl Registry {
         {
             return Some(m);
         }
-        self.manifests.iter().find(|m| m.matches(&exe, &args))
+        self.manifests.iter().find(|m| m.matches(exe, &args))
+    }
+
+    /// Identifica un agente en el grupo de procesos en primer plano: primero
+    /// revisa el líder (`pgid`) y, si es un wrapper o ya salió, busca en los
+    /// demás miembros del grupo (`pgrp`). Devuelve `(manifest, pid_detectado)`.
+    pub fn identify_group(
+        &self,
+        pgid: i32,
+        shell_pid: i32,
+        exe: &str,
+        pgrp: &[i32],
+    ) -> Option<(&Manifest, i32)> {
+        // Caso común: shell interactivo en primer plano sin exec de agente.
+        if pgid == shell_pid && matches!(proc::basename(exe), "zsh" | "bash" | "fish" | "sh") {
+            return None;
+        }
+        if let Some(m) = self.identify_with_exe(pgid, exe) {
+            return Some((m, pgid));
+        }
+        if pgid == shell_pid {
+            return None;
+        }
+        for &pid in pgrp {
+            if pid == pgid || pid == shell_pid {
+                continue;
+            }
+            if let Some(m) = self.identify(pid) {
+                return Some((m, pid));
+            }
+        }
+        None
     }
 }
 
@@ -179,6 +273,8 @@ mod tests {
         let r = Registry::bundled();
         assert!(r.manifests.len() >= 8);
         assert!(r.by_name("claude").is_some());
+        assert!(r.by_name("antigravity").is_some());
+        assert!(r.by_name("gemini").is_none());
     }
 
     #[test]
@@ -214,15 +310,30 @@ mod tests {
     #[test]
     fn process_matching() {
         let r = Registry::bundled();
-        let m = r.by_name("claude").unwrap();
-        assert!(m.matches("/Users/x/.local/bin/claude", &["claude".into()]));
-        assert!(m.matches(
+        let claude = r.by_name("claude").unwrap();
+        assert!(claude.matches("/Users/x/.local/bin/claude", &["claude".into()]));
+        assert!(claude.matches(
             "/opt/homebrew/bin/node",
             &[
                 "node".into(),
-                "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js".into()
+                "--max-old-space-size=8192".into(),
+                "--no-warnings".into(),
+                "/opt/homebrew/bin/claude".into(),
             ]
         ));
-        assert!(!m.matches("/bin/zsh", &["-zsh".into()]));
+        assert!(claude.matches(
+            "/usr/bin/env",
+            &["env".into(), "FOO=1".into(), "claude".into()]
+        ));
+        assert!(!claude.matches("/bin/zsh", &["-zsh".into()]));
+        assert!(!claude.matches("/bin/cat", &["cat".into(), "claude".into()]));
+
+        let agy = r.by_name("antigravity").unwrap();
+        assert!(agy.matches("/Users/x/.local/bin/agy", &["agy".into()]));
+        assert!(agy.matches(
+            "/usr/bin/caffeinate",
+            &["caffeinate".into(), "-i".into(), "/Users/x/.local/bin/agy".into()]
+        ));
+        assert!(!agy.matches("/bin/zsh", &["-zsh".into()]));
     }
 }

@@ -80,7 +80,7 @@ pub fn display_name(kind: &str) -> String {
         "claude" => "Claude".into(),
         "codex" => "Codex".into(),
         "opencode" => "OpenCode".into(),
-        "gemini" => "Gemini".into(),
+        "antigravity" | "agy" => "Antigravity".into(),
         "cursor-agent" | "cursor" => "Cursor".into(),
         "amp" => "Amp".into(),
         "aider" => "Aider".into(),
