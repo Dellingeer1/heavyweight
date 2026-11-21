@@ -313,11 +313,12 @@ impl App {
         {
             self.draw_preedit(&mut overlay, fp, &visible, &text);
         }
-        if let Some((msg, until)) = &self.toast
-            && *until > now
+        if let Some(toast) = &self.toast
+            && toast.until > now
         {
-            let msg = msg.clone();
-            self.draw_toast(&mut overlay, main, &msg);
+            let msg = toast.msg.clone();
+            let accent = toast.accent;
+            self.draw_toast(&mut overlay, main, &msg, accent);
         }
         // Tooltip del elemento bajo el mouse.
         let (mx, my) = self.mouse;
@@ -1086,15 +1087,22 @@ impl App {
         }
     }
 
-    fn draw_toast(&mut self, l: &mut Layer, main: Rect, msg: &str) {
+    fn draw_toast(&mut self, l: &mut Layer, main: Rect, msg: &str, accent: Option<Color>) {
         let s = self.scale;
         let t = self.theme.clone();
+        let dot_d = 7.0 * s;
+        let dot_extra = if accent.is_some() {
+            dot_d + 8.0 * s
+        } else {
+            0.0
+        };
         let ts = self.ts();
-        let w = ts.measure(msg, FontStyle::Ui) + 28.0 * s;
+        let w = ts.measure(msg, FontStyle::Ui) + 28.0 * s + dot_extra;
         let (a, lh) = ts.ui_line(FontStyle::Ui);
         let h = lh + 16.0 * s;
         let x = main.x + (main.w - w) / 2.0;
         let y = main.bottom() - h - 18.0 * s;
+        let border = accent.map_or(c(t.border), |col| ca(col, 0.55));
         l.bordered(
             x,
             y,
@@ -1103,13 +1111,23 @@ impl App {
             8.0 * s,
             Color::hex(0x111318).pack(),
             1.0 * s,
-            c(t.border),
+            border,
         );
+        if let Some(col) = accent {
+            self.dot(
+                l,
+                x + 14.0 * s + dot_d / 2.0,
+                y + h / 2.0,
+                dot_d,
+                col,
+                None,
+            );
+        }
         let ts = self.ts();
         l.text(
             ts,
             msg,
-            x + 14.0 * s,
+            x + 14.0 * s + dot_extra,
             (y + 8.0 * s + a).round(),
             FontStyle::Ui,
             c(t.text_bright),

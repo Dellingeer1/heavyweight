@@ -45,6 +45,8 @@ pub struct Config {
     pub new_tab_cwd: NewTabCwd,
     /// Pedir confirmación al cerrar un pane con un agente trabajando.
     pub confirm_close_working: bool,
+    /// Copiar al portapapeles automáticamente al soltar una selección con el mouse.
+    pub copy_on_select: bool,
     /// Sonido al cambiar un agente en segundo plano a blocked o listo.
     pub notify_sound: bool,
     /// Rebote del ícono en el Dock cuando un agente en segundo plano necesita atención.
@@ -82,6 +84,7 @@ impl Default for Config {
             sidebar_width: 240.0,
             new_tab_cwd: NewTabCwd::Pane,
             confirm_close_working: true,
+            copy_on_select: true,
             notify_sound: true,
             notify_bounce: true,
             colors: ColorOverrides::default(),
@@ -135,6 +138,7 @@ animations = true
 sidebar_width = 240
 new_tab_cwd = "pane"       # "pane" o "project"
 confirm_close_working = true
+copy_on_select = true      # copiar automáticamente al soltar una selección con el mouse
 notify_sound = true
 notify_bounce = true       # rebote del Dock si la ventana no está activa
 
@@ -163,6 +167,7 @@ mod tests {
         let c = Config::parse(Config::TEMPLATE).unwrap();
         assert_eq!(c.option_as_alt, OptionAsAlt::None);
         assert_eq!(c.scrollback, 5000);
+        assert!(c.copy_on_select);
     }
 
     #[test]

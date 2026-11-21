@@ -93,6 +93,12 @@ enum PendingClose {
     Project(WorkspaceId),
 }
 
+pub struct Toast {
+    pub msg: String,
+    pub until: Instant,
+    pub accent: Option<vord_core::theme::Color>,
+}
+
 enum Press {
     Divider {
         path: u64,
@@ -102,6 +108,8 @@ enum Press {
     },
     Select {
         pane: PaneId,
+        last_scroll: Option<Instant>,
+        scroll_acc: f32,
     },
     MouseReport {
         pane: PaneId,
@@ -131,7 +139,7 @@ pub struct App {
     pub sidebar_anim: Option<(f32, Instant)>,
     pub window_focused: bool,
     occluded: bool,
-    pub toast: Option<(String, Instant)>,
+    pub toast: Option<Toast>,
     pending_close: Option<(PendingClose, Instant)>,
     save_at: Option<Instant>,
     needs_redraw: bool,
@@ -394,7 +402,9 @@ impl ApplicationHandler<UserEvent> for App {
             },
             WindowEvent::CursorMoved { position, .. } => self.mouse_moved(position),
             WindowEvent::CursorLeft { .. } => {
-                self.mouse = (-1.0, -1.0);
+                if self.press.is_none() {
+                    self.mouse = (-1.0, -1.0);
+                }
                 if self.hover.take().is_some() {
                     self.needs_redraw = true;
                 }
@@ -438,12 +448,15 @@ impl ApplicationHandler<UserEvent> for App {
                 at(t);
             }
         }
-        if let Some((_, until)) = &self.toast {
-            if *until <= now {
+        if let Some(t) = self.tick_select_scroll(now) {
+            at(t);
+        }
+        if let Some(toast) = &self.toast {
+            if toast.until <= now {
                 self.toast = None;
                 self.needs_redraw = true;
             } else {
-                at(*until);
+                at(toast.until);
             }
         }
         if let Some((_, until)) = self.pending_close
@@ -682,7 +695,25 @@ impl App {
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now() + Duration::from_millis(2500)));
+        self.toast = Some(Toast {
+            msg: msg.into(),
+            until: Instant::now() + Duration::from_millis(2500),
+            accent: None,
+        });
+        self.needs_redraw = true;
+    }
+
+    fn toast_accent(
+        &mut self,
+        msg: impl Into<String>,
+        accent: vord_core::theme::Color,
+        duration: Duration,
+    ) {
+        self.toast = Some(Toast {
+            msg: msg.into(),
+            until: Instant::now() + duration,
+            accent: Some(accent),
+        });
         self.needs_redraw = true;
     }
 
@@ -1338,14 +1369,24 @@ impl App {
     }
 
     fn copy(&mut self) {
-        let Some(p) = self.session.focused_pane() else {
-            return;
-        };
-        let Some(pu) = self.panes.get(&p) else { return };
-        if let Some(text) = pu.handle.term.lock().selection_to_string()
+        if let Some(p) = self.session.focused_pane() {
+            self.copy_pane(p, true);
+        }
+    }
+
+    fn copy_pane(&mut self, pane: PaneId, notify: bool) {
+        let text = self
+            .panes
+            .get(&pane)
+            .and_then(|pu| pu.handle.term.lock().selection_to_string());
+        if let Some(text) = text
             && !text.is_empty()
         {
             macos::clipboard_set(&text);
+            if notify {
+                let done = self.theme.done;
+                self.toast_accent("Copiado al portapapeles", done, Duration::from_millis(1600));
+            }
         }
     }
 
@@ -1544,9 +1585,9 @@ impl App {
                 self.schedule_save();
                 return;
             }
-            Some(Press::Select { pane }) => {
+            Some(Press::Select { pane, .. }) => {
                 let pane = *pane;
-                if let Some((pt, side)) = self.cell_at(pane, self.mouse.0, self.mouse.1)
+                if let Some((pt, side)) = self.selection_point_at(pane, self.mouse.0, self.mouse.1)
                     && let Some(pu) = self.panes.get_mut(&pane)
                 {
                     let mut term = pu.handle.term.lock();
@@ -1603,16 +1644,161 @@ impl App {
         let term = pu.handle.term.lock();
         let cols = term.columns();
         let lines = term.screen_lines();
-        let fx = ((x - content.x) / cw).max(0.0);
-        let col = (fx.floor() as usize).min(cols - 1);
-        let side = if fx.fract() < 0.5 {
-            Side::Left
+        let (col, side) = if x < content.x {
+            (0, Side::Left)
+        } else if x >= content.right() {
+            (cols - 1, Side::Right)
         } else {
-            Side::Right
+            let fx = (x - content.x) / cw;
+            let col = (fx.floor() as usize).min(cols - 1);
+            let side = if fx.fract() < 0.5 {
+                Side::Left
+            } else {
+                Side::Right
+            };
+            (col, side)
         };
         let row = (((y - content.y) / ch).floor().max(0.0) as usize).min(lines - 1);
         let line = Line(row as i32 - term.grid().display_offset() as i32);
         Some((Point::new(line, Column(col)), side))
+    }
+
+    /// Punto de selección durante arrastre: al salir por arriba o abajo del pane
+    /// extiende la selección hasta el inicio o final de la línea límite.
+    fn selection_point_at(&self, pane: PaneId, x: f32, y: f32) -> Option<(Point, Side)> {
+        let content = self.pane_content(pane)?;
+        if y < content.y {
+            let pu = self.panes.get(&pane)?;
+            let term = pu.handle.term.lock();
+            let line = Line(-(term.grid().display_offset() as i32));
+            return Some((Point::new(line, Column(0)), Side::Left));
+        }
+        if y >= content.bottom() {
+            let pu = self.panes.get(&pane)?;
+            let term = pu.handle.term.lock();
+            let line = Line(term.screen_lines() as i32 - 1 - term.grid().display_offset() as i32);
+            let col = Column(term.columns().saturating_sub(1));
+            return Some((Point::new(line, col), Side::Right));
+        }
+        self.cell_at(pane, x, y)
+    }
+
+    /// Auto-scroll al arrastrar una selección fuera del borde superior o inferior del pane.
+    fn tick_select_scroll(&mut self, now: Instant) -> Option<Instant> {
+        let Some(Press::Select { pane, .. }) = self.press else {
+            return None;
+        };
+        let content = self.pane_content(pane)?;
+        let my = self.mouse.1;
+        let (above, overflow_px) = if my < content.y {
+            (true, content.y - my)
+        } else if my >= content.bottom() {
+            (false, my - content.bottom())
+        } else {
+            if let Some(Press::Select {
+                last_scroll,
+                scroll_acc,
+                ..
+            }) = &mut self.press
+            {
+                *last_scroll = None;
+                *scroll_acc = 0.0;
+            }
+            return None;
+        };
+
+        let can_scroll = {
+            let pu = self.panes.get(&pane)?;
+            let term = pu.handle.term.lock();
+            let offset = term.grid().display_offset();
+            if above {
+                offset < term.grid().history_size()
+            } else {
+                offset > 0
+            }
+        };
+        if !can_scroll {
+            if let Some(Press::Select {
+                last_scroll,
+                scroll_acc,
+                ..
+            }) = &mut self.press
+            {
+                *last_scroll = None;
+                *scroll_acc = 0.0;
+            }
+            return None;
+        }
+
+        let speed = select_scroll_speed(overflow_px / self.scale);
+        let (steps, acc) = {
+            let Some(Press::Select {
+                last_scroll,
+                scroll_acc,
+                ..
+            }) = &mut self.press
+            else {
+                return None;
+            };
+            match *last_scroll {
+                None => {
+                    *last_scroll = Some(now);
+                    *scroll_acc = 0.0;
+                    (1i32, 0.0)
+                }
+                Some(prev) => {
+                    let dt = now.duration_since(prev).as_secs_f32().min(0.1);
+                    *last_scroll = Some(now);
+                    *scroll_acc += speed * dt;
+                    let s = scroll_acc.trunc() as i32;
+                    *scroll_acc -= s as f32;
+                    (s, *scroll_acc)
+                }
+            }
+        };
+
+        let mut still_can_scroll = true;
+        if steps > 0
+            && let Some(pu) = self.panes.get_mut(&pane)
+        {
+            let delta = if above { steps } else { -steps };
+            let mut term = pu.handle.term.lock();
+            let before = term.grid().display_offset();
+            term.scroll_display(Scroll::Delta(delta));
+            let after = term.grid().display_offset();
+            still_can_scroll = if above {
+                after < term.grid().history_size()
+            } else {
+                after > 0
+            };
+            if after != before {
+                let (pt, side) = if above {
+                    (Point::new(Line(-(after as i32)), Column(0)), Side::Left)
+                } else {
+                    (
+                        Point::new(
+                            Line(term.screen_lines() as i32 - 1 - after as i32),
+                            Column(term.columns().saturating_sub(1)),
+                        ),
+                        Side::Right,
+                    )
+                };
+                if let Some(sel) = term.selection.as_mut() {
+                    sel.update(pt, side);
+                }
+                drop(term);
+                pu.dirty = true;
+                self.needs_redraw = true;
+            }
+        }
+
+        if !still_can_scroll {
+            return None;
+        }
+        let wait_ms = (((1.0 - acc).max(0.0) / speed) * 1000.0)
+            .ceil()
+            .clamp(16.0, 120.0) as u64;
+        Some(now + Duration::from_millis(wait_ms))
     }
 
     fn mouse_mode(&self, pane: PaneId) -> bool {
@@ -1679,10 +1865,20 @@ impl App {
     fn mouse_input(&mut self, state: ElementState, button: MouseButton) {
         let (x, y) = self.mouse;
         if state == ElementState::Released {
-            if let Some(Press::MouseReport { pane }) = self.press.take() {
-                self.sgr_mouse(pane, 0, false);
+            match self.press.take() {
+                Some(Press::MouseReport { pane }) => {
+                    self.sgr_mouse(pane, 0, false);
+                }
+                Some(Press::Select { pane, .. }) if button == MouseButton::Left => {
+                    if self.config.copy_on_select {
+                        self.copy_pane(pane, true);
+                    }
+                }
+                Some(other @ Press::Select { .. }) => {
+                    self.press = Some(other);
+                }
+                _ => {}
             }
-            self.press = None;
             return;
         }
         if button != MouseButton::Left {
@@ -1799,7 +1995,11 @@ impl App {
                     drop(term);
                     pu.dirty = true;
                     self.needs_redraw = true;
-                    self.press = Some(Press::Select { pane: p });
+                    self.press = Some(Press::Select {
+                        pane: p,
+                        last_scroll: None,
+                        scroll_acc: 0.0,
+                    });
                 }
             }
             None => {}
@@ -1883,4 +2083,10 @@ impl App {
             self.needs_redraw = true;
         }
     }
+}
+
+/// Velocidad de auto-scroll (líneas/segundo) según la distancia en puntos fuera del borde.
+fn select_scroll_speed(overflow_pt: f32) -> f32 {
+    let d = overflow_pt.max(0.0);
+    (8.0 + d * 0.45 + (d / 20.0).powi(2) * 4.0).min(240.0)
 }
