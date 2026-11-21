@@ -418,6 +418,10 @@ struct Client {
     buf: Vec<u8>,
     /// Respuestas pendientes de escribir (el socket nunca se escribe bloqueando).
     out: VecDeque<u8>,
+    /// El cliente cerró su extremo de escritura (half-close); esperar respuestas pendientes.
+    read_closed: bool,
+    /// Peticiones reenviadas a la UI pendientes de `Command::IpcReply`.
+    pending_replies: usize,
 }
 
 /// Un cliente que acumula más que esto sin leer se desconecta.
@@ -621,7 +625,12 @@ impl Inner {
                     self.reap.push((Instant::now() + KILL_GRACE, groups));
                 }
             }
-            Command::IpcReply { client, response } => self.reply(client, &response),
+            Command::IpcReply { client, response } => {
+                if let Some(c) = self.clients.get_mut(&client) {
+                    c.pending_replies = c.pending_replies.saturating_sub(1);
+                }
+                self.reply(client, &response);
+            }
             Command::SetPalette(p) => self.palette = *p,
             Command::Shutdown => {}
         }
@@ -936,6 +945,8 @@ impl Inner {
                                 stream,
                                 buf: Vec::new(),
                                 out: VecDeque::new(),
+                                read_closed: false,
+                                pending_replies: 0,
                             },
                         );
                     }
@@ -953,27 +964,28 @@ impl Inner {
     }
 
     fn read_client(&mut self, id: u64) {
-        let mut closed = false;
+        let mut read_eof = false;
+        let mut fatal = false;
         let mut lines = Vec::new();
         if let Some(c) = self.clients.get_mut(&id) {
             let mut tmp = [0u8; 4096];
             loop {
                 match c.stream.read(&mut tmp) {
                     Ok(0) => {
-                        closed = true;
+                        read_eof = true;
                         break;
                     }
                     Ok(n) => {
                         c.buf.extend_from_slice(&tmp[..n]);
                         if c.buf.len() > 1 << 20 {
-                            closed = true;
+                            fatal = true;
                             break;
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(_) => {
-                        closed = true;
+                        fatal = true;
                         break;
                     }
                 }
@@ -983,8 +995,9 @@ impl Inner {
                 lines.push(line);
             }
         }
-        if !closed {
-            self.rearm_client(id);
+        if fatal {
+            self.drop_client(id);
+            return;
         }
         for line in lines {
             let text = String::from_utf8_lossy(&line);
@@ -997,9 +1010,10 @@ impl Inner {
                 Err(e) => self.reply(id, &Response::error(format!("petición inválida: {e}"))),
             }
         }
-        if closed {
-            self.drop_client(id);
+        if read_eof && let Some(c) = self.clients.get_mut(&id) {
+            c.read_closed = true;
         }
+        self.rearm_client(id);
     }
 
     fn request(&mut self, client: u64, req: Request) {
@@ -1051,12 +1065,17 @@ impl Inner {
                 }
                 self.reply(client, &Response::ok());
             }
-            other => self.shared.emit(|ob| {
-                ob.events.push(ReactorEvent::Ipc {
-                    client,
-                    request: other,
-                })
-            }),
+            other => {
+                if let Some(c) = self.clients.get_mut(&client) {
+                    c.pending_replies += 1;
+                }
+                self.shared.emit(|ob| {
+                    ob.events.push(ReactorEvent::Ipc {
+                        client,
+                        request: other,
+                    })
+                });
+            }
         }
     }
 
@@ -1106,16 +1125,36 @@ impl Inner {
     }
 
     /// Vuelve a pedir eventos del cliente (los registros son de un solo disparo):
-    /// lectura siempre y escritura solo si hay respuestas pendientes.
+    /// lectura si no hizo half-close y escritura solo si hay respuestas pendientes.
     fn rearm_client(&mut self, id: u64) {
-        if let Some(c) = self.clients.get(&id) {
-            let k = key(id, KIND_CLIENT);
-            let interest = if c.out.is_empty() {
-                Event::readable(k)
-            } else {
-                Event::all(k)
-            };
-            let _ = self.poller.modify(&c.stream, interest);
+        let state = self
+            .clients
+            .get(&id)
+            .map(|c| (c.read_closed, c.pending_replies, c.out.is_empty()));
+        match state {
+            None => {}
+            Some((true, 0, true)) => self.drop_client(id),
+            Some((true, _, true)) => {
+                // Half-close con respuestas aún pendientes en la UI: no rearmar lectura.
+            }
+            Some((true, _, false)) => {
+                if let Some(c) = self.clients.get(&id) {
+                    let _ = self
+                        .poller
+                        .modify(&c.stream, Event::writable(key(id, KIND_CLIENT)));
+                }
+            }
+            Some((false, _, out_empty)) => {
+                if let Some(c) = self.clients.get(&id) {
+                    let k = key(id, KIND_CLIENT);
+                    let interest = if out_empty {
+                        Event::readable(k)
+                    } else {
+                        Event::all(k)
+                    };
+                    let _ = self.poller.modify(&c.stream, interest);
+                }
+            }
         }
     }
 
@@ -1376,6 +1415,47 @@ mod tests {
         assert!(
             wakeups_after - wakeups_before < 5,
             "bucle activo detectado: wakeups pasaron de {wakeups_before} a {wakeups_after}"
+        );
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_half_close_receives_ui_reply() {
+        use std::net::Shutdown;
+        let dir = std::env::temp_dir().join(format!("gt-reactor-hc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("hc.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&vord_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let mut s = UnixStream::connect(&sock).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(b"{\"cmd\":\"list_panes\"}\n").unwrap();
+        s.shutdown(Shutdown::Write).unwrap();
+
+        // Simular la UI respondiendo tras recibir ReactorEvent::Ipc.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut replied = false;
+        while Instant::now() < deadline && !replied {
+            std::thread::sleep(Duration::from_millis(10));
+            for ev in reactor.take().events {
+                if let ReactorEvent::Ipc { client, .. } = ev {
+                    reactor.ipc_reply(client, Response::Panes { panes: Vec::new() });
+                    replied = true;
+                }
+            }
+        }
+        assert!(replied, "el reactor debía reenviar la petición IPC a la UI");
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(
+            resp.contains("\"panes\":[]"),
+            "respuesta inesperada tras half-close: {resp:?}"
         );
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

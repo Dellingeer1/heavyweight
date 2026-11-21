@@ -109,12 +109,13 @@ pub enum Response {
         ok: bool,
         pane: u64,
     },
-    Ok {
-        ok: bool,
-    },
+    /// Debe ir antes de `Ok`: `{"ok":false,"error":...}` encajaría en `Ok` si fuera después.
     Error {
         ok: bool,
         error: String,
+    },
+    Ok {
+        ok: bool,
     },
 }
 
@@ -151,5 +152,31 @@ mod tests {
         );
         let s = serde_json::to_string(&Request::ListAgents).unwrap();
         assert_eq!(s, r#"{"cmd":"list_agents"}"#);
+    }
+
+    #[test]
+    fn response_json_roundtrip() {
+        let err = Response::error("pane inexistente");
+        let s = serde_json::to_string(&err).unwrap();
+        let back: Response = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, err);
+
+        let ok = Response::ok();
+        let s = serde_json::to_string(&ok).unwrap();
+        let back: Response = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, ok);
+
+        let pane = Response::Pane { ok: true, pane: 42 };
+        let s = serde_json::to_string(&pane).unwrap();
+        let back: Response = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, pane);
+
+        let stats = Response::Stats {
+            ok: true,
+            stats: serde_json::Map::new(),
+        };
+        let s = serde_json::to_string(&stats).unwrap();
+        let back: Response = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, stats);
     }
 }
