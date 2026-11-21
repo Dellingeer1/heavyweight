@@ -5,22 +5,22 @@
 //! [`ReactorEvent`]s más el conjunto de panes con salida nueva (`dirty`).
 
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{Event as TermEvent, EventListener, OnResize, WindowSize};
+use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config as TermConfig, Osc52, Term};
-use alacritty_terminal::tty::{self, Pty, Shell};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use vord_core::ipc::{Request, Response};
 use vord_core::{AgentState, PaneId};
@@ -31,6 +31,7 @@ use rustc_hash::FxHashMap;
 use crate::agents::Registry;
 use crate::palette::Palette;
 use crate::proc;
+use crate::pty::Pty;
 
 /// Tamaño de lectura por llamada.
 const READ_CHUNK: usize = 64 * 1024;
@@ -76,13 +77,25 @@ pub struct PaneHandle {
     pub term: SharedTerm,
     /// PID del shell (o comando) del pane.
     pub pid: i32,
-    pub master_fd: i32,
+    master: Arc<File>,
+    alive: Arc<AtomicBool>,
 }
 
 impl PaneHandle {
+    /// Grupo de procesos en primer plano del PTY (si sigue vivo).
+    pub fn foreground_pgid(&self) -> Option<i32> {
+        if !self.alive.load(Ordering::Acquire) {
+            return None;
+        }
+        proc::foreground_pgid(self.master.as_raw_fd())
+    }
+
     /// cwd actual del proceso en primer plano (o del shell).
     pub fn cwd(&self) -> Option<PathBuf> {
-        proc::foreground_pgid(self.master_fd)
+        if !self.alive.load(Ordering::Acquire) {
+            return None;
+        }
+        proc::foreground_pgid(self.master.as_raw_fd())
             .and_then(proc::cwd)
             .or_else(|| proc::cwd(self.pid))
     }
@@ -148,6 +161,7 @@ pub enum Command {
         pty: Box<Pty>,
         term: SharedTerm,
         size: WindowSize,
+        alive: Arc<AtomicBool>,
     },
     Write {
         pane: PaneId,
@@ -254,44 +268,10 @@ impl Reactor {
 
     /// Crea el PTY y el `Term` y los entrega al reactor.
     pub fn spawn(&self, pane: PaneId, opts: &SpawnOptions) -> io::Result<PaneHandle> {
-        let mut env = std::collections::HashMap::new();
-        env.insert("TERM".into(), "xterm-256color".into());
-        env.insert("COLORTERM".into(), "truecolor".into());
-        env.insert("TERM_PROGRAM".into(), "Vord".into());
-        env.insert(
-            "TERM_PROGRAM_VERSION".into(),
-            env!("CARGO_PKG_VERSION").into(),
-        );
-        env.insert("VORD_PANE_ID".into(), pane.0.to_string());
-        env.insert("VORD_SOCKET".into(), opts.socket.display().to_string());
-        if std::env::var_os("LANG").is_none() {
-            env.insert("LANG".into(), "es_CL.UTF-8".into());
-        }
-        let shell_path = opts
-            .shell
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or_else(|| std::env::var("SHELL").ok())
-            .unwrap_or_else(|| "/bin/zsh".into());
-        let shell = match &opts.command {
-            Some(cmd) => Some(Shell::new(
-                shell_path,
-                vec!["-l".into(), "-i".into(), "-c".into(), cmd.clone()],
-            )),
-            None if opts.shell.as_deref().is_some_and(|s| !s.is_empty()) => {
-                Some(Shell::new(shell_path, vec!["-l".into()]))
-            }
-            None => None,
-        };
-        let options = tty::Options {
-            shell,
-            working_directory: opts.cwd.is_dir().then(|| opts.cwd.clone()),
-            drain_on_exit: false,
-            env,
-        };
-        let pty = tty::new(&options, opts.size, pane.0)?;
-        let pid = pty.child().id() as i32;
-        let master_fd = pty.file().as_raw_fd();
+        let pty = Pty::spawn(pane, opts)?;
+        let pid = pty.pid();
+        let master = pty.master_handle();
+        let alive = Arc::new(AtomicBool::new(true));
         let config = TermConfig {
             scrolling_history: opts.scrollback,
             kitty_keyboard: true,
@@ -313,12 +293,14 @@ impl Reactor {
             pty: Box::new(pty),
             term: term.clone(),
             size: opts.size,
+            alive: alive.clone(),
         });
         Ok(PaneHandle {
             id: pane,
             term,
             pid,
-            master_fd,
+            master,
+            alive,
         })
     }
 
@@ -421,8 +403,14 @@ struct RPane {
     size: WindowSize,
     write_q: VecDeque<u8>,
     want_write: bool,
+    eof: bool,
+    alive: Arc<AtomicBool>,
     agent: AgentTrack,
     check_at: Option<Instant>,
+    /// PID del shell interactivo, resuelto una vez (0 = sin resolver). En macOS
+    /// el hijo directo es `/usr/bin/login`, que hace fork del shell; el shell
+    /// interactivo crea su propio grupo, así que hay que compararse con él.
+    shell_pid: i32,
 }
 
 struct Client {
@@ -512,10 +500,10 @@ impl Inner {
     }
 
     fn shutdown(&mut self) {
-        for (_, p) in self.panes.drain() {
-            unsafe { libc::kill(p.pty.child().id() as i32, libc::SIGHUP) };
-            // No esperar a los hijos: el kernel envía SIGHUP al cerrar el master.
-            std::mem::forget(p.pty);
+        for (_, mut p) in self.panes.drain() {
+            p.alive.store(false, Ordering::Release);
+            // No esperar a los hijos: envía SIGHUP y suelta el master sin bloquear.
+            p.pty.detach_on_shutdown();
         }
         if self.listener.is_some() {
             let _ = std::fs::remove_file(&self.socket);
@@ -546,23 +534,33 @@ impl Inner {
                 pty,
                 term,
                 size,
+                alive,
             } => {
                 let fd_key = key(pane.0, KIND_PTY);
+                let mut eof = false;
                 if let Err(e) = unsafe {
                     self.poller
                         .add_with_mode(pty.file(), Event::readable(fd_key), PollMode::Level)
                 } {
                     log::error!("registrar pty {pane:?}: {e}");
+                    eof = true;
                 }
-                if let Some(pid) = std::num::NonZeroI32::new(pty.child().id() as i32) {
-                    let filter = unsafe { Process::from_pid(pid, ProcessOps::Exit) };
-                    if let Err(e) =
-                        self.poller
-                            .add_filter(filter, key(pane.0, KIND_PROC), PollMode::Oneshot)
+                let pid = pty.pid();
+                let proc_ok = if let Some(nz) = std::num::NonZeroI32::new(pid) {
+                    let filter = unsafe { Process::from_pid(nz, ProcessOps::Exit) };
+                    match self
+                        .poller
+                        .add_filter(filter, key(pane.0, KIND_PROC), PollMode::Oneshot)
                     {
-                        log::warn!("vigilar salida de {pane:?}: {e}");
+                        Ok(()) => true,
+                        Err(e) => {
+                            log::debug!("vigilar salida de {pane:?} (pid {pid}): {e}");
+                            false
+                        }
                     }
-                }
+                } else {
+                    false
+                };
                 self.panes.insert(
                     pane,
                     RPane {
@@ -572,10 +570,18 @@ impl Inner {
                         size,
                         write_q: VecDeque::new(),
                         want_write: false,
+                        eof,
+                        alive,
                         agent: AgentTrack::default(),
                         check_at: None,
+                        shell_pid: 0,
                     },
                 );
+                // Si el hijo ya había terminado antes de Attach, cerrar el pane de inmediato
+                // para evitar que el fd en modo Level gire al 100% de CPU.
+                if !proc_ok || child_already_exited(pid) {
+                    self.child_exited(pane);
+                }
             }
             Command::Write { pane, bytes } => {
                 if let Some(p) = self.panes.get_mut(&pane) {
@@ -591,7 +597,9 @@ impl Inner {
                         || p.size.cell_height != size.cell_height)
                 {
                     p.size = size;
-                    p.pty.on_resize(size);
+                    if let Err(e) = p.pty.resize(size) {
+                        log::debug!("resize {pane:?}: {e}");
+                    }
                 }
             }
             Command::Kill { pane } => {
@@ -599,7 +607,7 @@ impl Inner {
                     // Grupos a terminar: el de la sesión del pane (pgid = pid del
                     // hijo, por setsid) y el que está en primer plano (lo que el
                     // usuario corría, p. ej. un agente o un `sleep` con trap HUP).
-                    let pid = p.pty.child().id() as i32;
+                    let pid = p.pty.pid();
                     let mut groups = vec![pid];
                     if let Some(fg) = proc::foreground_pgid(p.pty.file().as_raw_fd())
                         && fg != pid
@@ -619,14 +627,18 @@ impl Inner {
         }
     }
 
-    fn read_pane(&mut self, pane: PaneId) {
+    fn drain_pane_read(&mut self, pane: PaneId) -> bool {
         let Some(p) = self.panes.get_mut(&pane) else {
-            return;
+            return false;
         };
         let mut total = 0usize;
+        let mut hit_eof = false;
         loop {
             match p.pty.file().read(&mut self.buf) {
-                Ok(0) => break,
+                Ok(0) => {
+                    hit_eof = true;
+                    break;
+                }
                 Ok(n) => {
                     total += n;
                     self.shared
@@ -645,7 +657,11 @@ impl Inner {
                 {
                     break;
                 }
-                Err(_) => break, // EIO: el proceso terminó; lo maneja el filtro de salida.
+                Err(_) => {
+                    // EIO u otro error fatal en el master: el esclavo cerró.
+                    hit_eof = true;
+                    break;
+                }
             }
         }
         if total > 0 {
@@ -665,12 +681,37 @@ impl Inner {
                 });
             }
         }
+        if hit_eof && !p.eof {
+            // Quitar del poller en modo Level para no girar al 100% de CPU mientras
+            // llega EVFILT_PROC (o si el hijo ya salió).
+            let _ = self.poller.delete(p.pty.file());
+            p.eof = true;
+            p.want_write = false;
+        }
+        hit_eof
+    }
+
+    fn read_pane(&mut self, pane: PaneId) {
+        let hit_eof = self.drain_pane_read(pane);
+        if hit_eof {
+            let exited = self
+                .panes
+                .get(&pane)
+                .is_some_and(|p| child_already_exited(p.pty.pid()));
+            if exited {
+                self.child_exited(pane);
+            }
+        }
     }
 
     fn flush_writes(&mut self, pane: PaneId) {
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
         };
+        if p.eof {
+            p.write_q.clear();
+            return;
+        }
         while !p.write_q.is_empty() {
             let (a, _) = p.write_q.as_slices();
             match p.pty.file().write(a) {
@@ -704,20 +745,19 @@ impl Inner {
 
     fn child_exited(&mut self, pane: PaneId) {
         // Leer lo que quede antes de cerrar.
-        self.read_pane(pane);
-        let Some(p) = self.panes.remove(&pane) else {
+        if self.panes.get(&pane).is_some_and(|p| !p.eof) {
+            self.drain_pane_read(pane);
+        }
+        let Some(mut p) = self.panes.remove(&pane) else {
             return;
         };
-        let _ = self.poller.delete(p.pty.file());
-        let pid = p.pty.child().id() as i32;
-        let mut status = 0;
-        let code = unsafe {
-            if libc::waitpid(pid, &mut status, libc::WNOHANG) == pid && libc::WIFEXITED(status) {
-                Some(libc::WEXITSTATUS(status))
-            } else {
-                None
-            }
-        };
+        // Marcar como muerto ANTES de recolectar el PID para evitar consultas sobre
+        // un PID reutilizado desde PaneHandle::cwd().
+        p.alive.store(false, Ordering::Release);
+        if !p.eof {
+            let _ = self.poller.delete(p.pty.file());
+        }
+        let code = p.pty.try_wait().ok().flatten().flatten();
         drop(p);
         self.shared
             .emit(|ob| ob.events.push(ReactorEvent::Exited { pane, code }));
@@ -828,7 +868,7 @@ impl Inner {
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
         };
-        let shell_pid = p.pty.child().id() as i32;
+        let shell_pid = resolve_shell_pid(p);
         let pgid = proc::foreground_pgid(p.pty.file().as_raw_fd()).unwrap_or(shell_pid);
 
         // El shell puede hacer `exec` del agente (mismo pid), así que se
@@ -1086,6 +1126,50 @@ impl Inner {
     }
 }
 
+/// PID del shell del pane. Si el hijo directo es `login`, usa su hijo (el shell
+/// real) y lo cachea; mientras `login` aún no haya hecho fork, devuelve el PID
+/// de `login` sin cachear.
+fn resolve_shell_pid(p: &mut RPane) -> i32 {
+    if p.shell_pid != 0 {
+        return p.shell_pid;
+    }
+    let pid = p.pty.pid();
+    let is_login = proc::exe_path(pid).is_some_and(|e| proc::basename(&e) == "login");
+    if !is_login {
+        p.shell_pid = pid;
+        return pid;
+    }
+    match proc::child_pids(pid).first() {
+        Some(&child) => {
+            p.shell_pid = child;
+            child
+        }
+        None => pid,
+    }
+}
+
+/// Comprueba si el proceso hijo ya terminó sin recolectarlo (preserva el zombie
+/// hasta que `child_exited` marque `alive = false` y llame a `try_wait`).
+fn child_already_exited(pid: i32) -> bool {
+    if pid <= 0 {
+        return true;
+    }
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if r == 0 {
+        info.si_pid != 0
+    } else {
+        io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+    }
+}
+
 /// Texto de las últimas `n` líneas de la pantalla (sin scrollback).
 pub fn screen_tail(term: &SharedTerm, n: usize) -> String {
     let term = term.lock();
@@ -1152,7 +1236,7 @@ mod tests {
         let mut victim = None;
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
-            if let Some(pg) = proc::foreground_pgid(pane.master_fd)
+            if let Some(pg) = pane.foreground_pgid()
                 && proc::exe_path(pg).is_some_and(|e| e.ends_with("/sleep"))
             {
                 victim = Some(pg);
@@ -1229,6 +1313,70 @@ mod tests {
         let mut buf = [0u8; 256];
         let n = s.read(&mut buf).unwrap();
         assert!(String::from_utf8_lossy(&buf[..n]).contains("\"ok\":true"));
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn immediate_exit_does_not_spin_and_disables_cwd() {
+        let dir = std::env::temp_dir().join(format!("gt-reactor-fast-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("f.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&vord_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let opts = SpawnOptions {
+            cwd: dir.clone(),
+            command: Some("exit 7".into()),
+            shell: Some("/bin/sh".into()),
+            scrollback: 100,
+            size: size(),
+            socket: sock.clone(),
+        };
+        let pane = reactor.spawn(PaneId(11), &opts).unwrap();
+        // Redimensionar un pane que está saliendo nunca debe abortar el proceso.
+        reactor.resize(
+            PaneId(11),
+            WindowSize {
+                num_lines: 30,
+                num_cols: 90,
+                cell_width: 8,
+                cell_height: 16,
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exited = None;
+        while Instant::now() < deadline && exited.is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+            for ev in reactor.take().events {
+                if let ReactorEvent::Exited { pane, code } = ev {
+                    exited = Some((pane, code));
+                }
+            }
+        }
+        assert_eq!(exited, Some((PaneId(11), Some(7))));
+        assert!(pane.cwd().is_none(), "cwd() debe devolver None tras salir");
+        let wakeups_before = reactor
+            .stats()
+            .into_iter()
+            .find(|(k, _)| *k == "reactor_poll_wakeups")
+            .unwrap()
+            .1;
+        std::thread::sleep(Duration::from_millis(120));
+        let wakeups_after = reactor
+            .stats()
+            .into_iter()
+            .find(|(k, _)| *k == "reactor_poll_wakeups")
+            .unwrap()
+            .1;
+        assert!(
+            wakeups_after - wakeups_before < 5,
+            "bucle activo detectado: wakeups pasaron de {wakeups_before} a {wakeups_after}"
+        );
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

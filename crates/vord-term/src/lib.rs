@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod palette;
 pub mod proc;
+pub mod pty;
 pub mod reactor;
 
 pub use alacritty_terminal;
