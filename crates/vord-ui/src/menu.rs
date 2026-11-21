@@ -57,6 +57,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
     let file = Submenu::new("Archivo", true);
     let _ = file.append_items(&[
         &a(Action::NewTab),
+        &a(Action::RenameTab),
         &a(Action::NewProject),
         &PredefinedMenuItem::separator(),
         &a(Action::SplitRight),

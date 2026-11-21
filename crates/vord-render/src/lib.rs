@@ -178,23 +178,38 @@ impl Layer {
         max_w: f32,
     ) -> f32 {
         let total = ts.measure(s, style);
-        let ellipsis_w = if total > max_w {
-            ts.measure("…", style)
-        } else {
-            0.0
-        };
         let mut pen = x;
+        if total > max_w {
+            let ellipsis_w = ts.measure("…", style);
+            let budget = (max_w - ellipsis_w).max(0.0);
+            let mut used = 0.0;
+            let mut cut = 0;
+            for (idx, ch) in s.char_indices() {
+                let Some(g) = ts.glyph(ch, style) else {
+                    continue;
+                };
+                if used + g.advance > budget {
+                    break;
+                }
+                used += g.advance;
+                cut = idx + ch.len_utf8();
+            }
+            for ch in s[..cut].trim_end().chars() {
+                if let Some(g) = ts.glyph(ch, style) {
+                    self.glyph(&g, pen, baseline, color);
+                    pen += g.advance;
+                }
+            }
+            if let Some(e) = ts.glyph('…', style) {
+                self.glyph(&e, pen, baseline, color);
+                pen += e.advance;
+            }
+            return pen - x;
+        }
         for ch in s.chars() {
             let Some(g) = ts.glyph(ch, style) else {
                 continue;
             };
-            if total > max_w && pen + g.advance > x + max_w - ellipsis_w {
-                if let Some(e) = ts.glyph('…', style) {
-                    self.glyph(&e, pen, baseline, color);
-                    pen += e.advance;
-                }
-                break;
-            }
             self.glyph(&g, pen, baseline, color);
             pen += g.advance;
         }

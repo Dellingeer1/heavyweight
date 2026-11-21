@@ -22,6 +22,8 @@ USO:
   vord clear [--pane N]          Vuelve a la detección por pantalla
   vord send --pane N TEXTO       Escribe TEXTO en un pane
   vord new-tab [--cwd DIR] [--command CMD]
+  vord rename-tab [--pane N] [NOMBRE]
+                                    Renombra el tab (sin NOMBRE vuelve al automático)
   vord focus --pane N
   vord hook EVENTO [--agent A] [--json]
                                     Para hooks de agentes (lee JSON de stdin)
@@ -77,6 +79,20 @@ fn main() {
             },
             true,
         ),
+        Some("rename-tab") => {
+            let pane = flag(&args[1..], "--pane")
+                .or_else(|| std::env::var("VORD_PANE_ID").ok())
+                .and_then(|p| p.trim().parse().ok());
+            let name = positional(&args[1..]).join(" ");
+            let name = name.trim().to_string();
+            cli(
+                Request::RenameTab {
+                    pane,
+                    name: (!name.is_empty()).then_some(name),
+                },
+                false,
+            )
+        }
         Some("focus") => match pane_arg(&args[1..]) {
             Some(pane) => cli(Request::Focus { pane }, false),
             None => missing_pane(),
@@ -320,14 +336,25 @@ fn cli(req: Request, print: bool) -> i32 {
                 println!("Sin agentes activos");
             }
             for a in agents {
-                println!(
-                    "{:>4}  {:<10} {:<8} {} · tab {}",
-                    a.pane,
-                    a.agent,
-                    a.status.label(),
-                    a.workspace,
-                    a.tab
-                );
+                if let Some(title) = &a.title {
+                    println!(
+                        "{:>4}  {:<10} {:<8} {} · tab {}  {title}",
+                        a.pane,
+                        a.agent,
+                        a.status.label(),
+                        a.workspace,
+                        a.tab
+                    );
+                } else {
+                    println!(
+                        "{:>4}  {:<10} {:<8} {} · tab {}",
+                        a.pane,
+                        a.agent,
+                        a.status.label(),
+                        a.workspace,
+                        a.tab
+                    );
+                }
             }
             0
         }

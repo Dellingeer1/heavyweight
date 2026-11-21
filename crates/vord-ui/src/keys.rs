@@ -14,6 +14,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Action {
     NewTab,
+    RenameTab,
     Close,
     SplitRight,
     SplitDown,
@@ -64,6 +65,7 @@ impl Action {
         }
         Some(match s.as_str() {
             "new_tab" => Self::NewTab,
+            "rename_tab" => Self::RenameTab,
             "close" | "close_pane" => Self::Close,
             "split_right" => Self::SplitRight,
             "split_down" => Self::SplitDown,
@@ -102,6 +104,7 @@ impl Action {
     pub fn label(self) -> String {
         match self {
             Self::NewTab => "Nueva terminal".into(),
+            Self::RenameTab => "Renombrar tab".into(),
             Self::Close => "Cerrar terminal".into(),
             Self::SplitRight => "Dividir a la derecha".into(),
             Self::SplitDown => "Dividir hacia abajo".into(),
@@ -290,6 +293,7 @@ impl Keymap {
             }
         };
         bind("cmd+t", Action::NewTab);
+        bind("cmd+shift+e", Action::RenameTab);
         bind("cmd+w", Action::Close);
         bind("cmd+d", Action::SplitRight);
         bind("cmd+shift+d", Action::SplitDown);

@@ -1,6 +1,7 @@
 //! Construcción de la escena: barra de título con tabs, panel lateral
 //! (expandido o rail de iconos), panes como "islas" y overlays.
 
+use std::path::Path;
 use std::time::Instant;
 
 use vord_core::agent::display_name;
@@ -54,6 +55,8 @@ pub struct HitBox {
 pub struct AgentRow {
     pub pane: PaneId,
     pub name: String,
+    /// Título del chat (vía OSC 0/2) o nombre manual del tab, si existe.
+    pub title: Option<String>,
     pub status: AgentStatus,
     pub workspace: String,
     pub tab: usize,
@@ -164,6 +167,35 @@ impl App {
         )
     }
 
+    /// Título útil para un pane con agente: nombre manual del tab (prioritario
+    /// si el tab tiene un solo pane) o título de chat emitido por el harness vía
+    /// OSC 0/2. Devuelve `None` si no hay título propio (p. ej. Antigravity).
+    pub fn agent_title_for(
+        &self,
+        pane: PaneId,
+        tab: &vord_core::Tab,
+        ws_name: Option<&str>,
+    ) -> Option<String> {
+        let pu = self.panes.get(&pane)?;
+        let a = pu.agent.as_ref()?;
+        let harness_name = display_name(&a.kind);
+        let custom = tab
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&harness_name));
+        let cwd = tab.panes.get(&pane).map(|m| m.cwd.as_path());
+        let chat = pu
+            .title
+            .as_deref()
+            .and_then(|t| agent_chat_title(&a.kind, t, cwd, ws_name));
+        if tab.tree.leaves().len() == 1 {
+            custom.map(str::to_string).or(chat)
+        } else {
+            chat.or_else(|| custom.map(str::to_string))
+        }
+    }
+
     pub fn agent_rows(&self) -> Vec<AgentRow> {
         let mut rows = Vec::new();
         for w in &self.session.workspaces {
@@ -173,6 +205,7 @@ impl App {
                         rows.push(AgentRow {
                             pane: p,
                             name: display_name(&a.kind),
+                            title: self.agent_title_for(p, t, Some(&w.name)),
                             status: a.status(),
                             workspace: w.name.clone(),
                             tab: ti,
@@ -308,7 +341,8 @@ impl App {
         }
 
         // ---------------------------------------------------- overlays
-        if let Some(text) = self.preedit.clone()
+        if self.tab_edit.is_none()
+            && let Some(text) = self.preedit.clone()
             && let Some(fp) = focused
         {
             self.draw_preedit(&mut overlay, fp, &visible, &text);
@@ -415,34 +449,110 @@ impl App {
             return;
         };
         let ws = self.session.workspaces[ws_idx].clone();
+        let edit_state = self
+            .tab_edit
+            .as_ref()
+            .filter(|e| e.workspace == ws_idx)
+            .cloned();
+        let preedit = self.preedit.clone();
         let pill_h = 26.0 * s;
         let y = ((TITLE_H * s - pill_h) / 2.0).round();
         let mut x = x0;
         let (ascent, line_h) = self.ts().ui_line(FontStyle::Ui);
         let baseline = (y + (pill_h - line_h) / 2.0 + ascent).round();
         let max_right = win_w - 220.0 * s;
+        let close_w = 18.0 * s;
+        let base_max_label_w = 150.0 * s;
+
+        struct TabItem {
+            label: String,
+            num: String,
+            num_w: f32,
+            natural_w: f32,
+            agent: Option<AgentStatus>,
+            agent_name: Option<String>,
+            editing: bool,
+        }
+
+        let mut items = Vec::with_capacity(ws.tabs.len());
+        let mut total_natural_w = 0.0f32;
+        let mut total_fixed_w = 0.0f32;
         for (i, tab) in ws.tabs.iter().enumerate() {
-            let active = i == ws.active_tab;
-            let label = self.tab_label(tab);
+            let label = self.tab_label_for(tab, Some(&ws.name));
             let num = format!("{}", i + 1);
-            let num_w = self.ts().measure(&num, FontStyle::UiSmallBold);
-            let label_w = self.ts().measure(&label, FontStyle::Ui).min(150.0 * s);
             let agent = self.aggregate(tab.tree.leaves().into_iter());
+            let agent_name = self
+                .panes
+                .get(&tab.focused)
+                .and_then(|pu| pu.agent.as_ref())
+                .map(|a| display_name(&a.kind));
+            let editing = edit_state.as_ref().is_some_and(|e| e.tab_id == tab.id);
+            let (num_w, natural_w) = {
+                let ts = self.ts();
+                (
+                    ts.measure(&num, FontStyle::UiSmallBold),
+                    ts.measure(&label, FontStyle::Ui),
+                )
+            };
             let dot_w = if agent.is_some() { 14.0 * s } else { 0.0 };
-            let close_w = 18.0 * s;
-            let pw =
-                (12.0 * s + num_w + 8.0 * s + label_w + dot_w + close_w + 6.0 * s).max(90.0 * s);
-            if x + pw > max_right && i > ws.active_tab {
+            let fixed = 12.0 * s + num_w + 8.0 * s + dot_w + close_w + 6.0 * s;
+            let lw = if editing {
+                base_max_label_w
+            } else {
+                natural_w.min(base_max_label_w)
+            };
+            total_natural_w += (fixed + lw).max(90.0 * s) + 4.0 * s;
+            total_fixed_w += fixed + 4.0 * s;
+            items.push(TabItem {
+                label,
+                num,
+                num_w,
+                natural_w,
+                agent,
+                agent_name,
+                editing,
+            });
+        }
+
+        let avail_tabs_w = (max_right - x0 - pill_h - 6.0 * s).max(120.0 * s);
+        let max_label_w = if total_natural_w > avail_tabs_w && !items.is_empty() {
+            ((avail_tabs_w - total_fixed_w) / items.len() as f32).clamp(56.0 * s, base_max_label_w)
+        } else {
+            base_max_label_w
+        };
+
+        for (i, item) in items.iter().enumerate() {
+            let active = i == ws.active_tab;
+            let dot_w = if item.agent.is_some() { 14.0 * s } else { 0.0 };
+            let label_w = if item.editing {
+                max_label_w.max(base_max_label_w)
+            } else {
+                item.natural_w.min(max_label_w)
+            };
+            let pw = (12.0 * s + item.num_w + 8.0 * s + label_w + dot_w + close_w + 6.0 * s)
+                .max(90.0 * s);
+            if x + pw > max_right && i > ws.active_tab && !item.editing {
                 break;
             }
             let r = Rect::new(x, y, pw, pill_h);
             let hover = self.hovered(r);
-            if active {
+            if item.editing {
+                l.bordered(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    7.0 * s,
+                    c(t.active_bg),
+                    1.0 * s,
+                    ca(t.accent, 0.85),
+                );
+            } else if active {
                 l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.active_bg));
             } else if hover {
                 l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.hover_bg));
             }
-            let fg = if active {
+            let fg = if active || item.editing {
                 c(t.text_bright)
             } else {
                 c(t.text_dim)
@@ -453,18 +563,78 @@ impl App {
             let nb = (y + (pill_h - sh) / 2.0 + sa).round();
             l.text(
                 ts,
-                &num,
+                &item.num,
                 px,
                 nb,
                 FontStyle::UiSmallBold,
-                c(if active { t.accent } else { t.text_dim }),
+                c(if active || item.editing {
+                    t.accent
+                } else {
+                    t.text_dim
+                }),
                 40.0 * s,
             );
-            px += num_w + 8.0 * s;
-            let ts = self.ts();
-            l.text(ts, &label, px, baseline, FontStyle::Ui, fg, 150.0 * s);
-            px += label_w;
-            if let Some(st) = agent {
+            px += item.num_w + 8.0 * s;
+
+            if item.editing
+                && let Some(edit) = &edit_state
+            {
+                let mut composed = edit.text.clone();
+                let mut caret = edit.cursor.min(composed.len());
+                if let Some(pre) = &preedit {
+                    composed.insert_str(caret, pre);
+                    caret += pre.len();
+                }
+                let box_w = label_w;
+                let inner_pad = 3.0 * s;
+                l.rounded(
+                    px - inner_pad,
+                    y + 3.0 * s,
+                    box_w + 2.0 * inner_pad,
+                    pill_h - 6.0 * s,
+                    4.0 * s,
+                    c(t.term_bg),
+                );
+                let ts = self.ts();
+                let (vis, caret_x) = slice_around_cursor(ts, &composed, caret, box_w - 2.0 * s);
+                if edit.selected_all && !vis.is_empty() && preedit.is_none() {
+                    let sw = ts.measure(vis, FontStyle::Ui).min(box_w);
+                    l.rounded(
+                        px - 1.0 * s,
+                        y + 5.0 * s,
+                        sw + 2.0 * s,
+                        pill_h - 10.0 * s,
+                        3.0 * s,
+                        ca(t.accent, 0.28),
+                    );
+                }
+                let mut pen = px;
+                for ch in vis.chars() {
+                    let Some(g) = ts.glyph(ch, FontStyle::Ui) else {
+                        continue;
+                    };
+                    if pen + g.advance > px + box_w {
+                        break;
+                    }
+                    l.glyph(&g, pen, baseline, c(t.text_bright));
+                    pen += g.advance;
+                }
+                let cx = (px + caret_x.min(box_w - 1.0 * s)).round();
+                l.rect(
+                    cx,
+                    y + 5.0 * s,
+                    (1.5 * s).max(1.0),
+                    pill_h - 10.0 * s,
+                    c(t.accent),
+                );
+                px += label_w;
+            } else {
+                let ts = self.ts();
+                let drawn_w = l.text(ts, &item.label, px, baseline, FontStyle::Ui, fg, max_label_w);
+                px += drawn_w.min(label_w);
+            }
+
+            if let Some(st) = item.agent {
                 self.dot(
                     l,
                     px + 8.0 * s,
@@ -480,7 +650,7 @@ impl App {
                 close_w,
                 close_w,
             );
-            if active || hover {
+            if (active || hover) && !item.editing {
                 let ch = self.hovered(cr);
                 if ch {
                     l.rounded(cr.x, cr.y, cr.w, cr.h, 4.0 * s, c(t.hover_bg));
@@ -497,16 +667,34 @@ impl App {
                     cr.w,
                 );
             }
+            let truncated = item.natural_w > max_label_w;
+            let tooltip = if item.editing {
+                None
+            } else if let Some(agent_name) = &item.agent_name {
+                if !item.label.eq_ignore_ascii_case(agent_name) {
+                    Some(format!("{agent_name} · {}", item.label))
+                } else if truncated {
+                    Some(item.label.clone())
+                } else {
+                    None
+                }
+            } else if truncated {
+                Some(item.label.clone())
+            } else {
+                None
+            };
             hits.push(HitBox {
                 rect: r,
                 hit: Hit::Tab(i),
-                tooltip: None,
+                tooltip,
             });
-            hits.push(HitBox {
-                rect: cr,
-                hit: Hit::CloseTab(i),
-                tooltip: Some("Cerrar (⌘W)".into()),
-            });
+            if !item.editing {
+                hits.push(HitBox {
+                    rect: cr,
+                    hit: Hit::CloseTab(i),
+                    tooltip: Some("Cerrar (⌘W)".into()),
+                });
+            }
             x += pw + 4.0 * s;
         }
         let pr = Rect::new(x + 2.0 * s, y, pill_h, pill_h);
@@ -549,12 +737,25 @@ impl App {
     }
 
     pub fn tab_label(&self, tab: &vord_core::Tab) -> String {
-        if let Some(n) = &tab.name {
-            return n.clone();
+        let ws_name = self.session.active_workspace().map(|w| w.name.as_str());
+        self.tab_label_for(tab, ws_name)
+    }
+
+    pub fn tab_label_for(&self, tab: &vord_core::Tab, ws_name: Option<&str>) -> String {
+        if let Some(n) = tab.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            return n.to_string();
         }
         let p = tab.focused;
         if let Some(pu) = self.panes.get(&p) {
             if let Some(a) = &pu.agent {
+                let cwd = tab.panes.get(&p).map(|m| m.cwd.as_path());
+                if let Some(chat) = pu
+                    .title
+                    .as_deref()
+                    .and_then(|t| agent_chat_title(&a.kind, t, cwd, ws_name))
+                {
+                    return chat;
+                }
                 return display_name(&a.kind);
             }
             if let Some(t) = pu.title.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -608,8 +809,25 @@ impl App {
         y += hh + 10.0 * s;
 
         let agents = self.agent_rows();
-        let n_agents = agents.len().max(1) as f32;
-        let agents_h = (30.0 + n_agents * 44.0 + 10.0) * s;
+        let (sa, sh) = self.ts().ui_line(FontStyle::UiSmall);
+        let (ba, bh) = self.ts().ui_line(FontStyle::UiBold);
+        let row_h_plain = (11.0 * s + bh + sh).max(40.0 * s);
+        let row_h_titled = (13.0 * s + bh + 2.0 * sh).max(54.0 * s);
+        let agents_list_h: f32 = if agents.is_empty() {
+            row_h_plain + 4.0 * s
+        } else {
+            agents
+                .iter()
+                .map(|a| {
+                    if a.title.is_some() {
+                        row_h_titled + 4.0 * s
+                    } else {
+                        row_h_plain + 4.0 * s
+                    }
+                })
+                .sum()
+        };
+        let agents_h = 30.0 * s + agents_list_h + 10.0 * s;
         let agents_top_min = sb.y + sb.h * 0.40;
         let row_h = 34.0 * s;
         let ws_list: Vec<(usize, String, String, Vec<PaneId>, usize)> = self
@@ -754,10 +972,12 @@ impl App {
             );
             return;
         }
-        let (sa, sh) = self.ts().ui_line(FontStyle::UiSmall);
-        let (ba, bh) = self.ts().ui_line(FontStyle::UiBold);
         for a in agents {
-            let rh = 40.0 * s;
+            let rh = if a.title.is_some() {
+                row_h_titled
+            } else {
+                row_h_plain
+            };
             if ay + rh > sb.bottom() - 4.0 * s {
                 break;
             }
@@ -772,28 +992,57 @@ impl App {
             let top_line = r.y + 5.0 * s;
             self.dot(l, r.x + 14.0 * s, top_line + bh / 2.0, 8.0 * s, col, None);
             let tx = r.x + 26.0 * s;
-            let ts = self.ts();
-            let nw = l.text(
-                ts,
-                &a.name,
-                tx,
-                (top_line + ba).round(),
-                FontStyle::UiBold,
-                c(t.text_bright),
-                r.w * 0.5,
-            );
-            let loc = format!("  {} · {}", a.workspace, a.tab + 1);
-            let ts = self.ts();
-            l.text(
-                ts,
-                &loc,
-                tx + nw,
-                (top_line + ba).round(),
-                FontStyle::UiSmall,
-                c(t.text_dim),
-                r.right() - tx - nw - 8.0 * s,
-            );
-            let second = top_line + bh + 2.0 * s;
+            let max_w = (r.right() - tx - 8.0 * s).max(20.0 * s);
+            let (status_y, tooltip) = if let Some(title) = &a.title {
+                let ts = self.ts();
+                let natural_w = ts.measure(title, FontStyle::UiBold);
+                l.text(
+                    ts,
+                    title,
+                    tx,
+                    (top_line + ba).round(),
+                    FontStyle::UiBold,
+                    c(t.text_bright),
+                    max_w,
+                );
+                let meta_line = top_line + bh + 1.0 * s;
+                let meta = format!("{} · {} · {}", a.name, a.workspace, a.tab + 1);
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    &meta,
+                    tx,
+                    (meta_line + sa).round(),
+                    FontStyle::UiSmall,
+                    c(t.text_dim),
+                    max_w,
+                );
+                let tip = (natural_w > max_w).then(|| format!("{} · {title}", a.name));
+                (meta_line + sh + 2.0 * s, tip)
+            } else {
+                let ts = self.ts();
+                let nw = l.text(
+                    ts,
+                    &a.name,
+                    tx,
+                    (top_line + ba).round(),
+                    FontStyle::UiBold,
+                    c(t.text_bright),
+                    r.w * 0.5,
+                );
+                let loc = format!("  {} · {}", a.workspace, a.tab + 1);
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    &loc,
+                    tx + nw,
+                    (top_line + ba).round(),
+                    FontStyle::UiSmall,
+                    c(t.text_dim),
+                    (r.right() - tx - nw - 8.0 * s).max(0.0),
+                );
+                (top_line + bh + 2.0 * s, None)
+            };
             let mut label = String::new();
             if a.status == AgentStatus::Working && self.config.animations {
                 label.push(spinner(now, self.started));
@@ -805,7 +1054,7 @@ impl App {
                 ts,
                 &label,
                 tx,
-                (second + sa).round(),
+                (status_y + sa).round(),
                 FontStyle::UiSmall,
                 c(col),
                 r.w * 0.6,
@@ -816,16 +1065,15 @@ impl App {
                 ts,
                 &el,
                 tx + lw,
-                (second + sa).round(),
+                (status_y + sa).round(),
                 FontStyle::UiSmall,
                 c(t.text_dim),
                 60.0 * s,
             );
-            let _ = sh;
             hits.push(HitBox {
                 rect: r,
                 hit: Hit::Agent(a.pane),
-                tooltip: None,
+                tooltip,
             });
             ay += rh + 4.0 * s;
         }
@@ -992,13 +1240,22 @@ impl App {
                 col,
                 Some(t.sidebar_bg),
             );
-            let tip = format!(
-                "{} · {} {} — {}",
-                a.name,
-                a.workspace,
-                a.tab + 1,
-                a.status.label()
-            );
+            let tip = match &a.title {
+                Some(title) => format!(
+                    "{} · {title} ({} {} — {})",
+                    a.name,
+                    a.workspace,
+                    a.tab + 1,
+                    a.status.label()
+                ),
+                None => format!(
+                    "{} · {} {} — {}",
+                    a.name,
+                    a.workspace,
+                    a.tab + 1,
+                    a.status.label()
+                ),
+            };
             hits.push(HitBox {
                 rect: r,
                 hit: Hit::Agent(a.pane),
@@ -1138,8 +1395,10 @@ impl App {
     fn draw_tooltip(&mut self, l: &mut Layer, anchor: Rect, tip: &str) {
         let s = self.scale;
         let t = self.theme.clone();
+        let max_text_w = (self.size.0 as f32 - 32.0 * s).clamp(80.0 * s, 480.0 * s);
         let ts = self.ts();
-        let w = ts.measure(tip, FontStyle::UiSmall) + 16.0 * s;
+        let text_w = ts.measure(tip, FontStyle::UiSmall).min(max_text_w);
+        let w = text_w + 16.0 * s;
         let (a, lh) = ts.ui_line(FontStyle::UiSmall);
         let h = lh + 10.0 * s;
         let mut x = anchor.right() + 8.0 * s;
@@ -1149,7 +1408,9 @@ impl App {
         }
         if anchor.y < TITLE_H * s {
             // Elementos de la barra de título: tooltip debajo.
-            x = (anchor.x + anchor.w / 2.0 - w / 2.0).max(4.0 * s);
+            x = (anchor.x + anchor.w / 2.0 - w / 2.0)
+                .min(self.size.0 as f32 - w - 4.0 * s)
+                .max(4.0 * s);
             y = anchor.bottom() + 6.0 * s;
         }
         l.bordered(
@@ -1170,7 +1431,7 @@ impl App {
             (y + 5.0 * s + a).round(),
             FontStyle::UiSmall,
             c(t.text_bright),
-            w,
+            max_text_w,
         );
     }
 
@@ -1217,13 +1478,291 @@ impl App {
     }
 }
 
+/// Recorta por la izquierda el texto en edición para que el cursor siempre
+/// quede dentro del ancho `max_w`. Devuelve `(subcadena_visible, x_cursor)`.
+fn slice_around_cursor<'a>(
+    ts: &mut vord_render::TextSystem,
+    text: &'a str,
+    cursor: usize,
+    max_w: f32,
+) -> (&'a str, f32) {
+    let cursor = cursor.min(text.len());
+    let before = &text[..cursor];
+    let before_w = ts.measure(before, FontStyle::Ui);
+    if before_w <= max_w {
+        return (text, before_w);
+    }
+    let mut start = 0;
+    let mut cur_w = before_w;
+    for (idx, ch) in before.char_indices() {
+        if cur_w <= max_w {
+            break;
+        }
+        let adv = ts
+            .glyph(ch, FontStyle::Ui)
+            .map_or(0.0, |g| g.advance);
+        cur_w -= adv;
+        start = idx + ch.len_utf8();
+    }
+    let vis = &text[start..];
+    let cx = ts.measure(&text[start..cursor], FontStyle::Ui);
+    (vis, cx)
+}
+
+/// Glifos de estado/spinner que anteponen los harnesses (Braille, asteriscos, puntos).
+fn is_status_glyph(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2800}'..='\u{28FF}'
+            | '✳'
+            | '✱'
+            | '✽'
+            | '✻'
+            | '✶'
+            | '✢'
+            | '·'
+            | '•'
+            | '●'
+            | '○'
+            | '◉'
+            | '◐'
+            | '◓'
+            | '◑'
+            | '◒'
+            | '✦'
+            | '✧'
+            | '★'
+            | '☆'
+            | '⏳'
+            | '⌛'
+            | '⚡'
+            | '✨'
+            | '▸'
+            | '▶'
+            | '❯'
+            | '›'
+            | '\u{FE0F}'
+            | '\u{200D}'
+    )
+}
+
+fn strip_leading_status(s: &str) -> &str {
+    s.trim_start_matches(|c: char| c.is_whitespace() || is_status_glyph(c))
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for c in s.chars() {
+        if c.is_control() || c.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(c);
+            prev_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn is_shell_or_path_title(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.starts_with('~') || t.starts_with('/') || t.starts_with("./") || t.starts_with("../") {
+        return true;
+    }
+    if let Some((pre, _)) = t.split_once(':')
+        && pre.contains('@')
+        && !pre.contains(char::is_whitespace)
+    {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "zsh" | "-zsh" | "bash" | "-bash" | "fish" | "-fish" | "sh" | "-sh" | "login" | "terminal"
+    )
+}
+
+const HARNESS_PREFIXES: &[&str] = &[
+    "claude code",
+    "claude",
+    "opencode",
+    "open code",
+    "oc",
+    "antigravity cli",
+    "antigravity",
+    "agy",
+    "openai codex",
+    "codex cli",
+    "codex",
+    "cursor-agent",
+    "cursor agent",
+    "cursor",
+    "github copilot",
+    "copilot",
+    "aider",
+    "amp",
+];
+
+fn strip_harness_affixes(mut s: &str) -> &str {
+    loop {
+        let before = s;
+        s = strip_leading_status(s).trim();
+        let lower = s.to_ascii_lowercase();
+        for &prefix in HARNESS_PREFIXES {
+            if lower.starts_with(prefix) {
+                let rest = &s[prefix.len()..];
+                let rest_trimmed = rest.trim_start();
+                for sep in ["|", "—", "–", "-", "·", ":"] {
+                    if let Some(after) = rest_trimmed.strip_prefix(sep) {
+                        // Evitar cortar palabras compuestas ("claude-code") o flags ("claude --resume").
+                        let ok_sep = if sep == "-" {
+                            rest.starts_with(char::is_whitespace)
+                                && after.starts_with(char::is_whitespace)
+                        } else {
+                            sep == ":"
+                                || sep == "|"
+                                || rest.starts_with(char::is_whitespace)
+                                || after.starts_with(char::is_whitespace)
+                        };
+                        if ok_sep {
+                            s = strip_leading_status(after).trim();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // También quitar sufijos tipo " — Claude Code" o " | OpenCode".
+        let lower = s.to_ascii_lowercase();
+        for &suffix in HARNESS_PREFIXES {
+            if lower.ends_with(suffix) && s.len() > suffix.len() {
+                let head = &s[..s.len() - suffix.len()];
+                let head_trimmed = head.trim_end();
+                for sep in ["|", "—", "–", "-", "·"] {
+                    if let Some(before_sep) = head_trimmed.strip_suffix(sep) {
+                        let ok_sep = sep == "|"
+                            || head.ends_with(char::is_whitespace)
+                            || before_sep.ends_with(char::is_whitespace);
+                        if ok_sep {
+                            s = before_sep.trim();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+fn is_cli_invocation(cleaned: &str, agent_kind: &str) -> bool {
+    let mut parts = cleaned.split_whitespace();
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let Some(second) = parts.next() else {
+        return false;
+    };
+    let f = first.to_ascii_lowercase();
+    let is_agent_cmd = f == agent_kind.to_ascii_lowercase()
+        || matches!(
+            f.as_str(),
+            "claude" | "agy" | "antigravity" | "opencode" | "codex" | "aider" | "amp" | "copilot"
+        );
+    if is_agent_cmd && second.starts_with('-') {
+        return true;
+    }
+    matches!(f.as_str(), "env" | "npx" | "bunx" | "node" | "python" | "python3")
+        && cleaned
+            .to_ascii_lowercase()
+            .contains(&agent_kind.to_ascii_lowercase())
+}
+
+/// Extrae el título de chat útil emitido por un harness (vía OSC 0/2).
+/// Devuelve `None` si el título es del shell, una ruta, un comando CLI, el
+/// nombre genérico del harness o el nombre del directorio actual (para que la
+/// pestaña muestre el nombre del harness como respaldo limpio).
+pub fn agent_chat_title(
+    agent_kind: &str,
+    raw_title: &str,
+    cwd: Option<&Path>,
+    workspace_name: Option<&str>,
+) -> Option<String> {
+    let normalized = collapse_whitespace(raw_title);
+    if is_shell_or_path_title(&normalized) || is_cli_invocation(&normalized, agent_kind) {
+        return None;
+    }
+    let cleaned = strip_harness_affixes(&normalized);
+    if cleaned.is_empty() || is_shell_or_path_title(cleaned) || is_cli_invocation(cleaned, agent_kind) {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower == agent_kind.to_ascii_lowercase()
+        || lower == display_name(agent_kind).to_ascii_lowercase()
+        || HARNESS_PREFIXES.contains(&lower.as_str())
+    {
+        return None;
+    }
+    // Si solo muestra el nombre de la carpeta/proyecto (p. ej. Codex por defecto
+    // o un título viejo de zsh), preferimos el nombre del harness.
+    if let Some(dir) = cwd.and_then(|p| p.file_name()).and_then(|n| n.to_str())
+        && lower == dir.to_ascii_lowercase()
+    {
+        return None;
+    }
+    if let Some(ws) = workspace_name
+        && lower == ws.to_ascii_lowercase()
+    {
+        return None;
+    }
+    Some(cleaned.to_string())
+}
+
+/// Indica si `raw_title` parece provenir de un agente (y no del shell), para
+/// limpiarlo cuando el agente sale y el shell no reescribe el título OSC.
+pub fn is_agent_like_title(
+    agent_kind: &str,
+    raw_title: &str,
+    cwd: Option<&Path>,
+    workspace_name: Option<&str>,
+) -> bool {
+    let normalized = collapse_whitespace(raw_title);
+    if is_shell_or_path_title(&normalized) {
+        return false;
+    }
+    if let Some(dir) = cwd.and_then(|p| p.file_name()).and_then(|n| n.to_str())
+        && normalized.eq_ignore_ascii_case(dir)
+    {
+        return false;
+    }
+    if let Some(ws) = workspace_name
+        && normalized.eq_ignore_ascii_case(ws)
+    {
+        return false;
+    }
+    let _ = agent_kind;
+    true
+}
+
 /// Limpia títulos típicos ("user@host:~/dir" → "dir", "✳ Claude Code" → "Claude Code").
 pub fn clean_title(t: &str) -> String {
-    let t = t.trim();
-    let t =
-        t.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '~' && c != '/' && c != '.');
+    let t = collapse_whitespace(t);
+    let t = t.as_str();
+    let t = strip_leading_status(t);
     let t = match t.rsplit_once(':') {
-        Some((pre, path)) if pre.contains('@') => path.trim(),
+        Some((pre, path)) if pre.contains('@') && !pre.contains(char::is_whitespace) => path.trim(),
         _ => t,
     };
     let t = if t.starts_with('~') || t.starts_with('/') {
@@ -1240,7 +1779,9 @@ pub fn clean_title(t: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::clean_title;
+    use std::path::Path;
+
+    use super::{agent_chat_title, clean_title, is_agent_like_title};
 
     #[test]
     fn titles() {
@@ -1248,5 +1789,108 @@ mod tests {
         assert_eq!(clean_title("✳ Claude Code"), "Claude Code");
         assert_eq!(clean_title("vim"), "vim");
         assert_eq!(clean_title("~"), "~");
+        assert_eq!(
+            clean_title("fix: user@email validation"),
+            "fix: user@email validation"
+        );
+    }
+
+    #[test]
+    fn claude_chat_titles() {
+        let cwd = Path::new("/Users/dev/Proyectos/vord");
+        assert_eq!(
+            agent_chat_title("claude", "✳ Claude Code", Some(cwd), Some("vord")),
+            None
+        );
+        assert_eq!(
+            agent_chat_title("claude", "✳ Refactor tab titles", Some(cwd), Some("vord")),
+            Some("Refactor tab titles".into())
+        );
+        assert_eq!(
+            agent_chat_title("claude", "⠂ Refactor tab titles", Some(cwd), Some("vord")),
+            Some("Refactor tab titles".into())
+        );
+        assert_eq!(
+            agent_chat_title("claude", "⠐ Refactor tab titles", Some(cwd), Some("vord")),
+            Some("Refactor tab titles".into())
+        );
+        assert_eq!(
+            agent_chat_title(
+                "claude",
+                "claude --resume abc",
+                Some(cwd),
+                Some("vord")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn opencode_antigravity_and_codex_titles() {
+        let cwd = Path::new("/Users/dev/Proyectos/vord");
+        assert_eq!(
+            agent_chat_title("opencode", "OpenCode", Some(cwd), Some("vord")),
+            None
+        );
+        assert_eq!(
+            agent_chat_title("opencode", "OC | Fix auth race condition", Some(cwd), Some("vord")),
+            Some("Fix auth race condition".into())
+        );
+        assert_eq!(
+            agent_chat_title("antigravity", "Antigravity | Tab chat titles", Some(cwd), Some("vord")),
+            Some("Tab chat titles".into())
+        );
+        assert_eq!(
+            agent_chat_title("antigravity", "agy", Some(cwd), Some("vord")),
+            None
+        );
+        assert_eq!(
+            agent_chat_title("antigravity", "dell@mac:~/Proyectos/vord", Some(cwd), Some("vord")),
+            None
+        );
+        // Codex por defecto manda ["spinner", "project"] → igual al cwd/proyecto.
+        assert_eq!(
+            agent_chat_title("codex", "⠋ vord", Some(cwd), Some("vord")),
+            None
+        );
+        // Codex con thread title configurado.
+        assert_eq!(
+            agent_chat_title("codex", "⠋ Add IPC rename command", Some(cwd), Some("vord")),
+            Some("Add IPC rename command".into())
+        );
+        // Sufijo de harness se limpia también.
+        assert_eq!(
+            agent_chat_title("claude", "Investigate Metal atlas — Claude Code", Some(cwd), Some("vord")),
+            Some("Investigate Metal atlas".into())
+        );
+    }
+
+    #[test]
+    fn agent_exit_title_detection() {
+        let cwd = Path::new("/Users/dev/Proyectos/vord");
+        assert!(is_agent_like_title(
+            "claude",
+            "✳ Refactor tab titles",
+            Some(cwd),
+            Some("vord")
+        ));
+        assert!(is_agent_like_title(
+            "opencode",
+            "OC | Fix login",
+            Some(cwd),
+            Some("vord")
+        ));
+        assert!(!is_agent_like_title(
+            "claude",
+            "dell@mac:~/Proyectos/vord",
+            Some(cwd),
+            Some("vord")
+        ));
+        assert!(!is_agent_like_title(
+            "claude",
+            "vord",
+            Some(cwd),
+            Some("vord")
+        ));
     }
 }

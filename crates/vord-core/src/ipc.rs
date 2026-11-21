@@ -40,6 +40,14 @@ pub enum Request {
     Focus {
         pane: u64,
     },
+    /// Renombra el tab que contiene `pane` (o el tab activo si se omite).
+    /// `name: None` o vacío vuelve al título automático.
+    RenameTab {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Diagnóstico: contadores de render, reactor, atlas y panes.
     Stats,
     /// Trae la ventana al frente y la activa.
@@ -68,6 +76,8 @@ pub struct AgentEntry {
     pub workspace: String,
     pub tab: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
 }
 
@@ -78,6 +88,8 @@ pub struct PaneEntry {
     pub tab: usize,
     pub cwd: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Pane enfocado del tab activo del proyecto activo.

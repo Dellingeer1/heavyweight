@@ -37,7 +37,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::ModifiersState;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::macos::{
     EventLoopBuilderExtMacOS, OptionAsAlt as WOptionAsAlt, WindowAttributesExtMacOS, WindowExtMacOS,
 };
@@ -99,6 +99,149 @@ pub struct Toast {
     pub accent: Option<vord_core::theme::Color>,
 }
 
+const MAX_TAB_NAME_CHARS: usize = 120;
+
+#[derive(Debug, Clone)]
+pub struct TabEdit {
+    pub workspace: usize,
+    pub tab_id: TabId,
+    pub text: String,
+    /// Posición del cursor en bytes (siempre en frontera UTF-8).
+    pub cursor: usize,
+    /// Tras abrir la edición o Cmd+A, escribir reemplaza todo el texto.
+    pub selected_all: bool,
+}
+
+impl TabEdit {
+    fn new(workspace: usize, tab_id: TabId, initial: String) -> Self {
+        let cursor = initial.len();
+        Self {
+            workspace,
+            tab_id,
+            text: initial,
+            cursor,
+            selected_all: true,
+        }
+    }
+
+    fn insert(&mut self, s: &str) {
+        let clean: String = s
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        if clean.is_empty() {
+            return;
+        }
+        if self.selected_all {
+            self.text.clear();
+            self.cursor = 0;
+            self.selected_all = false;
+        }
+        let avail = MAX_TAB_NAME_CHARS.saturating_sub(self.text.chars().count());
+        if avail == 0 {
+            return;
+        }
+        let to_add: String = clean.chars().take(avail).collect();
+        self.text.insert_str(self.cursor, &to_add);
+        self.cursor += to_add.len();
+    }
+
+    fn backspace(&mut self, word: bool, to_start: bool) {
+        if self.selected_all {
+            self.text.clear();
+            self.cursor = 0;
+            self.selected_all = false;
+            return;
+        }
+        if self.cursor == 0 {
+            return;
+        }
+        let target = if to_start {
+            0
+        } else if word {
+            let mut i = self.cursor;
+            while i > 0 {
+                let p = prev_boundary(&self.text, i);
+                if self.text[p..i].chars().all(char::is_whitespace) {
+                    i = p;
+                } else {
+                    break;
+                }
+            }
+            while i > 0 {
+                let p = prev_boundary(&self.text, i);
+                if !self.text[p..i].chars().all(char::is_whitespace) {
+                    i = p;
+                } else {
+                    break;
+                }
+            }
+            i
+        } else {
+            prev_boundary(&self.text, self.cursor)
+        };
+        self.text.drain(target..self.cursor);
+        self.cursor = target;
+    }
+
+    fn delete_forward(&mut self) {
+        if self.selected_all {
+            self.text.clear();
+            self.cursor = 0;
+            self.selected_all = false;
+            return;
+        }
+        if self.cursor >= self.text.len() {
+            return;
+        }
+        let next = next_boundary(&self.text, self.cursor);
+        self.text.drain(self.cursor..next);
+    }
+
+    fn move_left(&mut self, to_start: bool) {
+        self.selected_all = false;
+        self.cursor = if to_start {
+            0
+        } else {
+            prev_boundary(&self.text, self.cursor)
+        };
+    }
+
+    fn move_right(&mut self, to_end: bool) {
+        self.selected_all = false;
+        self.cursor = if to_end {
+            self.text.len()
+        } else {
+            next_boundary(&self.text, self.cursor)
+        };
+    }
+}
+
+fn prev_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    if idx == 0 {
+        return 0;
+    }
+    idx -= 1;
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn next_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    if idx >= s.len() {
+        return s.len();
+    }
+    idx += 1;
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
 enum Press {
     Divider {
         path: u64,
@@ -144,6 +287,7 @@ pub struct App {
     save_at: Option<Instant>,
     needs_redraw: bool,
     pub preedit: Option<String>,
+    pub tab_edit: Option<TabEdit>,
     last_ime_area: Option<(i32, i32, i32, i32)>,
     pub started: Instant,
     last_tick: Option<Instant>,
@@ -248,6 +392,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         save_at: None,
         needs_redraw: true,
         preedit: None,
+        tab_edit: None,
         last_ime_area: None,
         started: Instant::now(),
         last_tick: None,
@@ -369,6 +514,8 @@ impl ApplicationHandler<UserEvent> for App {
                 if f {
                     self.check_config_changed();
                     self.mark_seen_visible();
+                } else if self.tab_edit.is_some() {
+                    self.commit_tab_edit();
                 }
                 self.invalidate_visible();
                 self.send_focus_report(f);
@@ -392,7 +539,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 Ime::Commit(text) => {
                     self.preedit = None;
-                    if let Some(p) = self.session.focused_pane() {
+                    if let Some(edit) = &mut self.tab_edit {
+                        edit.insert(&text);
+                    } else if let Some(p) = self.session.focused_pane() {
                         self.scroll_to_bottom(p);
                         self.reactor.write(p, text.into_bytes());
                     }
@@ -767,8 +916,29 @@ impl App {
             match ev {
                 ReactorEvent::Exited { pane, .. } => self.pane_exited(pane),
                 ReactorEvent::Title { pane, title } => {
+                    let loc = self.session.locate(pane);
+                    let before = loc.map(|l| {
+                        let ws = &self.session.workspaces[l.workspace];
+                        let tab = &ws.tabs[l.tab];
+                        (
+                            self.tab_label_for(tab, Some(&ws.name)),
+                            self.agent_title_for(pane, tab, Some(&ws.name)),
+                        )
+                    });
                     if let Some(pu) = self.panes.get_mut(&pane) {
                         pu.title = title;
+                    }
+                    let after = loc.map(|l| {
+                        let ws = &self.session.workspaces[l.workspace];
+                        let tab = &ws.tabs[l.tab];
+                        (
+                            self.tab_label_for(tab, Some(&ws.name)),
+                            self.agent_title_for(pane, tab, Some(&ws.name)),
+                        )
+                    });
+                    // Solo redibujar si cambió la etiqueta visible (evita redraws por
+                    // spinners OSC de agentes en tabs ocultos o sin cambio de texto).
+                    if before != after {
                         self.needs_redraw = true;
                     }
                 }
@@ -797,12 +967,22 @@ impl App {
     ) {
         let seen = self.window_focused && visible.contains(&pane);
         let notify_sound = self.config.notify_sound;
+        let loc = self.session.locate(pane);
+        let ws_name = loc.map(|l| self.session.workspaces[l.workspace].name.clone());
+        let cwd = self.session.pane_meta(pane).map(|m| m.cwd.clone());
         let Some(pu) = self.panes.get_mut(&pane) else {
             return;
         };
         let mut attention = false;
         match snap {
-            None => pu.agent = None,
+            None => {
+                if let Some(prev) = pu.agent.take()
+                    && let Some(t) = pu.title.as_deref()
+                    && view::is_agent_like_title(&prev.kind, t, cwd.as_deref(), ws_name.as_deref())
+                {
+                    pu.title = None;
+                }
+            }
             Some(s) => {
                 let now = Instant::now();
                 match &mut pu.agent {
@@ -897,10 +1077,79 @@ impl App {
     }
 
     fn after_layout_change(&mut self) {
+        self.prune_tab_edit();
         self.refresh_projects();
         self.mark_seen_visible();
         self.invalidate_all();
         self.schedule_save();
+    }
+
+    fn prune_tab_edit(&mut self) {
+        let valid = self.tab_edit.as_ref().is_some_and(|e| {
+            self.session
+                .workspaces
+                .get(e.workspace)
+                .is_some_and(|w| w.tabs.iter().any(|t| t.id == e.tab_id))
+        });
+        if !valid {
+            self.tab_edit = None;
+        }
+    }
+
+    fn start_tab_rename(&mut self, ws_idx: usize, tab_idx: usize) {
+        if self.tab_edit.is_some() {
+            self.commit_tab_edit();
+        }
+        let Some(ws) = self.session.workspaces.get(ws_idx) else {
+            return;
+        };
+        let Some(tab) = ws.tabs.get(tab_idx) else {
+            return;
+        };
+        let initial = tab
+            .name
+            .clone()
+            .unwrap_or_else(|| self.tab_label_for(tab, Some(&ws.name)));
+        let tab_id = tab.id;
+        if let Some(ws_mut) = self.session.workspaces.get_mut(ws_idx) {
+            ws_mut.active_tab = tab_idx;
+        }
+        self.tab_edit = Some(TabEdit::new(ws_idx, tab_id, initial));
+        self.preedit = None;
+        self.needs_redraw = true;
+    }
+
+    fn start_tab_rename_active(&mut self) {
+        let ws_idx = self.session.active;
+        if let Some(ws) = self.session.workspaces.get(ws_idx)
+            && ws.active_tab < ws.tabs.len()
+        {
+            self.start_tab_rename(ws_idx, ws.active_tab);
+        }
+    }
+
+    fn commit_tab_edit(&mut self) {
+        let Some(edit) = self.tab_edit.take() else {
+            return;
+        };
+        self.preedit = None;
+        let trimmed = edit.text.trim();
+        let next = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        if let Some(ws) = self.session.workspaces.get_mut(edit.workspace)
+            && let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == edit.tab_id)
+            && tab.name != next
+        {
+            tab.name = next;
+            self.schedule_save();
+        }
+        self.needs_redraw = true;
+    }
+
+    fn cancel_tab_edit(&mut self) {
+        if self.tab_edit.take().is_some() {
+            self.preedit = None;
+            self.needs_redraw = true;
+        }
     }
 
     fn ipc(&mut self, req: Request) -> Response {
@@ -915,6 +1164,7 @@ impl App {
                         status: r.status,
                         workspace: r.workspace,
                         tab: r.tab + 1,
+                        title: r.title,
                         summary: None,
                     })
                     .collect();
@@ -927,6 +1177,7 @@ impl App {
                     self.visible_panes().into_iter().map(|(p, _)| p).collect();
                 for w in &self.session.workspaces {
                     for (ti, t) in w.tabs.iter().enumerate() {
+                        let tab_label = Some(self.tab_label_for(t, Some(&w.name)));
                         for p in t.tree.leaves() {
                             let pu = self.panes.get(&p);
                             panes.push(PaneEntry {
@@ -939,6 +1190,7 @@ impl App {
                                     .map(|c| c.display().to_string())
                                     .unwrap_or_default(),
                                 title: pu.and_then(|pu| pu.title.clone()).unwrap_or_default(),
+                                tab_label: tab_label.clone(),
                                 agent: pu.and_then(|pu| pu.agent.as_ref().map(|a| a.kind.clone())),
                                 focused: focused == Some(p),
                                 visible: visible.contains(&p),
@@ -976,6 +1228,36 @@ impl App {
                     Response::ok()
                 } else {
                     Response::error("pane inexistente")
+                }
+            }
+            Request::RenameTab { pane, name } => {
+                let target = match pane {
+                    Some(id) => self.session.locate(PaneId(id)).map(|l| (l.workspace, l.tab)),
+                    None => self
+                        .session
+                        .active_workspace()
+                        .map(|w| (self.session.active, w.active_tab)),
+                };
+                let Some((ws_idx, tab_idx)) = target else {
+                    return Response::error("tab inexistente");
+                };
+                let next = name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(MAX_TAB_NAME_CHARS).collect::<String>());
+                if let Some(tab) = self
+                    .session
+                    .workspaces
+                    .get_mut(ws_idx)
+                    .and_then(|w| w.tabs.get_mut(tab_idx))
+                {
+                    tab.name = next;
+                    self.schedule_save();
+                    self.needs_redraw = true;
+                    Response::ok()
+                } else {
+                    Response::error("tab inexistente")
                 }
             }
             Request::Raise => {
@@ -1139,11 +1421,15 @@ impl App {
     }
 
     fn action(&mut self, a: Action, el: &ActiveEventLoop) {
+        if !matches!(a, Action::RenameTab) && self.tab_edit.is_some() {
+            self.commit_tab_edit();
+        }
         if !matches!(a, Action::Close | Action::CloseProject) {
             self.pending_close = None;
         }
         match a {
             Action::NewTab => self.new_tab(),
+            Action::RenameTab => self.start_tab_rename_active(),
             Action::SplitRight | Action::SplitDown => {
                 let dir = if a == Action::SplitRight {
                     SplitDir::Horizontal
@@ -1467,6 +1753,10 @@ impl App {
     // ------------------------------------------------------------ teclado
 
     fn key(&mut self, event: KeyEvent, el: &ActiveEventLoop) {
+        if self.tab_edit.is_some() {
+            self.edit_tab_key(event, el);
+            return;
+        }
         if event.state == ElementState::Pressed {
             let mods = keys::mods_bits(self.modifiers);
             if let Some(k) = keys::chord_key(&event)
@@ -1522,6 +1812,113 @@ impl App {
                 }
             }
             self.reactor.write(p, bytes);
+        }
+    }
+
+    fn edit_tab_key(&mut self, event: KeyEvent, el: &ActiveEventLoop) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        let mods = self.modifiers;
+        if mods.super_key()
+            && !mods.control_key()
+            && !mods.alt_key()
+            && let Some(k) = keys::chord_key(&event)
+        {
+            match k.as_str() {
+                "q" => {
+                    self.commit_tab_edit();
+                    self.quit(el);
+                    return;
+                }
+                "a" => {
+                    if let Some(edit) = &mut self.tab_edit {
+                        edit.selected_all = true;
+                        edit.cursor = edit.text.len();
+                        self.needs_redraw = true;
+                    }
+                    return;
+                }
+                "c" => {
+                    if let Some(edit) = &self.tab_edit {
+                        macos::clipboard_set(&edit.text);
+                    }
+                    return;
+                }
+                "x" => {
+                    if let Some(edit) = &mut self.tab_edit {
+                        macos::clipboard_set(&edit.text);
+                        edit.text.clear();
+                        edit.cursor = 0;
+                        edit.selected_all = false;
+                        self.needs_redraw = true;
+                    }
+                    return;
+                }
+                "v" => {
+                    if let Some(clip) = macos::clipboard_get()
+                        && let Some(edit) = &mut self.tab_edit
+                    {
+                        edit.insert(&clip);
+                        self.needs_redraw = true;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.preedit.is_some() {
+            return;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => self.commit_tab_edit(),
+            Key::Named(NamedKey::Escape) => self.cancel_tab_edit(),
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(edit) = &mut self.tab_edit {
+                    edit.backspace(mods.alt_key(), mods.super_key());
+                    self.needs_redraw = true;
+                }
+            }
+            Key::Named(NamedKey::Delete) => {
+                if let Some(edit) = &mut self.tab_edit {
+                    edit.delete_forward();
+                    self.needs_redraw = true;
+                }
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(edit) = &mut self.tab_edit {
+                    edit.move_left(mods.super_key());
+                    self.needs_redraw = true;
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if let Some(edit) = &mut self.tab_edit {
+                    edit.move_right(mods.super_key());
+                    self.needs_redraw = true;
+                }
+            }
+            Key::Named(NamedKey::Home) => {
+                if let Some(edit) = &mut self.tab_edit {
+                    edit.move_left(true);
+                    self.needs_redraw = true;
+                }
+            }
+            Key::Named(NamedKey::End) => {
+                if let Some(edit) = &mut self.tab_edit {
+                    edit.move_right(true);
+                    self.needs_redraw = true;
+                }
+            }
+            _ => {
+                if !mods.super_key()
+                    && !mods.control_key()
+                    && let Some(text) = &event.text
+                    && let Some(edit) = &mut self.tab_edit
+                {
+                    edit.insert(text);
+                    self.needs_redraw = true;
+                }
+            }
         }
     }
 
@@ -1905,6 +2302,23 @@ impl App {
         self.last_click = Some((now, (x, y), clicks));
 
         let hit = self.hit_at(x, y);
+        if let Some(edit) = &self.tab_edit {
+            let clicking_editing_tab = matches!(hit, Some(Hit::Tab(i)) if {
+                self.session
+                    .workspaces
+                    .get(self.session.active)
+                    .and_then(|w| w.tabs.get(i))
+                    .is_some_and(|t| self.session.active == edit.workspace && t.id == edit.tab_id)
+            });
+            if clicking_editing_tab {
+                if let Some(edit) = &mut self.tab_edit {
+                    edit.selected_all = false;
+                    self.needs_redraw = true;
+                }
+                return;
+            }
+            self.commit_tab_edit();
+        }
         if !matches!(hit, Some(Hit::CloseTab(_))) {
             self.pending_close = None;
         }
@@ -1933,7 +2347,9 @@ impl App {
                 }
             }
             Some(Hit::Tab(i)) => {
-                if let Some(ws) = self.session.active_workspace_mut()
+                if clicks == 2 {
+                    self.start_tab_rename(self.session.active, i);
+                } else if let Some(ws) = self.session.active_workspace_mut()
                     && i < ws.tabs.len()
                 {
                     ws.active_tab = i;
@@ -2089,4 +2505,45 @@ impl App {
 fn select_scroll_speed(overflow_pt: f32) -> f32 {
     let d = overflow_pt.max(0.0);
     (8.0 + d * 0.45 + (d / 20.0).powi(2) * 4.0).min(240.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use vord_core::TabId;
+
+    use super::{TabEdit, select_scroll_speed};
+
+    #[test]
+    fn select_scroll_accelerates_and_caps() {
+        let near = select_scroll_speed(2.0);
+        let mid = select_scroll_speed(40.0);
+        let far = select_scroll_speed(300.0);
+        assert!(near >= 8.0 && near < mid);
+        assert!(mid < far);
+        assert_eq!(far, 240.0);
+    }
+
+    #[test]
+    fn tab_edit_utf8_and_selection() {
+        let mut e = TabEdit::new(0, TabId(1), "Claude".into());
+        assert!(e.selected_all);
+        // Escribir con todo seleccionado reemplaza el contenido.
+        e.insert("Diseño UI");
+        assert_eq!(e.text, "Diseño UI");
+        assert!(!e.selected_all);
+        // Mover izquierda por caracteres multibyte ("ñ").
+        e.move_left(false);
+        e.move_left(false);
+        e.move_left(false);
+        e.backspace(false, false); // borra 'o'
+        e.insert("ó");
+        assert_eq!(e.text, "Diseñó UI");
+        // Option+Backspace borra palabra.
+        e.move_right(true);
+        e.backspace(true, false);
+        assert_eq!(e.text, "Diseñó ");
+        // Saltos de línea pegados se aplanan a espacio.
+        e.insert("v2\nfinal");
+        assert_eq!(e.text, "Diseñó v2 final");
+    }
 }
