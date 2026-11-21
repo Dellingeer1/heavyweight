@@ -489,12 +489,14 @@ impl Renderer {
         let usz = std::mem::size_of::<Uniforms>();
 
         if let Some(buf) = &self.slots[slot_idx].buffer {
+            unsafe {
+                enc.setVertexBytes_length_atIndex(ub, usz, 1);
+            }
             for &(r0, rn, g0, gn, c0, cn) in &self.ranges {
                 unsafe {
                     if rn > 0 {
                         enc.setRenderPipelineState(&self.rect_pipeline);
                         enc.setVertexBuffer_offset_atIndex(Some(buf), r0, 0);
-                        enc.setVertexBytes_length_atIndex(ub, usz, 1);
                         enc.drawPrimitives_vertexStart_vertexCount_instanceCount(
                             MTLPrimitiveType::TriangleStrip,
                             0,
@@ -505,7 +507,6 @@ impl Renderer {
                     if gn > 0 {
                         enc.setRenderPipelineState(&self.glyph_pipeline);
                         enc.setVertexBuffer_offset_atIndex(Some(buf), g0, 0);
-                        enc.setVertexBytes_length_atIndex(ub, usz, 1);
                         enc.setFragmentTexture_atIndex(Some(self.text.mono_texture()), 0);
                         enc.drawPrimitives_vertexStart_vertexCount_instanceCount(
                             MTLPrimitiveType::TriangleStrip,
@@ -519,7 +520,6 @@ impl Renderer {
                     {
                         enc.setRenderPipelineState(&self.color_pipeline);
                         enc.setVertexBuffer_offset_atIndex(Some(buf), c0, 0);
-                        enc.setVertexBytes_length_atIndex(ub, usz, 1);
                         enc.setFragmentTexture_atIndex(Some(tex), 0);
                         enc.drawPrimitives_vertexStart_vertexCount_instanceCount(
                             MTLPrimitiveType::TriangleStrip,

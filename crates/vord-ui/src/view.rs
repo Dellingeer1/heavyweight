@@ -1011,8 +1011,6 @@ impl App {
         let content = self.content_rect(island);
         self.ensure_spawned(pane, content);
         let window_focused = self.window_focused;
-        let theme = self.theme.clone();
-        let palette = self.palette.clone();
         let scale = self.scale;
         let Some(renderer) = self.renderer.as_mut() else {
             return;
@@ -1023,21 +1021,15 @@ impl App {
         let Some(pu) = self.panes.get_mut(&pane) else {
             return;
         };
-        let key = (
-            content.x.to_bits(),
-            content.y.to_bits(),
-            focused,
-            window_focused,
-            generation,
-        );
-        if !pu.dirty && pu.cache_key == Some(key) {
-            l.extend(&pu.cache);
+        let ox = content.x.round();
+        let oy = content.y.round();
+        if !pu.dirty && pu.cache.is_valid(ox, oy, focused, window_focused, generation) {
+            pu.cache.emit(l);
             return;
         }
-        pu.cache.clear();
         let ctx = Ctx {
-            theme: &theme,
-            palette: &palette,
+            theme: &self.theme,
+            palette: &self.palette,
             cell_w: m.width,
             cell_h: m.height,
             baseline: m.baseline,
@@ -1046,21 +1038,21 @@ impl App {
             scale,
         };
         {
-            let term = pu.handle.term.lock();
-            term_view::build(
+            let mut term = pu.handle.term.lock();
+            term_view::update(
                 &mut pu.cache,
                 ts,
-                &term,
-                content.x.round(),
-                content.y.round(),
+                &mut term,
+                ox,
+                oy,
                 &ctx,
                 focused,
                 window_focused,
+                generation,
             );
         }
         pu.dirty = false;
-        pu.cache_key = Some(key);
-        l.extend(&pu.cache);
+        pu.cache.emit(l);
     }
 
     fn draw_empty(&mut self, l: &mut Layer, main: Rect) {

@@ -80,7 +80,6 @@ struct Atlas {
     bpp: usize,
     width: usize,
     height: usize,
-    shadow: Vec<u8>,
     shelf_x: usize,
     shelf_y: usize,
     shelf_h: usize,
@@ -102,7 +101,6 @@ impl Atlas {
             bpp,
             width,
             height,
-            shadow: vec![0; width * height * bpp],
             shelf_x: 1,
             shelf_y: 1,
             shelf_h: 0,
@@ -136,22 +134,35 @@ impl Atlas {
     }
 
     fn grow(&mut self, device: &ProtocolObject<dyn MTLDevice>) {
-        let new_h = (self.height * 2).min(MAX_ATLAS_H);
-        self.shadow.resize(self.width * new_h * self.bpp, 0);
+        let old_h = self.height;
+        let new_h = (old_h * 2).min(MAX_ATLAS_H);
+        let row_bytes = self.width * self.bpp;
+        // La textura es `Shared`: leemos directo a un buffer temporal solo durante
+        // el crecimiento en lugar de duplicar el atlas permanentemente en RAM.
+        let mut tmp = vec![0u8; row_bytes * old_h];
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: self.width as _,
+                height: old_h as _,
+                depth: 1,
+            },
+        };
+        unsafe {
+            self.texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                NonNull::new(tmp.as_mut_ptr().cast()).unwrap(),
+                row_bytes,
+                region,
+                0,
+            );
+        }
         self.height = new_h;
         self.texture = make_texture(device, self.format, self.width, self.height);
-        let shadow = std::mem::take(&mut self.shadow);
-        self.upload(0, 0, self.width, self.height, &shadow);
-        self.shadow = shadow;
+        self.upload(0, 0, self.width, old_h, &tmp);
         log::debug!("atlas creció a {}x{}", self.width, self.height);
     }
 
     fn write(&mut self, x: usize, y: usize, w: usize, h: usize, data: &[u8]) {
-        let row = w * self.bpp;
-        for r in 0..h {
-            let dst = ((y + r) * self.width + x) * self.bpp;
-            self.shadow[dst..dst + row].copy_from_slice(&data[r * row..(r + 1) * row]);
-        }
         self.upload(x, y, w, h, data);
     }
 
@@ -205,7 +216,10 @@ pub struct TextSystem {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     /// 0..8 = estilos base; después, fuentes de respaldo descubiertas.
     fonts: Vec<CFRetained<CTFont>>,
+    font_names: Vec<String>,
     font_is_color: Vec<bool>,
+    color_space: Option<CFRetained<CGColorSpace>>,
+    ascii_cache: [[Option<Glyph>; 96]; 4],
     char_cache: FxHashMap<(char, FontStyle), (u16, u16)>,
     glyph_cache: FxHashMap<(u16, u16), Glyph>,
     fallback_cache: FxHashMap<(String, u16), u16>,
@@ -225,7 +239,10 @@ impl TextSystem {
         let mut s = Self {
             device,
             fonts: Vec::new(),
+            font_names: Vec::new(),
             font_is_color: Vec::new(),
+            color_space: CGColorSpace::new_device_rgb(),
+            ascii_cache: [[None; 96]; 4],
             char_cache: FxHashMap::default(),
             glyph_cache: FxHashMap::default(),
             fallback_cache: FxHashMap::default(),
@@ -252,6 +269,7 @@ impl TextSystem {
     pub fn set_config(&mut self, config: FontConfig) {
         self.mono = Atlas::new(&self.device, MTLPixelFormat::R8Unorm, 1, 2048, 512);
         self.color = None;
+        self.ascii_cache = [[None; 96]; 4];
         self.char_cache.clear();
         self.glyph_cache.clear();
         self.fallback_cache.clear();
@@ -315,6 +333,11 @@ impl TextSystem {
             ui_small,
             ui_small_bold,
         ];
+        self.font_names = self
+            .fonts
+            .iter()
+            .map(|f| unsafe { f.post_script_name() }.to_string())
+            .collect();
         self.font_is_color = self.fonts.iter().map(|f| is_color_font(f)).collect();
 
         // Métricas de celda a partir de la fuente regular.
@@ -383,6 +406,21 @@ impl TextSystem {
 
     /// Glifo de un carácter con fallback de fuentes. `None` si no hay ninguna fuente que lo tenga.
     pub fn glyph(&mut self, ch: char, style: FontStyle) -> Option<Glyph> {
+        let si = style as usize;
+        let cp = ch as u32;
+        if si < 4 && (0x20..0x80).contains(&cp) {
+            let idx = (cp - 0x20) as usize;
+            if let Some(g) = self.ascii_cache[si][idx] {
+                return Some(g);
+            }
+            let g = self.glyph_slow(ch, style)?;
+            self.ascii_cache[si][idx] = Some(g);
+            return Some(g);
+        }
+        self.glyph_slow(ch, style)
+    }
+
+    fn glyph_slow(&mut self, ch: char, style: FontStyle) -> Option<Glyph> {
         let (font, gid) = match self.char_cache.get(&(ch, style)) {
             Some(v) => *v,
             None => {
@@ -584,13 +622,13 @@ impl TextSystem {
         let len = text.encode_utf16().count();
         let font = unsafe { self.fonts[base].for_string(&cf, CFRange::new(0, len as _)) };
         let name = unsafe { font.post_script_name() }.to_string();
-        for (i, f) in self.fonts.iter().enumerate() {
-            if unsafe { f.post_script_name() }.to_string() == name && (i >= BASE_FONTS || i == base)
-            {
+        for (i, existing) in self.font_names.iter().enumerate() {
+            if *existing == name && (i >= BASE_FONTS || i == base) {
                 return i as u16;
             }
         }
         self.font_is_color.push(is_color_font(&font));
+        self.font_names.push(name);
         self.fonts.push(font);
         (self.fonts.len() - 1) as u16
     }
@@ -662,7 +700,6 @@ impl TextSystem {
         // Se dibuja en BGRA con suavizado de fuentes activado (el "grosor"
         // nativo de macOS) y se toma un canal como cobertura.
         let mut pixels = vec![0u8; w * h * 4];
-        let space = CGColorSpace::new_device_rgb();
         let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
         let ctx: Option<CFRetained<CGContext>> = unsafe {
             CGBitmapContextCreate(
@@ -671,7 +708,7 @@ impl TextSystem {
                 h,
                 8,
                 w * 4,
-                space.as_deref(),
+                self.color_space.as_deref(),
                 info,
             )
         };

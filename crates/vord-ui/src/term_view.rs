@@ -1,12 +1,14 @@
-//! Convierte el grid de una terminal en instancias de GPU.
+//! Convierte el grid de una terminal en instancias de GPU, con caché por fila
+//! apoyada en `Term::damage()`.
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{TermMode, point_to_viewport};
+use alacritty_terminal::selection::SelectionRange;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::{TermDamage, TermMode, point_to_viewport};
 use alacritty_terminal::vte::ansi::{Color as AColor, CursorShape, NamedColor, Rgb};
 use vord_core::theme::{Color, Theme};
-use vord_render::{FontStyle, Layer, Rgba, TextSystem};
+use vord_render::{FontStyle, Glyph, Layer, Rgba, TextSystem};
 use vord_term::alacritty_terminal::term::Term;
 use vord_term::palette::Palette;
 use vord_term::reactor::Listener;
@@ -24,6 +26,65 @@ pub struct Ctx<'a> {
     pub underline_pos: f32,
     pub underline_th: f32,
     pub scale: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CacheKey {
+    ox: u32,
+    oy: u32,
+    cols: usize,
+    lines: usize,
+    display_offset: usize,
+    focused: bool,
+    window_focused: bool,
+    ts_gen: u64,
+}
+
+/// Caché incremental de instancias GPU por fila de un pane.
+#[derive(Default)]
+pub struct PaneCache {
+    rows: Vec<Layer>,
+    cursor: Layer,
+    /// Última posición conocida del cursor en el grid `(col, line)` (para IME).
+    pub cursor_cell: Option<(usize, usize)>,
+    key: Option<CacheKey>,
+    block_cursor_row: Option<usize>,
+    had_selection: bool,
+    full_dirty: bool,
+}
+
+impl PaneCache {
+    /// Fuerza reconstrucción completa en el próximo `update` (p. ej. cambio de tema).
+    pub fn invalidate(&mut self) {
+        self.full_dirty = true;
+    }
+
+    /// Comprueba si la caché sigue vigente para estos parámetros sin bloquear `Term`.
+    pub fn is_valid(
+        &self,
+        ox: f32,
+        oy: f32,
+        focused: bool,
+        window_focused: bool,
+        ts_gen: u64,
+    ) -> bool {
+        !self.full_dirty
+            && self.key.is_some_and(|k| {
+                k.ox == ox.to_bits()
+                    && k.oy == oy.to_bits()
+                    && k.focused == focused
+                    && k.window_focused == window_focused
+                    && k.ts_gen == ts_gen
+            })
+    }
+
+    /// Copia las instancias cacheadas (todas las filas + cursor) a `out`.
+    pub fn emit(&self, out: &mut Layer) {
+        for r in &self.rows {
+            out.extend(r);
+        }
+        out.extend(&self.cursor);
+    }
 }
 
 fn resolve(
@@ -65,27 +126,73 @@ impl DimFrom for NamedColor {
     }
 }
 
-/// Dibuja el contenido visible de `term` con el origen de la celda (0,0) en (`ox`, `oy`).
+fn cell_style(flags: Flags) -> FontStyle {
+    match (flags.contains(Flags::BOLD), flags.contains(Flags::ITALIC)) {
+        (true, true) => FontStyle::BoldItalic,
+        (true, false) => FontStyle::Bold,
+        (false, true) => FontStyle::Italic,
+        _ => FontStyle::Regular,
+    }
+}
+
+fn cell_glyph(ts: &mut TextSystem, cell: &Cell, style: FontStyle) -> Option<Glyph> {
+    match cell.zerowidth() {
+        Some(extra) if !extra.is_empty() => {
+            let mut s = String::with_capacity(8);
+            s.push(cell.c);
+            s.extend(extra.iter());
+            ts.cluster(&s, style)
+        }
+        _ => ts.glyph(cell.c, style),
+    }
+}
+
+/// Actualiza `cache` reconstruyendo solo las filas dañadas según `term.damage()`
+/// (o todas si cambió geometría, foco, scroll, selección, fuente o tema).
 #[allow(clippy::too_many_arguments)]
-pub fn build(
-    layer: &mut Layer,
+pub fn update(
+    cache: &mut PaneCache,
     ts: &mut TextSystem,
-    term: &Term<Listener>,
+    term: &mut Term<Listener>,
     ox: f32,
     oy: f32,
     ctx: &Ctx,
     focused: bool,
     window_focused: bool,
+    ts_gen: u64,
 ) {
+    let cols = term.columns();
+    let lines = term.screen_lines();
+    let display_offset = term.grid().display_offset();
+    let key = CacheKey {
+        ox: ox.to_bits(),
+        oy: oy.to_bits(),
+        cols,
+        lines,
+        display_offset,
+        focused,
+        window_focused,
+        ts_gen,
+    };
+
+    let mut damaged_rows: Vec<usize> = Vec::new();
+    let mut term_full = false;
+    match term.damage() {
+        TermDamage::Full => term_full = true,
+        TermDamage::Partial(iter) => {
+            for b in iter {
+                if b.line < lines {
+                    damaged_rows.push(b.line);
+                }
+            }
+        }
+    }
+    term.reset_damage();
+
     let content = term.renderable_content();
     let colors = content.colors;
-    let default_bg = resolve(colors, ctx.palette, AColor::Named(NamedColor::Background));
-    let cols = term.columns();
-    let display_offset = content.display_offset;
     let selection = content.selection;
-    let cw = ctx.cell_w;
-    let chh = ctx.cell_h;
-
+    let default_bg = resolve(colors, ctx.palette, AColor::Named(NamedColor::Background));
     let cursor_vp = if content.mode.contains(TermMode::SHOW_CURSOR)
         || content.cursor.shape != CursorShape::Hidden
     {
@@ -94,14 +201,155 @@ pub fn build(
         None
     };
     let cursor_shape = content.cursor.shape;
+    let block_cursor = if cursor_shape == CursorShape::Block && focused && window_focused {
+        cursor_vp
+    } else {
+        None
+    };
+    let block_cursor_row = block_cursor.map(|p| p.line);
 
-    // Fondos agrupados por tramos del mismo color.
-    let mut run: Option<(usize, usize, usize, Rgb)> = None; // (fila, col0, col1, color)
-    let flush = |layer: &mut Layer, run: &mut Option<(usize, usize, usize, Rgb)>| {
-        if let Some((row, c0, c1, color)) = run.take() {
+    let cur_pt = term.grid().cursor.point;
+    cache.cursor_cell = Some((cur_pt.column.0, cur_pt.line.0.max(0) as usize));
+
+    let need_full = cache.full_dirty
+        || term_full
+        || cache.key != Some(key)
+        || cache.rows.len() != lines
+        || selection.is_some()
+        || cache.had_selection;
+
+    if need_full {
+        cache.rows.resize_with(lines, Layer::default);
+        for (row, row_layer) in cache.rows.iter_mut().enumerate() {
+            let bc = block_cursor.filter(|p| p.line == row).map(|p| p.column.0);
+            build_row(
+                row_layer,
+                ts,
+                term,
+                row,
+                display_offset,
+                selection,
+                default_bg,
+                ox,
+                oy,
+                ctx,
+                bc,
+            );
+        }
+    } else {
+        if cache.block_cursor_row != block_cursor_row {
+            if let Some(old) = cache.block_cursor_row
+                && old < lines
+            {
+                damaged_rows.push(old);
+            }
+            if let Some(new) = block_cursor_row
+                && new < lines
+            {
+                damaged_rows.push(new);
+            }
+        }
+        damaged_rows.sort_unstable();
+        damaged_rows.dedup();
+        for row in damaged_rows {
+            let bc = block_cursor.filter(|p| p.line == row).map(|p| p.column.0);
+            build_row(
+                &mut cache.rows[row],
+                ts,
+                term,
+                row,
+                display_offset,
+                selection,
+                default_bg,
+                ox,
+                oy,
+                ctx,
+                bc,
+            );
+        }
+    }
+
+    // Cursor (siempre se reconstruye en su capa aparte: 0–2 instancias).
+    cache.cursor.clear();
+    if let Some(p) = cursor_vp {
+        let cw = ctx.cell_w;
+        let chh = ctx.cell_h;
+        let x = ox + p.column.0 as f32 * cw;
+        let y = oy + p.line as f32 * chh;
+        let cell = &term.grid()[Line(p.line as i32 - display_offset as i32)][Column(p.column.0)];
+        let wide = cell.flags.contains(Flags::WIDE_CHAR);
+        let w = if wide { cw * 2.0 } else { cw };
+        let cursor_color = colors[NamedColor::Cursor]
+            .unwrap_or_else(|| ctx.palette.get(NamedColor::Cursor as usize));
+        let cc = pack(cursor_color, 255);
+        let hollow = !focused || !window_focused;
+        match cursor_shape {
+            CursorShape::Hidden => {}
+            _ if hollow => {
+                let t = (1.0 * ctx.scale).max(1.0);
+                cache.cursor.bordered(x, y, w, chh, 0.0, 0, t, cc);
+            }
+            CursorShape::Block => {
+                cache.cursor.rect(x, y, w, chh, cc);
+                if cell.c != ' ' && cell.c != '\t' && !cell.flags.contains(Flags::HIDDEN) {
+                    let style = cell_style(cell.flags);
+                    let inv = pack(default_bg, 255);
+                    if !draw_box(&mut cache.cursor, cell.c, x, y, cw, chh, ctx.scale, inv)
+                        && let Some(g) = cell_glyph(ts, cell, style)
+                    {
+                        cache.cursor.glyph(&g, x, y + ctx.baseline, inv);
+                    }
+                }
+            }
+            CursorShape::Beam => cache
+                .cursor
+                .rect(x, y, (2.0 * ctx.scale).round(), chh, cc),
+            CursorShape::Underline => {
+                let t = (2.0 * ctx.scale).round();
+                cache.cursor.rect(x, y + chh - t, w, t, cc);
+            }
+            CursorShape::HollowBlock => {
+                let t = (1.0 * ctx.scale).max(1.0);
+                cache.cursor.bordered(x, y, w, chh, 0.0, 0, t, cc);
+            }
+        }
+    }
+
+    cache.key = Some(key);
+    cache.block_cursor_row = block_cursor_row;
+    cache.had_selection = selection.is_some();
+    cache.full_dirty = false;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_row(
+    layer: &mut Layer,
+    ts: &mut TextSystem,
+    term: &Term<Listener>,
+    row: usize,
+    display_offset: usize,
+    selection: Option<SelectionRange>,
+    default_bg: Rgb,
+    ox: f32,
+    oy: f32,
+    ctx: &Ctx,
+    block_cursor_col: Option<usize>,
+) {
+    layer.clear();
+    let colors = term.colors();
+    let cols = term.columns();
+    let cw = ctx.cell_w;
+    let chh = ctx.cell_h;
+    let y = oy + row as f32 * chh;
+    let line = Line(row as i32 - display_offset as i32);
+    let grid_row = &term.grid()[line];
+
+    let mut run: Option<(usize, usize, Rgb)> = None; // (col0, col1, color)
+    let flush = |layer: &mut Layer, run: &mut Option<(usize, usize, Rgb)>| {
+        if let Some((c0, c1, color)) = run.take() {
             layer.rect(
                 ox + c0 as f32 * cw,
-                oy + row as f32 * chh,
+                y,
                 (c1 - c0) as f32 * cw,
                 chh,
                 pack(color, 255),
@@ -119,16 +367,9 @@ pub fn build(
     }
     let mut decos: Vec<Deco> = Vec::new();
     let mut fg_rects = Layer::default();
-    let mut cursor_glyph: Option<(char, FontStyle, f32, f32, Rgb, bool)> = None;
 
-    let cursor_color =
-        colors[NamedColor::Cursor].unwrap_or_else(|| ctx.palette.get(NamedColor::Cursor as usize));
-
-    for indexed in content.display_iter {
-        let point = indexed.point;
-        let cell = indexed.cell;
-        let row = (point.line.0 + display_offset as i32) as usize;
-        let col = point.column.0;
+    for col in 0..cols {
+        let cell = &grid_row[Column(col)];
         if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
             || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
         {
@@ -156,7 +397,7 @@ pub fn build(
         if cell.flags.contains(Flags::HIDDEN) {
             fg = bg;
         }
-        let selected = selection.is_some_and(|s| s.contains(Point::new(point.line, point.column)));
+        let selected = selection.is_some_and(|s| s.contains(Point::new(line, Column(col))));
         if selected {
             bg = rgb_of(ctx.theme.selection);
         }
@@ -164,55 +405,29 @@ pub fn build(
         // Fondo.
         if bg != default_bg {
             match &mut run {
-                Some((r, _, c1, color)) if *r == row && *c1 == col && *color == bg => {
-                    *c1 = col + span
-                }
+                Some((_, c1, color)) if *c1 == col && *color == bg => *c1 = col + span,
                 _ => {
                     flush(layer, &mut run);
-                    run = Some((row, col, col + span, bg));
+                    run = Some((col, col + span, bg));
                 }
             }
         } else {
             flush(layer, &mut run);
         }
 
-        let x = ox + col as f32 * cw;
-        let y = oy + row as f32 * chh;
-        let style = match (
-            cell.flags.contains(Flags::BOLD),
-            cell.flags.contains(Flags::ITALIC),
-        ) {
-            (true, true) => FontStyle::BoldItalic,
-            (true, false) => FontStyle::Bold,
-            (false, true) => FontStyle::Italic,
-            _ => FontStyle::Regular,
-        };
-
-        let is_cursor = cursor_vp.is_some_and(|p| p.line == row && p.column.0 == col);
-        if is_cursor && cursor_shape == CursorShape::Block && focused && window_focused {
-            cursor_glyph = Some((cell.c, style, x, y, fg, wide));
-            if cell.c == ' ' || cell.c == '\t' {
-                cursor_glyph = Some((' ', style, x, y, fg, wide));
-            }
+        if block_cursor_col == Some(col) {
             continue;
         }
 
+        let x = ox + col as f32 * cw;
+        let style = cell_style(cell.flags);
         let c = cell.c;
         if c != ' ' && c != '\t' && !cell.flags.contains(Flags::HIDDEN) {
             let color = pack(fg, 255);
-            if !draw_box(&mut fg_rects, c, x, y, cw, chh, ctx.scale, color) {
-                let g = match cell.zerowidth() {
-                    Some(extra) if !extra.is_empty() => {
-                        let mut s = String::with_capacity(8);
-                        s.push(c);
-                        s.extend(extra.iter());
-                        ts.cluster(&s, style)
-                    }
-                    _ => ts.glyph(c, style),
-                };
-                if let Some(g) = g {
-                    layer.glyph(&g, x, y + ctx.baseline, color);
-                }
+            if !draw_box(&mut fg_rects, c, x, y, cw, chh, ctx.scale, color)
+                && let Some(g) = cell_glyph(ts, cell, style)
+            {
+                layer.glyph(&g, x, y + ctx.baseline, color);
             }
         }
 
@@ -241,7 +456,7 @@ pub fn build(
         }
     }
     flush(layer, &mut run);
-    // Primer plano procedural (cajas/bloques) siempre sobre los fondos.
+    // Primer plano procedural (cajas/bloques) siempre sobre los fondos de la fila.
     layer.rects.extend_from_slice(&fg_rects.rects);
 
     for d in decos {
@@ -251,48 +466,6 @@ pub fn build(
             layer.rect(d.x, d.y + th * 2.0, d.w, th, d.color);
         }
     }
-
-    // Cursor.
-    if let Some(p) = cursor_vp {
-        let x = ox + p.column.0 as f32 * cw;
-        let y = oy + p.line as f32 * chh;
-        let wide = term.grid()[Line(p.line as i32 - display_offset as i32)][Column(p.column.0)]
-            .flags
-            .contains(Flags::WIDE_CHAR);
-        let w = if wide { cw * 2.0 } else { cw };
-        let cc = pack(cursor_color, 255);
-        let hollow = !focused || !window_focused;
-        match cursor_shape {
-            CursorShape::Hidden => {}
-            _ if hollow => {
-                let t = (1.0 * ctx.scale).max(1.0);
-                layer.bordered(x, y, w, chh, 0.0, 0, t, cc);
-            }
-            CursorShape::Block => {
-                layer.rect(x, y, w, chh, cc);
-                if let Some((c, style, gx, gy, _fg, _)) = cursor_glyph
-                    && c != ' '
-                {
-                    let inv = pack(default_bg, 255);
-                    if !draw_box(layer, c, gx, gy, cw, chh, ctx.scale, inv)
-                        && let Some(g) = ts.glyph(c, style)
-                    {
-                        layer.glyph(&g, gx, gy + ctx.baseline, inv);
-                    }
-                }
-            }
-            CursorShape::Beam => layer.rect(x, y, (2.0 * ctx.scale).round(), chh, cc),
-            CursorShape::Underline => {
-                let t = (2.0 * ctx.scale).round();
-                layer.rect(x, y + chh - t, w, t, cc);
-            }
-            CursorShape::HollowBlock => {
-                let t = (1.0 * ctx.scale).max(1.0);
-                layer.bordered(x, y, w, chh, 0.0, 0, t, cc);
-            }
-        }
-    }
-    let _ = cols;
 }
 
 fn rgb_of(c: Color) -> Rgb {

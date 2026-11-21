@@ -80,8 +80,7 @@ pub struct PaneUi {
     pub title: Option<String>,
     pub agent: Option<AgentUi>,
     pub size: WindowSize,
-    pub cache: vord_render::Layer,
-    pub cache_key: Option<(u32, u32, bool, bool, u64)>,
+    pub cache: term_view::PaneCache,
     pub dirty: bool,
     scroll_acc: f32,
 }
@@ -129,6 +128,7 @@ pub struct App {
     save_at: Option<Instant>,
     needs_redraw: bool,
     pub preedit: Option<String>,
+    last_ime_area: Option<(i32, i32, i32, i32)>,
     pub started: Instant,
     last_tick: Option<Instant>,
     config_mtime: Option<SystemTime>,
@@ -232,6 +232,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         save_at: None,
         needs_redraw: true,
         preedit: None,
+        last_ime_area: None,
         started: Instant::now(),
         last_tick: None,
         config_mtime: mtime(&paths::config_file()),
@@ -508,6 +509,7 @@ impl App {
 
     fn invalidate_all(&mut self) {
         for p in self.panes.values_mut() {
+            p.cache.invalidate();
             p.dirty = true;
         }
         self.needs_redraw = true;
@@ -554,10 +556,8 @@ impl App {
         self.update_ime_area();
     }
 
-    fn update_ime_area(&self) {
-        let (Some(w), Some(p), Some(r)) =
-            (&self.window, self.session.focused_pane(), &self.renderer)
-        else {
+    fn update_ime_area(&mut self) {
+        let (Some(p), Some(r)) = (self.session.focused_pane(), &self.renderer) else {
             return;
         };
         let Some((_, island)) = self.visible_panes().into_iter().find(|(id, _)| *id == p) else {
@@ -566,13 +566,28 @@ impl App {
         let Some(pu) = self.panes.get(&p) else { return };
         let content = self.content_rect(island);
         let m = r.text.metrics;
-        let cur = pu.handle.term.lock().grid().cursor.point;
-        let x = content.x + cur.column.0 as f32 * m.width;
-        let y = content.y + cur.line.0.max(0) as f32 * m.height;
-        w.set_ime_cursor_area(
-            PhysicalPosition::new(x as f64, y as f64),
-            PhysicalSize::new(m.width as f64, m.height as f64),
+        let (col, line) = pu.cache.cursor_cell.unwrap_or_else(|| {
+            let cur = pu.handle.term.lock().grid().cursor.point;
+            (cur.column.0, cur.line.0.max(0) as usize)
+        });
+        let x = content.x + col as f32 * m.width;
+        let y = content.y + line as f32 * m.height;
+        let key = (
+            x.round() as i32,
+            y.round() as i32,
+            m.width.round() as i32,
+            m.height.round() as i32,
         );
+        if self.last_ime_area == Some(key) {
+            return;
+        }
+        self.last_ime_area = Some(key);
+        if let Some(w) = &self.window {
+            w.set_ime_cursor_area(
+                PhysicalPosition::new(x as f64, y as f64),
+                PhysicalSize::new(m.width as f64, m.height as f64),
+            );
+        }
     }
 
     fn cell_metrics(&self) -> (f32, f32) {
@@ -645,8 +660,7 @@ impl App {
                         title: None,
                         agent: None,
                         size,
-                        cache: vord_render::Layer::default(),
-                        cache_key: None,
+                        cache: term_view::PaneCache::default(),
                         dirty: true,
                         scroll_acc: 0.0,
                     },
