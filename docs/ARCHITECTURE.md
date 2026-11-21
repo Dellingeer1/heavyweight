@@ -3,7 +3,7 @@
 ## Principios
 
 1. **Cero trabajo en reposo**: `ControlFlow::Wait`, sin render continuo y sin
-   cursor parpadeante por defecto. Solo se dibuja cuando hay daño visible.
+   cursor parpadeante. Solo se dibuja cuando hay daño visible.
 2. **Dos hilos propios**, sin importar cuántas terminales haya: el principal
    (AppKit, input, layout, Metal) y un reactor kqueue para toda la E/S.
 3. **Sin capas intermedias**: Metal y Core Text directos (objc2), sin wgpu, egui
@@ -15,7 +15,7 @@
 | Crate | Responsabilidad | Depende de plataforma |
 |---|---|---|
 | `vord-core` | Modelo (proyecto → tab → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
-| `vord-term` | Reactor de E/S, PTYs y `Term` (alacritty_terminal), socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
+| `vord-term` | Reactor de E/S, PTY nativo (`openpty`), `Term` de alacritty_terminal, socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
 | `vord-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
 | `vord-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
 | `vord` | Binario: app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
@@ -28,7 +28,7 @@
                     │     Outbox         │ read 64 KB ─► vte ─► Term (FairMutex)
                     └──── wakeup ◄───────┘   (+ sync DEC 2026, eventos de Term)
                     │
-       RedrawRequested ─► build_scene (caché por pane) ─► Metal (3 draw calls/capa)
+       RedrawRequested ─► build_scene (caché por fila) ─► Metal (3 draw calls/capa)
 ```
 
 - **Wakeup coalescido**: el reactor llama al waker una sola vez hasta que la UI
@@ -39,6 +39,23 @@
   se ve por primera vez.
 - **Ventana ocluida o minimizada**: no se renderiza nada.
 
+## Procesos y PTY
+
+- PTY propio (`vord-term/src/pty.rs`): `openpty` + `Command`, con `setsid` y
+  `TIOCSCTTY` en el hijo. No usa el módulo `tty` de alacritty_terminal: no abre
+  pipes de señales y un `TIOCSWINSZ` que falla solo queda en el log.
+- Con `shell = ""`, el hijo directo es `/usr/bin/login -flp`, que hace fork del
+  shell. El shell interactivo crea su propio grupo de procesos, así que la
+  detección de agentes compara con el PID real del shell (el hijo de `login`),
+  no con el de `login`.
+- La salida del hijo llega por kqueue (`EVFILT_PROC`). Al leer EOF o EIO, el
+  master sale del poller (en modo Level giraría al 100 %), y si el hijo terminó
+  antes de registrarse, el pane se cierra de inmediato.
+- Cerrar un pane envía SIGHUP a la sesión y al grupo en primer plano; lo que
+  siga vivo a los 3 s recibe SIGKILL.
+- `PaneHandle` comparte el master con el reactor (`Arc<File>`) y un flag
+  `alive`: la UI nunca consulta un fd cerrado ni un PID reutilizado.
+
 ## Render
 
 - `CAMetalLayer` con `maximumDrawableCount = 2`, `framebufferOnly` y vsync.
@@ -48,20 +65,31 @@
   - **Rect SDF** (48 B): fondos agrupados por tramo, islas redondeadas, bordes,
     cursor y arcos de caja (con recorte SDF).
   - **Glifo** (32 B): atlas R8 para texto y BGRA para emoji. El atlas crece en
-    alto sin invalidar coordenadas.
+    alto sin invalidar coordenadas y no guarda copia en CPU: al crecer lee la
+    textura, que está en memoria compartida.
 - Los glifos se rasterizan con Core Text y con el suavizado nativo de macOS,
   usando un canal como cobertura.
 - El dibujo de cajas y bloques (U+2500–U+259F) es procedural: no deja huecos
   aunque haya interlineado.
-- Cada pane tiene su caché de instancias y solo se reconstruye cuando hay daño.
+- Los glifos ASCII de los 4 estilos de terminal se buscan en una tabla directa,
+  sin hash por celda.
+- Cada pane tiene una caché de instancias por fila: solo se reconstruyen las
+  filas que marca `Term::damage()`, y el pane entero cuando cambian geometría,
+  foco, scroll, selección, fuente o tema.
 
 ## Agentes
 
 Prioridad de las señales:
 
 1. **Autorreporte** por hooks o CLI (`vord report`, `vord hook …`).
+   `vord integration install claude|agy` instala los hooks de Claude Code y de
+   Antigravity CLI.
 2. **Proceso en primer plano**: `tcgetpgrp` y luego `proc_pidpath` y `KERN_PROCARGS2`.
    Se identifica por (pid, ejecutable) porque `zsh -c` hace `exec` del agente.
+   Si el líder del grupo es un wrapper (`node` con flags, `env VAR=… claude`,
+   un script), se revisan los demás procesos del grupo, y se vuelve a
+   identificar cuando muere el proceso detectado o cambia el grupo.
+   `VORD_AGENT=<agente>` en el entorno fuerza la identificación.
 3. **Pantalla**: las últimas N líneas contra los regex del manifest. `blocked`
    tiene prioridad y es estricto; `working` lo marcan "esc to interrupt" y
    similares; si no coincide nada, es `idle`.
@@ -72,10 +100,28 @@ vez al terminar la ráfaga. Un pane inactivo cuesta cero.
 La UI agrega **listo sin ver**: un agente que pasa de working a idle en un pane
 que no estás mirando queda en verde y suma al badge del Dock hasta que lo ves.
 
+El nombre de un tab es el que le puso el usuario o, si no hay, el título de
+chat que emite el agente por OSC 0/2 (sin spinners, sufijos del harness, rutas
+ni comandos), el nombre del agente o la carpeta del pane.
+
+## IPC
+
+- JSON por líneas sobre un socket Unix (`vord_core::ipc`). El reactor responde
+  directamente `ping`, `report` y `clear`, y reenvía el resto a la UI.
+- Las respuestas nunca bloquean: cada cliente tiene un buffer de salida con
+  tope de 4 MB y se desconecta si no lee. Un cliente que cierra su escritura
+  (`SHUT_WR`) sigue registrado hasta recibir sus respuestas.
+- `Response` es `#[serde(untagged)]`: gana la primera variante que encaje, así
+  que las más específicas van primero.
+- Al instalar una versión nueva, el CLI cambia de inmediato pero la app abierta
+  sigue siendo la anterior hasta reiniciarla: el protocolo debe seguir siendo
+  compatible (campos nuevos con `#[serde(default)]`).
+
 ## Persistencia
 
-`~/.config/vord/session.json` guarda proyectos, tabs, árbol de splits,
-ratios, cwd real de cada shell (vía `proc_pidinfo`) y el estado del panel. Se
+`~/.config/vord/session.json` guarda proyectos, tabs (con su nombre manual, si
+lo tienen), árbol de splits, ratios, cwd real de cada shell (vía
+`proc_pidinfo`) y el estado del panel. Se
 escribe de forma atómica (tmp + rename) con un debounce de 2 s.
 
 ## Camino al daemon

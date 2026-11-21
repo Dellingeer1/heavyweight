@@ -31,10 +31,12 @@ las iniciales de cada proyecto y un punto con el estado de sus agentes, y un
 ./scripts/bundle.sh --install     # compila y copia Vord.app a /Applications
 ```
 
-Requisitos: macOS 14 o superior, Rust estable (`rustup`) y las Command Line
-Tools de Xcode (no hace falta Xcode completo).
+Requisitos: macOS 14 o superior, `rustup` (el toolchain está fijado en
+`rust-toolchain.toml` y rustup lo instala solo) y las Command Line Tools de
+Xcode (no hace falta Xcode completo).
 
-Si vas a usar el CLI fuera de la app:
+`--install` también enlaza el CLI en `~/.local/bin/vord`. Si ese directorio no
+está en tu `PATH`, agrégalo o crea el enlace en otro lugar:
 
 ```sh
 ln -s /Applications/Vord.app/Contents/MacOS/vord /usr/local/bin/vord
@@ -57,6 +59,7 @@ lee la pantalla del agente con reglas en `assets/manifests/*.toml`.
 | Atajo | Acción |
 |---|---|
 | `⌘T` / `⌘W` | Nueva terminal (en el cwd del pane activo) / cerrar |
+| `⌘⇧E`, doble clic en la pestaña | Renombrar el tab (`↩` confirma, `Esc` cancela) |
 | `⌘D` / `⌘⇧D` | Dividir a la derecha / hacia abajo |
 | `⌘⌥←↑→↓` | Mover el foco entre splits |
 | `⌘1…9`, `⌘⇧[ ]`, `⌃Tab` | Ir a un tab |
@@ -73,6 +76,13 @@ lee la pantalla del agente con reglas en `assets/manifests/*.toml`.
 Todos los atajos se pueden cambiar en `[keys]` del config. El menú nativo se
 genera desde ese keymap.
 
+El nombre de un tab es, en este orden: el que le pongas, el título del chat que
+emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
+comandos), el nombre del agente o la carpeta del pane.
+
+Al arrastrar una selección por encima o por debajo del pane, el scrollback se
+desplaza, más rápido cuanto más lejos del borde.
+
 ## Configuración
 
 `~/.config/vord/config.toml` se crea la primera vez. Se recarga al volver a
@@ -82,7 +92,11 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
 - `option_as_alt = "none"`: deja Option libre para `@ [ ] { } \ | ~` en el
   teclado latinoamericano. Usa `"left"` para que la Option izquierda sea Meta.
 - `scrollback = 5000`: cada 1000 líneas a 120 columnas ocupan unos 3 MB por terminal.
-- `cursor_blink = false`, `animations = true`, `notify_sound = true`.
+- `copy_on_select = true`: copia al portapapeles la selección hecha con el
+  mouse al soltar el botón.
+- `confirm_close_working = true`: si hay agentes trabajando, cerrar un pane
+  (`⌘W`), un tab (la `×` de la pestaña) o un proyecto (`⌘⇧W`) pide repetir la acción.
+- `animations = true`, `notify_sound = true`, `notify_bounce = true`.
 
 - `[agent_keys.<agente>]`: atajos que se traducen solo cuando el pane enfocado
   corre ese agente. Por defecto, en Claude, `ctrl+m` → `alt+p` (selector de
@@ -105,12 +119,15 @@ vord panes                                # panes, cwd, agente
 vord report --state blocked --agent mi-agente
 vord new-tab --cwd ~/Proyectos/x --command claude
 vord send --pane 12 "npm test"
+vord rename-tab "API"                     # renombra el tab del pane actual (sin nombre: automático)
 vord snapshot /tmp/vord.png            # depuración: PNG de la ventana
 vord stats                                # contadores internos (frames, reactor, atlas)
 ```
 
-Para agentes envueltos en scripts que Vord no reconoce por el nombre del
-proceso, se puede indicar el agente por entorno: `VORD_AGENT=claude mi-wrapper`.
+Vord reconoce al agente aunque corra detrás de un wrapper (`node` con flags,
+`env VAR=… claude` o un script): revisa todos los procesos del grupo en primer
+plano. Si aun así no lo reconoce, se puede indicar por entorno:
+`VORD_AGENT=claude mi-wrapper`.
 
 El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src/ipc.rs`).
 
@@ -122,7 +139,7 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src
 | Primer frame | ~85 ms (con la caché de shaders caliente) |
 | Memoria (footprint) | ~58 MB con 1 terminal en reposo (33 MB son los 2 drawables Retina); ~1,1 MB por agente extra. Mientras dibuja de forma sostenida, el driver de Metal reserva ~49 MB que se liberan ~15 s después |
 | Throughput | `cat` de 30 MB en ~0,25 s |
-| Binario / .app | 1,6 MB / 1,7 MB |
+| Binario / .app | 1,6 MB / 1,8 MB |
 | Hilos | 5 (principal, reactor y los del sistema), sin importar cuántas terminales haya |
 
 `./scripts/bench.sh` repite estas mediciones sobre una instancia aislada.
@@ -134,6 +151,8 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src
 
 ## Pruebas
 
+- `AGENTS.md`: reglas para agentes de código (verificación, instalación y
+  cómo no tocar el Vord que tengas abierto).
 - `scripts/vord-test.sh`: arnés que lanza y controla una **instancia aislada**
   (config, sesión, socket y PID propios). Nunca toca el Vord que tengas
   abierto. Ver `./scripts/vord-test.sh help`.
