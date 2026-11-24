@@ -99,6 +99,50 @@ impl PaneHandle {
             .and_then(proc::cwd)
             .or_else(|| proc::cwd(self.pid))
     }
+
+    /// Devuelve `true` si hay un proceso en primer plano distinto del shell
+    /// interactivo en reposo.
+    pub fn has_foreground_process(&self) -> bool {
+        if !self.alive.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(pgid) = proc::foreground_pgid(self.master.as_raw_fd()) else {
+            return false;
+        };
+        let is_login = proc::exe_path(self.pid).is_some_and(|e| proc::basename(&e) == "login");
+        let shell_pid = if is_login {
+            proc::child_pids(self.pid)
+                .first()
+                .copied()
+                .unwrap_or(self.pid)
+        } else {
+            self.pid
+        };
+        if pgid != shell_pid {
+            return true;
+        }
+        // El shell pudo hacer `exec` de un comando (mismo PID, distinto ejecutable).
+        proc::exe_path(pgid).is_some_and(|e| !is_shell_exe(proc::basename(&e)))
+    }
+}
+
+fn is_shell_exe(base: &str) -> bool {
+    matches!(
+        base,
+        "login"
+            | "zsh"
+            | "bash"
+            | "fish"
+            | "sh"
+            | "dash"
+            | "ksh"
+            | "tcsh"
+            | "csh"
+            | "nu"
+            | "elvish"
+            | "xonsh"
+            | "pwsh"
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1494,6 +1538,74 @@ mod tests {
             resp.contains("\"panes\":[]"),
             "respuesta inesperada tras half-close: {resp:?}"
         );
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreground_process_detection() {
+        let dir = std::env::temp_dir().join(format!("gt-reactor-fg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("fg.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&vord_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let opts = SpawnOptions {
+            cwd: dir.clone(),
+            command: None,
+            shell: Some("/bin/sh".into()),
+            scrollback: 100,
+            size: size(),
+            socket: sock.clone(),
+        };
+        let pane = reactor.spawn(PaneId(15), &opts).unwrap();
+        // Esperar a que el shell esté listo en primer plano.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && pane.foreground_pgid() != Some(pane.pid) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !pane.has_foreground_process(),
+            "shell en reposo no debe reportar proceso en primer plano"
+        );
+
+        // Lanzar un comando en primer plano (`sleep 30`).
+        reactor.write(PaneId(15), b"sleep 30\n".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !pane.has_foreground_process() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            pane.has_foreground_process(),
+            "sleep en primer plano debía detectarse"
+        );
+
+        // Interrumpir `sleep` con Ctrl+C: el shell vuelve a estar en reposo.
+        reactor.write(PaneId(15), b"\x03".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && pane.has_foreground_process() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            !pane.has_foreground_process(),
+            "tras Ctrl+C el shell debía volver a reposo"
+        );
+
+        // `exec sleep 30` reemplaza al shell (mismo PID, distinto ejecutable).
+        reactor.write(PaneId(15), b"exec sleep 30\n".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !pane.has_foreground_process() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            pane.has_foreground_process(),
+            "exec sleep debía detectarse aunque conserve el PID del shell"
+        );
+
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

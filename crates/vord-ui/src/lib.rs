@@ -36,7 +36,7 @@ use vord_term::{PaneHandle, Reactor, ReactorEvent, SpawnOptions};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::macos::{
     EventLoopBuilderExtMacOS, OptionAsAlt as WOptionAsAlt, WindowAttributesExtMacOS, WindowExtMacOS,
@@ -53,6 +53,7 @@ const CLOSE_CONFIRM: Duration = Duration::from_secs(3);
 pub enum UserEvent {
     Reactor,
     Menu(muda::MenuId),
+    QuitConfirm(bool),
 }
 
 pub struct AgentUi {
@@ -290,6 +291,8 @@ pub struct App {
     occluded: bool,
     pub toast: Option<Toast>,
     pending_close: Option<(PendingClose, Instant)>,
+    event_proxy: EventLoopProxy<UserEvent>,
+    confirming_quit: bool,
     save_at: Option<Instant>,
     needs_redraw: bool,
     pub preedit: Option<String>,
@@ -370,6 +373,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         session.add_workspace(cwd);
     }
 
+    let event_proxy = event_loop.create_proxy();
     let font_size_base = config.font_size;
     let mut app = App {
         theme,
@@ -395,6 +399,8 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         occluded: false,
         toast: None,
         pending_close: None,
+        event_proxy,
+        confirming_quit: false,
         save_at: None,
         needs_redraw: true,
         preedit: None,
@@ -483,6 +489,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.stats.menu_events += 1;
                 if let Some(a) = self.menu.as_ref().and_then(|m| m.actions.get(&id).copied()) {
                     self.action(a, el);
+                }
+            }
+            UserEvent::QuitConfirm(confirmed) => {
+                self.confirming_quit = false;
+                self.modifiers = ModifiersState::empty();
+                if confirmed {
+                    self.force_quit(el);
                 }
             }
         }
@@ -894,7 +907,36 @@ impl App {
         }
     }
 
+    /// Devuelve `true` si hay algún agente de IA abierto (en cualquier estado)
+    /// o algún proceso ejecutándose en primer plano en algún pane.
+    fn has_active_work(&self) -> bool {
+        self.panes
+            .values()
+            .any(|pu| pu.agent.is_some() || pu.handle.has_foreground_process())
+    }
+
     fn quit(&mut self, el: &ActiveEventLoop) {
+        if self.confirming_quit {
+            return;
+        }
+        if self.config.confirm_quit
+            && self.has_active_work()
+            && let Some(w) = &self.window
+            && let Ok(RawWindowHandle::AppKit(h)) = w.window_handle().map(|h| h.as_raw())
+        {
+            w.set_minimized(false);
+            self.confirming_quit = true;
+            self.modifiers = ModifiersState::empty();
+            let proxy = self.event_proxy.clone();
+            macos::confirm_quit(h.ns_view, move |confirmed| {
+                let _ = proxy.send_event(UserEvent::QuitConfirm(confirmed));
+            });
+            return;
+        }
+        self.force_quit(el);
+    }
+
+    fn force_quit(&mut self, el: &ActiveEventLoop) {
         self.save_session();
         self.reactor.shutdown();
         macos::set_badge(None);

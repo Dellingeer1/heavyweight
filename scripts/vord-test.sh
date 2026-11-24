@@ -50,10 +50,11 @@ write_config() {
   if [ -n "${1:-}" ]; then
     cp "$1" "$XDG_CONFIG_HOME/vord/config.toml"
   else
-    # Sin sonidos ni rebotes del Dock: las pruebas no deben molestar al usuario.
+    # Sin sonidos, rebotes del Dock ni confirmación al salir: las pruebas no deben molestar al usuario.
     cat > "$XDG_CONFIG_HOME/vord/config.toml" <<'EOF'
 notify_sound = false
 notify_bounce = false
+confirm_quit = false
 scrollback = 5000
 EOF
   fi

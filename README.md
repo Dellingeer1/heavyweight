@@ -96,6 +96,8 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   mouse al soltar el botón.
 - `confirm_close_working = true`: si hay agentes trabajando, cerrar un pane
   (`⌘W`), un tab (la `×` de la pestaña) o un proyecto (`⌘⇧W`) pide repetir la acción.
+- `confirm_quit = true`: al intentar salir (`⌘Q`, menú o botón de cierre), pide
+  confirmación si hay agentes de IA abiertos o algún proceso ejecutándose en primer plano.
 - `animations = true`, `notify_sound = true`, `notify_bounce = true`.
 
 - `[agent_keys.<agente>]`: atajos que se traducen solo cuando el pane enfocado

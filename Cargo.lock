@@ -1708,6 +1708,7 @@ name = "vord-ui"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "block2 0.6.2",
  "log",
  "muda",
  "objc2 0.6.5",
