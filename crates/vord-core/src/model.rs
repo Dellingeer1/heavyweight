@@ -349,6 +349,24 @@ impl Session {
         }
     }
 
+    /// Reordena un proyecto de la posición `from` a `to`, manteniendo activo el
+    /// mismo proyecto. Devuelve `true` si cambió de posición.
+    pub fn move_workspace(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.workspaces.len() || to >= self.workspaces.len() {
+            return false;
+        }
+        let ws = self.workspaces.remove(from);
+        self.workspaces.insert(to, ws);
+        if self.active == from {
+            self.active = to;
+        } else if from < self.active && self.active <= to {
+            self.active -= 1;
+        } else if to <= self.active && self.active < from {
+            self.active += 1;
+        }
+        true
+    }
+
     pub fn cycle_tab(&mut self, delta: isize) {
         if let Some(ws) = self.active_workspace_mut() {
             let n = ws.tabs.len() as isize;
@@ -446,5 +464,45 @@ mod tests {
         back.next_id = 0;
         back.sanitize();
         assert!(back.next_id > 3);
+    }
+
+    #[test]
+    fn move_workspace_preserves_active() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/a".into());
+        s.add_workspace("/tmp/b".into());
+        s.add_workspace("/tmp/c".into());
+        s.add_workspace("/tmp/d".into());
+        fn names(s: &Session) -> Vec<&str> {
+            s.workspaces.iter().map(|w| w.name.as_str()).collect()
+        }
+
+        // Activo es "d" (3); moverlo a 1.
+        assert!(s.move_workspace(3, 1));
+        assert_eq!(names(&s), vec!["a", "d", "b", "c"]);
+        assert_eq!(s.active, 1);
+        assert_eq!(s.active_workspace().unwrap().name, "d");
+
+        // Mover uno antes del activo ("a", 0) hacia después del activo (3).
+        assert!(s.move_workspace(0, 3));
+        assert_eq!(names(&s), vec!["d", "b", "c", "a"]);
+        assert_eq!(s.active, 0);
+        assert_eq!(s.active_workspace().unwrap().name, "d");
+
+        // Mover uno después del activo ("a", 3) hacia antes del activo (0).
+        assert!(s.move_workspace(3, 0));
+        assert_eq!(names(&s), vec!["a", "d", "b", "c"]);
+        assert_eq!(s.active, 1);
+        assert_eq!(s.active_workspace().unwrap().name, "d");
+
+        // Mover dos que no cruzan el activo ("b", 2 -> 3).
+        assert!(s.move_workspace(2, 3));
+        assert_eq!(names(&s), vec!["a", "d", "c", "b"]);
+        assert_eq!(s.active, 1);
+
+        // Sin cambio y fuera de rango.
+        assert!(!s.move_workspace(1, 1));
+        assert!(!s.move_workspace(0, 10));
+        assert!(!s.move_workspace(10, 0));
     }
 }

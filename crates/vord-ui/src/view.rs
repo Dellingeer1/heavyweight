@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use vord_core::agent::display_name;
 use vord_core::theme::Color;
-use vord_core::{AgentStatus, PaneId, Rect, SplitDir};
+use vord_core::{AgentStatus, PaneId, Rect, SplitDir, WorkspaceId};
 use vord_render::{FontStyle, Layer, Rgba, Scene};
 
 use crate::App;
@@ -49,6 +49,42 @@ pub struct HitBox {
     pub rect: Rect,
     pub hit: Hit,
     pub tooltip: Option<String>,
+}
+
+/// Geometría vertical de la lista de proyectos en el panel lateral (expandido o rail).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectsLayout {
+    pub list_top: f32,
+    pub pitch: f32,
+    pub item_h: f32,
+    pub visible_count: usize,
+}
+
+/// Índice destino para un proyecto arrastrado según la posición `mouse_y`.
+pub(crate) fn workspace_drag_target(
+    mouse_y: f32,
+    offset_y: f32,
+    layout: ProjectsLayout,
+) -> Option<usize> {
+    if layout.visible_count < 2 || layout.pitch <= 0.0 {
+        return None;
+    }
+    let last = layout.visible_count - 1;
+    let max_y = layout.list_top + last as f32 * layout.pitch;
+    let drag_y = (mouse_y - offset_y).clamp(layout.list_top, max_y);
+    let center_y = drag_y + layout.item_h / 2.0;
+    let idx = (((center_y - layout.list_top) / layout.pitch).floor() as isize)
+        .clamp(0, last as isize) as usize;
+    Some(idx)
+}
+
+struct WsItem {
+    id: WorkspaceId,
+    idx: usize,
+    name: String,
+    initials: String,
+    panes: Vec<PaneId>,
+    ntabs: usize,
 }
 
 /// Fila de la lista de agentes.
@@ -119,6 +155,62 @@ impl App {
         self.sidebar_anim
             .is_some_and(|(_, s)| s.elapsed().as_secs_f32() < 0.12)
             && self.config.animations
+    }
+
+    pub fn sidebar_rect(&self) -> Rect {
+        let s = self.scale;
+        let h = self.size.1 as f32;
+        Rect::new(
+            GAP * s,
+            TITLE_H * s,
+            self.sidebar_pt() * s,
+            (h - TITLE_H * s - GAP * s).max(1.0),
+        )
+    }
+
+    pub fn sidebar_is_rail(&self) -> bool {
+        self.sidebar_pt() < (RAIL_W + self.config.sidebar_width) / 2.0
+    }
+
+    /// Geometría vertical de la lista de proyectos. Fuente única de verdad
+    /// compartida por el dibujo del panel lateral y el arrastre de proyectos.
+    pub fn projects_layout(&self, has_agents: bool) -> ProjectsLayout {
+        let s = self.scale;
+        let sb = self.sidebar_rect();
+        if self.sidebar_is_rail() {
+            let av = 30.0 * s;
+            let list_top = sb.y + 10.0 * s;
+            let pitch = av + 10.0 * s;
+            let bottom_reserve = if has_agents {
+                av + 12.0 * s + 10.0 * s + 28.0 * s + 4.0 * s
+            } else {
+                av + 8.0 * s
+            };
+            let max_bottom = (sb.bottom() - bottom_reserve).max(list_top);
+            let max_fit = ((max_bottom - list_top) / pitch).floor().max(0.0) as usize;
+            ProjectsLayout {
+                list_top,
+                pitch,
+                item_h: av,
+                visible_count: self.session.workspaces.len().min(max_fit),
+            }
+        } else {
+            let hh = self
+                .renderer
+                .as_ref()
+                .map_or(14.0 * s, |r| r.text.ui_line(FontStyle::UiSmallBold).1);
+            let list_top = sb.y + 12.0 * s + hh + 10.0 * s;
+            let pitch = 34.0 * s;
+            let item_h = pitch - 4.0 * s;
+            let max_bottom = (sb.bottom() - 60.0 * s - 8.0 * s).max(list_top);
+            let max_fit = ((max_bottom - list_top) / pitch).floor().max(0.0) as usize;
+            ProjectsLayout {
+                list_top,
+                pitch,
+                item_h,
+                visible_count: self.session.workspaces.len().min(max_fit),
+            }
+        }
     }
 
     /// Rect del área de panes (px).
@@ -274,14 +366,9 @@ impl App {
         self.draw_tabs(&mut base, &mut hits, tabs_x0, w);
 
         // ---------------------------------------------------- panel lateral
-        let sb = Rect::new(
-            GAP * s,
-            TITLE_H * s,
-            self.sidebar_pt() * s,
-            h - TITLE_H * s - GAP * s,
-        );
+        let sb = self.sidebar_rect();
         base.rounded(sb.x, sb.y, sb.w, sb.h, RADIUS * s, c(theme.sidebar_bg));
-        if self.sidebar_pt() < (RAIL_W + self.config.sidebar_width) / 2.0 {
+        if self.sidebar_is_rail() {
             self.draw_rail(&mut base, &mut hits, sb, now);
         } else {
             self.draw_sidebar(&mut base, &mut hits, sb, now);
@@ -354,9 +441,10 @@ impl App {
             let accent = toast.accent;
             self.draw_toast(&mut overlay, main, &msg, accent);
         }
-        // Tooltip del elemento bajo el mouse.
+        // Tooltip del elemento bajo el mouse (suprimido durante arrastres).
         let (mx, my) = self.mouse;
-        if let Some(hb) = hits.iter().rev().find(|hb| hb.rect.contains(mx, my))
+        if !self.is_pressing()
+            && let Some(hb) = hits.iter().rev().find(|hb| hb.rect.contains(mx, my))
             && let Some(tip) = hb.tooltip.clone()
         {
             self.draw_tooltip(&mut overlay, hb.rect, &tip);
@@ -777,12 +865,188 @@ impl App {
             .unwrap_or_else(|| "terminal".into())
     }
 
+    fn draw_workspace_row(
+        &mut self,
+        l: &mut Layer,
+        r: Rect,
+        item: &WsItem,
+        floating: bool,
+        allow_hover: bool,
+    ) {
+        let s = self.scale;
+        let t = self.theme.clone();
+        let active = item.idx == self.session.active;
+        if floating {
+            l.bordered(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                7.0 * s,
+                c(t.active_bg),
+                1.0 * s,
+                ca(t.accent, 0.65),
+            );
+        } else if active {
+            l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.active_bg));
+        } else if allow_hover && self.hovered(r) {
+            l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.hover_bg));
+        }
+        let av = 22.0 * s;
+        let ax = r.x + 8.0 * s;
+        let ay = r.y + (r.h - av) / 2.0;
+        let col = t.avatar_color(&item.name);
+        l.rounded(ax, ay, av, av, 6.0 * s, ca(col, 0.22));
+        let ts = self.ts();
+        let iw = ts.measure(&item.initials, FontStyle::UiSmallBold);
+        let (sa, sh) = ts.ui_line(FontStyle::UiSmallBold);
+        l.text(
+            ts,
+            &item.initials,
+            (ax + (av - iw) / 2.0).round(),
+            (ay + (av - sh) / 2.0 + sa).round(),
+            FontStyle::UiSmallBold,
+            c(col),
+            av,
+        );
+        let (ua, uh) = self.ts().ui_line(FontStyle::Ui);
+        let fg = if active || floating {
+            c(t.text_bright)
+        } else {
+            c(t.text)
+        };
+        let base = (r.y + (r.h - uh) / 2.0 + ua).round();
+        let right_w = 40.0 * s;
+        let ts = self.ts();
+        l.text(
+            ts,
+            &item.name,
+            ax + av + 10.0 * s,
+            base,
+            FontStyle::Ui,
+            fg,
+            r.w - av - 26.0 * s - right_w,
+        );
+        // Derecha: estado agregado + número de tabs.
+        let cnt = format!("{}", item.ntabs);
+        let ts = self.ts();
+        let cw = ts.measure(&cnt, FontStyle::UiSmall);
+        let (sa2, sh2) = ts.ui_line(FontStyle::UiSmall);
+        l.text(
+            ts,
+            &cnt,
+            r.right() - 10.0 * s - cw,
+            (r.y + (r.h - sh2) / 2.0 + sa2).round(),
+            FontStyle::UiSmall,
+            c(t.text_dim),
+            right_w,
+        );
+        if let Some(st) = self.aggregate(item.panes.iter().copied()) {
+            self.dot(
+                l,
+                r.right() - 22.0 * s - cw,
+                r.y + r.h / 2.0,
+                7.0 * s,
+                status_color(self, st),
+                None,
+            );
+        }
+    }
+
+    fn draw_rail_workspace(
+        &mut self,
+        l: &mut Layer,
+        sb_x: f32,
+        r: Rect,
+        item: &WsItem,
+        floating: bool,
+        allow_hover: bool,
+    ) {
+        let s = self.scale;
+        let t = self.theme.clone();
+        let active = item.idx == self.session.active;
+        let col = t.avatar_color(&item.name);
+        let hover = allow_hover && self.hovered(r);
+        if floating {
+            l.rounded(r.x, r.y, r.w, r.h, 8.0 * s, c(t.sidebar_bg));
+        }
+        l.rounded(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            8.0 * s,
+            ca(
+                col,
+                if active || floating {
+                    0.32
+                } else if hover {
+                    0.26
+                } else {
+                    0.18
+                },
+            ),
+        );
+        if floating {
+            l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.0 * s, ca(t.accent, 0.75));
+        } else if active {
+            l.rounded(
+                sb_x + 2.0 * s,
+                r.y + 6.0 * s,
+                3.0 * s,
+                r.h - 12.0 * s,
+                1.5 * s,
+                c(t.accent),
+            );
+            l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.0 * s, ca(col, 0.7));
+        }
+        let ts = self.ts();
+        let iw = ts.measure(&item.initials, FontStyle::UiSmallBold);
+        let (sa, sh) = ts.ui_line(FontStyle::UiSmallBold);
+        l.text(
+            ts,
+            &item.initials,
+            (r.x + (r.w - iw) / 2.0).round(),
+            (r.y + (r.h - sh) / 2.0 + sa).round(),
+            FontStyle::UiSmallBold,
+            c(col),
+            r.w,
+        );
+        if let Some(st) = self.aggregate(item.panes.iter().copied()) {
+            self.dot(
+                l,
+                r.right() - 2.0 * s,
+                r.y + 2.0 * s,
+                8.0 * s,
+                status_color(self, st),
+                Some(t.sidebar_bg),
+            );
+        }
+    }
+
+    fn workspace_items(&self, count: usize) -> Vec<WsItem> {
+        self.session
+            .workspaces
+            .iter()
+            .take(count)
+            .enumerate()
+            .map(|(idx, w)| WsItem {
+                id: w.id,
+                idx,
+                name: w.name.clone(),
+                initials: w.initials(),
+                panes: w.tabs.iter().flat_map(|t| t.tree.leaves()).collect(),
+                ntabs: w.tabs.len(),
+            })
+            .collect()
+    }
+
     fn draw_sidebar(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>, sb: Rect, now: Instant) {
         let s = self.scale;
         let t = self.theme.clone();
         let x = sb.x;
         let inner_w = sb.w;
-        let mut y = sb.y + 12.0 * s;
+        let y = sb.y + 12.0 * s;
 
         // Encabezado PROYECTOS + botón.
         let (ha, hh) = self.ts().ui_line(FontStyle::UiSmallBold);
@@ -797,13 +1061,15 @@ impl App {
             inner_w,
         );
         let pr = Rect::new(sb.right() - 30.0 * s, y - 5.0 * s, 22.0 * s, 22.0 * s);
-        if self.hovered(pr) {
+        let drag = self.workspace_drag();
+        let allow_hover = drag.is_none();
+        if allow_hover && self.hovered(pr) {
             l.rounded(pr.x, pr.y, pr.w, pr.h, 5.0 * s, c(t.hover_bg));
         }
         self.draw_plus(
             l,
             pr,
-            if self.hovered(pr) {
+            if allow_hover && self.hovered(pr) {
                 c(t.text_bright)
             } else {
                 c(t.text_dim)
@@ -814,125 +1080,54 @@ impl App {
             hit: Hit::NewProject,
             tooltip: Some("Nuevo espacio de trabajo (⌘N)".into()),
         });
-        y += hh + 10.0 * s;
 
         let agents = self.agent_rows();
         let (sa, sh) = self.ts().ui_line(FontStyle::UiSmall);
         let (ba, bh) = self.ts().ui_line(FontStyle::UiBold);
         let row_h_plain = (11.0 * s + bh + sh).max(40.0 * s);
         let row_h_titled = (13.0 * s + bh + 2.0 * sh).max(54.0 * s);
-        let agents_list_h: f32 = if agents.is_empty() {
-            row_h_plain + 4.0 * s
-        } else {
-            agents
-                .iter()
-                .map(|a| {
-                    if a.title.is_some() {
-                        row_h_titled + 4.0 * s
-                    } else {
-                        row_h_plain + 4.0 * s
-                    }
-                })
-                .sum()
-        };
-        let agents_h = 30.0 * s + agents_list_h + 10.0 * s;
-        let agents_top_min = sb.y + sb.h * 0.40;
-        let row_h = 34.0 * s;
-        let ws_list: Vec<(usize, String, String, Vec<PaneId>, usize)> = self
-            .session
-            .workspaces
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                (
-                    i,
-                    w.name.clone(),
-                    w.initials(),
-                    w.tabs.iter().flat_map(|t| t.tree.leaves()).collect(),
-                    w.tabs.len(),
-                )
-            })
-            .collect();
-        let agents_top = (sb.bottom() - agents_h)
-            .max(agents_top_min)
-            .max(y + ws_list.len() as f32 * row_h + 8.0 * s)
-            .min(sb.bottom() - 60.0 * s);
 
-        let (ua, uh) = self.ts().ui_line(FontStyle::Ui);
-        for (i, name, initials, panes, ntabs) in ws_list {
-            if y + row_h > agents_top {
-                break;
-            }
-            let r = Rect::new(x + 6.0 * s, y, inner_w - 12.0 * s, row_h - 4.0 * s);
-            let active = i == self.session.active;
-            if active {
-                l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.active_bg));
-            } else if self.hovered(r) {
-                l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.hover_bg));
-            }
-            let av = 22.0 * s;
-            let ax = r.x + 8.0 * s;
-            let ay = r.y + (r.h - av) / 2.0;
-            let col = t.avatar_color(&name);
-            l.rounded(ax, ay, av, av, 6.0 * s, ca(col, 0.22));
-            let ts = self.ts();
-            let iw = ts.measure(&initials, FontStyle::UiSmallBold);
-            let (sa, sh) = ts.ui_line(FontStyle::UiSmallBold);
-            l.text(
-                ts,
-                &initials,
-                (ax + (av - iw) / 2.0).round(),
-                (ay + (av - sh) / 2.0 + sa).round(),
-                FontStyle::UiSmallBold,
-                c(col),
-                av,
-            );
-            let fg = if active { c(t.text_bright) } else { c(t.text) };
-            let base = (r.y + (r.h - uh) / 2.0 + ua).round();
-            let right_w = 40.0 * s;
-            let ts = self.ts();
-            l.text(
-                ts,
-                &name,
-                ax + av + 10.0 * s,
-                base,
-                FontStyle::Ui,
-                fg,
-                r.w - av - 26.0 * s - right_w,
-            );
-            // Derecha: estado agregado + número de tabs.
-            let cnt = format!("{ntabs}");
-            let ts = self.ts();
-            let cw = ts.measure(&cnt, FontStyle::UiSmall);
-            let (sa2, sh2) = ts.ui_line(FontStyle::UiSmall);
-            l.text(
-                ts,
-                &cnt,
-                r.right() - 10.0 * s - cw,
-                (r.y + (r.h - sh2) / 2.0 + sa2).round(),
-                FontStyle::UiSmall,
-                c(t.text_dim),
-                right_w,
-            );
-            if let Some(st) = self.aggregate(panes.into_iter()) {
-                self.dot(
-                    l,
-                    r.right() - 22.0 * s - cw,
-                    r.y + r.h / 2.0,
-                    7.0 * s,
-                    status_color(self, st),
-                    None,
-                );
-            }
+        let layout = self.projects_layout(!agents.is_empty());
+        let ws_list = self.workspace_items(layout.visible_count);
+        let mut dragged_item: Option<(WsItem, f32)> = None;
+
+        for item in ws_list {
+            let iy = layout.list_top + item.idx as f32 * layout.pitch;
+            let r = Rect::new(x + 6.0 * s, iy, inner_w - 12.0 * s, layout.item_h);
             hits.push(HitBox {
                 rect: r,
-                hit: Hit::Workspace(i),
+                hit: Hit::Workspace(item.idx),
                 tooltip: None,
             });
-            y += row_h;
+            if let Some((drag_id, offset_y)) = drag
+                && drag_id == item.id
+            {
+                l.bordered(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    7.0 * s,
+                    ca(t.accent, 0.08),
+                    1.0 * s,
+                    ca(t.accent, 0.35),
+                );
+                dragged_item = Some((item, offset_y));
+            } else {
+                self.draw_workspace_row(l, r, &item, false, allow_hover);
+            }
+        }
+        if let Some((item, offset_y)) = dragged_item {
+            let max_y =
+                layout.list_top + layout.visible_count.saturating_sub(1) as f32 * layout.pitch;
+            let drag_y = (self.mouse.1 - offset_y).clamp(layout.list_top, max_y);
+            let r = Rect::new(x + 6.0 * s, drag_y, inner_w - 12.0 * s, layout.item_h);
+            self.draw_workspace_row(l, r, &item, true, false);
         }
 
-        // Sección de agentes.
+        // Sección de agentes: comienza justo debajo de los proyectos y ocupa todo
+        // el espacio disponible hasta el borde inferior del panel.
+        let agents_top = layout.list_top + layout.visible_count as f32 * layout.pitch + 8.0 * s;
         l.rect(
             x + 12.0 * s,
             agents_top,
@@ -993,7 +1188,7 @@ impl App {
             let is_focused = self.session.focused_pane() == Some(a.pane);
             if is_focused {
                 l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.active_bg));
-            } else if self.hovered(r) {
+            } else if allow_hover && self.hovered(r) {
                 l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.hover_bg));
             }
             let col = status_color(self, a.status);
@@ -1091,98 +1286,57 @@ impl App {
         let s = self.scale;
         let t = self.theme.clone();
         let cx = sb.x + sb.w / 2.0;
-        let mut y = sb.y + 10.0 * s;
-        let av = 30.0 * s;
-        let ws_list: Vec<(usize, String, String, Vec<PaneId>)> = self
-            .session
-            .workspaces
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                (
-                    i,
-                    w.name.clone(),
-                    w.initials(),
-                    w.tabs.iter().flat_map(|t| t.tree.leaves()).collect(),
-                )
-            })
-            .collect();
         let agents = self.agent_rows();
-        let agents_h = (agents.len() as f32 * 38.0 + 14.0) * s;
-        let limit = (sb.bottom() - agents_h).max(sb.y + sb.h * 0.45);
-        for (i, name, initials, panes) in ws_list {
-            if y + av + 40.0 * s > limit {
-                break;
-            }
-            let r = Rect::new(cx - av / 2.0, y, av, av);
-            let active = i == self.session.active;
-            let col = t.avatar_color(&name);
-            let hover = self.hovered(r);
-            l.rounded(
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                8.0 * s,
-                ca(
-                    col,
-                    if active {
-                        0.32
-                    } else if hover {
-                        0.26
-                    } else {
-                        0.18
-                    },
-                ),
-            );
-            if active {
-                l.rounded(
-                    sb.x + 2.0 * s,
-                    r.y + 6.0 * s,
-                    3.0 * s,
-                    av - 12.0 * s,
-                    1.5 * s,
-                    c(t.accent),
-                );
-                l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.0 * s, ca(col, 0.7));
-            }
-            let ts = self.ts();
-            let iw = ts.measure(&initials, FontStyle::UiSmallBold);
-            let (sa, sh) = ts.ui_line(FontStyle::UiSmallBold);
-            l.text(
-                ts,
-                &initials,
-                (r.x + (av - iw) / 2.0).round(),
-                (r.y + (av - sh) / 2.0 + sa).round(),
-                FontStyle::UiSmallBold,
-                c(col),
-                av,
-            );
-            if let Some(st) = self.aggregate(panes.into_iter()) {
-                self.dot(
-                    l,
-                    r.right() - 2.0 * s,
-                    r.y + 2.0 * s,
-                    8.0 * s,
-                    status_color(self, st),
-                    Some(t.sidebar_bg),
-                );
-            }
+        let layout = self.projects_layout(!agents.is_empty());
+        let av = layout.item_h;
+        let ws_list = self.workspace_items(layout.visible_count);
+        let drag = self.workspace_drag();
+        let allow_hover = drag.is_none();
+        let mut dragged_item: Option<(WsItem, f32)> = None;
+
+        for item in ws_list {
+            let iy = layout.list_top + item.idx as f32 * layout.pitch;
+            let r = Rect::new(cx - av / 2.0, iy, av, av);
             hits.push(HitBox {
                 rect: r,
-                hit: Hit::Workspace(i),
-                tooltip: Some(name),
+                hit: Hit::Workspace(item.idx),
+                tooltip: Some(item.name.clone()),
             });
-            y += av + 10.0 * s;
+            if let Some((drag_id, offset_y)) = drag
+                && drag_id == item.id
+            {
+                l.bordered(
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    8.0 * s,
+                    ca(t.accent, 0.08),
+                    1.0 * s,
+                    ca(t.accent, 0.35),
+                );
+                dragged_item = Some((item, offset_y));
+            } else {
+                self.draw_rail_workspace(l, sb.x, r, &item, false, allow_hover);
+            }
         }
-        let pr = Rect::new(cx - av / 2.0, y, av, av);
-        if self.hovered(pr) {
+        if let Some((item, offset_y)) = dragged_item {
+            let max_y =
+                layout.list_top + layout.visible_count.saturating_sub(1) as f32 * layout.pitch;
+            let drag_y = (self.mouse.1 - offset_y).clamp(layout.list_top, max_y);
+            let r = Rect::new(cx - av / 2.0, drag_y, av, av);
+            self.draw_rail_workspace(l, sb.x, r, &item, true, false);
+        }
+
+        let plus_y = layout.list_top + layout.visible_count as f32 * layout.pitch;
+        let pr = Rect::new(cx - av / 2.0, plus_y, av, av);
+        if allow_hover && self.hovered(pr) {
             l.rounded(pr.x, pr.y, pr.w, pr.h, 8.0 * s, c(t.hover_bg));
         }
         self.draw_plus(
             l,
             pr,
-            if self.hovered(pr) {
+            if allow_hover && self.hovered(pr) {
                 c(t.text_bright)
             } else {
                 c(t.text_dim)
@@ -1197,7 +1351,7 @@ impl App {
         if agents.is_empty() {
             return;
         }
-        let mut ay = (sb.bottom() - agents_h).max(pr.bottom() + 12.0 * s);
+        let mut ay = pr.bottom() + 12.0 * s;
         l.rect(
             sb.x + 12.0 * s,
             ay,
@@ -1786,7 +1940,9 @@ pub fn clean_title(t: &str) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{agent_chat_title, clean_title, is_agent_like_title};
+    use super::{
+        ProjectsLayout, agent_chat_title, clean_title, is_agent_like_title, workspace_drag_target,
+    };
 
     #[test]
     fn titles() {
@@ -1912,5 +2068,31 @@ mod tests {
             Some(cwd),
             Some("vord")
         ));
+    }
+
+    #[test]
+    fn workspace_drag_target_tracks_slots_and_clamps() {
+        let layout = ProjectsLayout {
+            list_top: 100.0,
+            pitch: 34.0,
+            item_h: 30.0,
+            visible_count: 4,
+        };
+        // Agarre al centro de la fila 1 (y=134..164, centro=149, offset=15).
+        assert_eq!(workspace_drag_target(149.0, 15.0, layout), Some(1));
+        // Al subir pasando el borde entre 0 y 1 (y=134) salta a 0.
+        assert_eq!(workspace_drag_target(133.0, 15.0, layout), Some(0));
+        // Al bajar hacia fila 2 y 3.
+        assert_eq!(workspace_drag_target(169.0, 15.0, layout), Some(2));
+        assert_eq!(workspace_drag_target(210.0, 15.0, layout), Some(3));
+        // Límites fuera de la lista se sujetan a 0 y last.
+        assert_eq!(workspace_drag_target(0.0, 15.0, layout), Some(0));
+        assert_eq!(workspace_drag_target(999.0, 15.0, layout), Some(3));
+        // Con menos de 2 proyectos no hay reordenamiento.
+        let single = ProjectsLayout {
+            visible_count: 1,
+            ..layout
+        };
+        assert_eq!(workspace_drag_target(115.0, 15.0, single), None);
     }
 }

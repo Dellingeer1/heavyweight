@@ -256,6 +256,13 @@ enum Press {
         dir: SplitDir,
         parent: Rect,
     },
+    WorkspaceDrag {
+        id: WorkspaceId,
+        start_y: f32,
+        offset_y: f32,
+        dragging: bool,
+        moved: bool,
+    },
     Select {
         pane: PaneId,
         last_scroll: Option<Instant>,
@@ -533,8 +540,14 @@ impl ApplicationHandler<UserEvent> for App {
                 if f {
                     self.check_config_changed();
                     self.mark_seen_visible();
-                } else if self.tab_edit.is_some() {
-                    self.commit_tab_edit();
+                } else {
+                    if self.tab_edit.is_some() {
+                        self.commit_tab_edit();
+                    }
+                    if matches!(self.press, Some(Press::WorkspaceDrag { .. })) {
+                        self.press = None;
+                        self.needs_redraw = true;
+                    }
                 }
                 self.invalidate_visible();
                 self.send_focus_report(f);
@@ -1428,6 +1441,9 @@ impl App {
     }
 
     fn toggle_sidebar(&mut self) {
+        if matches!(self.press, Some(Press::WorkspaceDrag { .. })) {
+            self.press = None;
+        }
         self.sidebar_anim = Some((self.sidebar_pt(), Instant::now()));
         self.session.sidebar_collapsed = !self.session.sidebar_collapsed;
         self.after_layout_change();
@@ -1998,6 +2014,48 @@ impl App {
 
     // ------------------------------------------------------------ mouse
 
+    pub(crate) fn is_pressing(&self) -> bool {
+        self.press.is_some()
+    }
+
+    pub(crate) fn workspace_drag(&self) -> Option<(WorkspaceId, f32)> {
+        match self.press {
+            Some(Press::WorkspaceDrag {
+                id,
+                offset_y,
+                dragging: true,
+                ..
+            }) => Some((id, offset_y)),
+            _ => None,
+        }
+    }
+
+    fn hit_rect_for(&self, target: &Hit) -> Option<Rect> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| &h.hit == target)
+            .map(|h| h.rect)
+    }
+
+    fn update_cursor(&self, hit: Option<&Hit>) {
+        if let Some(w) = &self.window {
+            w.set_cursor(match hit {
+                Some(Hit::Pane(_)) => CursorIcon::Text,
+                Some(Hit::Divider {
+                    dir: SplitDir::Horizontal,
+                    ..
+                }) => CursorIcon::ColResize,
+                Some(Hit::Divider {
+                    dir: SplitDir::Vertical,
+                    ..
+                }) => CursorIcon::RowResize,
+                Some(h) if h.is_button() => CursorIcon::Pointer,
+                _ => CursorIcon::Default,
+            });
+        }
+    }
+
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
         self.hits
             .iter()
@@ -2014,7 +2072,7 @@ impl App {
 
     fn mouse_moved(&mut self, pos: PhysicalPosition<f64>) {
         self.mouse = (pos.x as f32, pos.y as f32);
-        match &self.press {
+        match &mut self.press {
             Some(Press::Divider {
                 path,
                 depth,
@@ -2031,6 +2089,42 @@ impl App {
                 }
                 self.invalidate_all();
                 self.schedule_save();
+                return;
+            }
+            Some(Press::WorkspaceDrag {
+                id,
+                start_y,
+                offset_y,
+                dragging,
+                ..
+            }) => {
+                if !*dragging {
+                    if (self.mouse.1 - *start_y).abs() < 4.0 * self.scale {
+                        return;
+                    }
+                    *dragging = true;
+                }
+                let (id, offset_y) = (*id, *offset_y);
+                let Some(cur_idx) = self.session.workspaces.iter().position(|w| w.id == id) else {
+                    self.press = None;
+                    self.needs_redraw = true;
+                    return;
+                };
+                let has_agents = self.panes.values().any(|p| p.agent.is_some());
+                let layout = self.projects_layout(has_agents);
+                if let Some(target) = view::workspace_drag_target(self.mouse.1, offset_y, layout)
+                    && target != cur_idx
+                    && self.session.move_workspace(cur_idx, target)
+                {
+                    if let Some(Press::WorkspaceDrag { moved, .. }) = &mut self.press {
+                        *moved = true;
+                    }
+                    self.schedule_save();
+                }
+                if let Some(w) = &self.window {
+                    w.set_cursor(CursorIcon::Grabbing);
+                }
+                self.needs_redraw = true;
                 return;
             }
             Some(Press::Select { pane, .. }) => {
@@ -2056,21 +2150,7 @@ impl App {
             None => {}
         }
         let hit = self.hit_at(self.mouse.0, self.mouse.1);
-        if let Some(w) = &self.window {
-            w.set_cursor(match &hit {
-                Some(Hit::Pane(_)) => CursorIcon::Text,
-                Some(Hit::Divider {
-                    dir: SplitDir::Horizontal,
-                    ..
-                }) => CursorIcon::ColResize,
-                Some(Hit::Divider {
-                    dir: SplitDir::Vertical,
-                    ..
-                }) => CursorIcon::RowResize,
-                Some(h) if h.is_button() => CursorIcon::Pointer,
-                _ => CursorIcon::Default,
-            });
-        }
+        self.update_cursor(hit.as_ref());
         let hover_button = hit.filter(|h| h.is_button());
         if hover_button != self.hover {
             self.hover = hover_button;
@@ -2325,6 +2405,26 @@ impl App {
                 Some(other @ Press::Select { .. }) => {
                     self.press = Some(other);
                 }
+                Some(Press::WorkspaceDrag {
+                    dragging, moved, ..
+                }) if button == MouseButton::Left => {
+                    if moved {
+                        self.schedule_save();
+                    }
+                    if dragging {
+                        let hit = self.hit_at(x, y);
+                        self.update_cursor(hit.as_ref());
+                        self.hover = hit.filter(|h| h.is_button());
+                        self.needs_redraw = true;
+                    }
+                }
+                Some(other @ Press::WorkspaceDrag { .. }) => {
+                    self.press = Some(other);
+                }
+                Some(Press::Divider { .. }) => {
+                    let hit = self.hit_at(x, y);
+                    self.update_cursor(hit.as_ref());
+                }
                 _ => {}
             }
             return;
@@ -2387,9 +2487,24 @@ impl App {
             Some(Hit::NewProject) => self.new_project(),
             Some(Hit::NewTab) => self.new_tab(),
             Some(Hit::Workspace(i)) => {
-                if i < self.session.workspaces.len() {
-                    self.session.active = i;
-                    self.after_layout_change();
+                if let Some(ws) = self.session.workspaces.get(i) {
+                    let id = ws.id;
+                    let rect = self.hit_rect_for(&Hit::Workspace(i));
+                    if self.session.active != i {
+                        self.session.active = i;
+                        self.after_layout_change();
+                    }
+                    if self.session.workspaces.len() > 1
+                        && let Some(r) = rect
+                    {
+                        self.press = Some(Press::WorkspaceDrag {
+                            id,
+                            start_y: y,
+                            offset_y: y - r.y,
+                            dragging: false,
+                            moved: false,
+                        });
+                    }
                 }
             }
             Some(Hit::Agent(p)) => {
