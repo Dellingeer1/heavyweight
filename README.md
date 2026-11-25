@@ -123,7 +123,7 @@ vord new-tab --cwd ~/Proyectos/x --command claude
 vord send --pane 12 "npm test"
 vord rename-tab "API"                     # renombra el tab del pane actual (sin nombre: automático)
 vord snapshot /tmp/vord.png            # depuración: PNG de la ventana
-vord stats                                # contadores internos (frames, reactor, atlas)
+vord stats [--reset]                      # contadores internos (frames, reactor, atlas, latencia de entrada)
 ```
 
 Vord reconoce al agente aunque corra detrás de un wrapper (`node` con flags,

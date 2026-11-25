@@ -235,6 +235,9 @@ struct Counters {
     ui_wakes: AtomicU64,
     agent_checks: AtomicU64,
     ipc_requests: AtomicU64,
+    /// Máximos (µs) desde el arranque o el último `reset_maxima`.
+    turn_us_max: AtomicU64,
+    agent_check_us_max: AtomicU64,
 }
 
 struct Shared {
@@ -386,7 +389,16 @@ impl Reactor {
             ("reactor_ui_wakes", g(&c.ui_wakes)),
             ("reactor_agent_checks", g(&c.agent_checks)),
             ("reactor_ipc_requests", g(&c.ipc_requests)),
+            ("reactor_turn_us_max", g(&c.turn_us_max)),
+            ("reactor_agent_check_us_max", g(&c.agent_check_us_max)),
         ]
+    }
+
+    /// Pone en cero los máximos (para medir un intervalo con `vord stats --reset`).
+    pub fn reset_maxima(&self) {
+        let c = &self.shared.counters;
+        c.turn_us_max.store(0, Ordering::Relaxed);
+        c.agent_check_us_max.store(0, Ordering::Relaxed);
     }
 
     /// Toma todo lo pendiente. La UI lo llama al recibir el wakeup.
@@ -517,6 +529,7 @@ impl Inner {
                 .counters
                 .poll_wakeups
                 .fetch_add(1, Ordering::Relaxed);
+            let turn_start = Instant::now();
 
             let cmds = std::mem::take(&mut *self.shared.commands.lock().unwrap());
             for cmd in cmds {
@@ -555,6 +568,10 @@ impl Inner {
 
             self.process_term_events();
             self.timers();
+            self.shared
+                .counters
+                .turn_us_max
+                .fetch_max(turn_start.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
     }
 
@@ -919,7 +936,12 @@ impl Inner {
             });
         }
         for pane in to_check {
+            let t = Instant::now();
             self.check_agent(pane);
+            self.shared
+                .counters
+                .agent_check_us_max
+                .fetch_max(t.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
     }
 

@@ -10,6 +10,7 @@ mod png;
 mod term_view;
 mod view;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -315,6 +316,7 @@ pub struct App {
     pending_actions: Vec<Action>,
     project_refresh_at: Option<Instant>,
     stats: UiStats,
+    input_probe: Option<InputProbe>,
 }
 
 /// Contadores de render para `vord stats` (sin costo apreciable).
@@ -328,6 +330,56 @@ struct UiStats {
     instances_last: u64,
     reactor_events: u64,
     menu_events: u64,
+    /// Espera máxima de la UI por el lock del `Term` al dibujar un pane.
+    lock_wait_us_max: u64,
+    /// Últimas muestras de latencia de entrada (µs) y total de muestras.
+    input_latency: VecDeque<u32>,
+    input_latency_count: u64,
+}
+
+/// Cuántas muestras de latencia de entrada se guardan para calcular percentiles.
+const INPUT_LATENCY_SAMPLES: usize = 512;
+/// Una entrada sin salida visible en este tiempo no se mide (p. ej. una tecla
+/// que el programa no muestra).
+const INPUT_PROBE_TTL: Duration = Duration::from_secs(1);
+
+/// Medición en curso de la latencia de entrada: desde que se escribe en el pane
+/// enfocado (teclado, IME o `vord send`) hasta el primer frame que muestra
+/// salida nueva de ese pane.
+#[derive(Clone, Copy)]
+struct InputProbe {
+    pane: PaneId,
+    at: Instant,
+    output_seen: bool,
+}
+
+impl UiStats {
+    fn record_input_latency(&mut self, us: u64) {
+        if self.input_latency.len() == INPUT_LATENCY_SAMPLES {
+            self.input_latency.pop_front();
+        }
+        self.input_latency.push_back(us.min(u32::MAX as u64) as u32);
+        self.input_latency_count += 1;
+    }
+
+    /// (p50, p95, máx.) de las muestras guardadas, en µs.
+    fn input_latency_summary(&self) -> (u32, u32, u32) {
+        let mut v: Vec<u32> = self.input_latency.iter().copied().collect();
+        if v.is_empty() {
+            return (0, 0, 0);
+        }
+        v.sort_unstable();
+        // Rango más cercano: el menor valor que cubre al menos el p % de las muestras.
+        let pct = |p: usize| v[(v.len() * p).div_ceil(100).saturating_sub(1)];
+        (pct(50), pct(95), v[v.len() - 1])
+    }
+
+    fn reset_maxima(&mut self) {
+        self.build_us_max = 0;
+        self.render_us_max = 0;
+        self.lock_wait_us_max = 0;
+        self.input_latency.clear();
+    }
 }
 
 /// Punto de entrada de la UI.
@@ -423,6 +475,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         pending_actions: Vec::new(),
         project_refresh_at: None,
         stats: UiStats::default(),
+        input_probe: None,
         config,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
@@ -554,7 +607,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Occluded(o) => {
                 self.occluded = o;
-                if !o {
+                if o {
+                    // Sin frames no hay latencia que medir.
+                    self.input_probe = None;
+                } else {
                     self.invalidate_all();
                 }
             }
@@ -575,7 +631,7 @@ impl ApplicationHandler<UserEvent> for App {
                         edit.insert(&text);
                     } else if let Some(p) = self.session.focused_pane() {
                         self.scroll_to_bottom(p);
-                        self.reactor.write(p, text.into_bytes());
+                        self.write_input(p, text.into_bytes());
                     }
                     self.needs_redraw = true;
                 }
@@ -751,6 +807,12 @@ impl App {
             .iter()
             .map(|l| l.rects.len() + l.glyphs.len() + l.color_glyphs.len())
             .sum::<usize>() as u64;
+        if let Some(probe) = self.input_probe
+            && probe.output_seen
+        {
+            self.input_probe = None;
+            st.record_input_latency(probe.at.elapsed().as_micros() as u64);
+        }
         if !self.first_frame_logged {
             self.first_frame_logged = true;
             log::info!("primer frame en {:?}", self.startup.elapsed());
@@ -958,6 +1020,25 @@ impl App {
 
     // ------------------------------------------------------------ reactor
 
+    /// Escribe entrada del usuario en un pane y empieza a medir la latencia hasta
+    /// el primer frame con la respuesta. Mide una entrada a la vez: si ya hay una
+    /// pendiente y reciente en el mismo pane, se conserva la más antigua.
+    fn write_input(&mut self, p: PaneId, bytes: Vec<u8>) {
+        let now = Instant::now();
+        let keep = self
+            .input_probe
+            .is_some_and(|pr| pr.pane == p && now.duration_since(pr.at) < INPUT_PROBE_TTL);
+        // Solo el pane enfocado: es visible, así que su salida produce un frame.
+        if !keep && self.session.focused_pane() == Some(p) && !self.occluded {
+            self.input_probe = Some(InputProbe {
+                pane: p,
+                at: now,
+                output_seen: false,
+            });
+        }
+        self.reactor.write(p, bytes);
+    }
+
     fn drain_reactor(&mut self) {
         let out = self.reactor.take();
         let visible: Vec<PaneId> = self.visible_panes().into_iter().map(|(p, _)| p).collect();
@@ -971,6 +1052,12 @@ impl App {
                 if visible.contains(&p) {
                     self.needs_redraw = true;
                 }
+            }
+            if let Some(probe) = &mut self.input_probe
+                && probe.pane == p
+                && visible.contains(&p)
+            {
+                probe.output_seen = true;
             }
         }
         for ev in out.events {
@@ -1264,7 +1351,7 @@ impl App {
             }
             Request::SendText { pane, text } => {
                 if self.panes.contains_key(&PaneId(pane)) {
-                    self.reactor.write(PaneId(pane), text.into_bytes());
+                    self.write_input(PaneId(pane), text.into_bytes());
                     Response::ok()
                 } else {
                     Response::error("pane inexistente o sin iniciar")
@@ -1331,10 +1418,20 @@ impl App {
                 }
                 Response::ok()
             }
-            Request::Stats => {
+            Request::Stats { reset } => {
                 use serde_json::json;
                 let mut m = serde_json::Map::new();
                 let st = &self.stats;
+                m.insert("term_lock_wait_us_max".into(), json!(st.lock_wait_us_max));
+                let (p50, p95, max) = st.input_latency_summary();
+                m.insert(
+                    "input_latency_samples".into(),
+                    json!(st.input_latency_count),
+                );
+                m.insert("input_latency_window".into(), json!(st.input_latency.len()));
+                m.insert("input_latency_us_p50".into(), json!(p50));
+                m.insert("input_latency_us_p95".into(), json!(p95));
+                m.insert("input_latency_us_max".into(), json!(max));
                 m.insert(
                     "uptime_ms".into(),
                     json!(self.startup.elapsed().as_millis() as u64),
@@ -1379,6 +1476,10 @@ impl App {
                     "agents".into(),
                     json!(self.panes.values().filter(|p| p.agent.is_some()).count()),
                 );
+                if reset {
+                    self.stats.reset_maxima();
+                    self.reactor.reset_maxima();
+                }
                 Response::Stats { ok: true, stats: m }
             }
             Request::Snapshot { path } => {
@@ -1842,7 +1943,7 @@ impl App {
                 let mode = *pu.handle.term.lock().mode();
                 if let Some(bytes) = keys::encode_chord(&target, mode) {
                     self.scroll_to_bottom(p);
-                    self.reactor.write(p, bytes);
+                    self.write_input(p, bytes);
                 }
                 return;
             }
@@ -1878,7 +1979,7 @@ impl App {
                     }
                 }
             }
-            self.reactor.write(p, bytes);
+            self.write_input(p, bytes);
         }
     }
 
@@ -2677,7 +2778,30 @@ fn select_scroll_speed(overflow_pt: f32) -> f32 {
 mod tests {
     use vord_core::TabId;
 
-    use super::{TabEdit, select_scroll_speed};
+    use super::{INPUT_LATENCY_SAMPLES, TabEdit, UiStats, select_scroll_speed};
+
+    #[test]
+    fn input_latency_percentiles_window_and_reset() {
+        let mut st = UiStats::default();
+        assert_eq!(st.input_latency_summary(), (0, 0, 0));
+        for us in 1..=100 {
+            st.record_input_latency(us);
+        }
+        assert_eq!(st.input_latency_summary(), (50, 95, 100));
+        // La ventana se limita a las últimas muestras; el total sigue contando.
+        for _ in 0..INPUT_LATENCY_SAMPLES {
+            st.record_input_latency(7);
+        }
+        assert_eq!(st.input_latency.len(), INPUT_LATENCY_SAMPLES);
+        assert_eq!(st.input_latency_summary(), (7, 7, 7));
+        assert_eq!(st.input_latency_count, 100 + INPUT_LATENCY_SAMPLES as u64);
+        st.build_us_max = 9;
+        st.lock_wait_us_max = 3;
+        st.reset_maxima();
+        assert_eq!(st.input_latency_summary(), (0, 0, 0));
+        assert_eq!((st.build_us_max, st.lock_wait_us_max), (0, 0));
+        assert_eq!(st.input_latency_count, 100 + INPUT_LATENCY_SAMPLES as u64);
+    }
 
     #[test]
     fn select_scroll_accelerates_and_caps() {

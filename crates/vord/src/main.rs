@@ -28,7 +28,8 @@ USO:
   vord hook EVENTO [--agent A] [--json]
                                     Para hooks de agentes (lee JSON de stdin)
   vord integration install|uninstall claude|agy
-  vord stats                     (diagnóstico) contadores en JSON
+  vord stats [--reset]           (diagnóstico) contadores en JSON; --reset pone
+                                    en cero los máximos después de mostrarlos
   vord snapshot ARCHIVO.png      (depuración) PNG de la ventana
   vord key 'cmd+t cmd+d'         (automatización) ejecuta atajos
   vord --version | --help
@@ -57,7 +58,12 @@ fn main() {
         Some("agents") => cli(Request::ListAgents, true),
         Some("panes") => cli(Request::ListPanes, true),
         Some("ping") => cli(Request::Ping, true),
-        Some("stats") => cli(Request::Stats, true),
+        Some("stats") => cli(
+            Request::Stats {
+                reset: args.iter().any(|a| a == "--reset"),
+            },
+            true,
+        ),
         Some("raise") => cli(Request::Raise, false),
         Some("report") => report(&args[1..]),
         Some("clear") => match pane_arg(&args[1..]) {

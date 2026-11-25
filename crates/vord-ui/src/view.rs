@@ -1462,7 +1462,10 @@ impl App {
             scale,
         };
         {
+            let wait = Instant::now();
             let mut term = pu.handle.term.lock();
+            let waited = wait.elapsed().as_micros() as u64;
+            self.stats.lock_wait_us_max = self.stats.lock_wait_us_max.max(waited);
             term_view::update(
                 &mut pu.cache,
                 ts,

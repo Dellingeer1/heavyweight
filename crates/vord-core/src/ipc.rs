@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentState, AgentStatus};
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
@@ -48,8 +52,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
-    /// Diagnóstico: contadores de render, reactor, atlas y panes.
-    Stats,
+    /// Diagnóstico: contadores de render, reactor, atlas y panes. Con `reset`,
+    /// después de responder pone en cero los máximos y las muestras de latencia
+    /// (los contadores acumulados no cambian). Sin `reset` se serializa igual que
+    /// antes (`{"cmd":"stats"}`), así que sigue siendo compatible.
+    Stats {
+        #[serde(default, skip_serializing_if = "is_false")]
+        reset: bool,
+    },
     /// Trae la ventana al frente y la activa.
     Raise,
     /// Depuración: guarda un PNG de la ventana (render fuera de pantalla).
@@ -164,6 +174,17 @@ mod tests {
         );
         let s = serde_json::to_string(&Request::ListAgents).unwrap();
         assert_eq!(s, r#"{"cmd":"list_agents"}"#);
+    }
+
+    #[test]
+    fn stats_reset_is_backward_compatible() {
+        // Sin reset se serializa como la variante unitaria anterior.
+        let s = serde_json::to_string(&Request::Stats { reset: false }).unwrap();
+        assert_eq!(s, r#"{"cmd":"stats"}"#);
+        let r: Request = serde_json::from_str(r#"{"cmd":"stats"}"#).unwrap();
+        assert_eq!(r, Request::Stats { reset: false });
+        let r: Request = serde_json::from_str(r#"{"cmd":"stats","reset":true}"#).unwrap();
+        assert_eq!(r, Request::Stats { reset: true });
     }
 
     #[test]
