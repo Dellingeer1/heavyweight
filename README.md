@@ -71,7 +71,7 @@ lee la pantalla del agente con reglas en `assets/manifests/*.toml`.
 | `⌘K`, `⌘C`, `⌘V`, `⌘A` | Limpiar, copiar, pegar, seleccionar todo |
 | `⌘=` `⌘-` `⌘0` | Tamaño de fuente |
 | `⌘,` / `⌘⇧R` | Abrir / recargar la configuración |
-| `⌘click` | Abrir URL |
+| `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
 Todos los atajos se pueden cambiar en `[keys]` del config. El menú nativo se
 genera desde ese keymap.
@@ -82,6 +82,11 @@ comandos), el nombre del agente o la carpeta del pane.
 
 Al arrastrar una selección por encima o por debajo del pane, el scrollback se
 desplaza, más rápido cuanto más lejos del borde.
+
+Los programas pueden mostrar hipervínculos (OSC 8) cuyo texto no coincide con
+el destino. Con `⌘` sobre uno, un tooltip muestra el destino real, y `⌘click`
+solo abre enlaces `http`, `https` y `mailto`: los `file://` o de otras apps no
+se abren.
 
 ## Configuración
 

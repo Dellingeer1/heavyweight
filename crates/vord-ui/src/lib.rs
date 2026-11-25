@@ -4,6 +4,7 @@
 //! solo se dibuja cuando hay daño (salida de un PTY visible, input, resize).
 
 mod keys;
+mod links;
 mod macos;
 mod menu;
 mod png;
@@ -101,6 +102,15 @@ pub struct Toast {
     pub msg: String,
     pub until: Instant,
     pub accent: Option<vord_core::theme::Color>,
+}
+
+/// Hipervínculo OSC 8 bajo el mouse mientras se mantiene `⌘`.
+#[derive(Clone, PartialEq)]
+pub struct LinkHover {
+    pub pane: PaneId,
+    /// Celda (fila y columna en pantalla) donde empezó el hover: ancla del tooltip.
+    pub cell: (usize, usize),
+    pub uri: String,
 }
 
 const MAX_TAB_NAME_CHARS: usize = 120;
@@ -301,6 +311,8 @@ pub struct App {
     occluded: bool,
     /// Error con el que se detuvo el reactor; la app se cierra al verlo.
     reactor_error: Option<String>,
+    /// Hipervínculo OSC 8 bajo el mouse con `⌘`, para mostrar su destino.
+    pub link_hover: Option<LinkHover>,
     pub toast: Option<Toast>,
     pending_close: Option<(PendingClose, Instant)>,
     event_proxy: EventLoopProxy<UserEvent>,
@@ -461,6 +473,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         window_focused: true,
         occluded: false,
         reactor_error: None,
+        link_hover: None,
         toast: None,
         pending_close: None,
         event_proxy,
@@ -604,6 +617,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.check_config_changed();
                     self.mark_seen_visible();
                 } else {
+                    // Al irse a otra app con ⌘ apretado puede no llegar el
+                    // ModifiersChanged que lo suelta.
+                    self.link_hover = None;
                     if self.tab_edit.is_some() {
                         self.commit_tab_edit();
                     }
@@ -624,7 +640,10 @@ impl ApplicationHandler<UserEvent> for App {
                     self.invalidate_all();
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+                self.update_link_hover();
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -1353,8 +1372,7 @@ impl App {
             Request::ListPanes => {
                 let mut panes = Vec::new();
                 let focused = self.session.focused_pane();
-                let visible: Vec<PaneId> =
-                    self.visible_panes().into_iter().map(|(p, _)| p).collect();
+                let visible = self.visible_panes();
                 for w in &self.session.workspaces {
                     for (ti, t) in w.tabs.iter().enumerate() {
                         let tab_label = Some(self.tab_label_for(t, Some(&w.name)));
@@ -1373,8 +1391,13 @@ impl App {
                                 tab_label: tab_label.clone(),
                                 agent: pu.and_then(|pu| pu.agent.as_ref().map(|a| a.kind.clone())),
                                 focused: focused == Some(p),
-                                visible: visible.contains(&p),
+                                visible: visible.iter().any(|(v, _)| *v == p),
                                 spawned: pu.is_some(),
+                                content: visible.iter().find(|(v, _)| *v == p).map(|(_, r)| {
+                                    let c = self.content_rect(*r);
+                                    let s = self.scale;
+                                    [c.x / s, c.y / s, c.w / s, c.h / s]
+                                }),
                             });
                         }
                     }
@@ -1539,8 +1562,9 @@ impl App {
                 }
                 Response::ok()
             }
-            Request::Mouse { x, y } => {
+            Request::Mouse { x, y, cmd_held } => {
                 self.mouse = (x * self.scale, y * self.scale);
+                self.link_hover_with(cmd_held);
                 self.needs_redraw = true;
                 Response::ok()
             }
@@ -2289,6 +2313,7 @@ impl App {
             self.hover = hover_button;
             self.needs_redraw = true;
         }
+        self.update_link_hover();
     }
 
     fn pane_content(&self, pane: PaneId) -> Option<Rect> {
@@ -2721,7 +2746,8 @@ impl App {
         }
     }
 
-    /// Cmd+click: abre la URL bajo el cursor.
+    /// Cmd+click: abre la URL bajo el cursor. Un hipervínculo OSC 8 solo se abre
+    /// si su destino es web o correo (ver `links::openable`).
     fn open_link_at(&mut self, p: PaneId) {
         let Some((pt, _)) = self.cell_at(p, self.mouse.0, self.mouse.1) else {
             return;
@@ -2729,30 +2755,62 @@ impl App {
         let Some(pu) = self.panes.get(&p) else { return };
         let term = pu.handle.term.lock();
         if let Some(link) = term.grid()[pt].hyperlink() {
-            macos::open_url(link.uri());
+            drop(term);
+            let uri = link.uri();
+            if links::openable(uri) {
+                macos::open_url(uri);
+            } else {
+                let scheme = links::scheme(uri).unwrap_or_else(|| "sin esquema".into());
+                log::warn!("hipervínculo OSC 8 no abierto: esquema {scheme}");
+                self.toast(format!("No se abren enlaces {scheme}: solo web y correo"));
+            }
             return;
         }
         let row = &term.grid()[pt.line];
         let cols = term.columns();
         let line: String = (0..cols).map(|c| row[Column(c)].c).collect();
         drop(term);
-        let col = pt.column.0;
-        for start in ["https://", "http://"] {
-            let mut from = 0;
-            while let Some(i) = line[from..].find(start).map(|i| i + from) {
-                let end = line[i..]
-                    .find(|c: char| c.is_whitespace() || "\"'<>`".contains(c))
-                    .map_or(line.len(), |e| e + i);
-                let ci = line[..i].chars().count();
-                let ce = line[..end].chars().count();
-                if col >= ci && col < ce {
-                    let url = line[i..end].trim_end_matches(['.', ',', ')', ']', ';', ':']);
-                    macos::open_url(url);
-                    return;
-                }
-                from = end.max(i + 1);
-            }
+        if let Some(url) = links::url_at(&line, pt.column.0) {
+            macos::open_url(url);
         }
+    }
+
+    /// Con `⌘` sobre un hipervínculo OSC 8, guarda su destino para mostrarlo en
+    /// un tooltip. Sin `⌘` no toca el `Term`, así que mover el mouse sigue sin costo.
+    fn update_link_hover(&mut self) {
+        self.link_hover_with(self.modifiers.super_key());
+    }
+
+    fn link_hover_with(&mut self, cmd: bool) {
+        let next = if cmd && !self.is_pressing() {
+            match self.hit_at(self.mouse.0, self.mouse.1) {
+                Some(Hit::Pane(p)) => self.osc8_link_at(p),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let same = match (&self.link_hover, &next) {
+            (Some(a), Some(b)) => a.pane == b.pane && a.uri == b.uri,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.link_hover = next;
+            self.needs_redraw = true;
+        }
+    }
+
+    fn osc8_link_at(&self, p: PaneId) -> Option<LinkHover> {
+        let (pt, _) = self.cell_at(p, self.mouse.0, self.mouse.1)?;
+        let term = self.panes.get(&p)?.handle.term.lock();
+        let link = term.grid()[pt].hyperlink()?;
+        let row = (pt.line.0 + term.grid().display_offset() as i32).max(0) as usize;
+        Some(LinkHover {
+            pane: p,
+            cell: (row, pt.column.0),
+            uri: link.uri().to_owned(),
+        })
     }
 
     fn wheel(&mut self, delta: MouseScrollDelta) {

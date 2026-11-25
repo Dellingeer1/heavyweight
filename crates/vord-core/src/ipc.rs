@@ -71,9 +71,13 @@ pub enum Request {
         keys: String,
     },
     /// Depuración: mueve el puntero virtual (puntos) para ver hovers/tooltips.
+    /// Con `cmd_held`, como si se mantuviera `⌘` (destino de los hipervínculos).
+    /// No se llama `cmd`: ese es el nombre de la etiqueta de la petición.
     Mouse {
         x: f32,
         y: f32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        cmd_held: bool,
     },
     Ping,
 }
@@ -111,6 +115,10 @@ pub struct PaneEntry {
     /// El proceso ya fue lanzado (los panes restaurados se lanzan al verse).
     #[serde(default)]
     pub spawned: bool,
+    /// Área del texto en la ventana, en puntos: x, y, ancho y alto. Solo en los
+    /// panes visibles; sirve para ubicar el mouse en pruebas (`vord mouse`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<[f32; 4]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +193,26 @@ mod tests {
         assert_eq!(r, Request::Stats { reset: false });
         let r: Request = serde_json::from_str(r#"{"cmd":"stats","reset":true}"#).unwrap();
         assert_eq!(r, Request::Stats { reset: true });
+    }
+
+    #[test]
+    fn mouse_cmd_held_is_backward_compatible() {
+        let r: Request = serde_json::from_str(r#"{"cmd":"mouse","x":1.0,"y":2.0}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::Mouse {
+                x: 1.0,
+                y: 2.0,
+                cmd_held: false
+            }
+        );
+        let s = serde_json::to_string(&Request::Mouse {
+            x: 1.0,
+            y: 2.0,
+            cmd_held: true,
+        })
+        .unwrap();
+        assert_eq!(s, r#"{"cmd":"mouse","x":1.0,"y":2.0,"cmd_held":true}"#);
     }
 
     #[test]

@@ -32,6 +32,8 @@ USO:
                                     en cero los máximos después de mostrarlos
   vord snapshot ARCHIVO.png      (depuración) PNG de la ventana
   vord key 'cmd+t cmd+d'         (automatización) ejecuta atajos
+  vord mouse X Y [--cmd]         (automatización) mueve el puntero (puntos);
+                                    --cmd: como si se mantuviera ⌘
   vord --version | --help
 
 Dentro de un pane, VORD_PANE_ID y VORD_SOCKET ya están definidos.";
@@ -127,7 +129,8 @@ fn main() {
         Some("mouse") => {
             let x = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(-1.0);
             let y = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(-1.0);
-            cli(Request::Mouse { x, y }, false)
+            let cmd_held = args.iter().any(|a| a == "--cmd");
+            cli(Request::Mouse { x, y, cmd_held }, false)
         }
         Some("hook") => hook(
             args.get(1).map(String::as_str).unwrap_or(""),

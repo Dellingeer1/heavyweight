@@ -447,7 +447,22 @@ impl App {
             && let Some(hb) = hits.iter().rev().find(|hb| hb.rect.contains(mx, my))
             && let Some(tip) = hb.tooltip.clone()
         {
-            self.draw_tooltip(&mut overlay, hb.rect, &tip);
+            self.draw_tooltip(&mut overlay, hb.rect, &tip, false);
+        }
+        // Destino real del hipervínculo OSC 8 bajo el mouse (con ⌘), debajo de la celda.
+        if let Some(lh) = self.link_hover.clone()
+            && !self.is_pressing()
+            && let Some((_, island)) = visible.iter().find(|(p, _)| *p == lh.pane)
+        {
+            let content = self.content_rect(*island);
+            let (cw, ch) = self.cell_metrics();
+            let anchor = Rect::new(
+                content.x + lh.cell.1 as f32 * cw,
+                content.y + lh.cell.0 as f32 * ch,
+                cw,
+                ch,
+            );
+            self.draw_tooltip(&mut overlay, anchor, &crate::links::tooltip(&lh.uri), true);
         }
 
         self.hits = hits;
@@ -1550,7 +1565,10 @@ impl App {
         );
     }
 
-    fn draw_tooltip(&mut self, l: &mut Layer, anchor: Rect, tip: &str) {
+    /// Tooltip a la derecha de `anchor`; en la barra de título, centrado debajo.
+    /// Con `below` (celdas de la terminal), debajo y empezando en `anchor`, o
+    /// arriba si no cabe.
+    fn draw_tooltip(&mut self, l: &mut Layer, anchor: Rect, tip: &str, below: bool) {
         let s = self.scale;
         let t = self.theme.clone();
         let max_text_w = (self.size.0 as f32 - 32.0 * s).clamp(80.0 * s, 480.0 * s);
@@ -1564,7 +1582,13 @@ impl App {
         if x + w > self.size.0 as f32 - 4.0 * s {
             x = (anchor.x - w).max(4.0 * s);
         }
-        if anchor.y < TITLE_H * s {
+        if below {
+            x = anchor.x.min(self.size.0 as f32 - w - 4.0 * s).max(4.0 * s);
+            y = anchor.bottom() + 6.0 * s;
+            if y + h > self.size.1 as f32 - 4.0 * s {
+                y = anchor.y - h - 6.0 * s;
+            }
+        } else if anchor.y < TITLE_H * s {
             // Elementos de la barra de título: tooltip debajo.
             x = (anchor.x + anchor.w / 2.0 - w / 2.0)
                 .min(self.size.0 as f32 - w - 4.0 * s)
