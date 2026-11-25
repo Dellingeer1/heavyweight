@@ -58,6 +58,8 @@ pub enum UserEvent {
     QuitConfirm(bool),
     /// El usuario cerró el aviso de que el reactor se detuvo.
     FatalAck,
+    /// Las pantallas se apagaron (`true`) o se encendieron (`false`).
+    ScreensAsleep(bool),
 }
 
 pub struct AgentUi {
@@ -309,6 +311,8 @@ pub struct App {
     pub sidebar_anim: Option<(f32, Instant)>,
     pub window_focused: bool,
     occluded: bool,
+    /// Pantallas apagadas: AppKit no marca la ventana como oculta, pero no se ve.
+    screens_asleep: bool,
     /// Error con el que se detuvo el reactor; la app se cierra al verlo.
     reactor_error: Option<String>,
     /// Hipervínculo OSC 8 bajo el mouse con `⌘`, para mostrar su destino.
@@ -472,6 +476,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         sidebar_anim: None,
         window_focused: true,
         occluded: false,
+        screens_asleep: false,
         reactor_error: None,
         link_hover: None,
         toast: None,
@@ -549,6 +554,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
         log::debug!("renderer listo en {:?}", self.startup.elapsed());
         self.menu = Some(menu::build(&self.keymap));
+        let proxy = self.event_proxy.clone();
+        macos::observe_screens(move |asleep| {
+            let _ = proxy.send_event(UserEvent::ScreensAsleep(asleep));
+        });
         self.window = Some(window.clone());
         log::info!("ventana lista en {:?}", self.startup.elapsed());
         window.request_redraw();
@@ -581,6 +590,18 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::FatalAck => el.exit(),
+            UserEvent::ScreensAsleep(asleep) => {
+                log::debug!(
+                    "pantallas {}",
+                    if asleep { "apagadas" } else { "encendidas" }
+                );
+                self.screens_asleep = asleep;
+                if asleep {
+                    self.input_probe = None;
+                } else if !self.occluded {
+                    self.invalidate_all();
+                }
+            }
         }
         self.maybe_redraw();
     }
@@ -636,7 +657,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if o {
                     // Sin frames no hay latencia que medir.
                     self.input_probe = None;
-                } else {
+                } else if !self.screens_asleep {
                     self.invalidate_all();
                 }
             }
@@ -731,7 +752,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.pending_close = None;
         }
         // Spinner y tiempos del panel: solo si hay agentes trabajando y la ventana se ve.
-        if !self.occluded && self.config.animations && !self.session.sidebar_collapsed {
+        if !self.hidden() && self.config.animations && !self.session.sidebar_collapsed {
             let any_working = self.panes.values().any(|p| {
                 p.agent
                     .as_ref()
@@ -785,9 +806,15 @@ impl App {
         }
     }
 
+    /// La ventana no se ve: está tapada o minimizada, o las pantallas están
+    /// apagadas. No se dibuja ni se anima.
+    fn hidden(&self) -> bool {
+        self.occluded || self.screens_asleep
+    }
+
     fn maybe_redraw(&mut self) {
         if self.needs_redraw
-            && !self.occluded
+            && !self.hidden()
             && let Some(w) = &self.window
         {
             w.request_redraw();
@@ -813,7 +840,7 @@ impl App {
 
     fn redraw(&mut self) {
         self.needs_redraw = false;
-        if self.occluded || self.renderer.is_none() {
+        if self.hidden() || self.renderer.is_none() {
             return;
         }
         let t0 = Instant::now();
@@ -1084,7 +1111,7 @@ impl App {
             .input_probe
             .is_some_and(|pr| pr.pane == p && now.duration_since(pr.at) < INPUT_PROBE_TTL);
         // Solo el pane enfocado: es visible, así que su salida produce un frame.
-        if !keep && self.session.focused_pane() == Some(p) && !self.occluded {
+        if !keep && self.session.focused_pane() == Some(p) && !self.hidden() {
             self.input_probe = Some(InputProbe {
                 pane: p,
                 at: now,
@@ -1505,6 +1532,7 @@ impl App {
                 m.insert("ui_reactor_events".into(), json!(st.reactor_events));
                 m.insert("ui_menu_events".into(), json!(st.menu_events));
                 m.insert("occluded".into(), json!(self.occluded));
+                m.insert("screens_asleep".into(), json!(self.screens_asleep));
                 m.insert("window_focused".into(), json!(self.window_focused));
                 for (k, v) in self.reactor.stats() {
                     m.insert(k.into(), json!(v));

@@ -1,15 +1,17 @@
-//! Integraciones con AppKit: portapapeles, diálogos, Dock y sonidos.
+//! Integraciones con AppKit: portapapeles, diálogos, Dock, sonidos y estado de las pantallas.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponse, NSPasteboard,
     NSPasteboardTypeString, NSRequestUserAttentionType, NSSound, NSView, NSWorkspace,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
 };
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{NSNotification, NSOperationQueue, NSString, NSURL};
 
 pub fn clipboard_get() -> Option<String> {
     let pb = NSPasteboard::generalPasteboard();
@@ -130,4 +132,36 @@ fn show_sheet(
         on_done(resp == NSAlertFirstButtonReturn);
     });
     alert.beginSheetModalForWindow_completionHandler(&window, Some(&block));
+}
+
+/// Llama a `on_change(true)` cuando las pantallas se apagan y a
+/// `on_change(false)` cuando se encienden. AppKit no marca la ventana como
+/// oculta en ese caso, y sin esto Vord seguiría dibujando sin que nadie la vea.
+pub fn observe_screens(on_change: impl Fn(bool) + 'static) {
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let queue = NSOperationQueue::mainQueue();
+    let on_change = Rc::new(on_change);
+    // SAFETY: constantes de AppKit, siempre inicializadas.
+    let names = unsafe {
+        [
+            (NSWorkspaceScreensDidSleepNotification, true),
+            (NSWorkspaceScreensDidWakeNotification, false),
+        ]
+    };
+    for (name, asleep) in names {
+        let f = on_change.clone();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| f(asleep));
+        // SAFETY: con la cola principal el bloque corre siempre en el hilo
+        // principal, así que no necesita ser `Send`.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                Some(&queue),
+                &block,
+            )
+        };
+        // El observador vive lo que la app.
+        std::mem::forget(token);
+    }
 }

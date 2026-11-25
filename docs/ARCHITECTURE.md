@@ -38,7 +38,10 @@
 - **Panes ocultos**: se parsean (hace falta para detectar agentes), pero no se
   renderizan. Los procesos de panes restaurados se lanzan recién cuando el pane
   se ve por primera vez.
-- **Ventana ocluida o minimizada**: no se renderiza nada.
+- **Ventana que no se ve** (tapada, minimizada o con las pantallas apagadas):
+  no se renderiza ni se anima nada. AppKit no marca la ventana como ocluida
+  cuando se apagan las pantallas, así que la UI escucha
+  `NSWorkspaceScreensDidSleep/DidWake`.
 
 ## Fallos
 
