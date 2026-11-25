@@ -190,6 +190,11 @@ pub enum ReactorEvent {
         client: u64,
         request: Request,
     },
+    /// El reactor se detuvo por un error irrecuperable: ya no lee los PTY ni el
+    /// socket. Es su último evento.
+    Fatal {
+        error: String,
+    },
 }
 
 #[derive(Default)]
@@ -224,6 +229,9 @@ pub enum Command {
     },
     SetPalette(Box<Palette>),
     Shutdown,
+    /// Solo en tests: simula el error irrecuperable del poller.
+    #[cfg(test)]
+    Fail,
 }
 
 /// Contadores de diagnóstico (lectura barata con `Reactor::stats`).
@@ -303,7 +311,7 @@ impl Reactor {
             reap: Vec::new(),
         };
         std::thread::Builder::new()
-            .name("gt-reactor".into())
+            .name("vord-reactor".into())
             .spawn(move || inner.run())?;
         Ok(Self { poller, shared })
     }
@@ -522,8 +530,8 @@ impl Inner {
             if let Err(e) = self.poller.wait(&mut events, timeout)
                 && e.kind() != ErrorKind::Interrupted
             {
-                log::error!("poll: {e}");
-                break;
+                self.fatal(format!("poll: {e}"));
+                return;
             }
             self.shared
                 .counters
@@ -535,6 +543,11 @@ impl Inner {
             for cmd in cmds {
                 if matches!(cmd, Command::Shutdown) {
                     self.shutdown();
+                    return;
+                }
+                #[cfg(test)]
+                if matches!(cmd, Command::Fail) {
+                    self.fatal("falla simulada".into());
                     return;
                 }
                 self.command(cmd);
@@ -573,6 +586,15 @@ impl Inner {
                 .turn_us_max
                 .fetch_max(turn_start.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
+    }
+
+    /// Avisa a la UI que el reactor se detiene, para que guarde la sesión y
+    /// cierre. Los PTY quedan abiertos: se cierran al salir el proceso y los
+    /// hijos reciben SIGHUP.
+    fn fatal(&mut self, error: String) {
+        log::error!("el reactor se detiene: {error}");
+        self.shared
+            .emit(|ob| ob.events.push(ReactorEvent::Fatal { error }));
     }
 
     fn shutdown(&mut self) {
@@ -705,6 +727,8 @@ impl Inner {
             }
             Command::SetPalette(p) => self.palette = *p,
             Command::Shutdown => {}
+            #[cfg(test)]
+            Command::Fail => {}
         }
     }
 
@@ -1353,7 +1377,7 @@ mod tests {
 
     #[test]
     fn kill_escalates_to_sigkill_for_hup_ignoring_process() {
-        let dir = std::env::temp_dir().join(format!("gt-reactor-kill-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vord-reactor-kill-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("k.sock");
         let reactor = Reactor::start(
@@ -1398,8 +1422,39 @@ mod tests {
     }
 
     #[test]
+    fn fatal_error_notifies_ui() {
+        let dir = std::env::temp_dir().join(format!("vord-reactor-fatal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = wakes.clone();
+        let reactor = Reactor::start(
+            Box::new(move || {
+                w.fetch_add(1, Ordering::SeqCst);
+            }),
+            Registry::bundled(),
+            Palette::from_theme(&vord_core::theme::Theme::one_dark()),
+            &dir.join("t.sock"),
+        )
+        .unwrap();
+        reactor.send(Command::Fail);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut error = None;
+        while Instant::now() < deadline && error.is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+            for ev in reactor.take().events {
+                if let ReactorEvent::Fatal { error: e } = ev {
+                    error = Some(e);
+                }
+            }
+        }
+        assert_eq!(error.as_deref(), Some("falla simulada"));
+        assert!(wakes.load(Ordering::SeqCst) >= 1, "la UI debía despertar");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn spawn_echo_and_exit() {
-        let dir = std::env::temp_dir().join(format!("gt-reactor-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vord-reactor-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("t.sock");
         let wakes = Arc::new(AtomicUsize::new(0));
@@ -1461,7 +1516,7 @@ mod tests {
 
     #[test]
     fn immediate_exit_does_not_spin_and_disables_cwd() {
-        let dir = std::env::temp_dir().join(format!("gt-reactor-fast-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vord-reactor-fast-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("f.sock");
         let reactor = Reactor::start(
@@ -1526,7 +1581,7 @@ mod tests {
     #[test]
     fn ipc_half_close_receives_ui_reply() {
         use std::net::Shutdown;
-        let dir = std::env::temp_dir().join(format!("gt-reactor-hc-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vord-reactor-hc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("hc.sock");
         let reactor = Reactor::start(
@@ -1566,7 +1621,7 @@ mod tests {
 
     #[test]
     fn foreground_process_detection() {
-        let dir = std::env::temp_dir().join(format!("gt-reactor-fg-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vord-reactor-fg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("fg.sock");
         let reactor = Reactor::start(

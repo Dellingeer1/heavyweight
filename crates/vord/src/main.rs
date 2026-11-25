@@ -158,6 +158,7 @@ fn run_app(open: Option<PathBuf>) -> i32 {
     clean_env();
     paths::migrate_legacy_config();
     init_logger();
+    install_panic_hook(paths::log_file());
     log::info!("Vord {} iniciando", env!("CARGO_PKG_VERSION"));
     let cfg_path = paths::config_file();
     if !cfg_path.exists() {
@@ -269,6 +270,50 @@ fn init_logger() {
     if log::set_logger(logger).is_ok() {
         log::set_max_level(level);
     }
+}
+
+/// Registra en `path` cualquier panic, de cualquier hilo, antes de abortar. Con
+/// `panic = "abort"` el proceso muere sin desenrollar y, abierto desde el Dock,
+/// lo que el hook por defecto escribe en stderr no queda en ningún lado.
+fn install_panic_hook(path: PathBuf) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let thread = std::thread::current();
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        let line = panic_record(ts, thread.name(), loc.as_deref(), info.payload_as_str());
+        // Directo al archivo y no con `log`: el panic pudo ocurrir con el lock
+        // del logger tomado. `append` hace que la línea no se mezcle con otras.
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+        prev(info);
+    }));
+}
+
+/// Línea de `vord.log` para un panic, con el mismo formato que el logger.
+fn panic_record(
+    ts: Duration,
+    thread: Option<&str>,
+    location: Option<&str>,
+    msg: Option<&str>,
+) -> String {
+    format!(
+        "{}.{:03} ERROR panic: hilo {} en {}: {}\n",
+        ts.as_secs(),
+        ts.subsec_millis(),
+        thread.unwrap_or("sin nombre"),
+        location.unwrap_or("ubicación desconocida"),
+        msg.unwrap_or("(sin mensaje)"),
+    )
 }
 
 // ------------------------------------------------------------------ CLI
@@ -759,6 +804,24 @@ mod tests {
         apply_agy_hooks(&mut v, exe, false).unwrap();
         assert!(v.get("vord").is_none());
         assert!(v.get("mi-hook").is_some());
+    }
+
+    #[test]
+    fn panic_record_format() {
+        let ts = Duration::from_millis(1_700_000_000_042);
+        assert_eq!(
+            panic_record(
+                ts,
+                Some("vord-reactor"),
+                Some("crates/x.rs:3:7"),
+                Some("boom")
+            ),
+            "1700000000.042 ERROR panic: hilo vord-reactor en crates/x.rs:3:7: boom\n"
+        );
+        assert_eq!(
+            panic_record(ts, None, None, None),
+            "1700000000.042 ERROR panic: hilo sin nombre en ubicación desconocida: (sin mensaje)\n"
+        );
     }
 
     #[test]

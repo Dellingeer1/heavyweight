@@ -55,6 +55,8 @@ pub enum UserEvent {
     Reactor,
     Menu(muda::MenuId),
     QuitConfirm(bool),
+    /// El usuario cerró el aviso de que el reactor se detuvo.
+    FatalAck,
 }
 
 pub struct AgentUi {
@@ -297,6 +299,8 @@ pub struct App {
     pub sidebar_anim: Option<(f32, Instant)>,
     pub window_focused: bool,
     occluded: bool,
+    /// Error con el que se detuvo el reactor; la app se cierra al verlo.
+    reactor_error: Option<String>,
     pub toast: Option<Toast>,
     pending_close: Option<(PendingClose, Instant)>,
     event_proxy: EventLoopProxy<UserEvent>,
@@ -456,6 +460,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         sidebar_anim: None,
         window_focused: true,
         occluded: false,
+        reactor_error: None,
         toast: None,
         pending_close: None,
         event_proxy,
@@ -541,6 +546,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Reactor => {
                 self.stats.reactor_events += 1;
                 self.drain_reactor();
+                if let Some(error) = self.reactor_error.take() {
+                    self.reactor_died(el, &error);
+                    return;
+                }
                 for a in std::mem::take(&mut self.pending_actions) {
                     self.action(a, el);
                 }
@@ -558,6 +567,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.force_quit(el);
                 }
             }
+            UserEvent::FatalAck => el.exit(),
         }
         self.maybe_redraw();
     }
@@ -1018,6 +1028,27 @@ impl App {
         el.exit();
     }
 
+    /// Sin reactor no hay terminales ni IPC: se guarda la sesión, se avisa y se
+    /// cierra. Al salir el proceso se cierran los PTY y los shells reciben SIGHUP.
+    fn reactor_died(&mut self, el: &ActiveEventLoop, error: &str) {
+        log::error!("Vord se cierra porque el reactor se detuvo: {error}");
+        self.save_session();
+        macos::set_badge(None);
+        // Evita que ⌘Q abra otro diálogo mientras se muestra el aviso.
+        self.confirming_quit = true;
+        if let Some(w) = &self.window
+            && let Ok(RawWindowHandle::AppKit(h)) = w.window_handle().map(|h| h.as_raw())
+        {
+            w.set_minimized(false);
+            let proxy = self.event_proxy.clone();
+            macos::fatal_alert(h.ns_view, move || {
+                let _ = proxy.send_event(UserEvent::FatalAck);
+            });
+            return;
+        }
+        el.exit();
+    }
+
     // ------------------------------------------------------------ reactor
 
     /// Escribe entrada del usuario en un pane y empieza a medir la latencia hasta
@@ -1103,6 +1134,7 @@ impl App {
                     let resp = self.ipc(request);
                     self.reactor.ipc_reply(client, resp);
                 }
+                ReactorEvent::Fatal { error } => self.reactor_error = Some(error),
             }
         }
     }

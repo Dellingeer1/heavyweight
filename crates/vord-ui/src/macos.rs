@@ -1,4 +1,4 @@
-//! Integraciones con AppKit: portapapeles, confirmación al salir, Dock, sonidos.
+//! Integraciones con AppKit: portapapeles, diálogos, Dock y sonidos.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -63,6 +63,42 @@ pub fn open_url(url: &str) {
 /// Muestra un sheet nativo de confirmación al salir. Llama a `on_done(true)` si
 /// el usuario confirma que quiere salir.
 pub fn confirm_quit(ns_view: NonNull<c_void>, on_done: impl Fn(bool) + 'static) {
+    show_sheet(
+        ns_view,
+        NSAlertStyle::Warning,
+        "¿Salir de Vord?",
+        "Hay procesos ejecutándose. Si sales ahora se cerrarán.",
+        &["Salir", "Cancelar"],
+        on_done,
+    );
+}
+
+/// Avisa que Vord se cerrará por un error interno. Llama a `on_done` al
+/// cerrar el aviso.
+pub fn fatal_alert(ns_view: NonNull<c_void>, on_done: impl Fn() + 'static) {
+    show_sheet(
+        ns_view,
+        NSAlertStyle::Critical,
+        "Vord tuvo un error interno y se cerrará",
+        "La sesión quedó guardada: al abrir Vord vuelven tus proyectos y pestañas. \
+         Los procesos de las terminales se cerrarán. El detalle está en \
+         ~/.config/vord/vord.log.",
+        &["Cerrar"],
+        move |_| on_done(),
+    );
+}
+
+/// Sheet de `NSAlert` sobre la ventana de `ns_view`. `on_done(true)` si se eligió
+/// el primer botón; el último, si hay más de uno, también responde a `Esc`. Sin
+/// ventana llama a `on_done(true)` de inmediato.
+fn show_sheet(
+    ns_view: NonNull<c_void>,
+    style: NSAlertStyle,
+    title: &str,
+    text: &str,
+    buttons: &[&str],
+    on_done: impl Fn(bool) + 'static,
+) {
     let Some(mtm) = MainThreadMarker::new() else {
         on_done(true);
         return;
@@ -78,14 +114,15 @@ pub fn confirm_quit(ns_view: NonNull<c_void>, on_done: impl Fn(bool) + 'static) 
     window.makeKeyAndOrderFront(None);
 
     let alert = NSAlert::new(mtm);
-    alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str("¿Salir de Vord?"));
-    alert.setInformativeText(&NSString::from_str(
-        "Hay procesos ejecutándose. Si sales ahora se cerrarán.",
-    ));
-    alert.addButtonWithTitle(&NSString::from_str("Salir"));
-    let cancel = alert.addButtonWithTitle(&NSString::from_str("Cancelar"));
-    cancel.setKeyEquivalent(&NSString::from_str("\x1b"));
+    alert.setAlertStyle(style);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(text));
+    for (i, b) in buttons.iter().enumerate() {
+        let button = alert.addButtonWithTitle(&NSString::from_str(b));
+        if i > 0 && i == buttons.len() - 1 {
+            button.setKeyEquivalent(&NSString::from_str("\x1b"));
+        }
+    }
 
     let keep = alert.clone();
     let block = RcBlock::new(move |resp: NSModalResponse| {

@@ -5,7 +5,8 @@
 1. **Cero trabajo en reposo**: `ControlFlow::Wait`, sin render continuo y sin
    cursor parpadeante. Solo se dibuja cuando hay daño visible.
 2. **Dos hilos propios**, sin importar cuántas terminales haya: el principal
-   (AppKit, input, layout, Metal) y un reactor kqueue para toda la E/S.
+   (AppKit, input, layout, Metal) y un reactor kqueue para toda la E/S
+   (`vord-reactor`).
 3. **Sin capas intermedias**: Metal y Core Text directos (objc2), sin wgpu, egui
    ni tokio.
 4. **Núcleo sin plataforma** (`vord-core`), que es la costura para un futuro daemon.
@@ -38,6 +39,14 @@
   renderizan. Los procesos de panes restaurados se lanzan recién cuando el pane
   se ve por primera vez.
 - **Ventana ocluida o minimizada**: no se renderiza nada.
+
+## Fallos
+
+- Con `panic = "abort"`, un hook escribe en `vord.log` el hilo, la ubicación y
+  el mensaje de cualquier panic antes de que el proceso aborte.
+- Si el poller del reactor falla, el reactor emite `ReactorEvent::Fatal` y se
+  detiene. La UI guarda la sesión, muestra un aviso y se cierra; al salir el
+  proceso se cierran los PTY y los shells reciben SIGHUP.
 
 ## Procesos y PTY
 
