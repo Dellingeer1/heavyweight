@@ -129,7 +129,9 @@ cmd_metrics() {
   require_running
   local secs="${1:-10}" p; p="$(pid)"
   local s0 s1 topline fp fds zomb kids
-  s0="$(cli stats)"
+  # --reset: los máximos (frame, vuelta del reactor, lock, latencia) pasan a
+  # medir solo este intervalo. Los contadores acumulados no cambian.
+  s0="$(cli stats --reset)"
   # top da 2 muestras; IDLEW es acumulado desde que arrancó el proceso, así
   # que los wake-ups del intervalo son la diferencia entre ambas.
   topline="$(top -l 2 -s "$secs" -pid "$p" -stats pid,cpu,idlew,threads 2>/dev/null | awk -v p="$p" '$1==p' | tail -2 | tr '\n' ' ')"
@@ -168,6 +170,11 @@ res = {
     "avg_frame_render_us": round(d("render_us_total") / frames) if frames else 0,
     "max_frame_build_us": s1.get("build_us_max"),
     "max_frame_render_us": s1.get("render_us_max"),
+    "max_reactor_turn_us": s1.get("reactor_turn_us_max"),
+    "max_agent_check_us": s1.get("reactor_agent_check_us_max"),
+    "max_term_lock_wait_us": s1.get("term_lock_wait_us_max"),
+    "input_latency_samples": d("input_latency_samples"),
+    "input_latency_p95_us": s1.get("input_latency_us_p95"),
     "reactor_poll_wakeups": d("reactor_poll_wakeups"),
     "reactor_ui_wakes": d("reactor_ui_wakes"),
     "reactor_bytes_read": d("reactor_bytes_read"),
@@ -180,7 +187,9 @@ res = {
     "atlas_mono": f'{s1.get("atlas_mono_w")}x{s1.get("atlas_mono_h")}',
     "atlas_color_h": s1.get("atlas_color_h"),
     "fonts_loaded": s1.get("fonts_loaded"),
+    "atlas_resets": d("atlas_resets"),
     "occluded": s1.get("occluded"),
+    "screens_asleep": s1.get("screens_asleep"),
     "window_focused": s1.get("window_focused"),
 }
 print(json.dumps(res, ensure_ascii=False))
@@ -189,7 +198,8 @@ PY
 
 cmd_footprint() {
   require_running
-  footprint "$(pid)" 2>/dev/null | grep -E 'Footprint|IOSurface|MALLOC_SMALL|MALLOC_LARGE|MALLOC_MEDIUM' || true
+  # Total y todas las categorías, de mayor a menor memoria sucia (la que cuenta).
+  footprint "$(pid)" 2>/dev/null | awk '/Footprint:/ {print} /Dirty +Clean/ {t=1} t {print} /TOTAL/ {t=0}' || true
 }
 
 # Escribe un comando en un pane y presiona Enter.
@@ -285,6 +295,169 @@ print("  bytes leídos por el reactor: %d" % rb)
 '
 }
 
+# Latencia de entrada: con `cat` en el pane (el eco lo hace el kernel, no el
+# shell), envía N caracteres por IPC separados por MS ms y lee las muestras de
+# `vord stats` (de la escritura al primer frame con la respuesta). El pane pasa a
+# estar enfocado; la ventana debe estar visible (`raise`).
+cmd_latency() {
+  require_running
+  local pane="${1:?uso: latency PANE [N=200] [MS=30]}" n="${2:-200}" ms="${3:-30}"
+  cli focus --pane "$pane" >/dev/null
+  cmd_run "$pane" 'cat > /dev/null'
+  sleep 0.8
+  local s0 s1
+  s0="$(cli stats --reset)"
+  PANE="$pane" N="$n" MS="$ms" python3 -I - <<'PY'
+import json, os, socket, time
+path, pane = os.environ["VORD_SOCKET"], int(os.environ["PANE"])
+n, ms = int(os.environ["N"]), float(os.environ["MS"])
+for i in range(n):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(path)
+    text = "\r" if i % 40 == 39 else "x"   # líneas cortas
+    s.sendall((json.dumps({"cmd": "send_text", "pane": pane, "text": text}) + "\n").encode())
+    s.recv(4096)
+    s.close()
+    time.sleep(ms / 1000)
+PY
+  sleep 0.5
+  s1="$(cli stats)"
+  cli send --pane "$pane" "$(printf '\r')" >/dev/null
+  cli send --pane "$pane" "$(printf '\004')" >/dev/null   # Ctrl+D: termina el cat
+  S0="$s0" S1="$s1" N="$n" python3 -I -c '
+import json, os
+a, b = json.loads(os.environ["S0"]), json.loads(os.environ["S1"])
+ms = lambda us: round(us / 1000, 2)
+print(json.dumps({
+    "sent": int(os.environ["N"]),
+    "samples": b["input_latency_samples"] - a["input_latency_samples"],
+    "p50_ms": ms(b["input_latency_us_p50"]),
+    "p95_ms": ms(b["input_latency_us_p95"]),
+    "max_ms": ms(b["input_latency_us_max"]),
+    "max_reactor_turn_us": b.get("reactor_turn_us_max"),
+    "max_term_lock_wait_us": b.get("term_lock_wait_us_max"),
+    "occluded": b.get("occluded"),
+}))'
+}
+
+# Memoria real (columna MEM de `top`, sin root) de todos los procesos que
+# cuelgan de la instancia, agrupada por comando (login, zsh, python3…).
+cmd_tree_mem() {
+  require_running
+  local p desc args="" d
+  p="$(pid)"
+  desc="$(ps -A -o pid=,ppid= | python3 -I -c '
+import sys
+root, kids = int(sys.argv[1]), {}
+for line in sys.stdin:
+    a = line.split()
+    if len(a) == 2:
+        kids.setdefault(int(a[1]), []).append(int(a[0]))
+out, stack = [], [root]
+while stack:
+    for c in kids.get(stack.pop(), []):
+        out.append(c)
+        stack.append(c)
+print(" ".join(map(str, out)))' "$p")"
+  if [ -z "$desc" ]; then echo '{"procs": 0, "total_mb": 0}'; return 0; fi
+  for d in $desc; do args="$args -pid $d"; done
+  # shellcheck disable=SC2086
+  top -l 1 $args -stats pid,mem,command 2>/dev/null | DESC="$desc" python3 -I -c '
+import json, os, re, sys
+want = set(os.environ["DESC"].split())
+units = {"B": 1 / 1024, "K": 1, "M": 1024, "G": 1024 * 1024}
+by, total, n = {}, 0.0, 0
+for line in sys.stdin:
+    f = line.split(None, 2)
+    if len(f) < 3 or f[0] not in want:
+        continue
+    m = re.match(r"([\d.]+)([BKMG])", f[1])
+    if not m:
+        continue
+    kb = float(m.group(1)) * units[m.group(2)]
+    cmd = f[2].strip()
+    e = by.setdefault(cmd, {"n": 0, "mb": 0.0})
+    e["n"] += 1
+    e["mb"] += kb / 1024
+    total += kb / 1024
+    n += 1
+for e in by.values():
+    e["mb"] = round(e["mb"], 1)
+    e["mb_each"] = round(e["mb"] / e["n"], 2)
+print(json.dumps({"procs": n, "total_mb": round(total, 1), "by_command": by}, ensure_ascii=False))'
+}
+
+focused_pane() {
+  cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])'
+}
+
+new_tab_pane() {
+  cli new-tab --command "$1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["pane"])'
+}
+
+# Escenario de escala, sobre una instancia recién iniciada: PROYECTOS proyectos,
+# cada uno con 2 panes de shell en su primer tab (el inicial y un split) y 2
+# agentes falsos en tabs propios: uno que escribe LPS líneas/s ("streaming") y
+# otro que alterna idle/blocked ("cycling"). Con 10 proyectos: 40 panes y 20
+# agentes. Imprime los ids en JSON.
+cmd_scale_setup() {
+  require_running
+  local projects="${1:-10}" lps="${2:-30}" n a b s c list="" sep=""
+  local fa="VORD_AGENT=claude exec python3 '$REPO/scripts/fake_agent.py'"
+  cmd_raise
+  for n in $(seq 1 "$projects"); do
+    if [ "$n" -gt 1 ]; then cli key cmd+n >/dev/null; sleep 0.5; fi
+    a="$(focused_pane)"
+    cli key cmd+d >/dev/null; sleep 0.4
+    b="$(focused_pane)"
+    s="$(new_tab_pane "$fa --cycle working:36000 --stream $lps")"; sleep 0.3
+    c="$(new_tab_pane "$fa --cycle idle:20,blocked:10")"; sleep 0.3
+    list="$list$sep{\"shells\": [$a, $b], \"streaming\": $s, \"cycling\": $c}"; sep=", "
+  done
+  # Esperar a que se detecten todos los agentes (máx. 15 s).
+  local i=0 want=$(( projects * 2 ))
+  while [ $i -lt 30 ]; do
+    [ "$(cli agents --json | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["agents"]))')" -ge "$want" ] && break
+    sleep 0.5; i=$((i + 1))
+  done
+  cli panes --json | PROJECTS="[$list]" python3 -I -c '
+import json, os, sys
+panes = json.load(sys.stdin)["panes"]
+print(json.dumps({
+    "panes": len(panes),
+    "spawned": sum(1 for p in panes if p.get("spawned")),
+    "agents": sum(1 for p in panes if p.get("agent")),
+    "projects": json.loads(os.environ["PROJECTS"]),
+}))'
+}
+
+# Soak en segundo plano: cada INTERVALO s toma `metrics 10` (una línea JSON en
+# ARCHIVO) y, si se indica PANE_TP, hace un `cat` de 10 MB en ese pane. Pensado
+# para lanzarse con nohup; termina sola al cumplirse SEG o si la instancia cae.
+cmd_soak() {
+  require_running
+  local secs="${1:?uso: soak SEG INTERVALO ARCHIVO [PANE_TP]}"
+  local every="${2:?uso: soak SEG INTERVALO ARCHIVO [PANE_TP]}"
+  local out="${3:?uso: soak SEG INTERVALO ARCHIVO [PANE_TP]}" tp="${4:-}"
+  local end=$(( $(date +%s) + secs )) i=0 rest
+  : > "$out"
+  while [ "$(date +%s)" -lt "$end" ]; do
+    i=$((i + 1))
+    if ! pid >/dev/null; then
+      echo "{\"error\": \"la instancia no está corriendo\", \"iteration\": $i}" >> "$out"
+      echo "soak: la instancia cayó en la iteración $i" >&2
+      return 1
+    fi
+    ( cmd_metrics 10 ) >> "$out" || echo "{\"error\": \"metrics falló\", \"iteration\": $i}" >> "$out"
+    if [ -n "$tp" ]; then
+      ( cmd_throughput "$tp" 10 ) >/dev/null 2>&1 || echo "soak: throughput falló en la iteración $i" >&2
+    fi
+    rest=$(( every - 12 ))
+    if [ "$rest" -gt 0 ]; then sleep "$rest"; fi
+  done
+  echo "soak: fin, $i muestras en $out"
+}
+
 cmd_bench() {
   require_running
   echo "== Reposo (10 s)"; cmd_metrics 10
@@ -315,6 +488,13 @@ Arnés de pruebas de Vord (instancia aislada en $DIR)
   fake-agent [ARGS]          tab con agente falso (imprime el pane)
   watch-agents SEG ARCHIVO   registra cambios de estado de agentes
   throughput PANE [MB=30]    cat de MB en el pane, tiempo y frames
+  latency PANE [N=200] [MS=30]
+                             latencia de entrada (envío → frame con el eco), p50/p95/máx
+  tree-mem                   memoria real (MEM de top) de los procesos hijos, por comando
+  scale-setup [PROY=10] [LPS=30]
+                             escenario de escala: 4 panes y 2 agentes falsos por proyecto
+  soak SEG INTERVALO ARCHIVO [PANE_TP]
+                             metrics cada INTERVALO s durante SEG s (para nohup)
   bench                      reposo + memoria + throughput
 EOF
 }
@@ -338,6 +518,10 @@ case "${1:-help}" in
   fake-agent) shift; cmd_fake_agent "$@" ;;
   watch-agents) shift; cmd_watch_agents "$@" ;;
   throughput) shift; cmd_throughput "$@" ;;
+  latency) shift; cmd_latency "$@" ;;
+  tree-mem) cmd_tree_mem ;;
+  scale-setup) shift; cmd_scale_setup "$@" ;;
+  soak) shift; cmd_soak "$@" ;;
   bench) cmd_bench ;;
   help|-h|--help) cmd_help ;;
   *) die "comando desconocido: $1 (usa help)" ;;

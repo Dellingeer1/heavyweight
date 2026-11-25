@@ -5,8 +5,10 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `vord-tester` (`.claude/agents/vord-tester.md`)
-por bloques. Cada prueba tiene ID, pasos con comandos exactos, qué medir y
-criterio de PASS.
+por bloques (A–I). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+y criterio de PASS. Lo que no se puede automatizar está en la sección
+"Pruebas manuales", que hace una persona. Las metas de escala del bloque I
+vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
 
 ---
 
@@ -36,20 +38,25 @@ criterio de PASS.
 | `$H start [--keep-session]` | Instancia limpia (o conservando la sesión). Imprime "listo en X ms" y "primer frame en …" |
 | `$H stop` / `$H kill9` | Cierre normal / crash simulado |
 | `$H raise` | Ventana al frente. **Una ventana tapada no dibuja**: sin `raise`, las pruebas de frames no valen |
-| `$H metrics [SEG]` | JSON de una línea: `cpu_pct`, `idle_wakeups_per_s`, `threads`, `footprint`, `fds`, `children`, `zombies`, `frames`, `fps`, tiempos de frame, contadores del reactor, `occluded` |
+| `$H metrics [SEG]` | JSON de una línea: `cpu_pct`, `idle_wakeups_per_s`, `threads`, `footprint`, `fds`, `children`, `zombies`, `frames`, `fps`, tiempos de frame, contadores del reactor, `occluded`. Los campos `max_*` (frame, vuelta del reactor, evaluación de agente, espera del lock del `Term`) son el máximo **de ese intervalo** |
 | `$H footprint` | Desglose de memoria |
-| `$H cli stats` | Contadores internos acumulados |
+| `$H cli stats` | Contadores internos acumulados. Los `*_max` cuentan desde el último `stats --reset` (que hace cada `metrics`) |
+| `$H cli stats --reset` | Muestra los contadores y después pone en cero los máximos y las muestras de latencia |
+| `$H latency PANE [N] [MS]` | Corre `cat` en el pane, lo enfoca, envía N caracteres (uno cada MS ms) y da `samples`, `p50_ms`, `p95_ms`, `max_ms`: desde que Vord escribe la tecla hasta que envía a la GPU el frame con el eco (no incluye el vsync del monitor). Si `samples` es 0, la ventana estaba tapada |
+| `$H tree-mem` | Memoria real (MEM de `top`, sin root) de los procesos hijos de la instancia, agrupada por comando (`login`, `zsh`, `Python`…) |
+| `$H scale-setup [PROY] [LPS]` | Sobre una instancia recién iniciada: por proyecto, 2 shells en el primer tab, un agente falso que escribe LPS líneas/s (`streaming`) y otro que alterna idle/blocked (`cycling`). Imprime los ids en JSON |
+| `$H soak SEG INTERVALO ARCHIVO [PANE]` | `metrics 10` cada INTERVALO s durante SEG s (una línea JSON por muestra) y, con PANE, un `cat` de 10 MB en ese pane. Pensado para `nohup … &` |
 | `$H cli panes [--json]` | Panes; marcas `*` enfocado, `v` visible, `-` sin lanzar |
 | `$H cli agents [--json]` | Agentes y estado (`working`, `blocked`, `idle`, `listo`) |
 | `$H cli key "cmd+t cmd+d"` | Ejecuta atajos de la app (no llega al shell) |
 | `$H run PANE 'comando'` | Escribe un comando en el pane y Enter |
 | `$H cli send --pane P TEXTO` | Bytes crudos al pane (p. ej. `$'\x03'` = Ctrl+C) |
 | `$H first-pane` | Id del primer pane |
-| `$H fake-agent [--cycle working:5,blocked:3,idle:4] [--log ARCH]` | Tab con agente falso detectado como Claude; imprime el pane |
+| `$H fake-agent [--cycle working:5,blocked:3,idle:4] [--log ARCH] [--stream LPS]` | Tab con agente falso detectado como Claude; imprime el pane. Con `--stream`, mientras está en working escribe LPS líneas/s que hacen scroll (llenan el scrollback), como Claude Code |
 | `$H watch-agents SEG ARCH` | Registra cambios de estado (`epoch_ms pane estado`) |
 | `python3 -I scripts/agent_latency.py FAKE_LOG WATCH_LOG [PANE]` | Latencia de detección |
 | `$H throughput PANE [MB]` | `cat` de MB en el pane; tiempo, frames y bytes |
-| `$H snapshot NOMBRE` | `test-results/NOMBRE.jpg` (render fuera de pantalla; funciona aunque la ventana esté tapada) |
+| `$H snapshot NOMBRE` | `test-results/NOMBRE.jpg` (render fuera de pantalla; funciona aunque la ventana esté tapada). Cada captura deja ~30 MB en `MALLOC_LARGE` que malloc no devuelve: medir memoria antes de las capturas, o en otra instancia |
 | `$H log [N]` | Log de la instancia (nivel debug) |
 
 **Ruido de medición:** cada `metrics` hace 2 llamadas IPC, que suman unos 4
@@ -79,6 +86,9 @@ Medida al preparar el plan; sirve para detectar regresiones.
 | Latencia de detección del agente | mediana 330–410 ms |
 | Con dibujo sostenido (agente trabajando a la vista) | ~110 MB: +49 MB de reserva fija del driver de Metal |
 | Costo por agente extra | ~1,1 MB (tras reducir la reserva de filas de alacritty) |
+| Latencia de entrada en reposo (`latency`) | p50 ~0,45 ms, p95 ~0,5 ms |
+| Latencia de entrada con un `cat` masivo en un pane visible vecino | p95 ~33 ms (2 frames a 60 Hz) |
+| Procesos por pane (MEM de `top`) | `login` ~2,6 MB; `zsh` ~7 MB (depende del `.zshrc` del usuario) |
 
 **Reserva del driver de Metal:** mientras la ventana se redibuja de forma
 periódica (incluso a 1 fps), el driver mantiene ~49 MB (24 bloques de 2 MB,
@@ -204,35 +214,44 @@ PASS: Δfootprint `<= 1.3 ×` esperado. Reportar ambos valores.
 Continuar desde E2.3:
 ```sh
 for i in $(seq 1 10); do $H cli key cmd+w; sleep 0.3; done
-sleep 4; $H metrics 3; $H cli panes
+sleep 20; $H metrics 3; $H cli panes     # 20 s: deja que el driver de Metal libere su reserva (§2)
 ```
 PASS: footprint `<= BASE + 5 MB`, `fds` igual a BASE (±2), `children` igual a la cantidad de panes, `zombies == 0`.
 
 ### E2.5 Ciclo abrir/cerrar ×50 (fugas)
 ```sh
-$H metrics 3     # M0
+sleep 20; $H metrics 3     # M0, sin la reserva de Metal
 for i in $(seq 1 50); do $H cli key cmd+t; sleep 0.25; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])'); $H run $P 'true'; sleep 0.2; $H cli key cmd+w; sleep 0.2; done
-sleep 4; $H metrics 3     # M1
+sleep 20; $H metrics 3     # M1
 ```
 PASS: Δfootprint `<= 5 MB`, Δ`fds == 0` (±2), `zombies == 0`, `threads` sin cambio.
 
 ### E2.6 Estrés del atlas de glifos
 ```sh
-P=$($H first-pane); $H raise
+P=$($H first-pane); $H raise; $H footprint > test-results/e2-6-fp0.txt
 $H run $P "python3 -I -c \"print(''.join(chr(c) for c in range(0x4E00, 0x4E00+6000)))\""
 $H run $P "python3 -I -c \"print(''.join(chr(c) for c in range(0x1F300, 0x1F300+500)))\""
 sleep 3; $H metrics 3; $H log 200 | grep -iE 'atlas|WARN|ERROR'
+sleep 30; $H metrics 3; $H footprint > test-results/e2-6-fp1.txt
 ```
-Reportar `glyphs_cached`, `atlas_mono`, `atlas_color_h`, `fonts_loaded` y Δfootprint.
-PASS: sin warnings "atlas lleno", la app sigue respondiendo (`cli ping`) y Δfootprint `<= 60 MB`. OBS si supera 30 MB: el atlas guarda una copia en CPU (shadow), lo que duplica el costo.
+Reportar `glyphs_cached`, `atlas_mono`, `atlas_color_h`, `fonts_loaded` y Δfootprint a los 3 s y a los 33 s.
+Comparar `e2-6-fp0.txt` con `e2-6-fp1.txt` y listar las 5 categorías que más crecieron (columna Dirty).
+El atlas no tiene copia en CPU: mono 2048×4096 son 8 MB y color 1024×1024, 4 MB.
+PASS: sin warnings de glifos omitidos, la app sigue respondiendo (`cli ping`) y Δfootprint a los 33 s `<= 60 MB`. OBS si supera 30 MB.
 
 ### E2.7 Cambios de fuente repetidos
+En una instancia nueva: con los emoji de E2.6 cargados, cada tamaño nuevo hace
+que ImageIO y CoreGraphics decodifiquen y guarden otra vez las imágenes de los
+emoji (+11 MB en la primera ronda con 500 emoji, aun con `clear`). Es una caché
+del sistema, acotada: la segunda ronda no suma nada.
 ```sh
+$H stop; $H start; sleep 2; $H raise; $H raise; sleep 1
 $H metrics 3     # F0
-for i in $(seq 1 10); do $H cli key "cmd+= cmd+= cmd+="; sleep 0.3; $H cli key cmd+0; sleep 0.3; done
-sleep 3; $H metrics 3     # F1
+zoom() { for i in $(seq 1 10); do $H cli key "cmd+= cmd+= cmd+="; sleep 0.3; $H cli key cmd+0; sleep 0.3; done; }
+zoom; sleep 3; $H metrics 3     # F1
+zoom; sleep 3; $H metrics 3     # F2
 ```
-PASS: Δfootprint `<= 10 MB` (los atlas viejos se liberan).
+PASS: F1 − F0 `<= 10 MB` (los atlas viejos se liberan) y F2 − F1 `<= 2 MB` (sin fuga por cada cambio de fuente).
 
 ### E2.8 Diez agentes simultáneos
 ```sh
@@ -247,6 +266,26 @@ PASS: `agents == 10`, `cpu_pct <= 10`, footprint(10) − `F1` `<= 18 MB` (≤ 2 
 $H stop
 ```
 
+### E2.9 Atlas lleno
+Se muestran unos 27 000 ideogramas distintos, de a 1000 por vez para que cada
+tanda llegue a dibujarse: no caben en el atlas mono (alto máximo 8192 px), que
+debe vaciarse y seguir sin omitir glifos.
+```sh
+$H start; sleep 2; $H raise; P=$($H first-pane); sleep 1; $H metrics 3     # F0
+for i in $(seq 0 26); do
+  $H run $P "clear; python3 -I -c \"print(''.join(chr(c) for c in range(0x3400+$i*1000, 0x3400+($i+1)*1000)))\""
+  sleep 0.6
+done
+sleep 30; $H metrics 3; $H cli ping     # F1 (antes de la captura)
+$H snapshot e2-9; $H cli stats | grep -E '"atlas_(resets|mono_h)"|"glyphs_cached"'
+$H log 300 | grep -iE 'atlas|omitido|WARN|ERROR' | sort | uniq -c
+```
+PASS: `atlas_resets >= 1`, el log dice `atlas mono lleno: se vació` y no hay `omitido`; en `e2-9` la última tanda se ve completa, sin huecos ni cuadros vacíos; `cli ping` responde; F1 − F0 `<= 60 MB`.
+
+```sh
+$H stop
+```
+
 ## Bloque C: Throughput, render y latencia
 
 ### E3.1 Throughput visible
@@ -255,7 +294,7 @@ $H start; sleep 3; $H raise; P=$($H first-pane)
 for i in 1 2 3; do $H throughput $P 30; done
 for i in 1 2 3; do $H throughput $P 100; done
 ```
-PASS (mediana): 30 MB `<= 0.5 s`, 100 MB `<= 1.5 s`; frames `<= 62 × duración + 5` (no más que la frecuencia de la pantalla); `max_frame_build_us <= 8000`.
+PASS (mediana): 30 MB `<= 0.5 s`, 100 MB `<= 1.5 s`; frames `<= 62 × (duración + 0.1) + 5` (no más que la frecuencia de la pantalla; los frames se cuentan en una ventana algo más larga que el `cat`, que incluye arrancarlo y esperar a que termine); `max_frame_build_us <= 8000`.
 
 ### E3.2 Salida pesada en un tab oculto
 ```sh
@@ -306,8 +345,9 @@ PASS: la app responde al ping durante y después; `cpu_pct` vuelve a `<= 0.5` y 
 
 ### E3.6 Tiempos de frame con pantalla llena
 ```sh
-$H raise; $H run $P 'for i in $(seq 1 400); do printf "\e[3%dm%s\e[0m\n" $((i%8)) "$(printf "%.0s█▌─│ texto ñ " $(seq 1 12))"; done'
-sleep 2; $H cli stats | grep -E 'build_us_max|render_us_max|instances_last'
+$H raise; $H cli stats --reset > /dev/null      # los máximos cuentan desde aquí
+$H run $P 'for i in $(seq 1 400); do printf "\e[3%dm%s\e[0m\n" $((i%8)) "$(printf "%.0s█▌─│ texto ñ " $(seq 1 12))"; done'
+sleep 2; $H cli stats | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("build_us_max", "render_us_max", "instances_last_frame", "reactor_turn_us_max", "term_lock_wait_us_max")})'
 ```
 PASS: `build_us_max <= 8000` (8 ms) y `instances_last_frame` razonable (reportar el valor).
 
@@ -363,6 +403,20 @@ $H run $P "cd $PWD/crates/vord-ui"; sleep 1.5; $H cli panes
 $H run $P 'cd ~'; sleep 1.5; $H cli panes
 ```
 PASS: el proyecto se llama `tmp`, luego `vord` (raíz git) y luego `~`.
+
+### E4.7 El nombre manual del tab sobrevive al reinicio
+El arnés siempre abre el repo (`--open`): si E4.6 dejó el pane en `~`, al
+reiniciar aparece además un proyecto `vord`. Es lo esperado, no un fallo.
+```sh
+LBL='import json,sys; print([p.get("tab_label") for p in json.load(sys.stdin)["panes"]])'
+P=$($H first-pane); $H cli rename-tab --pane $P "API pagos"; sleep 3      # debounce del guardado: 2 s
+$H cli panes --json | python3 -I -c "$LBL"
+$H stop; $H start --keep-session; sleep 2
+$H cli panes --json | python3 -I -c "$LBL"
+$H cli rename-tab --pane $($H first-pane); sleep 1                      # sin nombre: vuelve al automático
+$H cli panes --json | python3 -I -c "$LBL"
+```
+PASS: `API pagos` antes y después del reinicio; tras el último `rename-tab`, la etiqueta vuelve a ser automática (la carpeta, p. ej. `vord`).
 
 ```sh
 $H stop
@@ -422,6 +476,30 @@ $H cli key cmd+shift+a; sleep 0.5; $H cli panes
 ```
 PASS: el pane `B` queda con la marca `*` (enfocado).
 
+### E5.7 Agentes detrás de wrappers
+Un script llamado `claude` que lanza el agente falso como proceso hijo, igual
+que los shims de asdf o un wrapper propio:
+```sh
+D=/tmp/vord-test-$USER; mkdir -p $D/bin
+printf '#!/bin/bash\npython3 -I %s/scripts/fake_agent.py "$@"\n' "$PWD" > $D/bin/claude; chmod +x $D/bin/claude
+FOC='import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])'
+NEW='import json,sys; print(json.load(sys.stdin)["pane"])'
+# a) escrito en un shell interactivo: el líder del grupo es bash con el script como argumento
+$H cli key cmd+t; sleep 0.5; A=$($H cli panes --json | python3 -I -c "$FOC")
+$H run $A "$D/bin/claude --cycle working:60"
+# b) con `env VAR=…` delante
+$H cli key cmd+t; sleep 0.5; B=$($H cli panes --json | python3 -I -c "$FOC")
+$H run $B "env FOO=1 $D/bin/claude --cycle working:60"
+# c) como hijo de un líder que no se reconoce (`bash -c '…; true'`)
+$H cli key cmd+t; sleep 0.5; C=$($H cli panes --json | python3 -I -c "$FOC")
+$H run $C "bash -c '$D/bin/claude --cycle working:60; true'"
+# d) como comando de un tab nuevo (`vord new-tab --command`)
+E=$($H cli new-tab --command "$D/bin/claude --cycle working:60" | python3 -I -c "$NEW")
+sleep 3; $H cli agents; echo "A=$A B=$B C=$C E=$E"
+for x in $A $B $C; do $H cli send --pane $x $'\x03'; done; sleep 2; $H cli agents
+```
+PASS: los cuatro panes aparecen como `claude` en `working` antes de 3 s, y A, B y C desaparecen de la lista ≤ 1,5 s después del Ctrl+C (sus shells siguen vivos). Reportar cada caso por separado.
+
 ```sh
 $H stop
 ```
@@ -442,15 +520,16 @@ print("E6.1 comando desconocido:", req(b'{"cmd":"inexistente"}\n')[:80])
 print("E6.1 report a pane inexistente:", req(b'{"cmd":"report","pane":999999,"state":"idle"}\n')[:80])
 t = time.time()
 for _ in range(1000): req(b'{"cmd":"ping"}\n')
-print("E6.2 1000 pings: %.1f ms promedio" % ((time.time() - t)))
+print("E6.2 1000 pings: %.3f ms promedio" % ((time.time() - t)))   # segundos totales / 1000 pings × 1000 = ms por ping
 res = []
 def worker():
     for _ in range(20): res.append(b'"ok":true' in req(b'{"cmd":"ping"}\n'))
 ts = [threading.Thread(target=worker) for _ in range(50)]
 [x.start() for x in ts]; [x.join() for x in ts]
 print("E6.3 concurrentes ok:", sum(res), "de", len(res))
-# E6.4a cliente que nunca lee: ~8 MB de respuestas pendientes (llena el buffer del socket)
-slow = socket.socket(socket.AF_UNIX); slow.connect(path); slow.sendall(b'{"cmd":"list_panes"}\n' * 12000)
+# E6.4a cliente que nunca lee: ~8 MB de respuestas pendientes con 1 pane (~220 B cada una);
+# supera el tope de 4 MiB por cliente, así que debe desconectarse
+slow = socket.socket(socket.AF_UNIX); slow.connect(path); slow.sendall(b'{"cmd":"list_panes"}\n' * 36000)
 time.sleep(1.0)
 t = time.time(); req(b'{"cmd":"ping"}\n', timeout=30); print("E6.4a ping con cliente que no lee: %.0f ms" % ((time.time() - t) * 1000)); slow.close()
 # E6.4b cliente lento que sí lee: debe recibir todo
@@ -480,6 +559,26 @@ PASS:
 - **E6.4b**: 2000 de 2000 respuestas completas.
 - **E6.5**: el servidor corta o descarta la línea gigante, el ping posterior responde y el footprint no queda +2 MB.
 
+### E6.6 Cliente que cierra su escritura (half-close)
+```sh
+python3 -I - <<'PY'
+import socket, os, json
+path = f"/tmp/vord-test-{os.environ['USER']}/gt.sock"
+s = socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(path)
+s.sendall(b'{"cmd":"list_panes"}\n'); s.shutdown(socket.SHUT_WR)
+data = b""
+try:
+    while True:
+        ch = s.recv(65536)
+        if not ch: break
+        data += ch
+    print("E6.6 respuesta tras SHUT_WR:", "panes" in json.loads(data.decode().splitlines()[0]))
+except socket.timeout:
+    print("E6.6 timeout: el servidor no respondió o no cerró la conexión")
+PY
+```
+PASS: imprime `True` (`list_panes` lo responde la UI, no el reactor) y la conexión se cierra sin timeout.
+
 ### E7.1 `exit` cierra el pane; sin panes queda el estado vacío
 ```sh
 P=$($H first-pane); $H run $P 'exit'; sleep 1; $H cli panes; $H snapshot e7-vacio
@@ -505,6 +604,46 @@ $H run $P 'sleep 777 &'; sleep 0.5; $H cli key cmd+w; sleep 4
 ps -A -o command= | grep 'sleep 777' | grep -v grep || echo "sin huérfanos"
 ```
 PASS: no queda `sleep 777` vivo.
+
+### E7.4 Shell configurado (sin `login`)
+```sh
+$H stop; mkdir -p /tmp/vord-test-$USER-input     # `start` borra el directorio de prueba
+printf 'shell = "/bin/bash"\nnotify_sound = false\nnotify_bounce = false\nconfirm_quit = false\n' > /tmp/vord-test-$USER-input/bash.toml
+$H start --config /tmp/vord-test-$USER-input/bash.toml; sleep 2; $H raise
+ps -A -o pid=,ppid=,command= | awk -v p=$($H pid) '$2==p'
+P=$($H first-pane); $H run $P 'echo "shell-ok $BASH_VERSION"'; sleep 0.5; $H snapshot e7-bash
+$H run $P 'exit'; sleep 1; $H cli panes; $H metrics 3
+```
+PASS: el hijo directo es `/bin/bash -l` (no `/usr/bin/login`), el snapshot muestra `shell-ok` con la versión de bash, `exit` cierra el pane y `zombies == 0`.
+
+### E7.5 Cerrar un pane con un agente trabajando
+Con `confirm_close_working = true` (valor por defecto), el primer `cmd+w` pide
+confirmación y el segundo, dentro de 3 s, cierra.
+```sh
+$H stop; $H start; sleep 2; $H raise
+HAS='import json,sys,os; print(any(p["pane"]==int(os.environ["P"]) for p in json.load(sys.stdin)["panes"]))'
+P=$($H fake-agent --cycle working:300); export P; sleep 2; $H cli agents
+$H cli key cmd+w; sleep 0.5; $H cli panes --json | python3 -I -c "$HAS"      # 1) sigue vivo
+sleep 3.5; $H cli key cmd+w; sleep 0.5; $H cli panes --json | python3 -I -c "$HAS"   # 2) venció: vuelve a pedir
+$H cli key cmd+w; sleep 0.5; $H cli panes --json | python3 -I -c "$HAS"      # 3) confirmado: cerrado
+sleep 4; ps -A -o command= | grep -c '[f]ake_agent.py --cycle working:300'; $H metrics 3
+```
+PASS: imprime `True`, `True` y `False`; a los 4 s no queda el proceso del agente (`0`) y `zombies == 0`.
+
+### E7.6 Confirmación al salir
+```sh
+$H stop; printf 'confirm_quit = true\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/vord-test-$USER-input/quit.toml
+# a) sin agentes ni procesos en primer plano: sale sin preguntar
+$H start --config /tmp/vord-test-$USER-input/quit.toml; sleep 2
+$H cli key cmd+q; sleep 2; $H status
+# b) con un proceso en primer plano: muestra un diálogo y la app sigue abierta
+$H start --config /tmp/vord-test-$USER-input/quit.toml; sleep 2; $H raise
+P=$($H first-pane); $H run $P 'sleep 300'; sleep 1
+$H cli key cmd+q; sleep 2; $H status
+$H stop                         # el diálogo sigue abierto: stop termina con SIGTERM
+sleep 2; ps -A -o command= | grep -c '[s]leep 300'
+```
+PASS: en (a) `status` dice `detenida`; en (b) dice `corriendo` (pidió confirmación), y al final no queda `sleep 300` (`0`).
 
 ```sh
 $H stop
@@ -595,6 +734,38 @@ $H run $P 'printf "\e]0;mi-titulo-gt\a"; sleep 4'; sleep 1; $H cli panes --json 
 ```
 PASS: el título del pane es `mi-titulo-gt` y la pestaña lo muestra.
 
+### E8.10 Caché por fila: sin filas desactualizadas
+Salida continua mientras se hace scroll, se divide el pane y se cambia el foco:
+cada una de esas acciones invalida la caché de otra forma.
+```sh
+$H run $P 'clear; for i in $(seq 1 400); do echo "fila $i"; sleep 0.005; done'
+sleep 0.3; $H cli key shift+pageup; sleep 0.3; $H cli key cmd+end
+$H cli key cmd+d; sleep 0.3; $H cli key cmd+alt+left; sleep 0.3; $H cli key cmd+alt+right
+sleep 3; $H snapshot e8-cache
+$H cli key cmd+w; sleep 0.5; $H snapshot e8-cache-cerrado
+```
+PASS: en `e8-cache`, el pane izquierdo muestra filas consecutivas que terminan en `fila 400` seguidas del prompt, sin filas repetidas, cortadas ni fuera de lugar; el pane derecho está limpio. En `e8-cache-cerrado`, el pane vuelve a ocupar todo el ancho con el mismo contenido.
+
+### E8.11 Destino real de un hipervínculo OSC 8
+Un hipervínculo muestra un texto y apunta a otro destino. Con `⌘` sobre él,
+un tooltip muestra el destino; `⌘clic` solo abre `http`, `https` y `mailto`.
+`cli mouse X Y --cmd` mueve el puntero como si se mantuviera `⌘`.
+```sh
+D=/tmp/vord-test-$USER; P=$($H first-pane)
+printf '\033]8;;file:///etc/hosts\033\\enlace-local\033]8;;\033\\\n' > $D/osc8-file.txt
+printf '\033]8;;https://example.com/ruta\033\\enlace-web\033]8;;\033\\\n' > $D/osc8-web.txt
+pos() { $H cli panes --json | python3 -I -c 'import json,sys; c=[p for p in json.load(sys.stdin)["panes"] if p["focused"]][0]["content"]; print(int(c[0]+20), int(c[1]+8))'; }
+$H run $P "clear; cat $D/osc8-file.txt"; sleep 1; XY=($(pos))
+$H cli mouse $XY[1] $XY[2] --cmd; sleep 0.3; $H snapshot e8-11-file
+$H cli mouse $XY[1] $XY[2]; sleep 0.3; $H snapshot e8-11-sin-cmd
+$H run $P "clear; cat $D/osc8-web.txt"; sleep 1
+$H cli mouse $XY[1] $XY[2] --cmd; sleep 0.3; $H snapshot e8-11-web
+$H cli mouse $XY[1] $XY[2]; sleep 0.3; $H metrics 5
+```
+(`XY=($(pos))` y `$XY[1]` son de zsh, el shell del probador.)
+PASS: en `e8-11-file` hay un tooltip debajo de `enlace-local` que dice `file:///etc/hosts (no se abre)`; en `e8-11-sin-cmd` no hay tooltip; en `e8-11-web` dice `https://example.com/ruta`, sin "(no se abre)"; `metrics` da `frames == 0`.
+El filtro de esquemas lo cubren los tests de `links.rs`; el `⌘clic` real es la prueba manual M10.
+
 ```sh
 $H stop
 ```
@@ -619,13 +790,169 @@ done
 $H cli agents; $H log 400 | grep -E 'ERROR|WARN' | sort | uniq -c | head
 ```
 Analizar `soak.jsonl`: primera muestra contra la última, y la tendencia de `footprint`, `fds`, `threads` y `zombies`.
-El historial de las terminales crece durante la prueba (24 B por celda), así que se descuenta:
-`Δneto = Δfootprint − Δgrid_cells_total × 24 B`.
+El historial de las terminales crece durante la prueba, así que se descuenta con el presupuesto por celda de
+[PLAN_1.0.md](PLAN_1.0.md) §3 (24 B × 1,3 ≈ 31 B; la línea base midió ~29 B: la celda más el redondeo de malloc por fila):
+`Δneto = Δfootprint − Δgrid_cells_total × 31 B`.
 PASS: `Δneto <= 10 MB`, sin crecimiento en las últimas 5 muestras (`<= 3 MB` entre la 11 y la 15), Δ`fds == 0` (±2), `threads` estable, `zombies == 0`, `agents == 4` al final y sin errores nuevos en el log. `idle_wakeups_per_s` debe ser estable (sin tendencia).
 
 ```sh
 $H stop
 ```
+
+### E10.2 Cuatro horas con 10 agentes
+Corre en segundo plano con `soak`; el probador solo la lanza, espera y analiza.
+5 proyectos de `scale-setup`: 20 panes y 10 agentes, 5 de ellos escribiendo
+30 líneas/s (llenan su scrollback en ~3 min). El throughput va a un shell oculto.
+```sh
+$H start; sleep 2; $H raise; D=/tmp/vord-test-$USER
+$H scale-setup 5 30 | tee $D/soak-scale.json
+T=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["projects"][0]["shells"][0])' $D/soak-scale.json)
+nohup caffeinate -di ./scripts/vord-test.sh soak 14400 300 test-results/soak4h.jsonl $T > $D/soak.out 2>&1 &
+```
+`caffeinate -di` evita que la pantalla se apague y que el Mac se suspenda (con la tapa
+abierta). En la línea base el Mac se suspendió a las 2 h 45 min: las muestras siguientes
+no valen y la prueba se repite.
+Esperar con llamadas de hasta 10 min (unas 25) y revisar el avance en cada una:
+```sh
+sleep 590; wc -l < test-results/soak4h.jsonl; cat /tmp/vord-test-$USER/soak.out; $H status
+```
+Al terminar (`soak.out` dice `fin`):
+```sh
+$H cli agents | tail -3; $H log 2000 | grep -E 'ERROR|WARN' | sort | uniq -c | head
+grep -c '"error"' test-results/soak4h.jsonl
+```
+Analizar `soak4h.jsonl` (48 muestras) como en E10.1, con
+`Δneto = Δfootprint − Δgrid_cells_total × 31 B` desde la muestra 3 (el scrollback del shell
+del throughput sigue llenándose hasta la muestra ~8; desde ahí `grid_cells_total` no cambia).
+Si `window_focused` pasa a `false` sin que nadie toque la ventana, la pantalla se apagó: anotar
+desde qué muestra y no contar las siguientes.
+PASS: `Δneto <= 10 MB`; las últimas 12 muestras (1 h) crecen `<= 3 MB`; Δ`fds == 0` (±2); `threads` y `idle_wakeups_per_s` estables; `zombies == 0`; 0 líneas con `"error"`; `agents == 10` al final; sin ERROR en el log.
+
+```sh
+$H stop
+```
+
+## Bloque I: Escala
+
+Escenario de referencia ([PLAN_1.0.md](PLAN_1.0.md) §3): 10 proyectos, 40
+panes y 20 agentes, 10 de ellos escribiendo 30 líneas/s. Varias pruebas abren
+decenas de procesos: al terminar cada una, `stop`.
+
+### E11.1 Reposo con 40 panes de shell
+```sh
+$H start; sleep 2; $H raise
+for n in $(seq 1 10); do
+  [ $n -gt 1 ] && { $H cli key cmd+n; sleep 0.5; }
+  $H cli key cmd+d; sleep 0.4; $H cli key cmd+t; sleep 0.4; $H cli key cmd+d; sleep 0.4
+done
+sleep 5; $H cli stats | grep -E '"panes_(model|spawned)"'
+for i in 1 2 3; do $H metrics 10; done
+$H tree-mem
+$H latency $($H first-pane) 200 30          # latencia sin carga (referencia)
+```
+PASS: `panes_spawned == 40` y, en la mediana: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `threads <= 8` (igual que E1.1 ±1), `zombies == 0`. Reportar de `tree-mem` los MB por `login` y por `zsh`, y de `latency` el p50/p95/máx.
+
+### E11.2 Memoria con el scrollback lleno en 40 panes
+Continuar desde E11.1:
+```sh
+$H metrics 3                                 # F0
+for P in $($H cli panes --json | python3 -I -c 'import json,sys; print(" ".join(str(p["pane"]) for p in json.load(sys.stdin)["panes"]))'); do
+  $H run $P 'seq 1 6000'
+done
+sleep 10; $H metrics 3                       # F1
+```
+Esperado = Δ`grid_cells_total` × 24 B.
+PASS: Δfootprint (F1 − F0) `<= 1.3 ×` esperado. OBS si supera `1.15 ×`. Reportar los MB por pane con el scrollback lleno.
+
+### E11.3 Arranque con una sesión de 40 panes
+```sh
+$H stop; $H start --keep-session; sleep 2
+$H cli stats | grep -E '"panes_(model|spawned)"'; $H metrics 3
+$H stop
+```
+PASS: primer frame `<= 150 ms`, "listo en" `<= 600 ms`, `panes_model == 40` y `panes_spawned` igual a los panes visibles (1 o 2).
+
+### E11.4 Veinte agentes, diez escribiendo
+```sh
+$H start; sleep 2; $H raise; D=/tmp/vord-test-$USER
+$H scale-setup 10 30 | tee $D/scale.json
+S=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["projects"][0]["streaming"])' $D/scale.json)
+$H cli focus --pane $S; sleep 60; $H raise   # un agente escribiendo a la vista; los scrollbacks se llenan
+for i in 1 2 3; do $H metrics 10; done
+$H cli agents | tail -3; $H tree-mem
+```
+PASS (mediana): `agents == 20`, `cpu_pct <= 10`, `threads <= 8`, `avg_frame_build_us <= 4000`, `max_frame_build_us <= 8000` y `reactor_agent_checks <= 1000` en 10 s (≤ 5 por segundo y por agente). Reportar también `max_reactor_turn_us`, `max_agent_check_us`, `max_term_lock_wait_us`, `fps` y `footprint`.
+
+### E11.5 Latencia de entrada bajo carga
+Continuar desde E11.4. `L` y `V` son los dos shells del primer tab del proyecto
+1 (se ven juntos); `O` es un shell oculto del proyecto 2.
+```sh
+J='import json,sys; d=json.load(open(sys.argv[1]))["projects"]'
+L=$(python3 -I -c "$J; print(d[0]['shells'][0])" $D/scale.json)
+V=$(python3 -I -c "$J; print(d[0]['shells'][1])" $D/scale.json)
+O=$(python3 -I -c "$J; print(d[1]['shells'][0])" $D/scale.json)
+$H throughput $O 100 > /dev/null              # genera big-100.txt
+# a) carga del escenario + un agente escribiendo a la vista, en V
+$H run $V "VORD_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:3600 --stream 30"
+$H raise; $H latency $L 200 30
+# b) además, un `cat` de 100 MB en bucle en un pane oculto
+$H run $O "for i in 1 2 3 4 5 6; do cat $D/big-100.txt; done"; sleep 0.5
+$H raise; $H latency $L 200 30
+$H cli send --pane $O $'\x03'
+# c) sin meta: el `cat` en el pane visible de al lado (V)
+$H cli send --pane $V $'\x03'; sleep 1
+$H run $V "for i in 1 2 3 4 5 6; do cat $D/big-100.txt; done"; sleep 0.5
+$H raise; $H latency $L 200 30
+$H cli send --pane $V $'\x03'; $H stop
+```
+PASS en (a) y (b): `samples >= 190`, `p95_ms <= 20` y `max_ms <= 50`. En (c) solo reportar (OBS si `p95_ms > 20`).
+
+### E11.6 Costo real por pane: `login` frente a shell directo
+Dato para la decisión D1 del plan.
+```sh
+printf 'shell = "/bin/zsh"\nnotify_sound = false\nnotify_bounce = false\nconfirm_quit = false\n' > /tmp/vord-test-$USER-input/zsh.toml
+$H start --config /tmp/vord-test-$USER-input/zsh.toml; sleep 2; $H raise
+for i in $(seq 1 19); do $H cli key cmd+t; sleep 0.3; done; sleep 5
+$H tree-mem; $H metrics 3; $H stop
+```
+Sin umbral. Reportar: MB por pane con `login` (de E11.1: `login` + `zsh`) y sin `login` (aquí: solo `zsh`), y la diferencia por pane.
+
+### E11.7 Límite (sin meta)
+Para documentar dónde empieza a degradarse. Abre ~100 shells (~1 GB entre todos):
+cerrar en cuanto termine.
+```sh
+$H start; sleep 2; $H raise
+for i in $(seq 1 99); do $H cli key cmd+t; sleep 0.15; done; sleep 8
+$H metrics 10; $H latency $($H first-pane) 100 30
+$H throughput $($H first-pane) 30 > /dev/null    # genera big-30.txt
+# Sustitución directa (no una variable): zsh no separa en palabras `$VAR` sin comillas.
+for P in $($H cli panes --json | python3 -I -c 'import json,sys; print(" ".join(str(p["pane"]) for p in json.load(sys.stdin)["panes"][1:21]))'); do
+  $H run $P "for i in 1 2 3; do cat /tmp/vord-test-$USER/big-30.txt; done"
+done
+sleep 1; $H raise; $H latency $($H first-pane) 100 30; $H metrics 10
+sleep 20; $H metrics 10; $H cli ping; $H log 400 | grep -E 'ERROR|WARN' | sort | uniq -c | head
+$H stop
+```
+PASS: no crashea, responde al ping y, al terminar la carga, vuelve a `cpu_pct <= 0.5`. Reportar `footprint`, `threads`, `fds`, la latencia con 100 panes en reposo y con 20 `cat` simultáneos, y `max_reactor_turn_us`.
+
+## Pruebas manuales
+
+Las hace una persona sobre la instancia de prueba (`$H start`); no las
+ejecuta el subagente. Anotar el resultado en el reporte con el ID.
+
+| ID | Prueba | PASS |
+|---|---|---|
+| M1 | Teclas muertas del teclado latinoamericano: `´` + `a`, `¨` + `u`, `~` + `n`, en zsh y dentro de Claude Code | Sale `á ü ñ`, sin caracteres de más |
+| M2 | `option_as_alt = "none"`: `⌥2` y `⌥Q` escriben `@`; con `"left"`, `⌥B` en zsh retrocede una palabra | Igual a lo esperado en cada modo |
+| M3 | IME japonés: escribir `nihongo` y convertir | El texto en composición se ve en el cursor y se inserta bien |
+| M4 | Monitor externo sin Retina: mover la ventana entre pantallas | El texto se re-rasteriza nítido en cada pantalla, sin cortes |
+| M5 | Suspender y reactivar el Mac con un agente trabajando | Los panes siguen vivos y la CPU vuelve a ~0 en reposo |
+| M5b | Pantalla apagada con un agente escribiendo: `$H fake-agent --stream 30`, `$H footprint \| head -1`, luego `($H metrics 20 > /tmp/vord-test-$USER/m5b.json &); pmset displaysleepnow`, despertar a los ~25 s y leer `m5b.json`. Repetir el apagado 3 veces y volver a mirar el footprint | `frames` ≈ 0 mientras la pantalla estuvo apagada (antes de esta versión seguía dibujando a ~4 fps) y el footprint no crece más de 5 MB entre el primer y el tercer ciclo |
+| M6 | Pantalla completa y salir de ella | Layout correcto, sin parpadeos ni frames continuos después |
+| M7 | Arrastrar una selección por encima y por debajo del pane | El scrollback se desplaza, más rápido cuanto más lejos; al soltar, `$H metrics 5` da `frames == 0` |
+| M8 | Reordenar proyectos arrastrándolos en el panel lateral y reiniciar | El orden se mantiene; `frames == 0` después de soltar |
+| M9 | `⌘Q` con un agente trabajando | Aparece el diálogo; "Cancelar" deja todo igual |
+| M10 | `⌘click` en una URL y en un hipervínculo OSC 8 (`printf '\e]8;;https://example.com\e\\enlace\e]8;;\e\\\n'`); luego en uno a `file:///etc/hosts` | Los dos primeros abren el navegador; el de `file://` no abre nada y muestra el aviso "No se abren enlaces file" |
 
 ---
 
@@ -666,6 +993,10 @@ ejecutar; explicar por qué) y **OBS**.
 | E | Agentes | ~8 min |
 | F | IPC y procesos | ~5 min |
 | G | Corrección visual | ~10 min |
-| H | Soak | ~30 min |
+| H | Soak: E10.1 / E10.2 | ~30 min / ~4 h |
+| I | Escala | ~35 min |
+| — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
+Como todos usan la misma instancia aislada, los bloques se ejecutan uno detrás
+de otro, nunca en paralelo.

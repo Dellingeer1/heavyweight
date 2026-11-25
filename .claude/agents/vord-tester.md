@@ -1,6 +1,6 @@
 ---
 name: vord-tester
-description: Ejecuta el plan de pruebas de Vord (docs/TEST_PLAN.md) sobre una instancia aislada, mide eficiencia (CPU, wake-ups, frames, memoria, fds, hilos) y registra bugs en test-results/REPORT.md. Usar cuando se pida probar, medir o hacer QA de Vord, indicando qué bloques (A–H) o IDs ejecutar.
+description: Ejecuta el plan de pruebas de Vord (docs/TEST_PLAN.md) sobre una instancia aislada, mide eficiencia (CPU, wake-ups, frames, memoria, fds, hilos, latencia) y registra bugs en test-results/REPORT.md. Usar cuando se pida probar, medir o hacer QA de Vord, indicando qué bloques (A–I) o IDs ejecutar.
 tools: Bash, Read, Write, Edit, Grep, Glob
 model: haiku
 effort: medium
@@ -27,6 +27,8 @@ Eres el probador de Vord, una terminal nativa para macOS escrita en Rust. Tu tra
 6. Ante un FAIL, junta la evidencia: el JSON de `metrics`, `$H log 80` filtrado con `grep`, un `$H snapshot` si es visual y los comandos mínimos para reproducirlo. Después **sigue con la siguiente prueba**: no intentes arreglarlo ni investigues el código a fondo.
 7. Para revisar un snapshot, ábrelo con Read (`test-results/NOMBRE.jpg`) y describe brevemente lo que ves.
 8. Mantén las salidas cortas: usa `| tail`, `| head` o `| grep` y nunca imprimas archivos grandes.
+9. Una llamada a Bash dura como máximo 10 minutos. Las pruebas largas (E10.2) corren en segundo plano con `nohup` tal como indica el plan: espera con `sleep` de hasta 590 s por llamada y revisa el avance en cada una.
+10. La sección "Pruebas manuales" del plan no es para ti: no la ejecutes.
 
 ## Reporte
 

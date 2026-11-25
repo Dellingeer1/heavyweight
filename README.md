@@ -165,8 +165,8 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src
   abierto. Ver `./scripts/vord-test.sh help`.
 - `scripts/fake_agent.py`: agente falso que imita la pantalla de Claude Code
   (working, blocked, idle) para probar la detección sin gastar cuota.
-- `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–H), centrado en eficiencia,
-  con umbrales.
+- `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–I), centrado en eficiencia,
+  con umbrales, y una lista de pruebas manuales.
 - `.claude/agents/vord-tester.md`: subagente de Claude Code (Haiku) que
   ejecuta el plan. Desde Claude Code en este repo: *"usa el subagente
   vord-tester para ejecutar los bloques A y B de docs/TEST_PLAN.md"*.
