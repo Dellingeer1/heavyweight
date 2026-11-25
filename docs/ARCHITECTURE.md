@@ -21,6 +21,24 @@
 | `vord-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
 | `vord` | Binario: app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
 
+### Módulos de `vord-ui`
+
+`App` y su estado están en `lib.rs`; cada módulo agrega métodos a `App` sobre
+un tema:
+
+- `app`: ciclo de eventos de winit, armado y envío del frame, cierre.
+- `panes`: lanzar shells, escribir la entrada, procesar la salida del reactor
+  y los cambios de estado de los agentes.
+- `actions`, `keyboard`, `mouse`, `tab_edit`: entrada del usuario. `keys`
+  codifica las teclas para el PTY y `links` decide qué enlaces se abren.
+- `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
+  `vord stats`. `session_io`: guardado de la sesión y recarga de la config.
+- `view/`: la escena (barra de tabs, panel lateral, panes y overlays) y las
+  heurísticas de títulos. `term_view` arma las filas de un pane con caché.
+- Lógica pura con tests, sin ventana: `close_guard` (confirmación al
+  cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`
+  y `view/titles`.
+
 ## Flujo de datos
 
 ```

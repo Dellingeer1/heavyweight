@@ -157,6 +157,16 @@ lógica de la UI se pueda probar sin ventana.
 Criterios: commits chicos que compilan y pasan los tests, y bloques A y C
 iguales a la línea base.
 
+**Estado (25 de noviembre de 2026): hecha.** `view.rs` pasó a `view/` (escena,
+tabs, panel lateral, overlays y títulos) y `lib.rs`, de 2 960 a 257 líneas, a
+nueve módulos (detalle en ARCHITECTURE). Se extrajeron con tests la
+confirmación al cerrar (`close_guard`), el hit-testing y el estado agregado; el
+destino de un arrastre ya era una función pura con test, y la confirmación al
+salir es solo `confirm_quit` y "hay trabajo activo", así que no se extrajo.
+Regresión: bloques A y C, E7.5, E7.6, E4.7, E8.2, E8.10 y E8.11 en PASS. E3.5
+había fallado por el plan: pegaba en el split de E3.3, donde zsh tarda minutos
+en procesar 1 MB; ya enfoca el pane del `cat` antes de pegar.
+
 ### Fase 4: búsqueda en el scrollback (`⌘F`)
 
 Es la única función que falta para la 1.0. `alacritty_terminal` ya trae
