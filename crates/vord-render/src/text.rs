@@ -17,7 +17,8 @@ use objc2_core_text::{
     kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
 };
 use objc2_metal::{
-    MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLSize, MTLStorageMode, MTLTexture,
+    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice,
+    MTLOrigin, MTLPixelFormat, MTLRegion, MTLSize, MTLStorageMode, MTLTexture,
     MTLTextureDescriptor, MTLTextureUsage,
 };
 use rustc_hash::FxHashMap;
@@ -73,7 +74,8 @@ impl Glyph {
     }
 }
 
-/// Atlas con empaquetado por estantes. Crece en alto (nunca invalida coordenadas).
+/// Atlas con empaquetado por estantes. Crece en alto sin invalidar coordenadas
+/// hasta `MAX_ATLAS_H`; lleno, `TextSystem` lo reemplaza por uno vacío.
 struct Atlas {
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
     format: MTLPixelFormat,
@@ -88,6 +90,16 @@ struct Atlas {
 const MAX_ATLAS_H: usize = 8192;
 
 impl Atlas {
+    /// Atlas de cobertura (un byte por píxel) para los glifos monocromos.
+    fn mono(device: &ProtocolObject<dyn MTLDevice>) -> Self {
+        Self::new(device, MTLPixelFormat::R8Unorm, 1, 2048, 512)
+    }
+
+    /// Atlas BGRA para emoji y otras fuentes de color.
+    fn color(device: &ProtocolObject<dyn MTLDevice>) -> Self {
+        Self::new(device, MTLPixelFormat::BGRA8Unorm, 4, 1024, 256)
+    }
+
     fn new(
         device: &ProtocolObject<dyn MTLDevice>,
         format: MTLPixelFormat,
@@ -110,6 +122,7 @@ impl Atlas {
     fn alloc(
         &mut self,
         device: &ProtocolObject<dyn MTLDevice>,
+        queue: &ProtocolObject<dyn MTLCommandQueue>,
         w: usize,
         h: usize,
     ) -> Option<(usize, usize)> {
@@ -122,10 +135,9 @@ impl Atlas {
             self.shelf_h = 0;
         }
         while self.shelf_y + h + 1 > self.height {
-            if self.height >= MAX_ATLAS_H {
+            if self.height >= MAX_ATLAS_H || !self.grow(device, queue) {
                 return None;
             }
-            self.grow(device);
         }
         let pos = (self.shelf_x, self.shelf_y);
         self.shelf_x += w + 1;
@@ -133,33 +145,52 @@ impl Atlas {
         Some(pos)
     }
 
-    fn grow(&mut self, device: &ProtocolObject<dyn MTLDevice>) {
+    /// Duplica el alto. El contenido se copia en la GPU: un buffer temporal en
+    /// la CPU (hasta 8 MB) quedaría retenido por malloc después de liberarlo.
+    /// Devuelve `false` si Metal no pudo hacer la copia.
+    fn grow(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        queue: &ProtocolObject<dyn MTLCommandQueue>,
+    ) -> bool {
         let old_h = self.height;
         let new_h = (old_h * 2).min(MAX_ATLAS_H);
-        let row_bytes = self.width * self.bpp;
-        // La textura es `Shared`: leemos directo a un buffer temporal solo durante
-        // el crecimiento en lugar de duplicar el atlas permanentemente en RAM.
-        let mut tmp = vec![0u8; row_bytes * old_h];
-        let region = MTLRegion {
-            origin: MTLOrigin { x: 0, y: 0, z: 0 },
-            size: MTLSize {
-                width: self.width as _,
-                height: old_h as _,
-                depth: 1,
-            },
+        let texture = make_texture(device, self.format, self.width, new_h);
+        let Some(cb) = queue.commandBuffer() else {
+            return false;
         };
+        let Some(blit) = cb.blitCommandEncoder() else {
+            return false;
+        };
+        let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+        let size = MTLSize {
+            width: self.width as _,
+            height: old_h as _,
+            depth: 1,
+        };
+        // SAFETY: las dos texturas viven hasta que termina el command buffer
+        // (se espera abajo) y la región está dentro de ambas.
         unsafe {
-            self.texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(
-                NonNull::new(tmp.as_mut_ptr().cast()).unwrap(),
-                row_bytes,
-                region,
+            blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                &self.texture,
                 0,
+                0,
+                origin,
+                size,
+                &texture,
+                0,
+                0,
+                origin,
             );
         }
+        blit.endEncoding();
+        cb.commit();
+        // Los glifos nuevos se escriben desde la CPU: la copia no debe pisarlos.
+        cb.waitUntilCompleted();
+        self.texture = texture;
         self.height = new_h;
-        self.texture = make_texture(device, self.format, self.width, self.height);
-        self.upload(0, 0, self.width, old_h, &tmp);
         log::debug!("atlas creció a {}x{}", self.width, self.height);
+        true
     }
 
     fn write(&mut self, x: usize, y: usize, w: usize, h: usize, data: &[u8]) {
@@ -214,6 +245,8 @@ fn make_texture(
 
 pub struct TextSystem {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
+    /// Para copiar el atlas en la GPU cuando crece.
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     /// 0..8 = estilos base; después, fuentes de respaldo descubiertas.
     fonts: Vec<CFRetained<CTFont>>,
     font_names: Vec<String>,
@@ -231,13 +264,19 @@ pub struct TextSystem {
     ui_ascent: [f32; 4],
     ui_height: [f32; 4],
     generation: u64,
+    atlas_resets: u64,
 }
 
 impl TextSystem {
-    pub fn new(device: Retained<ProtocolObject<dyn MTLDevice>>, config: FontConfig) -> Self {
-        let mono = Atlas::new(&device, MTLPixelFormat::R8Unorm, 1, 2048, 512);
+    pub fn new(
+        device: Retained<ProtocolObject<dyn MTLDevice>>,
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        config: FontConfig,
+    ) -> Self {
+        let mono = Atlas::mono(&device);
         let mut s = Self {
             device,
+            queue,
             fonts: Vec::new(),
             font_names: Vec::new(),
             font_is_color: Vec::new(),
@@ -260,6 +299,7 @@ impl TextSystem {
             ui_ascent: [0.0; 4],
             ui_height: [0.0; 4],
             generation: 0,
+            atlas_resets: 0,
         };
         s.load_fonts(config);
         s
@@ -267,7 +307,7 @@ impl TextSystem {
 
     /// Cambia fuentes/tamaño/escala: limpia cachés y atlas.
     pub fn set_config(&mut self, config: FontConfig) {
-        self.mono = Atlas::new(&self.device, MTLPixelFormat::R8Unorm, 1, 2048, 512);
+        self.mono = Atlas::mono(&self.device);
         self.color = None;
         self.ascii_cache = [[None; 96]; 4];
         self.char_cache.clear();
@@ -290,9 +330,49 @@ impl TextSystem {
         )
     }
 
-    /// Cambia cada vez que se invalidan los glifos (para cachés de la UI).
+    /// Cambia cada vez que se invalidan los glifos (para cachés de la UI). Si
+    /// cambia mientras se arma un frame, lo armado antes usa el atlas viejo.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Veces que un atlas se llenó y se vació.
+    pub fn atlas_resets(&self) -> u64 {
+        self.atlas_resets
+    }
+
+    fn atlas(&mut self, color: bool) -> &mut Atlas {
+        if color {
+            let device = &self.device;
+            self.color.get_or_insert_with(|| Atlas::color(device))
+        } else {
+            &mut self.mono
+        }
+    }
+
+    /// Un atlas llegó a su alto máximo: se reemplaza por uno vacío (que además
+    /// libera la textura grande) y se olvidan los glifos que estaban en él. Lo
+    /// visible se vuelve a rasterizar en el próximo frame.
+    fn reset_atlas(&mut self, color: bool) {
+        if color {
+            self.color = Some(Atlas::color(&self.device));
+        } else {
+            self.mono = Atlas::mono(&self.device);
+        }
+        let keep = |g: &Glyph| g.is_empty() || g.color != color;
+        for g in self.ascii_cache.iter_mut().flatten() {
+            if g.is_some_and(|g| !keep(&g)) {
+                *g = None;
+            }
+        }
+        self.glyph_cache.retain(|_, g| keep(g));
+        self.cluster_cache.retain(|_, g| keep(g));
+        self.atlas_resets += 1;
+        self.generation += 1;
+        log::info!(
+            "atlas {} lleno: se vació",
+            if color { "de color" } else { "mono" }
+        );
     }
 
     fn load_fonts(&mut self, config: FontConfig) {
@@ -745,19 +825,21 @@ impl TextSystem {
                 false,
             )
         };
-        let device = self.device.clone();
-        let atlas = if atlas_is_color {
-            self.color.get_or_insert_with(|| {
-                Atlas::new(&device, MTLPixelFormat::BGRA8Unorm, 4, 1024, 256)
-            })
-        } else {
-            &mut self.mono
+        let (device, queue) = (self.device.clone(), self.queue.clone());
+        let pos = match self.atlas(atlas_is_color).alloc(&device, &queue, w, h) {
+            Some(pos) => Some(pos),
+            // Si el glifo cabe a lo ancho, lo que falta es alto: vaciar sirve.
+            None if w + 2 <= self.atlas(atlas_is_color).width => {
+                self.reset_atlas(atlas_is_color);
+                self.atlas(atlas_is_color).alloc(&device, &queue, w, h)
+            }
+            None => None,
         };
-        let Some((ax, ay)) = atlas.alloc(&device, w, h) else {
-            log::warn!("atlas lleno; glifo omitido");
+        let Some((ax, ay)) = pos else {
+            log::warn!("glifo de {w}x{h} px más ancho que el atlas; omitido");
             return empty;
         };
-        atlas.write(ax, ay, w, h, &data);
+        self.atlas(atlas_is_color).write(ax, ay, w, h, &data);
         Glyph {
             uv: [ax as u16, ay as u16, w as u16, h as u16],
             left: x0 as f32,

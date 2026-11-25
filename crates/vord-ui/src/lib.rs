@@ -817,7 +817,12 @@ impl App {
             return;
         }
         let t0 = Instant::now();
-        let scene = self.build_scene();
+        let generation = self.renderer.as_ref().map(|r| r.text.generation());
+        let mut scene = self.build_scene();
+        if self.renderer.as_ref().map(|r| r.text.generation()) != generation {
+            // Un atlas se vació a mitad del frame: lo armado antes apunta al viejo.
+            scene = self.build_scene();
+        }
         let t1 = Instant::now();
         let bg = self.theme.window_bg;
         if let Some(r) = &mut self.renderer {
@@ -1511,6 +1516,7 @@ impl App {
                     m.insert("atlas_color_h".into(), json!(ch));
                     m.insert("glyphs_cached".into(), json!(glyphs));
                     m.insert("fonts_loaded".into(), json!(fonts));
+                    m.insert("atlas_resets".into(), json!(r.text.atlas_resets()));
                     let mt = r.text.metrics;
                     m.insert("cell_w".into(), json!(mt.width));
                     m.insert("cell_h".into(), json!(mt.height));

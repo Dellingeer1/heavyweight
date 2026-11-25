@@ -311,7 +311,7 @@ impl Renderer {
 
         log::debug!("shaders + pipelines: {:?}", t0.elapsed());
         let t1 = std::time::Instant::now();
-        let text = TextSystem::new(device.clone(), fonts);
+        let text = TextSystem::new(device.clone(), queue.clone(), fonts);
         log::debug!("fuentes: {:?}", t1.elapsed());
         let slot = || FrameSlot {
             buffer: None,

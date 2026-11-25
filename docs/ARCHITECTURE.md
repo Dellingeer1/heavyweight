@@ -74,8 +74,11 @@
   - **Rect SDF** (48 B): fondos agrupados por tramo, islas redondeadas, bordes,
     cursor y arcos de caja (con recorte SDF).
   - **Glifo** (32 B): atlas R8 para texto y BGRA para emoji. El atlas crece en
-    alto sin invalidar coordenadas y no guarda copia en CPU: al crecer lee la
-    textura, que está en memoria compartida.
+    alto sin invalidar coordenadas y no guarda copia en CPU: al crecer, la
+    textura vieja se copia a la nueva en la GPU (un buffer temporal en CPU, de
+    hasta 8 MB, quedaba retenido por malloc). Al llegar a 8192 px de alto se
+    reemplaza por uno vacío y sube la generación de glifos: la UI descarta sus
+    cachés por fila y, si pasó a mitad de un frame, lo vuelve a armar.
 - Los glifos se rasterizan con Core Text y con el suavizado nativo de macOS,
   usando un canal como cobertura.
 - El dibujo de cajas y bloques (U+2500–U+259F) es procedural: no deja huecos
