@@ -335,6 +335,7 @@ PASS: p95 `<= 50 ms` mientras hay salida pesada.
 ```sh
 pbpaste > /tmp/vord-test-$USER/clip.bak
 python3 -I -c "import sys; sys.stdout.write(('linea de prueba ' * 8 + '\n') * 8000)" | pbcopy   # ~1 MB
+$H cli focus --pane $P          # ⌘V pega en el pane enfocado (tras E3.3 es el split)
 $H run $P 'cat > /dev/null'; sleep 0.5
 $H cli key cmd+v; for i in 1 2 3 4 5; do $H cli ping >/dev/null && echo "ping ok"; sleep 0.5; done
 $H cli send --pane $P $'\x04'
@@ -342,6 +343,9 @@ pbcopy < /tmp/vord-test-$USER/clip.bak
 $H cli ping; $H metrics 3
 ```
 PASS: la app responde al ping durante y después; `cpu_pct` vuelve a `<= 0.5` y no hay errores en el log.
+Si el pegado cae en un zsh en vez del `cat`, zsh tarda minutos en procesar 1 MB
+en su editor de línea (~100 % de CPU) y Vord dibuja su salida a la frecuencia de
+la pantalla: es correcto, pero invalida la prueba.
 
 ### E3.6 Tiempos de frame con pantalla llena
 ```sh
@@ -641,7 +645,7 @@ $H start --config /tmp/vord-test-$USER-input/quit.toml; sleep 2; $H raise
 P=$($H first-pane); $H run $P 'sleep 300'; sleep 1
 $H cli key cmd+q; sleep 2; $H status
 $H stop                         # el diálogo sigue abierto: stop termina con SIGTERM
-sleep 2; ps -A -o command= | grep -c '[s]leep 300'
+sleep 2; ps -A -o args= | grep -cx 'sleep 300'   # línea exacta: no cuenta el shell que corre la prueba
 ```
 PASS: en (a) `status` dice `detenida`; en (b) dice `corriendo` (pidió confirmación), y al final no queda `sleep 300` (`0`).
 
