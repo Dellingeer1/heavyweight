@@ -1,0 +1,293 @@
+//! Procesos de los panes y eventos del reactor: lanzar shells, escribir
+//! la entrada, procesar la salida y los cambios de estado de los agentes.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::WindowSize;
+use alacritty_terminal::term::test::TermSize;
+use vord_core::{AgentState, PaneId, Rect, paths};
+use vord_term::{ReactorEvent, SpawnOptions};
+
+use crate::stats::{INPUT_PROBE_TTL, InputProbe};
+use crate::{AgentUi, App, PaneUi, macos, term_view, view};
+
+impl App {
+    /// Lanza el proceso del pane si aún no existe (restauración perezosa) y
+    /// ajusta su tamaño al rect visible.
+    pub fn ensure_spawned(&mut self, pane: PaneId, content: Rect) {
+        let size = self.window_size_for(content);
+        if let Some(pu) = self.panes.get_mut(&pane) {
+            if pu.size.num_cols != size.num_cols
+                || pu.size.num_lines != size.num_lines
+                || pu.size.cell_width != size.cell_width
+                || pu.size.cell_height != size.cell_height
+            {
+                pu.size = size;
+                pu.handle.term.lock().resize(TermSize::new(
+                    size.num_cols as usize,
+                    size.num_lines as usize,
+                ));
+                self.reactor.resize(pane, size);
+                pu.dirty = true;
+            }
+            return;
+        }
+        let cwd = self
+            .session
+            .pane_meta(pane)
+            .map(|m| m.cwd.clone())
+            .unwrap_or_else(paths::home);
+        self.spawn_pane(pane, cwd, None, size);
+    }
+
+    pub(crate) fn spawn_pane(
+        &mut self,
+        pane: PaneId,
+        cwd: PathBuf,
+        command: Option<String>,
+        size: WindowSize,
+    ) {
+        let opts = SpawnOptions {
+            cwd,
+            command,
+            shell: Some(self.config.shell.clone()).filter(|s| !s.is_empty()),
+            scrollback: self.config.scrollback,
+            size,
+            socket: paths::socket_path(),
+        };
+        match self.reactor.spawn(pane, &opts) {
+            Ok(handle) => {
+                self.panes.insert(
+                    pane,
+                    PaneUi {
+                        handle,
+                        title: None,
+                        agent: None,
+                        size,
+                        cache: term_view::PaneCache::default(),
+                        dirty: true,
+                        scroll_acc: 0.0,
+                    },
+                );
+            }
+            Err(e) => {
+                log::error!("no se pudo lanzar el shell: {e}");
+                self.toast(format!("No se pudo lanzar el shell: {e}"));
+            }
+        }
+    }
+
+    /// Escribe entrada del usuario en un pane y empieza a medir la latencia hasta
+    /// el primer frame con la respuesta. Mide una entrada a la vez: si ya hay una
+    /// pendiente y reciente en el mismo pane, se conserva la más antigua.
+    pub(crate) fn write_input(&mut self, p: PaneId, bytes: Vec<u8>) {
+        let now = Instant::now();
+        let keep = self
+            .input_probe
+            .is_some_and(|pr| pr.pane == p && now.duration_since(pr.at) < INPUT_PROBE_TTL);
+        // Solo el pane enfocado: es visible, así que su salida produce un frame.
+        if !keep && self.session.focused_pane() == Some(p) && !self.hidden() {
+            self.input_probe = Some(InputProbe {
+                pane: p,
+                at: now,
+                output_seen: false,
+            });
+        }
+        self.reactor.write(p, bytes);
+    }
+
+    pub(crate) fn drain_reactor(&mut self) {
+        let out = self.reactor.take();
+        let visible: Vec<PaneId> = self.visible_panes().into_iter().map(|(p, _)| p).collect();
+        if !out.dirty.is_empty() && self.project_refresh_at.is_none() {
+            // Tras un `cd` el prompt se redibuja: revisar el cwd un poco después.
+            self.project_refresh_at = Some(Instant::now() + Duration::from_millis(400));
+        }
+        for p in out.dirty {
+            if let Some(pu) = self.panes.get_mut(&p) {
+                pu.dirty = true;
+                if visible.contains(&p) {
+                    self.needs_redraw = true;
+                }
+            }
+            if let Some(probe) = &mut self.input_probe
+                && probe.pane == p
+                && visible.contains(&p)
+            {
+                probe.output_seen = true;
+            }
+        }
+        for ev in out.events {
+            match ev {
+                ReactorEvent::Exited { pane, .. } => self.pane_exited(pane),
+                ReactorEvent::Title { pane, title } => {
+                    let loc = self.session.locate(pane);
+                    let before = loc.map(|l| {
+                        let ws = &self.session.workspaces[l.workspace];
+                        let tab = &ws.tabs[l.tab];
+                        (
+                            self.tab_label_for(tab, Some(&ws.name)),
+                            self.agent_title_for(pane, tab, Some(&ws.name)),
+                        )
+                    });
+                    if let Some(pu) = self.panes.get_mut(&pane) {
+                        pu.title = title;
+                    }
+                    let after = loc.map(|l| {
+                        let ws = &self.session.workspaces[l.workspace];
+                        let tab = &ws.tabs[l.tab];
+                        (
+                            self.tab_label_for(tab, Some(&ws.name)),
+                            self.agent_title_for(pane, tab, Some(&ws.name)),
+                        )
+                    });
+                    // Solo redibujar si cambió la etiqueta visible (evita redraws por
+                    // spinners OSC de agentes en tabs ocultos o sin cambio de texto).
+                    if before != after {
+                        self.needs_redraw = true;
+                    }
+                }
+                ReactorEvent::Bell { pane } => {
+                    if (!visible.contains(&pane) || !self.window_focused)
+                        && self.config.notify_bounce
+                    {
+                        macos::request_attention();
+                    }
+                }
+                ReactorEvent::ClipboardStore { text } => macos::clipboard_set(&text),
+                ReactorEvent::Agent { pane, agent } => self.agent_changed(pane, agent, &visible),
+                ReactorEvent::Ipc { client, request } => {
+                    let resp = self.ipc(request);
+                    self.reactor.ipc_reply(client, resp);
+                }
+                ReactorEvent::Fatal { error } => self.reactor_error = Some(error),
+            }
+        }
+    }
+
+    fn agent_changed(
+        &mut self,
+        pane: PaneId,
+        snap: Option<vord_term::AgentSnapshot>,
+        visible: &[PaneId],
+    ) {
+        let seen = self.window_focused && visible.contains(&pane);
+        let notify_sound = self.config.notify_sound;
+        let loc = self.session.locate(pane);
+        let ws_name = loc.map(|l| self.session.workspaces[l.workspace].name.clone());
+        let cwd = self.session.pane_meta(pane).map(|m| m.cwd.clone());
+        let Some(pu) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        let mut attention = false;
+        match snap {
+            None => {
+                if let Some(prev) = pu.agent.take()
+                    && let Some(t) = pu.title.as_deref()
+                    && view::is_agent_like_title(&prev.kind, t, cwd.as_deref(), ws_name.as_deref())
+                {
+                    pu.title = None;
+                }
+            }
+            Some(s) => {
+                let now = Instant::now();
+                match &mut pu.agent {
+                    Some(a) => {
+                        if a.state != s.state {
+                            let was_working = a.state == AgentState::Working;
+                            a.since = now;
+                            if s.state == AgentState::Idle && was_working && !seen {
+                                a.unseen = true;
+                                attention = true;
+                            }
+                            if s.state == AgentState::Blocked && !seen {
+                                attention = true;
+                            }
+                            if s.state == AgentState::Working {
+                                a.unseen = false;
+                            }
+                        }
+                        a.state = s.state;
+                        a.kind = s.kind;
+                        a.reported = s.reported;
+                    }
+                    None => {
+                        attention = s.state == AgentState::Blocked && !seen;
+                        pu.agent = Some(AgentUi {
+                            kind: s.kind,
+                            state: s.state,
+                            reported: s.reported,
+                            since: now,
+                            unseen: false,
+                        });
+                    }
+                }
+            }
+        }
+        if attention {
+            if notify_sound {
+                macos::play_sound("Glass");
+            }
+            if !self.window_focused && self.config.notify_bounce {
+                macos::request_attention();
+            }
+        }
+        self.update_badge();
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn update_badge(&mut self) {
+        let n = self
+            .panes
+            .values()
+            .filter(|p| {
+                p.agent
+                    .as_ref()
+                    .is_some_and(|a| a.status().needs_attention())
+            })
+            .count();
+        if n != self.badge {
+            self.badge = n;
+            let label = n.to_string();
+            macos::set_badge(if n == 0 { None } else { Some(&label) });
+        }
+    }
+
+    /// Limpia "listo sin ver" de los panes del tab visible.
+    pub(crate) fn mark_seen_visible(&mut self) {
+        if !self.window_focused {
+            return;
+        }
+        let vis: Vec<PaneId> = self.visible_panes().into_iter().map(|(p, _)| p).collect();
+        let mut changed = false;
+        for p in vis {
+            if let Some(a) = self.panes.get_mut(&p).and_then(|pu| pu.agent.as_mut())
+                && a.unseen
+            {
+                a.unseen = false;
+                changed = true;
+            }
+        }
+        if changed {
+            self.update_badge();
+            self.needs_redraw = true;
+        }
+    }
+
+    fn pane_exited(&mut self, pane: PaneId) {
+        self.panes.remove(&pane);
+        if self.session.remove_pane(pane) {
+            self.after_layout_change();
+        }
+        self.update_badge();
+    }
+
+    pub(crate) fn after_layout_change(&mut self) {
+        self.prune_tab_edit();
+        self.refresh_projects();
+        self.mark_seen_visible();
+        self.invalidate_all();
+        self.schedule_save();
+    }
+}

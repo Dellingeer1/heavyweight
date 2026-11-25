@@ -1,0 +1,172 @@
+//! Peticiones IPC que atiende la UI (el reactor las recibe por el socket).
+
+use std::path::PathBuf;
+
+use vord_core::PaneId;
+use vord_core::ipc::{AgentEntry, PaneEntry, Request, Response};
+
+use crate::tab_edit::MAX_TAB_NAME_CHARS;
+use crate::{App, keys, png};
+
+impl App {
+    pub(crate) fn ipc(&mut self, req: Request) -> Response {
+        match req {
+            Request::ListAgents => {
+                let agents = self
+                    .agent_rows()
+                    .into_iter()
+                    .map(|r| AgentEntry {
+                        pane: r.pane.0,
+                        agent: r.name,
+                        status: r.status,
+                        workspace: r.workspace,
+                        tab: r.tab + 1,
+                        title: r.title,
+                        summary: None,
+                    })
+                    .collect();
+                Response::Agents { agents }
+            }
+            Request::ListPanes => {
+                let mut panes = Vec::new();
+                let focused = self.session.focused_pane();
+                let visible = self.visible_panes();
+                for w in &self.session.workspaces {
+                    for (ti, t) in w.tabs.iter().enumerate() {
+                        let tab_label = Some(self.tab_label_for(t, Some(&w.name)));
+                        for p in t.tree.leaves() {
+                            let pu = self.panes.get(&p);
+                            panes.push(PaneEntry {
+                                pane: p.0,
+                                workspace: w.name.clone(),
+                                tab: ti + 1,
+                                cwd: pu
+                                    .and_then(|pu| pu.handle.cwd())
+                                    .or_else(|| t.panes.get(&p).map(|m| m.cwd.clone()))
+                                    .map(|c| c.display().to_string())
+                                    .unwrap_or_default(),
+                                title: pu.and_then(|pu| pu.title.clone()).unwrap_or_default(),
+                                tab_label: tab_label.clone(),
+                                agent: pu.and_then(|pu| pu.agent.as_ref().map(|a| a.kind.clone())),
+                                focused: focused == Some(p),
+                                visible: visible.iter().any(|(v, _)| *v == p),
+                                spawned: pu.is_some(),
+                                content: visible.iter().find(|(v, _)| *v == p).map(|(_, r)| {
+                                    let c = self.content_rect(*r);
+                                    let s = self.scale;
+                                    [c.x / s, c.y / s, c.w / s, c.h / s]
+                                }),
+                            });
+                        }
+                    }
+                }
+                Response::Panes { panes }
+            }
+            Request::SendText { pane, text } => {
+                if self.panes.contains_key(&PaneId(pane)) {
+                    self.write_input(PaneId(pane), text.into_bytes());
+                    Response::ok()
+                } else {
+                    Response::error("pane inexistente o sin iniciar")
+                }
+            }
+            Request::NewTab { cwd, command } => {
+                let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| self.new_cwd());
+                let Some(pane) = self.session.add_tab(cwd.clone()) else {
+                    return Response::error("sin proyecto");
+                };
+                let size = self.window_size_for(self.content_rect(self.main_rect()));
+                self.spawn_pane(pane, cwd, command, size);
+                self.after_layout_change();
+                Response::Pane {
+                    ok: true,
+                    pane: pane.0,
+                }
+            }
+            Request::Focus { pane } => {
+                if self.session.focus_pane(PaneId(pane)) {
+                    self.after_layout_change();
+                    Response::ok()
+                } else {
+                    Response::error("pane inexistente")
+                }
+            }
+            Request::RenameTab { pane, name } => {
+                let target = match pane {
+                    Some(id) => self
+                        .session
+                        .locate(PaneId(id))
+                        .map(|l| (l.workspace, l.tab)),
+                    None => self
+                        .session
+                        .active_workspace()
+                        .map(|w| (self.session.active, w.active_tab)),
+                };
+                let Some((ws_idx, tab_idx)) = target else {
+                    return Response::error("tab inexistente");
+                };
+                let next = name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(MAX_TAB_NAME_CHARS).collect::<String>());
+                if let Some(tab) = self
+                    .session
+                    .workspaces
+                    .get_mut(ws_idx)
+                    .and_then(|w| w.tabs.get_mut(tab_idx))
+                {
+                    tab.name = next;
+                    self.schedule_save();
+                    self.needs_redraw = true;
+                    Response::ok()
+                } else {
+                    Response::error("tab inexistente")
+                }
+            }
+            Request::Raise => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(false);
+                    w.focus_window();
+                }
+                Response::ok()
+            }
+            Request::Stats { reset } => Response::Stats {
+                ok: true,
+                stats: self.stats_json(reset),
+            },
+            Request::Snapshot { path } => {
+                let scene = self.build_scene();
+                let bg = self.theme.window_bg;
+                let Some(r) = &mut self.renderer else {
+                    return Response::error("sin renderer");
+                };
+                match r.snapshot(&scene, [bg.r, bg.g, bg.b, 1.0]) {
+                    Some((w, h, px)) => match std::fs::write(&path, png::encode(w, h, &px)) {
+                        Ok(()) => Response::ok(),
+                        Err(e) => Response::error(e.to_string()),
+                    },
+                    None => Response::error("snapshot falló"),
+                }
+            }
+            Request::Key { keys } => {
+                // Simula atajos de la app (para tests y automatización).
+                for k in keys.split_whitespace() {
+                    if let Some(c) = keys::Chord::parse(k)
+                        && let Some(a) = self.keymap.lookup(c.mods, &c.key)
+                    {
+                        self.pending_actions.push(a);
+                    }
+                }
+                Response::ok()
+            }
+            Request::Mouse { x, y, cmd_held } => {
+                self.mouse = (x * self.scale, y * self.scale);
+                self.link_hover_with(cmd_held);
+                self.needs_redraw = true;
+                Response::ok()
+            }
+            _ => Response::error("no soportado"),
+        }
+    }
+}
