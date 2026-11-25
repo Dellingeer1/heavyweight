@@ -257,11 +257,7 @@ impl ApplicationHandler<UserEvent> for App {
                 at(toast.until);
             }
         }
-        if let Some((_, until)) = self.pending_close
-            && until <= now
-        {
-            self.pending_close = None;
-        }
+        self.close_guard.expire(now);
         // Spinner y tiempos del panel: solo si hay agentes trabajando y la ventana se ve.
         if !self.hidden() && self.config.animations && !self.session.sidebar_collapsed {
             let any_working = self.panes.values().any(|p| {

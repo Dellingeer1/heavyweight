@@ -9,21 +9,13 @@ use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use vord_core::config::{Config, NewTabCwd};
-use vord_core::{AgentState, AgentStatus, Direction, PaneId, SplitDir, TabId, WorkspaceId, paths};
+use vord_core::{AgentState, AgentStatus, Direction, PaneId, SplitDir, paths};
 use winit::event_loop::ActiveEventLoop;
 
+use crate::close_guard::{CloseCheck, PendingClose};
 use crate::keys::Action;
 use crate::mouse::Press;
 use crate::{App, macos};
-
-const CLOSE_CONFIRM: Duration = Duration::from_secs(3);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PendingClose {
-    Pane(PaneId),
-    Tab(TabId),
-    Project(WorkspaceId),
-}
 
 impl App {
     pub(crate) fn new_cwd(&self) -> PathBuf {
@@ -101,7 +93,7 @@ impl App {
             self.commit_tab_edit();
         }
         if !matches!(a, Action::Close | Action::CloseProject) {
-            self.pending_close = None;
+            self.close_guard.cancel();
         }
         match a {
             Action::NewTab => self.new_tab(),
@@ -277,31 +269,26 @@ impl App {
         panes: &[PaneId],
         repeat_hint: &str,
     ) {
-        let working = panes
-            .iter()
-            .filter(|p| {
-                self.panes
-                    .get(p)
-                    .and_then(|pu| pu.agent.as_ref())
-                    .is_some_and(|a| a.state == AgentState::Working)
-            })
-            .count();
-        if working > 0 && self.config.confirm_close_working {
-            let confirmed = self
-                .pending_close
-                .is_some_and(|(t, until)| t == target && until > Instant::now());
-            if !confirmed {
-                self.pending_close = Some((target, Instant::now() + CLOSE_CONFIRM));
-                let msg = if working == 1 {
-                    format!("Hay un agente trabajando — {repeat_hint} para cerrar")
-                } else {
-                    format!("Hay {working} agentes trabajando — {repeat_hint} para cerrar")
-                };
-                self.toast(msg);
-                return;
-            }
+        let working = if self.config.confirm_close_working {
+            panes
+                .iter()
+                .filter(|p| {
+                    self.panes
+                        .get(p)
+                        .and_then(|pu| pu.agent.as_ref())
+                        .is_some_and(|a| a.state == AgentState::Working)
+                })
+                .count()
+        } else {
+            0
+        };
+        if let CloseCheck::Confirm(msg) =
+            self.close_guard
+                .check(target, working, repeat_hint, Instant::now())
+        {
+            self.toast(msg);
+            return;
         }
-        self.pending_close = None;
         for &p in panes {
             self.kill_pane(p);
         }

@@ -5,6 +5,7 @@
 
 mod actions;
 mod app;
+mod close_guard;
 mod ipc;
 mod keyboard;
 mod keys;
@@ -38,7 +39,7 @@ use winit::keyboard::ModifiersState;
 use winit::platform::macos::{EventLoopBuilderExtMacOS, OptionAsAlt as WOptionAsAlt};
 use winit::window::Window;
 
-use crate::actions::PendingClose;
+use crate::close_guard::CloseGuard;
 use crate::keys::{Action, AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
 use crate::session_io::mtime;
@@ -124,7 +125,7 @@ pub struct App {
     /// Hipervínculo OSC 8 bajo el mouse con `⌘`, para mostrar su destino.
     pub link_hover: Option<LinkHover>,
     pub toast: Option<Toast>,
-    pending_close: Option<(PendingClose, Instant)>,
+    close_guard: CloseGuard,
     event_proxy: EventLoopProxy<UserEvent>,
     confirming_quit: bool,
     save_at: Option<Instant>,
@@ -223,7 +224,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         reactor_error: None,
         link_hover: None,
         toast: None,
-        pending_close: None,
+        close_guard: CloseGuard::default(),
         event_proxy,
         confirming_quit: false,
         save_at: None,

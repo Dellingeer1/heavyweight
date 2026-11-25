@@ -50,6 +50,34 @@ impl Hit {
     pub fn is_button(&self) -> bool {
         !matches!(self, Hit::Pane(_) | Hit::Titlebar | Hit::Divider { .. })
     }
+
+    /// Cuando varias zonas se superponen: botones sobre tabs, tabs sobre
+    /// divisores, divisores sobre panes y todo sobre la barra de título.
+    fn priority(&self) -> u8 {
+        match self {
+            Hit::Titlebar => 0,
+            Hit::Pane(_) => 1,
+            Hit::Divider { .. } => 2,
+            Hit::Tab(_) => 3,
+            _ => 4,
+        }
+    }
+}
+
+/// Zona bajo el punto `(x, y)`. Si hay varias, gana la de mayor prioridad y, a
+/// igual prioridad, la última agregada (la que se dibujó encima).
+pub fn hit_test(hits: &[HitBox], x: f32, y: f32) -> Option<Hit> {
+    hits.iter()
+        .filter(|h| h.rect.contains(x, y))
+        .map(|h| &h.hit)
+        .max_by_key(|h| h.priority())
+        .cloned()
+}
+
+/// Estado más urgente de un grupo de agentes: el que muestra el punto de un
+/// tab o de un proyecto.
+pub fn most_urgent(statuses: impl Iterator<Item = AgentStatus>) -> Option<AgentStatus> {
+    statuses.max_by_key(|s| s.priority())
 }
 
 pub struct HitBox {
@@ -310,14 +338,12 @@ impl App {
 
     /// Estado agregado de los agentes de un conjunto de panes.
     pub fn aggregate(&self, panes: impl Iterator<Item = PaneId>) -> Option<AgentStatus> {
-        panes
-            .filter_map(|p| {
-                self.panes
-                    .get(&p)
-                    .and_then(|pu| pu.agent.as_ref())
-                    .map(|a| a.status())
-            })
-            .max_by_key(|s| s.priority())
+        most_urgent(panes.filter_map(|p| {
+            self.panes
+                .get(&p)
+                .and_then(|pu| pu.agent.as_ref())
+                .map(|a| a.status())
+        }))
     }
 
     pub fn build_scene(&mut self) -> Scene {
@@ -627,7 +653,62 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProjectsLayout, workspace_drag_target};
+    use vord_core::{AgentStatus, PaneId, Rect, SplitDir};
+
+    use super::{Hit, HitBox, ProjectsLayout, hit_test, most_urgent, workspace_drag_target};
+
+    fn hb(x: f32, y: f32, w: f32, h: f32, hit: Hit) -> HitBox {
+        HitBox {
+            rect: Rect::new(x, y, w, h),
+            hit,
+            tooltip: None,
+        }
+    }
+
+    #[test]
+    fn hit_test_prefers_buttons_and_the_topmost() {
+        let divider = Hit::Divider {
+            path: 0,
+            depth: 0,
+            dir: SplitDir::Horizontal,
+            parent: Rect::new(0.0, 40.0, 200.0, 100.0),
+        };
+        let hits = vec![
+            hb(0.0, 0.0, 200.0, 40.0, Hit::Titlebar),
+            hb(10.0, 5.0, 80.0, 30.0, Hit::Tab(0)),
+            hb(70.0, 10.0, 16.0, 16.0, Hit::CloseTab(0)),
+            hb(0.0, 40.0, 100.0, 100.0, Hit::Pane(PaneId(1))),
+            hb(100.0, 40.0, 100.0, 100.0, Hit::Pane(PaneId(2))),
+            hb(96.0, 40.0, 8.0, 100.0, divider.clone()),
+        ];
+        assert_eq!(hit_test(&hits, 150.0, 20.0), Some(Hit::Titlebar));
+        assert_eq!(hit_test(&hits, 20.0, 20.0), Some(Hit::Tab(0)));
+        assert_eq!(hit_test(&hits, 75.0, 15.0), Some(Hit::CloseTab(0)));
+        assert_eq!(hit_test(&hits, 50.0, 80.0), Some(Hit::Pane(PaneId(1))));
+        assert_eq!(hit_test(&hits, 101.0, 80.0), Some(divider));
+        assert_eq!(hit_test(&hits, 300.0, 80.0), None);
+        // A igual prioridad gana la última agregada.
+        let stacked = vec![
+            hb(0.0, 0.0, 50.0, 50.0, Hit::Agent(PaneId(1))),
+            hb(0.0, 0.0, 50.0, 50.0, Hit::Agent(PaneId(2))),
+        ];
+        assert_eq!(hit_test(&stacked, 10.0, 10.0), Some(Hit::Agent(PaneId(2))));
+    }
+
+    #[test]
+    fn most_urgent_status_wins() {
+        use AgentStatus::*;
+        assert_eq!(most_urgent([].into_iter()), None);
+        assert_eq!(most_urgent([Idle, Working].into_iter()), Some(Working));
+        assert_eq!(
+            most_urgent([Working, DoneUnseen, Idle].into_iter()),
+            Some(DoneUnseen)
+        );
+        assert_eq!(
+            most_urgent([DoneUnseen, Blocked, Working].into_iter()),
+            Some(Blocked)
+        );
+    }
 
     #[test]
     fn workspace_drag_target_tracks_slots_and_clamps() {

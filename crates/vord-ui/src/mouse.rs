@@ -12,7 +12,7 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::window::CursorIcon;
 
-use crate::actions::PendingClose;
+use crate::close_guard::PendingClose;
 use crate::view::Hit;
 use crate::{App, links, macos, view};
 
@@ -99,17 +99,7 @@ impl App {
     }
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
-        self.hits
-            .iter()
-            .filter(|h| h.rect.contains(x, y))
-            .map(|h| h.hit.clone())
-            .max_by_key(|h| match h {
-                Hit::Titlebar => 0,
-                Hit::Pane(_) => 1,
-                Hit::Divider { .. } => 2,
-                Hit::Tab(_) => 3,
-                _ => 4,
-            })
+        view::hit_test(&self.hits, x, y)
     }
 
     pub(crate) fn mouse_moved(&mut self, pos: PhysicalPosition<f64>) {
@@ -514,7 +504,7 @@ impl App {
             self.commit_tab_edit();
         }
         if !matches!(hit, Some(Hit::CloseTab(_))) {
-            self.pending_close = None;
+            self.close_guard.cancel();
         }
         match hit {
             Some(Hit::Titlebar) => {
