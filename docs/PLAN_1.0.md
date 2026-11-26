@@ -134,11 +134,15 @@ la función que filtra los esquemas.
 (registro de panics, evento `Fatal` del reactor, filtro de esquemas,
 compatibilidad del IPC) y bloques A, B, C, F y G sin regresiones, más E2.9
 (atlas lleno) y E8.11 (destino del hipervínculo). Además, R7 deja de dibujar con
-las pantallas apagadas (antes seguía a ~4 fps). La prueba manual M5b, que
-confirma que el salto de +17 MB no se repite, no se ejecutó: queda para la
-regresión de la Fase 6. Los emoji tienen un costo del
-sistema que no controlamos: ImageIO y CoreGraphics guardan cada emoji
-decodificado por tamaño de fuente (~20 MB con 500 emoji en 4 tamaños, acotado).
+las pantallas apagadas (antes seguía a ~4 fps). M5b (automatizada con `pmset
+displaysleepnow` y `caffeinate -u`, con un agente escribiendo 30 líneas/s):
+0 frames y 0,4–0,5 % de CPU en los tres apagados, contra 14,8 fps con la
+pantalla encendida. El footprint baja de 112 a 60 MB en el primer apagado y
+después sube ~2,5 MB por ciclo, lo que corresponde al scrollback que sigue
+llenándose (~100 000 celdas por ciclo). El salto de +17 MB no se repitió. Los
+emoji tienen un costo del sistema que no controlamos: ImageIO y CoreGraphics
+guardan cada emoji decodificado por tamaño de fuente (~20 MB con 500 emoji en 4
+tamaños, acotado).
 
 ### Fase 3: refactor de `vord-ui`, sin cambios de comportamiento
 
