@@ -48,7 +48,7 @@ También se validaron sin cambios:
 |---|---|---|---|---|
 | L1 | Un solo hilo parsea la salida de todos los panes (~170 MB/s medidos) | `reactor.rs:39` | Cada vuelta procesa hasta 1 MB por pane (~6 ms cada uno) antes de volver a atender el teclado. Con varios panes de salida masiva, el eco en el pane enfocado podría tardar varias decenas de ms | Medir la latencia de eco bajo carga (Fase 1). Si no cumple la meta, Fase 5 |
 | L2 | La escena completa (tabs, panel lateral, overlays) se reconstruye en cada frame | `view.rs:325` | Con un agente escribiendo a ~30 fps, el panel con todos los agentes se rehace en cada frame. Hoy el build tarda como máximo ~3 ms | Medir con 20 agentes. Si no cumple la meta, Fase 5 |
-| L3 | La memoria por pane la domina el scrollback: 5000 líneas × 120 columnas × 24 B ≈ 15 MB cuando está lleno. A eso se suma un `/usr/bin/login` por pane | `Cell` de alacritty, `pty.rs:296` | 20 panes con el scrollback lleno: ~300 MB solo de grid | Medir el escenario de escala y decidir D1 y D2 (§4) |
+| L3 | La memoria por pane la domina el scrollback: 5000 líneas × 120 columnas × 24 B ≈ 15 MB cuando está lleno. Ya no hay un `/usr/bin/login` por pane (D1) | `Cell` de alacritty | 20 panes con el scrollback lleno: ~300 MB solo de grid | Medir el escenario de escala y decidir D2 (§4) |
 | L4 | El atlas de glifos tiene un máximo de 8192 px de alto y no desaloja | `text.rs:88`, `text.rs:757` | En sesiones largas con mucho CJK o emoji, los glifos nuevos dejan de dibujarse hasta cambiar la fuente | R4 |
 | L5 | `App` es un objeto único de ~40 campos que asume una sola ventana | `vord-ui/src/lib.rs` | Tener varias ventanas obligaría a reestructurarlo | Fuera de la 1.0 (D4) |
 | L6 | `lib.rs` (2715 líneas) mezcla teclado, mouse, selección, acciones, IPC, edición de tabs y sesión. `view.rs` (2098) mezcla dibujo y heurísticas de títulos. Hay 12 tests en ~6700 líneas | `vord-ui` | Cada función nueva (p. ej. `⌘F`) agranda los mismos archivos, y la lógica de UI casi no tiene tests | Fase 3 |
@@ -187,7 +187,7 @@ dependencias.
   tope de lectura de los panes ocultos.
 - L2: cachear el panel lateral y la barra de tabs, como ya se hace con las
   filas de la terminal.
-- L3: según lo que se decida en D1 y D2.
+- L3: según lo que se decida en D2 (D1 ya está decidida: shell directo).
 
 ### Fase 6: cierre
 
@@ -221,7 +221,7 @@ para documentar el límite.
 
 | ID | Decisión | Recomendación |
 |---|---|---|
-| D1 | `login` por pane o shell directo con `argv[0] = "-zsh"` | Primera medición (MEM de `top`): `login` ocupa ~2,6 MB por pane, no 7–10 MB (eso era RSS con páginas compartidas); el `zsh` del usuario, ~7 MB. Confirmar con E11.6 y decidir: el ahorro es de ~2,6 MB por pane, y con el cambio se pierden el registro en utmp/lastlog y el mensaje "Last login" |
+| D1 | `login` por pane o shell directo con `argv[0] = "-zsh"` | **Decidida (25 de noviembre de 2026): shell directo, sin `login`.** Medición previa (MEM de `top`): `login` ocupaba ~2,6 MB por pane (no 7–10 MB: eso era RSS con páginas compartidas); el `zsh` del usuario, ~7 MB. Se ahorran ~2,6 MB por pane y se pierden el mensaje "Last login" y el registro en `who`/`last` (utmp/lastlog). E11.6 verifica el costo por pane |
 | D2 | `scrollback` por defecto (5000) | Mantenerlo, salvo que el bloque I muestre lo contrario |
 | D3 | `⌘F` en la 1.0 | Sí |
 | D4 | Fuera de la 1.0: daemon (agentes que sobreviven al reinicio), varias ventanas, emoji con ZWJ y banderas, distribución | Documentarlos como limitaciones y dejarlos para 1.x |

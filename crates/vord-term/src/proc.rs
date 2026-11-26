@@ -130,29 +130,6 @@ pub fn pgrp_pids(pgid: i32) -> Vec<i32> {
     buf[..count].iter().copied().filter(|&p| p > 0).collect()
 }
 
-/// PIDs vivos cuyo padre es `ppid`.
-pub fn child_pids(ppid: i32) -> Vec<i32> {
-    // <sys/proc_info.h>: #define PROC_PPID_ONLY 6 (no exportado por `libc`).
-    const PROC_PPID_ONLY: u32 = 6;
-    if ppid <= 0 {
-        return Vec::new();
-    }
-    let mut buf = [0 as libc::pid_t; 16];
-    let bytes = unsafe {
-        libc::proc_listpids(
-            PROC_PPID_ONLY,
-            ppid as u32,
-            buf.as_mut_ptr().cast(),
-            std::mem::size_of_val(&buf) as i32,
-        )
-    };
-    if bytes <= 0 {
-        return Vec::new();
-    }
-    let count = (bytes as usize / std::mem::size_of::<libc::pid_t>()).min(buf.len());
-    buf[..count].iter().copied().filter(|&p| p > 0).collect()
-}
-
 /// Nombre base de una ruta (`/usr/bin/node` → `node`).
 pub fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -178,18 +155,5 @@ mod tests {
         assert_eq!(cwd(pid).unwrap(), std::env::current_dir().unwrap());
         let pgid = unsafe { libc::getpgrp() };
         assert!(pgrp_pids(pgid).contains(&pid));
-    }
-
-    #[test]
-    fn lists_children() {
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("5")
-            .spawn()
-            .unwrap();
-        let me = std::process::id() as i32;
-        let kids = child_pids(me);
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(kids.contains(&(child.id() as i32)), "hijos: {kids:?}");
     }
 }

@@ -74,10 +74,15 @@ un tema:
 - PTY propio (`vord-term/src/pty.rs`): `openpty` + `Command`, con `setsid` y
   `TIOCSCTTY` en el hijo. No usa el módulo `tty` de alacritty_terminal: no abre
   pipes de señales y un `TIOCSWINSZ` que falla solo queda en el log.
-- Con `shell = ""`, el hijo directo es `/usr/bin/login -flp`, que hace fork del
-  shell. El shell interactivo crea su propio grupo de procesos, así que la
-  detección de agentes compara con el PID real del shell (el hijo de `login`),
-  no con el de `login`.
+- Con `shell = ""`, el hijo directo es el shell del usuario (`$SHELL` o, si
+  no está, el de la base de usuarios) lanzado como shell de login con
+  `argv[0] = "-<nombre>"` (`-zsh`), sin `/usr/bin/login` en medio: ahorra un
+  proceso (~2,6 MB) por pane. Se definen `USER`, `HOME`, `LOGNAME`, `SHELL` y,
+  si falta, un `PATH` mínimo que `path_helper` (en `/etc/zprofile`) completa.
+  No hay mensaje "Last login" ni registro en `who`/`last`. Con `shell`
+  configurado se lanza `SHELL -l`, y con `command`, `SHELL -l -i -c CMD`.
+- En todos los casos el PID del hijo directo es el del shell: la detección de
+  agentes y `has_foreground_process` comparan el grupo en primer plano con él.
 - La salida del hijo llega por kqueue (`EVFILT_PROC`). Al leer EOF o EIO, el
   master sale del poller (en modo Level giraría al 100 %), y si el hijo terminó
   antes de registrarse, el pane se cierra de inmediato.

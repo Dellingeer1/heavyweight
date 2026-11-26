@@ -13,7 +13,6 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::ptr;
 use std::sync::Arc;
@@ -73,7 +72,7 @@ impl Pty {
                 cmd.arg("-l");
                 cmd
             }
-            None => default_login_command(&shell_path, &user.user, &user.home),
+            None => default_login_command(&shell_path, &user.user),
         };
 
         cmd.stdin(Stdio::from(slave.try_clone()?));
@@ -293,20 +292,62 @@ impl ShellUser {
     }
 }
 
-fn default_login_command(shell: &str, user: &str, home: &str) -> Command {
-    let shell_name = shell.rsplit('/').next().unwrap_or("zsh");
-    let hush = Path::new(home).join(".hushlogin").exists();
-    let flags = if hush { "-qflp" } else { "-flp" };
-    let mut cmd = Command::new("/usr/bin/login");
-    cmd.args([
-        flags,
-        user,
-        "/bin/zsh",
-        "-fc",
-        "exec -a \"$1\" \"$2\"",
-        "--",
-        &format!("-{shell_name}"),
-        shell,
-    ]);
+/// Programa y `argv[0]` del shell de login por defecto: el propio shell con
+/// `argv[0]` = `-<nombre>` (`/bin/zsh` → `-zsh`), la convención con la que un
+/// shell se reconoce como de login, igual que cuando lo lanza `login`.
+fn login_shell_argv0(shell: &str) -> (&str, String) {
+    let name = shell.rsplit('/').next().filter(|n| !n.is_empty());
+    (shell, format!("-{}", name.unwrap_or(shell)))
+}
+
+/// Shell de login lanzado directo, sin `/usr/bin/login` en medio (ahorra un
+/// proceso por pane). Define lo que `login -p` agregaba al entorno: `LOGNAME`,
+/// `SHELL` y un `PATH` mínimo si no hay ninguno (`path_helper`, desde
+/// `/etc/zprofile`, lo completa). `USER` y `HOME` se definen para todos los
+/// casos en `Pty::spawn`.
+fn default_login_command(shell: &str, user: &str) -> Command {
+    let (program, argv0) = login_shell_argv0(shell);
+    let mut cmd = Command::new(program);
+    cmd.arg0(argv0);
+    cmd.env("LOGNAME", user);
+    cmd.env("SHELL", shell);
+    if std::env::var_os("PATH").is_none_or(|p| p.is_empty()) {
+        cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    }
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_shell_uses_dash_basename_as_argv0() {
+        assert_eq!(login_shell_argv0("/bin/zsh"), ("/bin/zsh", "-zsh".into()));
+        assert_eq!(
+            login_shell_argv0("/opt/homebrew/bin/fish"),
+            ("/opt/homebrew/bin/fish", "-fish".into())
+        );
+        assert_eq!(login_shell_argv0("bash"), ("bash", "-bash".into()));
+    }
+
+    #[test]
+    fn login_shell_command_runs_shell_directly() {
+        let cmd = default_login_command("/bin/zsh", "alguien");
+        assert_eq!(cmd.get_program(), "/bin/zsh");
+        assert_eq!(cmd.get_args().count(), 0);
+        let env: Vec<_> = cmd.get_envs().collect();
+        assert!(env.contains(&("LOGNAME".as_ref(), Some("alguien".as_ref()))));
+        assert!(env.contains(&("SHELL".as_ref(), Some("/bin/zsh".as_ref()))));
+    }
+
+    #[test]
+    fn login_shell_is_a_login_shell() {
+        // `-zsh` como argv[0] hace que zsh se considere de login.
+        let out = default_login_command("/bin/zsh", "alguien")
+            .args(["-f", "-c", "[[ -o login ]] && print -r -- $0"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "-zsh");
+    }
 }

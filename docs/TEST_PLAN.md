@@ -43,7 +43,7 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
 | `$H cli stats` | Contadores internos acumulados. Los `*_max` cuentan desde el último `stats --reset` (que hace cada `metrics`) |
 | `$H cli stats --reset` | Muestra los contadores y después pone en cero los máximos y las muestras de latencia |
 | `$H latency PANE [N] [MS]` | Corre `cat` en el pane, lo enfoca, envía N caracteres (uno cada MS ms) y da `samples`, `p50_ms`, `p95_ms`, `max_ms`: desde que Vord escribe la tecla hasta que envía a la GPU el frame con el eco (no incluye el vsync del monitor). Si `samples` es 0, la ventana estaba tapada |
-| `$H tree-mem` | Memoria real (MEM de `top`, sin root) de los procesos hijos de la instancia, agrupada por comando (`login`, `zsh`, `Python`…) |
+| `$H tree-mem` | Memoria real (MEM de `top`, sin root) de los procesos hijos de la instancia, agrupada por comando (`zsh`, `Python`…) |
 | `$H scale-setup [PROY] [LPS]` | Sobre una instancia recién iniciada: por proyecto, 2 shells en el primer tab, un agente falso que escribe LPS líneas/s (`streaming`) y otro que alterna idle/blocked (`cycling`). Imprime los ids en JSON |
 | `$H soak SEG INTERVALO ARCHIVO [PANE]` | `metrics 10` cada INTERVALO s durante SEG s (una línea JSON por muestra) y, con PANE, un `cat` de 10 MB en ese pane. Pensado para `nohup … &` |
 | `$H cli panes [--json]` | Panes; marcas `*` enfocado, `v` visible, `-` sin lanzar |
@@ -88,7 +88,7 @@ Medida al preparar el plan; sirve para detectar regresiones.
 | Costo por agente extra | ~1,1 MB (tras reducir la reserva de filas de alacritty) |
 | Latencia de entrada en reposo (`latency`) | p50 ~0,45 ms, p95 ~0,5 ms |
 | Latencia de entrada con un `cat` masivo en un pane visible vecino | p95 ~33 ms (2 frames a 60 Hz) |
-| Procesos por pane (MEM de `top`) | `login` ~2,6 MB; `zsh` ~7 MB (depende del `.zshrc` del usuario) |
+| Procesos por pane (MEM de `top`) | solo el shell: `zsh` ~7 MB (depende del `.zshrc` del usuario). Antes de D1 había además un `login` de ~2,6 MB |
 
 **Reserva del driver de Metal:** mientras la ventana se redibuja de forma
 periódica (incluso a 1 fps), el driver mantiene ~49 MB (24 bloques de 2 MB,
@@ -618,7 +618,7 @@ ps -A -o pid=,ppid=,command= | awk -v p=$($H pid) '$2==p'
 P=$($H first-pane); $H run $P 'echo "shell-ok $BASH_VERSION"'; sleep 0.5; $H snapshot e7-bash
 $H run $P 'exit'; sleep 1; $H cli panes; $H metrics 3
 ```
-PASS: el hijo directo es `/bin/bash -l` (no `/usr/bin/login`), el snapshot muestra `shell-ok` con la versión de bash, `exit` cierra el pane y `zombies == 0`.
+PASS: el hijo directo es `/bin/bash -l` (no `/usr/bin/login`; con `shell = ""` el hijo directo también es el shell, ver E11.6), el snapshot muestra `shell-ok` con la versión de bash, `exit` cierra el pane y `zombies == 0`.
 
 ### E7.5 Cerrar un pane con un agente trabajando
 Con `confirm_close_working = true` (valor por defecto), el primer `cmd+w` pide
@@ -854,7 +854,7 @@ for i in 1 2 3; do $H metrics 10; done
 $H tree-mem
 $H latency $($H first-pane) 200 30          # latencia sin carga (referencia)
 ```
-PASS: `panes_spawned == 40` y, en la mediana: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `threads <= 8` (igual que E1.1 ±1), `zombies == 0`. Reportar de `tree-mem` los MB por `login` y por `zsh`, y de `latency` el p50/p95/máx.
+PASS: `panes_spawned == 40` y, en la mediana: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `threads <= 8` (igual que E1.1 ±1), `zombies == 0`. Reportar de `tree-mem` los MB por `zsh` (no debe haber `login`), y de `latency` el p50/p95/máx.
 
 ### E11.2 Memoria con el scrollback lleno en 40 panes
 Continuar desde E11.1:
@@ -911,15 +911,19 @@ $H cli send --pane $V $'\x03'; $H stop
 ```
 PASS en (a) y (b): `samples >= 190`, `p95_ms <= 20` y `max_ms <= 50`. En (c) solo reportar (OBS si `p95_ms > 20`).
 
-### E11.6 Costo real por pane: `login` frente a shell directo
-Dato para la decisión D1 del plan.
+### E11.6 Costo real por pane sin `login`
+Verifica la decisión D1 del plan con la config por defecto (`shell = ""`): cada
+pane lanza el shell directo como shell de login (`argv[0] = "-zsh"`).
 ```sh
-printf 'shell = "/bin/zsh"\nnotify_sound = false\nnotify_bounce = false\nconfirm_quit = false\n' > /tmp/vord-test-$USER-input/zsh.toml
-$H start --config /tmp/vord-test-$USER-input/zsh.toml; sleep 2; $H raise
+$H start; sleep 2; $H raise
 for i in $(seq 1 19); do $H cli key cmd+t; sleep 0.3; done; sleep 5
+ps -A -o pid=,ppid=,command= | awk -v p=$($H pid) '$2==p'
 $H tree-mem; $H metrics 3; $H stop
 ```
-Sin umbral. Reportar: MB por pane con `login` (de E11.1: `login` + `zsh`) y sin `login` (aquí: solo `zsh`), y la diferencia por pane.
+PASS: ningún proceso `login` en `tree-mem`, y por pane solo el shell: los 20
+hijos directos de la instancia son `-zsh` (o el shell del usuario con `-`
+delante). Reportar los MB por pane (solo `zsh`) y compararlos con la línea base
+anterior (`login` ~2,6 MB + `zsh`).
 
 ### E11.7 Límite (sin meta)
 Para documentar dónde empieza a degradarse. Abre ~100 shells (~1 GB entre todos):

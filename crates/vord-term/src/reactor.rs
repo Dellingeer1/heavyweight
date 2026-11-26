@@ -109,16 +109,7 @@ impl PaneHandle {
         let Some(pgid) = proc::foreground_pgid(self.master.as_raw_fd()) else {
             return false;
         };
-        let is_login = proc::exe_path(self.pid).is_some_and(|e| proc::basename(&e) == "login");
-        let shell_pid = if is_login {
-            proc::child_pids(self.pid)
-                .first()
-                .copied()
-                .unwrap_or(self.pid)
-        } else {
-            self.pid
-        };
-        if pgid != shell_pid {
+        if pgid != self.pid {
             return true;
         }
         // El shell pudo hacer `exec` de un comando (mismo PID, distinto ejecutable).
@@ -129,8 +120,7 @@ impl PaneHandle {
 fn is_shell_exe(base: &str) -> bool {
     matches!(
         base,
-        "login"
-            | "zsh"
+        "zsh"
             | "bash"
             | "fish"
             | "sh"
@@ -482,10 +472,6 @@ struct RPane {
     alive: Arc<AtomicBool>,
     agent: AgentTrack,
     check_at: Option<Instant>,
-    /// PID del shell interactivo, resuelto una vez (0 = sin resolver). En macOS
-    /// el hijo directo es `/usr/bin/login`, que hace fork del shell; el shell
-    /// interactivo crea su propio grupo, así que hay que compararse con él.
-    shell_pid: i32,
 }
 
 struct Client {
@@ -514,7 +500,7 @@ struct Inner {
     palette: Palette,
     buf: Box<[u8]>,
     /// Grupos de procesos de panes cerrados, pendientes de SIGKILL. Vive fuera
-    /// del pane: el hijo directo (login/shell) suele salir con el SIGHUP antes
+    /// del pane: el hijo directo (el shell) suele salir con el SIGHUP antes
     /// que lo que corría dentro, y el pane se elimina con él.
     reap: Vec<(Instant, Vec<i32>)>,
 }
@@ -672,7 +658,6 @@ impl Inner {
                         alive,
                         agent: AgentTrack::default(),
                         check_at: None,
-                        shell_pid: 0,
                     },
                 );
                 // Si el hijo ya había terminado antes de Attach, cerrar el pane de inmediato
@@ -978,7 +963,7 @@ impl Inner {
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
         };
-        let shell_pid = resolve_shell_pid(p);
+        let shell_pid = p.pty.pid();
         let pgid = proc::foreground_pgid(p.pty.file().as_raw_fd()).unwrap_or(shell_pid);
 
         // El shell puede hacer `exec` del agente (mismo pid), así que se
@@ -1289,28 +1274,6 @@ impl Inner {
         if let Some(c) = self.clients.remove(&id) {
             let _ = self.poller.delete(&c.stream);
         }
-    }
-}
-
-/// PID del shell del pane. Si el hijo directo es `login`, usa su hijo (el shell
-/// real) y lo cachea; mientras `login` aún no haya hecho fork, devuelve el PID
-/// de `login` sin cachear.
-fn resolve_shell_pid(p: &mut RPane) -> i32 {
-    if p.shell_pid != 0 {
-        return p.shell_pid;
-    }
-    let pid = p.pty.pid();
-    let is_login = proc::exe_path(pid).is_some_and(|e| proc::basename(&e) == "login");
-    if !is_login {
-        p.shell_pid = pid;
-        return pid;
-    }
-    match proc::child_pids(pid).first() {
-        Some(&child) => {
-            p.shell_pid = child;
-            child
-        }
-        None => pid,
     }
 }
 
