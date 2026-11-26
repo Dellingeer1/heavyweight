@@ -48,7 +48,8 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
 | `$H soak SEG INTERVALO ARCHIVO [PANE]` | `metrics 10` cada INTERVALO s durante SEG s (una línea JSON por muestra) y, con PANE, un `cat` de 10 MB en ese pane. Pensado para `nohup … &` |
 | `$H cli panes [--json]` | Panes; marcas `*` enfocado, `v` visible, `-` sin lanzar |
 | `$H cli agents [--json]` | Agentes y estado (`working`, `blocked`, `idle`, `listo`) |
-| `$H cli key "cmd+t cmd+d"` | Ejecuta atajos de la app (no llega al shell) |
+| `$H cli key "cmd+t cmd+d"` | Ejecuta atajos de la app (no llega al shell). Con un campo de texto abierto (renombre de un tab, `cmd+shift+e`), las teclas de edición van al campo: `enter` confirma, `escape` cancela, `backspace`, `alt+backspace`, `left`… |
+| `$H cli type TEXTO` | Escribe TEXTO en el campo de texto abierto. Sin campo abierto no hace nada (no llega al shell) |
 | `$H run PANE 'comando'` | Escribe un comando en el pane y Enter |
 | `$H cli send --pane P TEXTO` | Bytes crudos al pane (p. ej. `$'\x03'` = Ctrl+C) |
 | `$H first-pane` | Id del primer pane |
@@ -582,6 +583,33 @@ except socket.timeout:
 PY
 ```
 PASS: imprime `True` (`list_panes` lo responde la UI, no el reactor) y la conexión se cierra sin timeout.
+
+### E6.7 IPC de campos de texto
+`key` y `type` llegan al campo de renombre como el teclado real, y sin campo
+abierto no escriben en el pane. ⌘V usa el portapapeles (§0, regla 4).
+```sh
+LBL='import json,sys; print([p.get("tab_label") for p in json.load(sys.stdin)["panes"] if p["focused"]])'
+P=$($H first-pane)
+$H cli key cmd+shift+e; $H cli type API; $H cli key enter; sleep 0.3
+$H cli panes --json | python3 -I -c "$LBL"                              # ['API']
+$H cli key cmd+shift+e; $H cli type Otro; $H cli key escape; sleep 0.3
+$H cli panes --json | python3 -I -c "$LBL"                              # ['API'] (Esc cancela)
+$H cli key cmd+shift+e; $H cli type 'API v22'; $H cli key "alt+backspace backspace enter"; sleep 0.3
+$H cli panes --json | python3 -I -c "$LBL"                              # ['API'] (⌥⌫ y ⌫ en el campo)
+pbpaste > /tmp/vord-test-$USER/clip.bak; printf 'pegado\nx' | pbcopy
+$H run $P "cat > /tmp/vord-test-$USER/e6-7.txt"; sleep 0.5
+$H cli key "cmd+shift+e cmd+v enter"; sleep 0.3                         # ⌘V pega en el campo, no en el pane
+$H cli panes --json | python3 -I -c "$LBL"                              # ['pegado x']
+$H cli type ZZQ; $H cli key "enter escape backspace"; sleep 0.3         # sin campo abierto: nada
+$H cli send --pane $P $'\x04'; sleep 0.3
+pbcopy < /tmp/vord-test-$USER/clip.bak
+wc -c < /tmp/vord-test-$USER/e6-7.txt                                   # 0
+$H log 300 | grep -c ERROR
+$H cli rename-tab --pane $P
+```
+PASS: las etiquetas son `API`, `API`, `API` y `pegado x` (las líneas pegadas
+se unen con espacios); el archivo del `cat` queda con 0 bytes (ni ⌘V, ni
+`type`, ni `enter` llegaron al pane) y el log no tiene ERROR.
 
 ### E7.1 `exit` cierra el pane; sin panes queda el estado vacío
 ```sh

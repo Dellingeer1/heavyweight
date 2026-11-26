@@ -496,7 +496,7 @@ impl App {
             });
             if clicking_editing_tab {
                 if let Some(edit) = &mut self.tab_edit {
-                    edit.selected_all = false;
+                    edit.line.deselect();
                     self.needs_redraw = true;
                 }
                 return;

@@ -9,6 +9,7 @@ mod close_guard;
 mod ipc;
 mod keyboard;
 mod keys;
+mod line_edit;
 mod links;
 mod macos;
 mod menu;
@@ -40,7 +41,8 @@ use winit::platform::macos::{EventLoopBuilderExtMacOS, OptionAsAlt as WOptionAsA
 use winit::window::Window;
 
 use crate::close_guard::CloseGuard;
-use crate::keys::{Action, AgentKeys, Keymap};
+use crate::keyboard::PendingInput;
+use crate::keys::{AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
 use crate::session_io::mtime;
 use crate::stats::{InputProbe, UiStats};
@@ -140,7 +142,8 @@ pub struct App {
     font_size_base: f32,
     startup: Instant,
     first_frame_logged: bool,
-    pending_actions: Vec<Action>,
+    /// Entrada simulada por el IPC, en orden (ver `keyboard::PendingInput`).
+    pending_input: Vec<PendingInput>,
     project_refresh_at: Option<Instant>,
     stats: UiStats,
     input_probe: Option<InputProbe>,
@@ -239,7 +242,7 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         font_size_base,
         startup: Instant::now(),
         first_frame_logged: false,
-        pending_actions: Vec::new(),
+        pending_input: Vec::new(),
         project_refresh_at: None,
         stats: UiStats::default(),
         input_probe: None,

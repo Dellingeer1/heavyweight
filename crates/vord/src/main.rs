@@ -31,7 +31,10 @@ USO:
   vord stats [--reset]           (diagnóstico) contadores en JSON; --reset pone
                                     en cero los máximos después de mostrarlos
   vord snapshot ARCHIVO.png      (depuración) PNG de la ventana
-  vord key 'cmd+t cmd+d'         (automatización) ejecuta atajos
+  vord key 'cmd+t cmd+d'         (automatización) teclas: atajos de la app o, con
+                                    un campo de texto abierto, edición (enter, escape…)
+  vord type TEXTO                (pruebas) escribe TEXTO en el campo de texto
+                                    abierto (renombre de un tab); sin campo, nada
   vord mouse X Y [--cmd]         (automatización) mueve el puntero (puntos);
                                     --cmd: como si se mantuviera ⌘
   vord --version | --help
@@ -123,6 +126,12 @@ fn main() {
         Some("key") => cli(
             Request::Key {
                 keys: args[1..].join(" "),
+            },
+            false,
+        ),
+        Some("type") => cli(
+            Request::Type {
+                text: args[1..].join(" "),
             },
             false,
         ),

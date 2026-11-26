@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use vord_core::PaneId;
 use vord_core::ipc::{AgentEntry, PaneEntry, Request, Response};
 
+use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::{App, keys, png};
 
@@ -150,13 +151,19 @@ impl App {
                 }
             }
             Request::Key { keys } => {
-                // Simula atajos de la app (para tests y automatización).
+                // Se enruta como el teclado: al campo de texto si hay uno
+                // abierto, si no al keymap; nunca llega al pane.
                 for k in keys.split_whitespace() {
-                    if let Some(c) = keys::Chord::parse(k)
-                        && let Some(a) = self.keymap.lookup(c.mods, &c.key)
-                    {
-                        self.pending_actions.push(a);
+                    if let Some(c) = keys::Chord::parse(k) {
+                        self.pending_input.push(PendingInput::Chord(c));
                     }
+                }
+                Response::ok()
+            }
+            Request::Type { text } => {
+                // Solo para un campo de texto abierto; si no hay, no hace nada.
+                if !text.is_empty() {
+                    self.pending_input.push(PendingInput::Text(text));
                 }
                 Response::ok()
             }

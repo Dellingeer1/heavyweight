@@ -66,9 +66,19 @@ pub enum Request {
     Snapshot {
         path: String,
     },
-    /// Depuración/automatización: ejecuta atajos de la app ("cmd+t cmd+d").
+    /// Depuración/automatización: teclas separadas por espacios ("cmd+t cmd+d").
+    /// Se enrutan como el teclado: con un campo de texto abierto (renombre de
+    /// un tab) las teclas de edición (`enter`, `escape`, `backspace`, letras…)
+    /// van al campo; si no, solo cuentan los atajos de la app. Nunca llegan al
+    /// pane.
     Key {
         keys: String,
+    },
+    /// Pruebas: escribe `text` en el campo de texto abierto. Sin campo abierto
+    /// no hace nada (no escribe en el pane). Ningún hook la usa: la app
+    /// anterior la responde con "petición inválida".
+    Type {
+        text: String,
     },
     /// Depuración: mueve el puntero virtual (puntos) para ver hovers/tooltips.
     /// Con `cmd_held`, como si se mantuviera `⌘` (destino de los hipervínculos).
@@ -213,6 +223,62 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s, r#"{"cmd":"mouse","x":1.0,"y":2.0,"cmd_held":true}"#);
+    }
+
+    #[test]
+    fn type_request() {
+        let r: Request = serde_json::from_str(r#"{"cmd":"type","text":"x"}"#).unwrap();
+        assert_eq!(r, Request::Type { text: "x".into() });
+        let s = serde_json::to_string(&Request::Type { text: "API".into() }).unwrap();
+        assert_eq!(s, r#"{"cmd":"type","text":"API"}"#);
+    }
+
+    #[test]
+    fn existing_requests_serialize_as_before() {
+        let cases = [
+            (
+                Request::Key {
+                    keys: "cmd+t".into(),
+                },
+                r#"{"cmd":"key","keys":"cmd+t"}"#,
+            ),
+            (Request::ListPanes, r#"{"cmd":"list_panes"}"#),
+            (Request::Ping, r#"{"cmd":"ping"}"#),
+            (Request::Raise, r#"{"cmd":"raise"}"#),
+            (Request::Clear { pane: 3 }, r#"{"cmd":"clear","pane":3}"#),
+            (
+                Request::SendText {
+                    pane: 3,
+                    text: "ls".into(),
+                },
+                r#"{"cmd":"send_text","pane":3,"text":"ls"}"#,
+            ),
+            (
+                Request::RenameTab {
+                    pane: Some(3),
+                    name: Some("API".into()),
+                },
+                r#"{"cmd":"rename_tab","pane":3,"name":"API"}"#,
+            ),
+            (
+                Request::NewTab {
+                    cwd: None,
+                    command: None,
+                },
+                r#"{"cmd":"new_tab"}"#,
+            ),
+            (Request::Focus { pane: 3 }, r#"{"cmd":"focus","pane":3}"#),
+            (
+                Request::Snapshot {
+                    path: "/tmp/a.png".into(),
+                },
+                r#"{"cmd":"snapshot","path":"/tmp/a.png"}"#,
+            ),
+        ];
+        for (req, json) in cases {
+            assert_eq!(serde_json::to_string(&req).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Request>(json).unwrap(), req);
+        }
     }
 
     #[test]

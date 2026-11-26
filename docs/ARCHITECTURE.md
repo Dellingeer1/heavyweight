@@ -31,6 +31,10 @@ un tema:
   y los cambios de estado de los agentes.
 - `actions`, `keyboard`, `mouse`, `tab_edit`: entrada del usuario. `keys`
   codifica las teclas para el PTY y `links` decide qué enlaces se abren.
+  `line_edit` es el editor de una línea de los campos de texto (hoy, el
+  renombre de un tab): con un campo abierto, el teclado, ⌘C/⌘V/⌘A y el IME van
+  al campo y nunca al pane. `vord key` y `vord type` encolan su entrada
+  (`PendingInput`) y se enrutan igual que el teclado tras atender el socket.
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `vord stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `view/`: la escena (barra de tabs, panel lateral, panes y overlays) y las

@@ -83,9 +83,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.reactor_died(el, &error);
                     return;
                 }
-                for a in std::mem::take(&mut self.pending_actions) {
-                    self.action(a, el);
-                }
+                self.run_pending_input(el);
             }
             UserEvent::Menu(id) => {
                 self.stats.menu_events += 1;
@@ -188,8 +186,8 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 Ime::Commit(text) => {
                     self.preedit = None;
-                    if let Some(edit) = &mut self.tab_edit {
-                        edit.insert(&text);
+                    if self.text_field_active() {
+                        self.text_field_insert(&text);
                     } else if let Some(p) = self.session.focused_pane() {
                         self.scroll_to_bottom(p);
                         self.write_input(p, text.into_bytes());

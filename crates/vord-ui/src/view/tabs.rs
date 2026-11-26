@@ -148,8 +148,8 @@ impl App {
             if item.editing
                 && let Some(edit) = &edit_state
             {
-                let mut composed = edit.text.clone();
-                let mut caret = edit.cursor.min(composed.len());
+                let mut composed = edit.line.text().to_string();
+                let mut caret = edit.line.cursor().min(composed.len());
                 if let Some(pre) = &preedit {
                     composed.insert_str(caret, pre);
                     caret += pre.len();
@@ -166,7 +166,7 @@ impl App {
                 );
                 let ts = self.ts();
                 let (vis, caret_x) = slice_around_cursor(ts, &composed, caret, box_w - 2.0 * s);
-                if edit.selected_all && !vis.is_empty() && preedit.is_none() {
+                if edit.line.is_all_selected() && !vis.is_empty() && preedit.is_none() {
                     let sw = ts.measure(vis, FontStyle::Ui).min(box_w);
                     l.rounded(
                         px - 1.0 * s,

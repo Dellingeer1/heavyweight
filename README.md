@@ -128,6 +128,8 @@ vord new-tab --cwd ~/Proyectos/x --command claude
 vord send --pane 12 "npm test"
 vord rename-tab "API"                     # renombra el tab del pane actual (sin nombre: automático)
 vord snapshot /tmp/vord.png            # depuración: PNG de la ventana
+vord key "cmd+t cmd+d"                    # automatización: atajos (o, renombrando un tab, enter/escape/backspace)
+vord type "API"                           # pruebas: escribe en el campo de texto abierto; sin campo no hace nada
 vord stats [--reset]                      # contadores internos (frames, reactor, atlas, latencia de entrada)
 ```
 

@@ -1,17 +1,103 @@
-//! Teclado: atajos, envío de teclas al pane y reporte de foco.
+//! Teclado: atajos, campos de texto, envío de teclas al pane, entrada
+//! simulada por IPC y reporte de foco.
 
 use alacritty_terminal::term::TermMode;
 use vord_core::config::OptionAsAlt;
 use winit::event::{ElementState, KeyEvent};
 use winit::event_loop::ActiveEventLoop;
 
-use crate::keys::EncodeOpts;
-use crate::{App, keys};
+use crate::keys::{Action, Chord, EncodeOpts};
+use crate::line_edit::EditKey;
+use crate::{App, keys, macos};
+
+/// Entrada simulada por el IPC (`vord key`, `vord type`), en orden. Se procesa
+/// en el hilo de la UI tras atender el socket, por el mismo camino que el
+/// teclado real salvo que nunca llega al pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingInput {
+    /// Acorde: al campo de texto si hay uno y es una tecla de edición; si no,
+    /// al keymap. Sin campo ni atajo, se ignora.
+    Chord(Chord),
+    /// Texto para el campo de texto activo; sin campo, se ignora.
+    Text(String),
+}
 
 impl App {
-    pub(crate) fn key(&mut self, event: KeyEvent, el: &ActiveEventLoop) {
+    /// Hay un campo de texto con el foco del teclado (hoy, el renombre de un
+    /// tab). Mientras tanto ninguna tecla llega al pane.
+    pub(crate) fn text_field_active(&self) -> bool {
+        self.tab_edit.is_some()
+    }
+
+    /// Tecla de edición para el campo de texto activo.
+    pub(crate) fn text_field_key(&mut self, key: &EditKey) {
         if self.tab_edit.is_some() {
-            self.edit_tab_key(event, el);
+            self.tab_edit_key(key);
+        }
+    }
+
+    /// Texto (IME, pegado o `vord type`) para el campo de texto activo.
+    pub(crate) fn text_field_insert(&mut self, text: &str) {
+        if let Some(edit) = &mut self.tab_edit
+            && edit.line.insert(text)
+        {
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Copiar, pegar y seleccionar todo con un campo de texto activo: van al
+    /// campo y no al pane. Devuelve `false` si la acción no es para el campo.
+    pub(crate) fn text_field_action(&mut self, a: Action) -> bool {
+        let Some(edit) = &mut self.tab_edit else {
+            return false;
+        };
+        match a {
+            Action::SelectAll => {
+                edit.line.select_all();
+                self.needs_redraw = true;
+            }
+            // Sin selección parcial: ⌘C copia solo con todo seleccionado.
+            Action::Copy => {
+                if edit.line.is_all_selected() {
+                    macos::clipboard_set(edit.line.text());
+                }
+            }
+            // Varias líneas se unen con espacios, como al escribirlas.
+            Action::Paste => {
+                if let Some(clip) = macos::clipboard_get() {
+                    self.text_field_insert(&clip);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Procesa la entrada simulada encolada por el IPC.
+    pub(crate) fn run_pending_input(&mut self, el: &ActiveEventLoop) {
+        for input in std::mem::take(&mut self.pending_input) {
+            match input {
+                PendingInput::Chord(c) => {
+                    if self.text_field_active()
+                        && let Some(k) = EditKey::from_chord(&c)
+                    {
+                        self.text_field_key(&k);
+                    } else if let Some(a) = self.keymap.lookup(c.mods, &c.key) {
+                        self.action(a, el);
+                    }
+                }
+                PendingInput::Text(t) => self.text_field_insert(&t),
+            }
+        }
+    }
+
+    pub(crate) fn key(&mut self, event: KeyEvent, el: &ActiveEventLoop) {
+        if self.text_field_active() {
+            if event.state == ElementState::Pressed
+                && let Some(k) = EditKey::from_key(&event, self.modifiers)
+            {
+                self.text_field_key(&k);
+            }
             return;
         }
         if event.state == ElementState::Pressed {

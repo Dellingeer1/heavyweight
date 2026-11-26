@@ -89,11 +89,16 @@ impl App {
     }
 
     pub(crate) fn action(&mut self, a: Action, el: &ActiveEventLoop) {
-        if !matches!(a, Action::RenameTab) && self.tab_edit.is_some() {
-            self.commit_tab_edit();
-        }
         if !matches!(a, Action::Close | Action::CloseProject) {
             self.close_guard.cancel();
+        }
+        // Con un campo de texto activo, ⌘C, ⌘V y ⌘A son del campo; las demás
+        // acciones (salvo volver a renombrar) confirman el renombre.
+        if self.text_field_action(a) {
+            return;
+        }
+        if !matches!(a, Action::RenameTab) && self.tab_edit.is_some() {
+            self.commit_tab_edit();
         }
         match a {
             Action::NewTab => self.new_tab(),
