@@ -6,6 +6,10 @@
 mod actions;
 mod app;
 mod close_guard;
+// Núcleo de la búsqueda (⌘F). Lo usa la barra de búsqueda de la Fase 4
+// (T3); el `allow` se quita entonces.
+#[cfg_attr(not(test), allow(dead_code))]
+mod find;
 mod ipc;
 mod keyboard;
 mod keys;
@@ -39,6 +43,8 @@ use winit::event_loop::{EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::platform::macos::{EventLoopBuilderExtMacOS, OptionAsAlt as WOptionAsAlt};
 use winit::window::Window;
+
+pub use crate::find::REGEX_TOO_COMPLEX;
 
 use crate::close_guard::CloseGuard;
 use crate::keyboard::PendingInput;
