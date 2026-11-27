@@ -185,17 +185,21 @@ dependencias.
 - Sin timers ni costo en reposo: busca solo al escribir o al navegar.
 - Acción `find` en `[keys]`, en el menú y en el README.
 
-**Estado (26 de noviembre de 2026): implementada (T1–T4), falta probarla.**
-T1: editor de línea común (`line_edit`) y `vord type`. T2: núcleo `find.rs`
-(recorrido por línea lógica, smart case, presupuesto, tope 999+). T3: barra
-`⌘F` con búsqueda al escribir y resaltado. T4: navegación con `↩`/`⇧↩` y
-`⌘G`/`⌘⇧G` (más viejas hacia arriba, índice 1 = la más reciente, vuelta en
-los extremos, "↩ busca más atrás" si se agota el presupuesto), origen fijo
-al escribir, `Esc` deja seleccionada la actual, la actual sigue a la salida
-nueva y se recupera tras un resize, y `⌘K` vuelve a buscar. Queda correr con
-el arnés E0.1, E1.9, E2.10 (opcional), E3.7, E3.8, E6.7, E7.7, E8.10 y
-E8.12–E8.15, y las pruebas manuales M11 (teclas muertas e IME en la barra) y
-M12 (clic en `.*`, rueda, clic en el pane y `⌘V`).
+**Estado (27 de noviembre de 2026): hecha.** T1: editor de línea común
+(`line_edit`) y `vord type`. T2: núcleo `find.rs` (recorrido por línea lógica,
+smart case, presupuesto, tope 999+). T3: barra `⌘F` con búsqueda al escribir y
+resaltado. T4: navegación con `↩`/`⇧↩` y `⌘G`/`⌘⇧G` (más viejas hacia arriba,
+índice 1 = la más reciente, vuelta en los extremos, "↩ busca más atrás" si se
+agota el presupuesto), origen fijo al escribir, `Esc` deja seleccionada la
+actual, la actual sigue a la salida nueva y se recupera tras un resize, y `⌘K`
+vuelve a buscar. Con el arnés pasaron E1.9, E2.10, E3.7, E3.8, E6.7, E7.7,
+E8.10 y E8.12–E8.15: reposo con la barra abierta en 0 frames, 3–5 ms por tecla
+con 6 000 líneas largas, 7,8–8,7 ms con 20 000 y +0 MB en 50 ciclos de
+abrir/cerrar. Pendiente para la Fase 6: M11 (teclas muertas e IME en la barra)
+y M12 (clic en `.*`, rueda, clic en el pane y `⌘V`) con el teclado y el mouse
+reales. A vigilar en la regresión: una instancia de prueba terminó una vez sin
+log ni informe de crash durante estas pruebas (26 de noviembre, ~23:17); no se
+repitió en las instancias siguientes.
 
 ### Fase 5: ajustes de escala, solo si el bloque I no cumple
 

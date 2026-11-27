@@ -1019,7 +1019,8 @@ P=$($H first-pane); $H raise
 $H cli key cmd+f cmd+a; $H cli type 'fila 3'
 $H run $P 'clear; for i in $(seq 1 400); do echo "fila $i"; sleep 0.005; done'
 sleep 0.3; $H cli key shift+pageup; sleep 0.3; $H cli key cmd+end
-sleep 6; $H snapshot e8-15; $H cli key shift+pageup   # la salida tarda 4–5 s; sleep 0.3; $H snapshot e8-15-arriba
+sleep 6; $H snapshot e8-15        # la salida tarda 4–5 s
+$H cli key shift+pageup; sleep 0.3; $H snapshot e8-15-arriba
 $H cli key escape
 ```
 PASS: en ambos snapshots las filas cumplen las condiciones de E8.10 y solo
