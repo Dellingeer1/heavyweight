@@ -11,6 +11,7 @@ use vord_render::{FontStyle, Layer, Rgba, Scene};
 use crate::App;
 use crate::term_view::{self, Ctx};
 
+mod find_bar;
 mod overlays;
 mod sidebar;
 mod tabs;
@@ -44,21 +45,30 @@ pub enum Hit {
         parent: Rect,
     },
     Titlebar,
+    /// Barra de búsqueda (⌘F) sobre el pane enfocado.
+    FindBar,
+    /// Botón ".*" de la barra de búsqueda.
+    FindRegex,
 }
 
 impl Hit {
     pub fn is_button(&self) -> bool {
-        !matches!(self, Hit::Pane(_) | Hit::Titlebar | Hit::Divider { .. })
+        !matches!(
+            self,
+            Hit::Pane(_) | Hit::Titlebar | Hit::Divider { .. } | Hit::FindBar
+        )
     }
 
-    /// Cuando varias zonas se superponen: botones sobre tabs, tabs sobre
-    /// divisores, divisores sobre panes y todo sobre la barra de título.
+    /// Cuando varias zonas se superponen: el botón ".*" sobre la barra de
+    /// búsqueda, botones y barra sobre tabs, tabs sobre divisores, divisores
+    /// sobre panes y todo sobre la barra de título.
     fn priority(&self) -> u8 {
         match self {
             Hit::Titlebar => 0,
             Hit::Pane(_) => 1,
             Hit::Divider { .. } => 2,
             Hit::Tab(_) => 3,
+            Hit::FindRegex => 5,
             _ => 4,
         }
     }
@@ -452,7 +462,14 @@ impl App {
         }
 
         // ---------------------------------------------------- overlays
+        if let Some(pane) = self.find.as_ref().map(|b| b.pane)
+            && let Some((_, island)) = visible.iter().find(|(p, _)| *p == pane)
+        {
+            self.draw_find_bar(&mut overlay, &mut hits, *island);
+        }
+        // Con un campo de texto abierto, el preedit se dibuja en el campo.
         if self.tab_edit.is_none()
+            && self.find.is_none()
             && let Some(text) = self.preedit.clone()
             && let Some(fp) = focused
         {
@@ -590,6 +607,7 @@ impl App {
                 .is_valid(ox, oy, focused, window_focused, generation)
         {
             pu.cache.emit(l);
+            self.draw_find_spans(l, pane, ox, oy);
             return;
         }
         let ctx = Ctx {
@@ -618,9 +636,15 @@ impl App {
                 window_focused,
                 generation,
             );
+            // El caché cambió (salida, desplazamiento o geometría): los tramos
+            // resaltados se recalculan ahora, bajo el mismo lock.
+            if let Some(bar) = self.find.as_mut().filter(|b| b.pane == pane) {
+                bar.refresh_spans(&term);
+            }
         }
         pu.dirty = false;
         pu.cache.emit(l);
+        self.draw_find_spans(l, pane, ox, oy);
     }
 
     fn draw_empty(&mut self, l: &mut Layer, main: Rect) {
@@ -680,7 +704,13 @@ mod tests {
             hb(0.0, 40.0, 100.0, 100.0, Hit::Pane(PaneId(1))),
             hb(100.0, 40.0, 100.0, 100.0, Hit::Pane(PaneId(2))),
             hb(96.0, 40.0, 8.0, 100.0, divider.clone()),
+            hb(130.0, 45.0, 60.0, 20.0, Hit::FindBar),
+            hb(170.0, 47.0, 16.0, 16.0, Hit::FindRegex),
         ];
+        // La barra de búsqueda tapa el pane, y su botón ".*" a la barra.
+        assert_eq!(hit_test(&hits, 140.0, 50.0), Some(Hit::FindBar));
+        assert_eq!(hit_test(&hits, 175.0, 50.0), Some(Hit::FindRegex));
+        assert_eq!(hit_test(&hits, 140.0, 70.0), Some(Hit::Pane(PaneId(2))));
         assert_eq!(hit_test(&hits, 150.0, 20.0), Some(Hit::Titlebar));
         assert_eq!(hit_test(&hits, 20.0, 20.0), Some(Hit::Tab(0)));
         assert_eq!(hit_test(&hits, 75.0, 15.0), Some(Hit::CloseTab(0)));

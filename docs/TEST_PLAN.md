@@ -49,7 +49,7 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
 | `$H cli panes [--json]` | Panes; marcas `*` enfocado, `v` visible, `-` sin lanzar |
 | `$H cli agents [--json]` | Agentes y estado (`working`, `blocked`, `idle`, `listo`) |
 | `$H cli key "cmd+t cmd+d"` | Ejecuta atajos de la app (no llega al shell). Con un campo de texto abierto (renombre de un tab, `cmd+shift+e`), las teclas de edición van al campo: `enter` confirma, `escape` cancela, `backspace`, `alt+backspace`, `left`… |
-| `$H cli type TEXTO` | Escribe TEXTO en el campo de texto abierto. Sin campo abierto no hace nada (no llega al shell) |
+| `$H cli type TEXTO` | Escribe TEXTO en el campo de texto abierto (renombre de un tab o barra de búsqueda, `cmd+f`). Sin campo abierto no hace nada (no llega al shell). Con la barra de búsqueda, `cli key alt+cmd+r` alterna el modo regex y `cli key escape` la cierra |
 | `$H run PANE 'comando'` | Escribe un comando en el pane y Enter |
 | `$H cli send --pane P TEXTO` | Bytes crudos al pane (p. ej. `$'\x03'` = Ctrl+C) |
 | `$H first-pane` | Id del primer pane |
@@ -182,6 +182,17 @@ $H cli key cmd+b; sleep 1; S2=$($H cli stats)
 ```
 Calcular frames = `frames(S1)-frames(S0)` y `frames(S2)-frames(S1)`.
 PASS: entre 4 y 15 frames por animación, y 0 frames en un `metrics 5` posterior.
+
+### E1.9 Reposo con la barra de búsqueda abierta
+La barra no tiene caret parpadeante ni timers: abierta y con resultados, no
+dibuja ni trabaja.
+```sh
+P=$($H first-pane); $H raise; $H run $P 'seq 1 3000'; sleep 1
+$H cli key cmd+f; $H cli type 29; sleep 0.5
+for i in 1 2 3; do $H metrics 10; done
+$H cli key escape; sleep 0.5; $H metrics 10
+```
+PASS (mediana), abierta y cerrada: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `occluded == false`.
 
 ```sh
 $H stop
@@ -355,6 +366,45 @@ $H run $P 'for i in $(seq 1 400); do printf "\e[3%dm%s\e[0m\n" $((i%8)) "$(print
 sleep 2; $H cli stats | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("build_us_max", "render_us_max", "instances_last_frame", "reactor_turn_us_max", "term_lock_wait_us_max")})'
 ```
 PASS: `build_us_max <= 8000` (8 ms) y `instances_last_frame` razonable (reportar el valor).
+
+### E3.7 Costo por tecla en la búsqueda con el scrollback lleno
+Cada tecla en la barra recorre el scrollback en el hilo de la UI, bajo el lock
+del `Term`. El texto va en un archivo para que la línea de comando no coincida
+con la consulta. La ventana debe verse: tapada, macOS baja la prioridad del
+proceso y la pasada tarda 2–3 veces más.
+```sh
+python3 -I -c "
+import random; random.seed(1)
+w = ['alpha','beta','gamma','delta','error','agente','target','release','build','modulo','fila','rust','vord']
+open('/tmp/vord-test-$USER/e3-7.txt','w').write(''.join(' '.join(random.choice(w) for _ in range(40))[:196] + '\n' for _ in range(6000)))"
+$H raise; $H run $P "clear; cat /tmp/vord-test-$USER/e3-7.txt"; sleep 2
+$H cli key cmd+f; $H cli stats --reset > /dev/null
+for i in 1 2 3 4 5; do $H cli type q; done; sleep 0.3
+$H cli stats | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_exact", "find_us_max", "build_us_max")})'
+$H cli key cmd+a; $H cli type e; sleep 0.3
+$H cli stats | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_total", "find_exact", "find_us_max")})'
+$H cli key escape
+```
+PASS con `q` (sin coincidencias): `find_state == "none"`, `find_exact == true`,
+`find_us_max <= 8000` y `build_us_max <= 8000`. Con `e`: `find_total == 999`,
+`find_exact == false` (el tope corta la pasada) y `find_us_max <= 8000`.
+
+### E3.8 Presupuesto de la búsqueda con un scrollback de 20 000 líneas
+```sh
+$H stop; printf 'scrollback = 20000\n' > test-results/e3-8.toml
+$H start --config test-results/e3-8.toml; $H raise; P=$($H first-pane)
+python3 -I -c "
+import random; random.seed(2)
+w = ['alpha','beta','gamma','delta','error','agente','target','release','build','modulo','fila','rust','vord']
+open('/tmp/vord-test-$USER/e3-8.txt','w').write(''.join(' '.join(random.choice(w) for _ in range(40))[:196] + '\n' for _ in range(21000)))"
+$H run $P "clear; cat /tmp/vord-test-$USER/e3-8.txt"; sleep 3
+$H cli key cmd+f; $H cli stats --reset > /dev/null; $H cli type qqq; sleep 0.3
+$H cli stats | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_exact", "find_cells_last", "find_us_max")})'
+$H cli ping; $H stop
+```
+PASS: `find_exact == false` (estado `partial`: la pasada se cortó por el
+presupuesto), `find_cells_last <= 1500000 +` columnas del pane,
+`find_us_max <= 10000` y la app responde al `ping`.
 
 ```sh
 $H stop
@@ -834,6 +884,60 @@ $H cli mouse $XY[1] $XY[2]; sleep 0.3; $H metrics 5
 PASS: en `e8-11-file` hay un tooltip debajo de `enlace-local` que dice `file:///etc/hosts (no se abre)`; en `e8-11-sin-cmd` no hay tooltip; en `e8-11-web` dice `https://example.com/ruta`, sin "(no se abre)"; `metrics` da `frames == 0`.
 El filtro de esquemas lo cubren los tests de `links.rs`; el `⌘clic` real es la prueba manual M10.
 
+### E8.12 Búsqueda: resaltado y contador
+```sh
+F='import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_index", "find_total", "focused_display_offset")})'
+P=$($H first-pane); $H raise
+$H run $P 'clear; for i in $(seq 1 300); do echo "fila $i"; done'; sleep 1
+$H cli key cmd+f; $H cli type 'fila 2'; sleep 0.3
+$H cli stats | python3 -I -c "$F"; $H snapshot e8-12
+$H cli key escape; $H cli key cmd+end
+$H cli key cmd+f cmd+a; $H cli type 'fila 12'; sleep 0.3
+$H cli stats | python3 -I -c "$F"; $H snapshot e8-12-revelar
+$H cli key escape
+```
+PASS: con `fila 2`, `find_total == 111`, `find_index == 1` y
+`focused_display_offset == 0`; en `e8-12`, las filas `fila 2xx` visibles tienen
+resaltadas exactamente las 6 celdas de "fila 2", `fila 299` en el color de la
+actual (con borde) y la barra dice "1/111". Con `fila 12`, `find_total == 11`,
+`find_index == 1` y `focused_display_offset > 0`: en `e8-12-revelar` se ve
+`fila 129` resaltada como actual y no queda bajo la barra.
+
+### E8.13 Búsqueda: smart case, regex e inválida
+Los textos se generan con escapes para que la línea de comando no coincida.
+```sh
+F='import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_regex", "find_total", "find_spans")})'
+$H cli key cmd+t; sleep 1; $H raise; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
+$H run $P "clear; printf '\\x45rror \\x65rror \\x45RROR\\n\\x66ila 10\\n\\x66ila 15\\n\\x66ila 150\\n'"; sleep 0.5
+$H cli key cmd+f cmd+a; $H cli type error; sleep 0.3; $H cli stats | python3 -I -c "$F"
+$H cli key cmd+a; $H cli type Error; sleep 0.3; $H cli stats | python3 -I -c "$F"
+$H cli key "alt+cmd+r cmd+a"; $H cli type 'fila 1[0-9]$'; sleep 0.3; $H cli stats | python3 -I -c "$F"; $H snapshot e8-13-regex
+$H cli key cmd+a; $H cli type '('; sleep 0.3; $H cli stats | python3 -I -c "$F"; $H snapshot e8-13-invalida
+$H cli key "alt+cmd+r escape"
+```
+(Si la barra se abre en modo regex porque lo recuerda de antes, el primer
+`find_regex` sale `true`: alternar con `alt+cmd+r` hasta que sea `false`.)
+PASS: `error` → `find_total == 3`; `Error` → 1; con `find_regex == true`,
+`fila 1[0-9]$` → 2 (`fila 10` y `fila 15`, no `fila 150`); `(` →
+`find_state == "invalid"` y `find_spans == 0`: en `e8-13-invalida` no hay nada
+resaltado y la barra dice "Regex inválida".
+
+### E8.15 Resaltado de la búsqueda con salida continua
+Como E8.10 (sin el split, que cierra la barra), con la barra abierta: el
+resaltado se recalcula cada vez que se reconstruye el caché del pane.
+```sh
+P=$($H first-pane); $H raise
+$H cli key cmd+f cmd+a; $H cli type 'fila 3'
+$H run $P 'clear; for i in $(seq 1 400); do echo "fila $i"; sleep 0.005; done'
+sleep 0.3; $H cli key shift+pageup; sleep 0.3; $H cli key cmd+end
+sleep 3; $H snapshot e8-15; $H cli key shift+pageup; sleep 0.3; $H snapshot e8-15-arriba
+$H cli key escape
+```
+PASS: en ambos snapshots las filas cumplen las condiciones de E8.10 y solo
+están resaltadas `fila 3`, `fila 30–39` y `fila 300–399`, exactamente sobre
+las 6 celdas de "fila 3"; `fila 400` no. El contador puede decir "Sin
+resultados": se calcula al escribir, antes de la salida.
+
 ```sh
 $H stop
 ```
@@ -1024,6 +1128,8 @@ ejecuta el subagente. Anotar el resultado en el reporte con el ID.
 | M7 | Arrastrar una selección por encima y por debajo del pane | El scrollback se desplaza, más rápido cuanto más lejos; al soltar, `$H metrics 5` da `frames == 0` |
 | M8 | Reordenar proyectos arrastrándolos en el panel lateral y reiniciar | El orden se mantiene; `frames == 0` después de soltar |
 | M9 | `⌘Q` con un agente trabajando | Aparece el diálogo; "Cancelar" deja todo igual |
+| M11 | Barra de búsqueda (`⌘F`) con teclas muertas (`´` + `e`) y con el IME japonés (`nihongo`) | El texto en composición se ve dentro de la barra (no en el cursor de la terminal), la ventana de candidatos aparece junto a la barra y lo confirmado queda en la consulta |
+| M12 | Con la barra abierta: clic en `.*`, rueda sobre la barra, clic en el pane, `⌘V` con texto de varias líneas | `.*` alterna regex y vuelve a buscar; la rueda desplaza el pane; el clic en el pane selecciona texto y la barra sigue abierta; `⌘V` pega en la barra solo la primera línea |
 | M10 | `⌘click` en una URL y en un hipervínculo OSC 8 (`printf '\e]8;;https://example.com\e\\enlace\e]8;;\e\\\n'`); luego en uno a `file:///etc/hosts` | Los dos primeros abren el navegador; el de `file://` no abre nada y muestra el aviso "No se abren enlaces file" |
 
 ---

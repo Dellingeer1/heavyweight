@@ -280,11 +280,13 @@ impl App {
         if self.session.remove_pane(pane) {
             self.after_layout_change();
         }
+        self.prune_find();
         self.update_badge();
     }
 
     pub(crate) fn after_layout_change(&mut self) {
         self.prune_tab_edit();
+        self.prune_find();
         self.refresh_projects();
         self.mark_seen_visible();
         self.invalidate_all();

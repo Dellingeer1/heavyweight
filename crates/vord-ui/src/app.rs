@@ -374,6 +374,14 @@ impl App {
     }
 
     fn update_ime_area(&mut self) {
+        // Con la barra de búsqueda (y sin renombre de tab), la ventana de
+        // candidatos va junto a su caret.
+        if self.tab_edit.is_none()
+            && let Some(caret) = self.find.as_ref().and_then(|b| b.caret)
+        {
+            self.set_ime_area(caret.x, caret.y, caret.w, caret.h);
+            return;
+        }
         let (Some(p), Some(r)) = (self.session.focused_pane(), &self.renderer) else {
             return;
         };
@@ -389,20 +397,24 @@ impl App {
         });
         let x = content.x + col as f32 * m.width;
         let y = content.y + line as f32 * m.height;
+        self.set_ime_area(x, y, m.width, m.height);
+    }
+
+    fn set_ime_area(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let key = (
             x.round() as i32,
             y.round() as i32,
-            m.width.round() as i32,
-            m.height.round() as i32,
+            w.round() as i32,
+            h.round() as i32,
         );
         if self.last_ime_area == Some(key) {
             return;
         }
         self.last_ime_area = Some(key);
-        if let Some(w) = &self.window {
-            w.set_ime_cursor_area(
+        if let Some(win) = &self.window {
+            win.set_ime_cursor_area(
                 PhysicalPosition::new(x as f64, y as f64),
-                PhysicalSize::new(m.width as f64, m.height as f64),
+                PhysicalSize::new(w as f64, h as f64),
             );
         }
     }

@@ -6,10 +6,8 @@
 mod actions;
 mod app;
 mod close_guard;
-// Núcleo de la búsqueda (⌘F). Lo usa la barra de búsqueda de la Fase 4
-// (T3); el `allow` se quita entonces.
-#[cfg_attr(not(test), allow(dead_code))]
 mod find;
+mod find_bar;
 mod ipc;
 mod keyboard;
 mod keys;
@@ -47,6 +45,7 @@ use winit::window::Window;
 pub use crate::find::REGEX_TOO_COMPLEX;
 
 use crate::close_guard::CloseGuard;
+use crate::find_bar::{FindBar, FindMemory};
 use crate::keyboard::PendingInput;
 use crate::keys::{AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
@@ -140,6 +139,10 @@ pub struct App {
     needs_redraw: bool,
     pub preedit: Option<String>,
     pub tab_edit: Option<TabEdit>,
+    /// Barra de búsqueda (⌘F) abierta, ligada a un pane.
+    pub find: Option<FindBar>,
+    /// Consulta y modo regex de la última barra, para reabrirla igual.
+    find_memory: FindMemory,
     last_ime_area: Option<(i32, i32, i32, i32)>,
     pub started: Instant,
     last_tick: Option<Instant>,
@@ -240,6 +243,8 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         needs_redraw: true,
         preedit: None,
         tab_edit: None,
+        find: None,
+        find_memory: FindMemory::default(),
         last_ime_area: None,
         started: Instant::now(),
         last_tick: None,

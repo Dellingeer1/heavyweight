@@ -6,6 +6,7 @@ use vord_core::config::OptionAsAlt;
 use winit::event::{ElementState, KeyEvent};
 use winit::event_loop::ActiveEventLoop;
 
+use crate::find_bar::is_regex_toggle;
 use crate::keys::{Action, Chord, EncodeOpts};
 use crate::line_edit::EditKey;
 use crate::{App, keys, macos};
@@ -15,54 +16,70 @@ use crate::{App, keys, macos};
 /// teclado real salvo que nunca llega al pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingInput {
-    /// Acorde: al campo de texto si hay uno y es una tecla de edición; si no,
-    /// al keymap. Sin campo ni atajo, se ignora.
+    /// Acorde: al campo de texto si hay uno y es una tecla de edición (o ⌥⌘R
+    /// con la barra de búsqueda); si no, al keymap. Sin campo ni atajo, se
+    /// ignora.
     Chord(Chord),
     /// Texto para el campo de texto activo; sin campo, se ignora.
     Text(String),
 }
 
 impl App {
-    /// Hay un campo de texto con el foco del teclado (hoy, el renombre de un
-    /// tab). Mientras tanto ninguna tecla llega al pane.
+    /// Hay un campo de texto con el foco del teclado: el renombre de un tab o
+    /// la barra de búsqueda (si están los dos, manda el renombre). Mientras
+    /// tanto ninguna tecla llega al pane.
     pub(crate) fn text_field_active(&self) -> bool {
-        self.tab_edit.is_some()
+        self.tab_edit.is_some() || self.find.is_some()
     }
 
     /// Tecla de edición para el campo de texto activo.
     pub(crate) fn text_field_key(&mut self, key: &EditKey) {
         if self.tab_edit.is_some() {
             self.tab_edit_key(key);
+        } else if self.find.is_some() {
+            self.find_key(key);
         }
     }
 
     /// Texto (IME, pegado o `vord type`) para el campo de texto activo.
     pub(crate) fn text_field_insert(&mut self, text: &str) {
-        if let Some(edit) = &mut self.tab_edit
-            && edit.line.insert(text)
-        {
-            self.needs_redraw = true;
+        if let Some(edit) = &mut self.tab_edit {
+            if edit.line.insert(text) {
+                self.needs_redraw = true;
+            }
+        } else if self.find.is_some() {
+            self.find_insert(text);
         }
     }
 
     /// Copiar, pegar y seleccionar todo con un campo de texto activo: van al
     /// campo y no al pane. Devuelve `false` si la acción no es para el campo.
+    /// Con la barra de búsqueda, ⌘C sin todo seleccionado copia la selección
+    /// del pane.
     pub(crate) fn text_field_action(&mut self, a: Action) -> bool {
-        let Some(edit) = &mut self.tab_edit else {
+        let line = if let Some(edit) = &mut self.tab_edit {
+            &mut edit.line
+        } else if let Some(bar) = &mut self.find {
+            if a == Action::Copy && (!bar.line.is_all_selected() || bar.line.text().is_empty()) {
+                return false;
+            }
+            &mut bar.line
+        } else {
             return false;
         };
         match a {
             Action::SelectAll => {
-                edit.line.select_all();
+                line.select_all();
                 self.needs_redraw = true;
             }
             // Sin selección parcial: ⌘C copia solo con todo seleccionado.
             Action::Copy => {
-                if edit.line.is_all_selected() {
-                    macos::clipboard_set(edit.line.text());
+                if line.is_all_selected() {
+                    macos::clipboard_set(line.text());
                 }
             }
-            // Varias líneas se unen con espacios, como al escribirlas.
+            // En el renombre, varias líneas se unen con espacios, como al
+            // escribirlas; en la barra de búsqueda se usa la primera.
             Action::Paste => {
                 if let Some(clip) = macos::clipboard_get() {
                     self.text_field_insert(&clip);
@@ -78,7 +95,10 @@ impl App {
         for input in std::mem::take(&mut self.pending_input) {
             match input {
                 PendingInput::Chord(c) => {
-                    if self.text_field_active()
+                    if self.tab_edit.is_none() && self.find.is_some() {
+                        let edit = EditKey::from_chord(&c);
+                        self.find_chord(c.mods, Some(c.key), edit, el);
+                    } else if self.text_field_active()
                         && let Some(k) = EditKey::from_chord(&c)
                     {
                         self.text_field_key(&k);
@@ -91,7 +111,41 @@ impl App {
         }
     }
 
+    /// Tecla con la barra de búsqueda abierta, del teclado o del IPC: ⌥⌘R
+    /// alterna el modo regex; los atajos con ⌘ o ⌃ del keymap van primero
+    /// (⌘End baja al final del pane y no mueve el caret); después, la edición;
+    /// por último, el resto del keymap (p. ej. ⇧RePág desplaza el pane).
+    fn find_chord(
+        &mut self,
+        mods: u8,
+        key: Option<String>,
+        edit: Option<EditKey>,
+        el: &ActiveEventLoop,
+    ) {
+        if is_regex_toggle(mods, key.as_deref()) {
+            self.toggle_find_regex();
+            return;
+        }
+        let action = key.and_then(|k| self.keymap.lookup(mods, &k));
+        let shortcut = mods & (keys::MOD_CMD | keys::MOD_CTRL) != 0;
+        match (action, edit) {
+            (Some(a), _) if shortcut => self.action(a, el),
+            (_, Some(e)) => self.find_key(&e),
+            (Some(a), None) => self.action(a, el),
+            (None, None) => {}
+        }
+    }
+
     pub(crate) fn key(&mut self, event: KeyEvent, el: &ActiveEventLoop) {
+        // Con la barra de búsqueda abierta nada llega al pane.
+        if self.tab_edit.is_none() && self.find.is_some() {
+            if event.state == ElementState::Pressed {
+                let mods = keys::mods_bits(self.modifiers);
+                let edit = EditKey::from_key(&event, self.modifiers);
+                self.find_chord(mods, keys::chord_key(&event), edit, el);
+            }
+            return;
+        }
         if self.text_field_active() {
             if event.state == ElementState::Pressed
                 && let Some(k) = EditKey::from_key(&event, self.modifiers)

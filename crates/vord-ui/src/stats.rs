@@ -25,6 +25,12 @@ pub(crate) struct UiStats {
     /// Últimas muestras de latencia de entrada (µs) y total de muestras.
     input_latency: VecDeque<u32>,
     input_latency_count: u64,
+    /// Pasadas de la barra de búsqueda: celdas y µs de la última, máximo y
+    /// cantidad.
+    find_cells_last: u64,
+    find_us_last: u64,
+    find_us_max: u64,
+    find_passes: u64,
 }
 
 /// Cuántas muestras de latencia de entrada se guardan para calcular percentiles.
@@ -52,6 +58,13 @@ impl UiStats {
         self.render_us_total += render_us;
         self.render_us_max = self.render_us_max.max(render_us);
         self.instances_last = instances;
+    }
+
+    pub(crate) fn record_find_pass(&mut self, cells: u64, us: u64) {
+        self.find_cells_last = cells;
+        self.find_us_last = us;
+        self.find_us_max = self.find_us_max.max(us);
+        self.find_passes += 1;
     }
 
     pub(crate) fn record_lock_wait(&mut self, us: u64) {
@@ -82,6 +95,7 @@ impl UiStats {
         self.build_us_max = 0;
         self.render_us_max = 0;
         self.lock_wait_us_max = 0;
+        self.find_us_max = 0;
         self.input_latency.clear();
     }
 }
@@ -144,6 +158,34 @@ impl App {
         m.insert("workspaces".into(), json!(self.session.workspaces.len()));
         m.insert("grid_lines_total".into(), json!(lines));
         m.insert("grid_cells_total".into(), json!(cells));
+        let bar = self.find.as_ref();
+        m.insert("find_open".into(), json!(bar.is_some()));
+        m.insert(
+            "find_state".into(),
+            json!(bar.map_or("closed", |b| b.state.as_str())),
+        );
+        m.insert(
+            "find_query".into(),
+            json!(bar.map_or("", |b| b.line.text())),
+        );
+        m.insert("find_regex".into(), json!(bar.is_some_and(|b| b.regex)));
+        m.insert("find_index".into(), json!(bar.and_then(|b| b.index)));
+        m.insert("find_total".into(), json!(bar.map_or(0, |b| b.total)));
+        m.insert("find_exact".into(), json!(bar.is_some_and(|b| b.exact)));
+        m.insert("find_spans".into(), json!(bar.map_or(0, |b| b.spans.len())));
+        m.insert("find_cells_last".into(), json!(self.stats.find_cells_last));
+        m.insert("find_us_last".into(), json!(self.stats.find_us_last));
+        m.insert("find_us_max".into(), json!(self.stats.find_us_max));
+        m.insert("find_passes".into(), json!(self.stats.find_passes));
+        m.insert(
+            "focused_display_offset".into(),
+            json!(
+                self.session
+                    .focused_pane()
+                    .and_then(|p| self.panes.get(&p))
+                    .map_or(0, |pu| pu.handle.term.lock().grid().display_offset())
+            ),
+        );
         m.insert(
             "agents".into(),
             json!(self.panes.values().filter(|p| p.agent.is_some()).count()),

@@ -93,7 +93,8 @@ impl App {
             self.close_guard.cancel();
         }
         // Con un campo de texto activo, ⌘C, ⌘V y ⌘A son del campo; las demás
-        // acciones (salvo volver a renombrar) confirman el renombre.
+        // acciones (salvo volver a renombrar) confirman el renombre. La barra
+        // de búsqueda sigue abierta: se cierra sola si cambia el pane enfocado.
         if self.text_field_action(a) {
             return;
         }
@@ -191,6 +192,13 @@ impl App {
                     pu.dirty = true;
                     self.reactor.write(p, b"\x0c".to_vec());
                     self.needs_redraw = true;
+                }
+            }
+            Action::Find => self.open_find(),
+            // La navegación es de T4; por ahora solo abren la barra.
+            Action::FindNext | Action::FindPrev => {
+                if self.find.is_none() {
+                    self.open_find();
                 }
             }
             Action::Copy => self.copy(),

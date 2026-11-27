@@ -76,6 +76,13 @@ pub struct Theme {
     pub accent: Color,
     pub cursor: Color,
     pub selection: Color,
+    /// Coincidencias de la búsqueda (⌘F), translúcidas sobre el fondo de la
+    /// celda. No configurables.
+    pub search_match: Color,
+    /// Coincidencia actual de la búsqueda; se dibuja con borde
+    /// `search_focus_border`.
+    pub search_focus: Color,
+    pub search_focus_border: Color,
     pub working: Color,
     pub blocked: Color,
     pub idle: Color,
@@ -102,6 +109,9 @@ impl Theme {
             accent: Color::hex(0x61afef),
             cursor: Color::hex(0x528bff),
             selection: Color::hex(0x3e4451),
+            search_match: Color::hex(0xe5c07b).with_alpha(0.3),
+            search_focus: Color::hex(0xd19a66).with_alpha(0.6),
+            search_focus_border: Color::hex(0xffb86c),
             working: Color::hex(0x61afef),
             blocked: Color::hex(0xe5c07b),
             idle: Color::hex(0x5c6370),

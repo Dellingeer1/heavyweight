@@ -83,7 +83,7 @@ impl App {
     fn update_cursor(&self, hit: Option<&Hit>) {
         if let Some(w) = &self.window {
             w.set_cursor(match hit {
-                Some(Hit::Pane(_)) => CursorIcon::Text,
+                Some(Hit::Pane(_) | Hit::FindBar) => CursorIcon::Text,
                 Some(Hit::Divider {
                     dir: SplitDir::Horizontal,
                     ..
@@ -577,6 +577,14 @@ impl App {
                     parent,
                 });
             }
+            // Clic en el campo: quita la selección y deja el cursor donde estaba.
+            Some(Hit::FindBar) => {
+                if let Some(bar) = &mut self.find {
+                    bar.line.deselect();
+                    self.needs_redraw = true;
+                }
+            }
+            Some(Hit::FindRegex) => self.toggle_find_regex(),
             Some(Hit::Pane(p)) => {
                 if self.session.focused_pane() != Some(p) {
                     self.session.focus_pane(p);
@@ -689,8 +697,14 @@ impl App {
     }
 
     pub(crate) fn wheel(&mut self, delta: MouseScrollDelta) {
-        let Some(Hit::Pane(p)) = self.hit_at(self.mouse.0, self.mouse.1) else {
-            return;
+        // La rueda sobre la barra de búsqueda desplaza su pane.
+        let p = match self.hit_at(self.mouse.0, self.mouse.1) {
+            Some(Hit::Pane(p)) => p,
+            Some(Hit::FindBar | Hit::FindRegex) => match &self.find {
+                Some(bar) => bar.pane,
+                None => return,
+            },
+            _ => return,
         };
         let (_, ch) = self.cell_metrics();
         let lines = match delta {

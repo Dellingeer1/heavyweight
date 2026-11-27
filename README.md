@@ -69,6 +69,8 @@ lee la pantalla del agente con reglas en `assets/manifests/*.toml`.
 | `⌘N` / `⌘⇧W` | Abrir proyecto / cerrar proyecto |
 | `⌘↩` | Zoom del pane |
 | `⌘K`, `⌘C`, `⌘V`, `⌘A` | Limpiar, copiar, pegar, seleccionar todo |
+| `⌘F` | Buscar en el scrollback (`⌥⌘R` alterna expresión regular, `Esc` cierra) |
+| `⌘G` / `⌘⇧G` | Buscar siguiente / anterior (por ahora solo abren la barra) |
 | `⌘=` `⌘-` `⌘0` | Tamaño de fuente |
 | `⌘,` / `⌘⇧R` | Abrir / recargar la configuración |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
@@ -82,6 +84,27 @@ comandos), el nombre del agente o la carpeta del pane.
 
 Al arrastrar una selección por encima o por debajo del pane, el scrollback se
 desplaza, más rápido cuanto más lejos del borde.
+
+### Búsqueda
+
+`⌘F` abre una barra arriba a la derecha del pane; si ya está abierta, vuelve a
+seleccionar su texto. Al escribir se resaltan las coincidencias visibles, la
+actual en otro color, y la barra muestra su posición desde abajo ("1/17": 1 es
+la más reciente) o "999+" si hay más de 999. La actual es la primera por
+encima del final de la vista, que se desplaza si no se ve o queda bajo la
+barra.
+
+- Con alguna mayúscula distingue mayúsculas (smart case); `⌥⌘R` o el botón
+  `.*` alternan expresión regular.
+- `Esc` cierra la barra, y también se cierra al cambiar de pane o de tab. Al
+  reabrirla recuerda la última consulta y el modo.
+- El contador se calcula al escribir: la salida nueva no lo actualiza (el
+  resaltado sí).
+- Mientras está abierta, las teclas van a la barra y nunca al pane; los atajos
+  con `⌘` siguen funcionando (`⌘End` baja al final, `⇧RePág` sube una página).
+  `⌘V` pega en la barra la primera línea del portapapeles.
+- Cada búsqueda revisa como máximo unos 1,5 millones de celdas (~8 ms): con
+  un scrollback muy grande el contador no es exacto ("1/40+").
 
 Los programas pueden mostrar hipervínculos (OSC 8) cuyo texto no coincide con
 el destino. Con `⌘` sobre uno, un tooltip muestra el destino real, y `⌘click`
@@ -128,7 +151,7 @@ vord new-tab --cwd ~/Proyectos/x --command claude
 vord send --pane 12 "npm test"
 vord rename-tab "API"                     # renombra el tab del pane actual (sin nombre: automático)
 vord snapshot /tmp/vord.png            # depuración: PNG de la ventana
-vord key "cmd+t cmd+d"                    # automatización: atajos (o, renombrando un tab, enter/escape/backspace)
+vord key "cmd+t cmd+d"                    # automatización: atajos (o, con un campo abierto —renombre de tab o búsqueda—, enter/escape/backspace; alt+cmd+r alterna regex en la búsqueda)
 vord type "API"                           # pruebas: escribe en el campo de texto abierto; sin campo no hace nada
 vord stats [--reset]                      # contadores internos (frames, reactor, atlas, latencia de entrada)
 ```
@@ -157,6 +180,14 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src
 
 - Banderas (🇨🇱) y emoji compuestos con ZWJ (👨‍👩‍👧) se ven como piezas separadas:
   `alacritty_terminal` no agrupa grafemas en una sola celda.
+- Búsqueda:
+  - una coincidencia no cruza saltos de línea reales (sí líneas envueltas);
+  - `^` vale al inicio de la línea solo al comienzo del patrón (`^error`);
+    dentro de una alternativa (`a|^b`) puede coincidir en medio de la línea;
+  - `$` es el final del texto de la línea, sin los espacios del final;
+  - `\b` y `\B` son límites de palabra ASCII;
+  - los acentos combinantes no se ven: `e` seguida de un acento combinante se
+    encuentra con `e`, no con `é`.
 
 ## Pruebas
 

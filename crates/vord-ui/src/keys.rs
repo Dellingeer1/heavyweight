@@ -37,6 +37,9 @@ pub enum Action {
     Copy,
     Paste,
     SelectAll,
+    Find,
+    FindNext,
+    FindPrev,
     FontBigger,
     FontSmaller,
     FontReset,
@@ -86,6 +89,9 @@ impl Action {
             "copy" => Self::Copy,
             "paste" => Self::Paste,
             "select_all" => Self::SelectAll,
+            "find" => Self::Find,
+            "find_next" => Self::FindNext,
+            "find_prev" => Self::FindPrev,
             "font_bigger" => Self::FontBigger,
             "font_smaller" => Self::FontSmaller,
             "font_reset" => Self::FontReset,
@@ -127,6 +133,9 @@ impl Action {
             Self::Copy => "Copiar".into(),
             Self::Paste => "Pegar".into(),
             Self::SelectAll => "Seleccionar todo".into(),
+            Self::Find => "Buscar…".into(),
+            Self::FindNext => "Buscar siguiente".into(),
+            Self::FindPrev => "Buscar anterior".into(),
             Self::FontBigger => "Agrandar fuente".into(),
             Self::FontSmaller => "Achicar fuente".into(),
             Self::FontReset => "Tamaño de fuente original".into(),
@@ -321,6 +330,9 @@ impl Keymap {
         bind("cmd+c", Action::Copy);
         bind("cmd+v", Action::Paste);
         bind("cmd+a", Action::SelectAll);
+        bind("cmd+f", Action::Find);
+        bind("cmd+g", Action::FindNext);
+        bind("cmd+shift+g", Action::FindPrev);
         bind("cmd+=", Action::FontBigger);
         bind("cmd++", Action::FontBigger);
         bind("cmd+-", Action::FontSmaller);
@@ -831,6 +843,31 @@ mod tests {
         assert_eq!(k.lookup(MOD_CMD, "k"), None);
         assert_eq!(k.lookup(MOD_CMD | MOD_ALT, "3"), Some(Action::Project(3)));
         assert_eq!(Action::parse("tab_4"), Some(Action::Tab(4)));
+    }
+
+    #[test]
+    fn find_bindings() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(k.lookup(MOD_CMD, "f"), Some(Action::Find));
+        assert_eq!(k.lookup(MOD_CMD, "g"), Some(Action::FindNext));
+        assert_eq!(k.lookup(MOD_CMD | MOD_SHIFT, "g"), Some(Action::FindPrev));
+        // ⌥⌘R alterna el modo regex dentro de la barra: no es un atajo global.
+        assert_eq!(k.lookup(MOD_CMD | MOD_ALT, "r"), None);
+        // Sin choques: cada acción de búsqueda tiene un único atajo por defecto.
+        for a in [Action::Find, Action::FindNext, Action::FindPrev] {
+            assert_eq!(k.map.values().filter(|x| **x == a).count(), 1, "{a:?}");
+        }
+        assert_eq!(
+            k.chord_for(Action::Find).unwrap().to_muda().unwrap(),
+            "Cmd+F"
+        );
+        assert_eq!(
+            k.chord_for(Action::FindPrev).unwrap().to_muda().unwrap(),
+            "Cmd+Shift+G"
+        );
+        assert_eq!(Action::parse("find"), Some(Action::Find));
+        assert_eq!(Action::parse("find_next"), Some(Action::FindNext));
+        assert_eq!(Action::parse("find_prev"), Some(Action::FindPrev));
     }
 
     #[test]

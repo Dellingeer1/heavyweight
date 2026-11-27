@@ -73,6 +73,10 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &a(Action::Paste),
         &a(Action::SelectAll),
         &PredefinedMenuItem::separator(),
+        &a(Action::Find),
+        &a(Action::FindNext),
+        &a(Action::FindPrev),
+        &PredefinedMenuItem::separator(),
         &a(Action::Clear),
     ]);
 

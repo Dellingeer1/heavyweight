@@ -229,6 +229,13 @@ impl log::Log for FileLogger {
     }
 
     fn log(&self, r: &log::Record) {
+        // El DFA de la búsqueda se rinde con una regex patológica y lo avisa
+        // con un WARN por línea revisada: se cuenta (la barra ⌘F muestra
+        // "Regex muy compleja") y no se escribe, para no inundar el log.
+        if is_regex_too_complex(r) {
+            vord_ui::REGEX_TOO_COMPLEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         if !self.enabled(r.metadata()) {
             return;
         }
@@ -249,6 +256,13 @@ impl log::Log for FileLogger {
     }
 
     fn flush(&self) {}
+}
+
+/// WARN "Regex exceeded complexity limit" de `alacritty_terminal::term::search`.
+fn is_regex_too_complex(r: &log::Record) -> bool {
+    r.level() == log::Level::Warn
+        && r.target() == "alacritty_terminal::term::search"
+        && r.args().as_str() == Some("Regex exceeded complexity limit")
 }
 
 fn init_logger() {
@@ -280,7 +294,9 @@ fn init_logger() {
         level,
     }));
     if log::set_logger(logger).is_ok() {
-        log::set_max_level(level);
+        // Al menos WARN, para que llegue el aviso de la regex patológica
+        // aunque `VORD_LOG=error`; `enabled` filtra lo demás.
+        log::set_max_level(level.max(log::LevelFilter::Warn));
     }
 }
 
@@ -767,6 +783,36 @@ fn apply_agy_hooks(root: &mut serde_json::Value, exe: &Path, install: bool) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regex_complexity_warn_is_detected() {
+        let check = |level, target: &str, msg: std::fmt::Arguments| {
+            is_regex_too_complex(
+                &log::Record::builder()
+                    .level(level)
+                    .target(target)
+                    .args(msg)
+                    .build(),
+            )
+        };
+        let t = "alacritty_terminal::term::search";
+        assert!(check(
+            log::Level::Warn,
+            t,
+            format_args!("Regex exceeded complexity limit")
+        ));
+        assert!(!check(
+            log::Level::Debug,
+            t,
+            format_args!("Regex exceeded complexity limit")
+        ));
+        assert!(!check(log::Level::Warn, t, format_args!("otro aviso")));
+        assert!(!check(
+            log::Level::Warn,
+            "alacritty_terminal::term",
+            format_args!("Regex exceeded complexity limit")
+        ));
+    }
 
     #[test]
     fn hooks_merge_and_remove() {

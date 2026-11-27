@@ -31,17 +31,20 @@ un tema:
   y los cambios de estado de los agentes.
 - `actions`, `keyboard`, `mouse`, `tab_edit`: entrada del usuario. `keys`
   codifica las teclas para el PTY y `links` decide qué enlaces se abren.
-  `line_edit` es el editor de una línea de los campos de texto (hoy, el
-  renombre de un tab): con un campo abierto, el teclado, ⌘C/⌘V/⌘A y el IME van
-  al campo y nunca al pane. `vord key` y `vord type` encolan su entrada
+  `line_edit` es el editor de una línea de los campos de texto (el renombre de
+  un tab y la barra de búsqueda): con un campo abierto, el teclado, ⌘C/⌘V/⌘A y
+  el IME van al campo y nunca al pane. `vord key` y `vord type` encolan su entrada
   (`PendingInput`) y se enrutan igual que el teclado tras atender el socket.
+- `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
+  pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `vord stats`. `session_io`: guardado de la sesión y recarga de la config.
-- `view/`: la escena (barra de tabs, panel lateral, panes y overlays) y las
-  heurísticas de títulos. `term_view` arma las filas de un pane con caché.
+- `view/`: la escena (barra de tabs, panel lateral, panes, barra de búsqueda
+  y overlays) y las heurísticas de títulos. `term_view` arma las filas de un pane con caché.
 - Lógica pura con tests, sin ventana: `close_guard` (confirmación al
   cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`
-  y `view/titles`.
+  `view/titles`, `view::find_bar::{bar_rect, covered_cells}`, `find` y las
+  reglas de `find_bar` (`should_close`, `status_text`).
 
 ## Flujo de datos
 
@@ -118,6 +121,42 @@ un tema:
 - Cada pane tiene una caché de instancias por fila: solo se reconstruyen las
   filas que marca `Term::damage()`, y el pane entero cuando cambian geometría,
   foco, scroll, selección, fuente o tema.
+- El resaltado de la búsqueda son rects translúcidos que se agregan después
+  de emitir el caché del pane: quedan sobre el fondo de las celdas y bajo el
+  texto (en cada capa los rects van antes que los glifos), y nunca reconstruyen
+  filas.
+
+## Búsqueda
+
+- ⌘F abre una barra (overlay arriba a la derecha del pane enfocado, sin
+  reservar filas: eso cambiaría el tamaño del PTY). Hay una sola, en
+  `App.find`, ligada a un pane; se cierra con Esc, al cambiar el pane enfocado
+  o si el pane muere, y recuerda la consulta y el modo regex.
+- Todo corre en el hilo de la UI, bajo el lock del `Term` (el reactor espera):
+  sin hilos ni timers nuevos. La búsqueda corre solo al abrir la barra, al
+  escribir en ella o al alternar el modo regex; sin debounce. En reposo con la
+  barra abierta no hay frames ni trabajo.
+- El motor (`find.rs`) recorre el grid por línea lógica, siempre hacia la
+  derecha y hasta la última celda no vacía, con las primitivas de
+  `alacritty_terminal::term::search` (sin tocar `vendor/`): así evita dos
+  fallos de la búsqueda global de vendor (coincidencias perdidas tras una celda
+  ancha y solapadas hacia la izquierda). Smart case, escape del modo literal y
+  `\b` ASCII son propios.
+- Cada pasada tiene un presupuesto (`SCAN_BUDGET_CELLS`, 1,5 M celdas, ~8 ms) y
+  un tope de 999 coincidencias: cuenta de abajo hacia arriba desde el final de
+  la vista, elige como actual la primera por encima y, si no se ve o queda bajo
+  la barra, desplaza la vista (`reveal_offset`). El contador se calcula al
+  escribir; la salida nueva no lo actualiza.
+- Los tramos visibles se recalculan bajo el mismo lock solo tras una pasada o
+  cuando `term_view::update` reconstruye el caché del pane (salida,
+  desplazamiento, geometría); con el caché vigente se reutilizan.
+- Si el DFA perezoso de vendor se rinde con una regex patológica, registra un
+  WARN por línea: el logger del binario lo descarta y cuenta en
+  `vord_ui::REGEX_TOO_COMPLEX`, y la pasada aborta ("Regex muy compleja").
+- Con la barra abierta: ⌥⌘R alterna regex; los atajos con ⌘ o ⌃ del keymap van
+  primero (⌘End baja al final); después la edición; ninguna tecla llega al
+  pane. El IME confirma en la barra, su preedit se dibuja en ella y la ventana
+  de candidatos se ubica en su caret.
 
 ## Agentes
 

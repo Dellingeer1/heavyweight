@@ -63,6 +63,8 @@ pub enum Compiled {
 }
 
 /// Sentido de un paso: ↩ va a las más viejas (arriba), ⇧↩ a las más nuevas.
+// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
     Older,
@@ -89,6 +91,8 @@ pub struct Scan {
 
 /// Punto desde el que sigue un paso: una coincidencia o un paso que agotó su
 /// presupuesto.
+// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     /// Inicio de la coincidencia de la que se partió.
@@ -99,6 +103,8 @@ pub struct Cursor {
     wrapped: bool,
 }
 
+// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
+#[allow(dead_code)]
 impl Cursor {
     /// Paso desde la coincidencia que empieza en `anchor`.
     pub fn at(anchor: Point) -> Self {
@@ -111,6 +117,8 @@ impl Cursor {
 }
 
 /// Resultado de [`step`].
+// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// La coincidencia siguiente; `true` si se dio la vuelta por un extremo.
@@ -133,6 +141,8 @@ pub struct Span {
 }
 
 /// Historia y desplazamiento de la vista en un momento dado.
+// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct View {
     pub history: usize,
@@ -455,6 +465,8 @@ fn scan_in<T>(
 
 /// Paso al navegar: la coincidencia siguiente en el sentido `dir`, con vuelta
 /// en los extremos.
+// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
+#[allow(dead_code)]
 pub fn step<T>(
     term: &Term<T>,
     q: &mut Query,
@@ -465,6 +477,8 @@ pub fn step<T>(
     step_in(term, q, from, dir, budget, &Guard::global())
 }
 
+// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
+#[allow(dead_code)]
 fn step_in<T>(
     term: &Term<T>,
     q: &mut Query,
@@ -654,6 +668,8 @@ pub fn reveal_offset(
 ///   (la vista queda anclada al contenido): lo que subió, si no topó.
 /// - Si no se puede saber (historia llena con la vista abajo o el offset al
 ///   tope): `None`, y se pierde el foco.
+// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
+#[allow(dead_code)]
 pub fn content_shift(before: View, after: View, max_history: usize, output: bool) -> Option<usize> {
     if !output {
         return Some(0);
