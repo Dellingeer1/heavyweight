@@ -636,9 +636,12 @@ impl App {
                 window_focused,
                 generation,
             );
-            // El caché cambió (salida, desplazamiento o geometría): los tramos
-            // resaltados se recalculan ahora, bajo el mismo lock.
+            // El caché cambió (salida, desplazamiento o geometría): la actual,
+            // el cursor y el origen de la búsqueda se corrigen por la salida
+            // nueva o el resize, y los tramos resaltados se recalculan ahora,
+            // bajo el mismo lock.
             if let Some(bar) = self.find.as_mut().filter(|b| b.pane == pane) {
+                bar.sync(&term, pu.scrollback);
                 bar.refresh_spans(&term);
             }
         }

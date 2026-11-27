@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point};
+use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::{Match, RegexSearch};
 
@@ -63,8 +64,6 @@ pub enum Compiled {
 }
 
 /// Sentido de un paso: ↩ va a las más viejas (arriba), ⇧↩ a las más nuevas.
-// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
     Older,
@@ -87,12 +86,13 @@ pub struct Scan {
     pub exact: bool,
     /// Celdas recorridas.
     pub cells: usize,
+    /// Sin foco porque se agotó el presupuesto: un paso hacia las más viejas
+    /// desde aquí sigue donde quedó la pasada (por encima del origen).
+    pub resume: Option<Cursor>,
 }
 
 /// Punto desde el que sigue un paso: una coincidencia o un paso que agotó su
 /// presupuesto.
-// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     /// Inicio de la coincidencia de la que se partió.
@@ -103,8 +103,6 @@ pub struct Cursor {
     wrapped: bool,
 }
 
-// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
-#[allow(dead_code)]
 impl Cursor {
     /// Paso desde la coincidencia que empieza en `anchor`.
     pub fn at(anchor: Point) -> Self {
@@ -114,11 +112,21 @@ impl Cursor {
             wrapped: false,
         }
     }
+
+    /// El mismo cursor después de que el contenido subió `shift` filas (ver
+    /// [`content_shift`]). Si queda fuera del grid, [`step`] lo trae de vuelta
+    /// por el extremo que corresponde.
+    pub fn shifted(&self, shift: usize) -> Self {
+        let up = |l: Line| Line(l.0 - shift as i32);
+        Self {
+            anchor: Point::new(up(self.anchor.line), self.anchor.column),
+            row: up(self.row),
+            wrapped: self.wrapped,
+        }
+    }
 }
 
 /// Resultado de [`step`].
-// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// La coincidencia siguiente; `true` si se dio la vuelta por un extremo.
@@ -141,12 +149,55 @@ pub struct Span {
 }
 
 /// Historia y desplazamiento de la vista en un momento dado.
-// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct View {
     pub history: usize,
     pub display_offset: usize,
+}
+
+impl View {
+    pub fn of<T>(term: &Term<T>) -> Self {
+        Self {
+            history: term.grid().history_size(),
+            display_offset: term.grid().display_offset(),
+        }
+    }
+}
+
+/// Última celda de la vista actual: el origen de las pasadas de escritura.
+pub fn view_end<T>(term: &Term<T>) -> Point {
+    let offset = term.grid().display_offset() as i32;
+    Point::new(
+        Line(term.screen_lines() as i32 - 1 - offset),
+        term.last_column(),
+    )
+}
+
+/// `m` después de que el contenido subió `shift` filas (ver
+/// [`content_shift`]); `None` si salió del grid por arriba (`top` es la
+/// primera fila de la historia).
+pub fn shift_match(m: &Match, shift: usize, top: Line) -> Option<Match> {
+    let up = |p: Point| Point::new(Line(p.line.0 - shift as i32), p.column);
+    let (s, e) = (up(*m.start()), up(*m.end()));
+    (s.line >= top).then_some(s..=e)
+}
+
+/// Un punto después de que el contenido subió `shift` filas, sin salir del
+/// grid por arriba (para el origen de las pasadas de escritura).
+pub fn shift_point(p: Point, shift: usize, top: Line) -> Point {
+    let line = Line(p.line.0 - shift as i32);
+    if line < top {
+        Point::new(top, Column(0))
+    } else {
+        Point::new(line, p.column)
+    }
+}
+
+/// Selección simple que cubre `m` (Esc deja seleccionada la actual).
+pub fn selection(m: &Match) -> Selection {
+    let mut sel = Selection::new(SelectionType::Simple, *m.start(), Side::Left);
+    sel.update(*m.end(), Side::Right);
+    sel
 }
 
 /// Smart case: distingue mayúsculas si la consulta tiene alguna. En modo regex
@@ -425,6 +476,7 @@ fn scan_in<T>(
     let mut index = None;
     let mut cells = 0usize;
     let mut complete = false;
+    let mut resume = None;
     loop {
         let (start, end) = bounds(term, row);
         cells += line_cells(term, start, end);
@@ -444,7 +496,17 @@ fn scan_in<T>(
             complete = true;
             break;
         }
-        if (seen > cap && focus.is_some()) || cells >= budget {
+        if seen > cap && focus.is_some() {
+            break;
+        }
+        if cells >= budget {
+            if focus.is_none() {
+                resume = Some(Cursor {
+                    anchor: origin,
+                    row: Line(start.0 - 1),
+                    wrapped: false,
+                });
+            }
             break;
         }
         row = Line(start.0 - 1);
@@ -460,13 +522,44 @@ fn scan_in<T>(
         total: seen.min(cap),
         exact: complete && seen <= cap,
         cells,
+        resume,
     })
+}
+
+/// La `n`-ésima coincidencia desde abajo (1 = la más reciente), en una pasada
+/// acotada por `budget` celdas: `None` si no llega o no existe. Recupera la
+/// actual tras un resize con reflow.
+pub fn nth_from_bottom<T>(
+    term: &Term<T>,
+    q: &mut Query,
+    n: usize,
+    budget: usize,
+) -> Result<Option<Match>, TooComplex> {
+    let guard = Guard::global();
+    let top = term.topmost_line();
+    let mut row = term.bottommost_line();
+    let mut buf = Vec::new();
+    let mut seen = 0usize;
+    let mut cells = 0usize;
+    loop {
+        let (start, end) = bounds(term, row);
+        cells += line_cells(term, start, end);
+        buf.clear();
+        line_matches(term, q, start, end, &mut buf);
+        guard.check()?;
+        if seen + buf.len() >= n {
+            return Ok(Some(buf.swap_remove(buf.len() - (n - seen))));
+        }
+        seen += buf.len();
+        if start <= top || cells >= budget {
+            return Ok(None);
+        }
+        row = Line(start.0 - 1);
+    }
 }
 
 /// Paso al navegar: la coincidencia siguiente en el sentido `dir`, con vuelta
 /// en los extremos.
-// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
-#[allow(dead_code)]
 pub fn step<T>(
     term: &Term<T>,
     q: &mut Query,
@@ -477,8 +570,6 @@ pub fn step<T>(
     step_in(term, q, from, dir, budget, &Guard::global())
 }
 
-// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
-#[allow(dead_code)]
 fn step_in<T>(
     term: &Term<T>,
     q: &mut Query,
@@ -663,19 +754,19 @@ pub fn reveal_offset(
 /// del grid `l` pasa a ser `l - shift`), para corregir el foco y el origen.
 ///
 /// - Sin salida: 0.
-/// - La historia creció sin llenarse: lo que creció.
+/// - La historia no está llena: lo que creció, o 0 si no creció (salida que
+///   reescribe la pantalla sin hacer scroll, como zsh al redibujar el prompt
+///   tras un resize: las líneas no se movieron).
 /// - Si no, con la vista desplazada el grid sube el offset al entrar salida
 ///   (la vista queda anclada al contenido): lo que subió, si no topó.
 /// - Si no se puede saber (historia llena con la vista abajo o el offset al
-///   tope): `None`, y se pierde el foco.
-// Lo usa T4 (navegación con ↩/⇧↩ y salida nueva).
-#[allow(dead_code)]
+///   tope, o la historia se achicó): `None`, y se pierde el foco.
 pub fn content_shift(before: View, after: View, max_history: usize, output: bool) -> Option<usize> {
     if !output {
         return Some(0);
     }
-    if after.history > before.history && after.history < max_history {
-        return Some(after.history - before.history);
+    if after.history < max_history {
+        return after.history.checked_sub(before.history);
     }
     if before.display_offset > 0
         && after.display_offset >= before.display_offset
@@ -1065,6 +1156,11 @@ mod tests {
         // Creció la historia.
         assert_eq!(content_shift(v(10, 3), v(14, 7), 100, true), Some(4));
         assert_eq!(content_shift(v(10, 0), v(14, 0), 100, true), Some(4));
+        // Salida sin scroll (el prompt se redibuja tras un resize): no se movió.
+        assert_eq!(content_shift(v(10, 0), v(10, 0), 100, true), Some(0));
+        assert_eq!(content_shift(v(10, 4), v(10, 4), 100, true), Some(0));
+        // La historia se achicó: no se puede saber.
+        assert_eq!(content_shift(v(10, 0), v(6, 0), 100, true), None);
         // Historia llena, hubo salida y subió el offset.
         assert_eq!(content_shift(v(100, 3), v(100, 8), 100, true), Some(5));
         assert_eq!(content_shift(v(97, 3), v(100, 8), 100, true), Some(5));
@@ -1106,5 +1202,131 @@ mod tests {
             Err(TooComplex)
         );
         assert_eq!(visible_in(&t, &mut q, None, &guard), Err(TooComplex));
+    }
+
+    #[test]
+    fn desplazar_match_cursor_y_origen() {
+        let p = |l: i32, c: usize| Point::new(Line(l), Column(c));
+        let m = p(3, 2)..=p(4, 1);
+        assert_eq!(shift_match(&m, 0, Line(-10)), Some(m.clone()));
+        assert_eq!(shift_match(&m, 5, Line(-10)), Some(p(-2, 2)..=p(-1, 1)));
+        // Justo en la primera fila de la historia, todavía está.
+        assert_eq!(shift_match(&m, 13, Line(-10)), Some(p(-10, 2)..=p(-9, 1)));
+        // Salió del grid por arriba.
+        assert_eq!(shift_match(&m, 14, Line(-10)), None);
+
+        let c = Cursor {
+            anchor: p(3, 2),
+            row: Line(1),
+            wrapped: true,
+        };
+        assert_eq!(
+            c.shifted(4),
+            Cursor {
+                anchor: p(-1, 2),
+                row: Line(-3),
+                wrapped: true,
+            }
+        );
+        assert_eq!(Cursor::at(p(0, 0)).shifted(0), Cursor::at(p(0, 0)));
+
+        assert_eq!(shift_point(p(5, 19), 3, Line(-10)), p(2, 19));
+        assert_eq!(shift_point(p(5, 19), 30, Line(-10)), p(-10, 0));
+    }
+
+    #[test]
+    fn el_contenido_sube_y_la_coincidencia_sigue() {
+        let mut t = term(20, 10, &filas(50));
+        let m = scan(&t, "fila 45", false).focus.unwrap();
+        let before = View::of(&t);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut t, filas(3).as_bytes());
+        let shift = content_shift(before, View::of(&t), 10_000, true).unwrap();
+        assert_eq!(shift, 3);
+        let moved = shift_match(&m, shift, t.topmost_line()).unwrap();
+        assert_eq!(text_of(&t, &moved), "fila 45");
+        assert_eq!(t.grid()[moved.start().line][Column(6)].c, '5');
+    }
+
+    #[test]
+    fn enesima_desde_abajo() {
+        let t = term(20, 10, &filas(300));
+        let mut q = query("fila 2", false);
+        let first = nth_from_bottom(&t, &mut q, 1, SCAN_BUDGET_CELLS).unwrap();
+        assert_eq!(first, scan(&t, "fila 2", false).focus);
+        let line = |m: &Match| {
+            let row = &t.grid()[m.start().line];
+            (0..8).map(|c| row[Column(c)].c).collect::<String>()
+        };
+        let m = nth_from_bottom(&t, &mut q, 50, SCAN_BUDGET_CELLS)
+            .unwrap()
+            .unwrap();
+        assert_eq!(line(&m), "fila 250");
+        let m = nth_from_bottom(&t, &mut q, 111, SCAN_BUDGET_CELLS)
+            .unwrap()
+            .unwrap();
+        assert_eq!(line(&m).trim(), "fila 2");
+        assert_eq!(
+            nth_from_bottom(&t, &mut q, 112, SCAN_BUDGET_CELLS),
+            Ok(None)
+        );
+        // Sin presupuesto para llegar.
+        assert_eq!(nth_from_bottom(&t, &mut q, 50, 10 * 20), Ok(None));
+        // Varias en una misma línea, de derecha a izquierda.
+        let t = mock_term("ab ab ab");
+        let mut q = query("ab", false);
+        let m = nth_from_bottom(&t, &mut q, 1, SCAN_BUDGET_CELLS)
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.start().column, Column(6));
+        let m = nth_from_bottom(&t, &mut q, 3, SCAN_BUDGET_CELLS)
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.start().column, Column(0));
+    }
+
+    #[test]
+    fn seleccion_de_la_actual() {
+        let mut t = term(20, 10, &filas(300));
+        let m = scan(&t, "fila 129", false).focus.unwrap();
+        t.selection = Some(selection(&m));
+        assert_eq!(t.selection_to_string().as_deref(), Some("fila 129"));
+        let range = t.selection.as_ref().unwrap().to_range(&t).unwrap();
+        assert_eq!((range.start, range.end), (*m.start(), *m.end()));
+        assert!(!range.is_block);
+
+        // Envuelta en dos filas y con una celda ancha al final.
+        let mut t = term(10, 5, "abcdefghi中x\r\n");
+        let m = scan(&t, "hi中x", false).focus.unwrap();
+        t.selection = Some(selection(&m));
+        assert_eq!(t.selection_to_string().as_deref(), Some("hi中x"));
+    }
+
+    #[test]
+    fn pasada_sin_presupuesto_deja_reanudar() {
+        // La única por encima del origen está lejos: la pasada se queda sin
+        // presupuesto y un paso hacia las más viejas sigue donde quedó.
+        let text = format!("aguja\r\n{}", "x\r\n".repeat(200));
+        let t = term(20, 10, &text);
+        let mut q = query("aguja", false);
+        let s = scan_from_bottom(&t, &mut q, bottom(&t), 20 * 20, COUNT_CAP).unwrap();
+        assert_eq!((s.focus.clone(), s.total, s.exact), (None, 0, false));
+        let mut cursor = s.resume.expect("cursor de reanudación");
+        assert!(cursor.row < bottom(&t).line - 15);
+        let found = loop {
+            match step(&t, &mut q, cursor, Dir::Older, 20 * 20).unwrap() {
+                Step::Budget(next) => cursor = next,
+                other => break other,
+            }
+        };
+        match found {
+            Step::Match(m, wrapped) => {
+                assert!(!wrapped);
+                assert_eq!(text_of(&t, &m), "aguja");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Con presupuesto, o con foco, no hay cursor.
+        assert_eq!(scan(&t, "aguja", false).resume, None);
     }
 }

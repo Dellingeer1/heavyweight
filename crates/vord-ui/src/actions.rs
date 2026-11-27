@@ -13,6 +13,7 @@ use vord_core::{AgentState, AgentStatus, Direction, PaneId, SplitDir, paths};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::close_guard::{CloseCheck, PendingClose};
+use crate::find::Dir;
 use crate::keys::Action;
 use crate::mouse::Press;
 use crate::{App, macos};
@@ -192,13 +193,20 @@ impl App {
                     pu.dirty = true;
                     self.reactor.write(p, b"\x0c".to_vec());
                     self.needs_redraw = true;
+                    // Con la barra abierta, vuelve a buscar.
+                    self.find_after_clear(p);
                 }
             }
             Action::Find => self.open_find(),
-            // La navegación es de T4; por ahora solo abren la barra.
+            // Sin la barra la abren (y buscan la consulta recordada); con la
+            // barra, como ↩ y ⇧↩.
             Action::FindNext | Action::FindPrev => {
                 if self.find.is_none() {
                     self.open_find();
+                } else if a == Action::FindNext {
+                    self.find_step(Dir::Older);
+                } else {
+                    self.find_step(Dir::Newer);
                 }
             }
             Action::Copy => self.copy(),

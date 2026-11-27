@@ -49,7 +49,7 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
 | `$H cli panes [--json]` | Panes; marcas `*` enfocado, `v` visible, `-` sin lanzar |
 | `$H cli agents [--json]` | Agentes y estado (`working`, `blocked`, `idle`, `listo`) |
 | `$H cli key "cmd+t cmd+d"` | Ejecuta atajos de la app (no llega al shell). Con un campo de texto abierto (renombre de un tab, `cmd+shift+e`), las teclas de edición van al campo: `enter` confirma, `escape` cancela, `backspace`, `alt+backspace`, `left`… |
-| `$H cli type TEXTO` | Escribe TEXTO en el campo de texto abierto (renombre de un tab o barra de búsqueda, `cmd+f`). Sin campo abierto no hace nada (no llega al shell). Con la barra de búsqueda, `cli key alt+cmd+r` alterna el modo regex y `cli key escape` la cierra |
+| `$H cli type TEXTO` | Escribe TEXTO en el campo de texto abierto (renombre de un tab o barra de búsqueda, `cmd+f`). Sin campo abierto no hace nada (no llega al shell). Con la barra de búsqueda, `cli key enter`/`shift+enter` (o `cmd+g`/`cmd+shift+g`) navegan, `cli key alt+cmd+r` alterna el modo regex y `cli key escape` la cierra (y deja seleccionada la actual) |
 | `$H run PANE 'comando'` | Escribe un comando en el pane y Enter |
 | `$H cli send --pane P TEXTO` | Bytes crudos al pane (p. ej. `$'\x03'` = Ctrl+C) |
 | `$H first-pane` | Id del primer pane |
@@ -293,6 +293,23 @@ $H snapshot e2-9; $H cli stats | grep -E '"atlas_(resets|mono_h)"|"glyphs_cached
 $H log 300 | grep -iE 'atlas|omitido|WARN|ERROR' | sort | uniq -c
 ```
 PASS: `atlas_resets >= 1`, el log dice `atlas mono lleno: se vació` y no hay `omitido`; en `e2-9` la última tanda se ve completa, sin huecos ni cuadros vacíos; `cli ping` responde; F1 − F0 `<= 60 MB`.
+
+```sh
+$H stop
+```
+
+### E2.10 Abrir, buscar y cerrar la barra ×50 (opcional)
+La barra y su DFA (hasta ~8 MB de caché) se liberan al cerrarla. Sin
+snapshots (cada uno deja ~30 MB, ver §1).
+```sh
+$H stop; $H start; sleep 2; $H raise; P=$($H first-pane)
+$H run $P 'clear; for i in $(seq 1 300); do echo "fila $i"; done'; sleep 1
+sleep 20; $H metrics 3     # M0
+for i in $(seq 1 50); do $H cli key "cmd+f cmd+a"; $H cli type "fila $i"; $H cli key "enter escape"; sleep 0.1; done
+sleep 20; $H metrics 3     # M1
+```
+PASS: footprint de M1 `<= M0 + 1 MB`, `threads <= 8` (en reposo varían entre 5
+y 8 por los hilos de macOS, ver §2) y `frames == 0` en M1.
 
 ```sh
 $H stop
@@ -767,6 +784,37 @@ PASS: en (a) `status` dice `detenida`; en (b) dice `corriendo` (pidió confirmac
 $H stop
 ```
 
+### E7.7 Ciclo de vida de la barra de búsqueda
+La barra se cierra al cambiar el pane enfocado (`cmd+t`, `cmd+d`) o si su pane
+muere (`cmd+w`), y sigue abierta con el zoom de fuente (`cmd+=`, que hace
+reflow): la actual se recupera por su índice desde abajo.
+```sh
+F='import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_open", "find_query", "find_index", "find_total", "find_current", "find_spans")})'
+FOC='import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])'
+$H stop; $H start; sleep 2; $H raise; P=$($H first-pane)
+$H run $P 'clear; for i in $(seq 1 300); do echo "fila $i"; done'; sleep 1
+$H cli key cmd+f; $H cli type 'fila 2'; sleep 0.3
+$H cli key cmd+t; sleep 0.5; $H cli stats | python3 -I -c "$F"        # 1) cerrada
+$H cli key cmd+w; sleep 0.5; $H cli key cmd+f; sleep 0.3
+$H cli stats | python3 -I -c "$F"                                      # 2) abierta, recuerda 'fila 2', 1/111
+$H cli key cmd+d; sleep 0.5; $H cli stats | python3 -I -c "$F"        # 3) cerrada
+$H cli key cmd+f; sleep 0.3; $H cli key cmd+w; sleep 0.5
+$H cli stats | python3 -I -c "$F"; $H cli panes --json | python3 -I -c "$FOC"   # 4) cerrada; el foco vuelve a P
+$H cli key cmd+f; $H cli key "enter enter enter"; sleep 0.3
+$H cli key "cmd+= cmd+="; sleep 1; $H cli stats | python3 -I -c "$F"; $H snapshot e7-7-zoom   # 5)
+$H cli key "cmd+0 escape"; sleep 0.5; $H log 300 | grep -c ERROR
+```
+PASS: en 1), 3) y 4) `find_open == false` (y en 4 el pane enfocado es `$P`);
+en 2) `find_open == true`, `find_query == "fila 2"`, `find_index == 1` y
+`find_total == 111`; en 5) `find_open == true`, `find_index == 4`,
+`find_current == true` y `find_spans > 0`: en `e7-7-zoom`, con la fuente más
+grande, la actual (con borde) es `fila 296` y las demás `fila 2xx` visibles
+están resaltadas sobre "fila 2". El log no tiene ERROR (`0`).
+
+```sh
+$H stop
+```
+
 ## Bloque G: Corrección de la terminal (bugs visuales)
 
 Para cada prueba: tomar el snapshot, abrirlo con Read y describir lo que se ve.
@@ -888,7 +936,10 @@ El filtro de esquemas lo cubren los tests de `links.rs`; el `⌘clic` real es la
 ```sh
 F='import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_index", "find_total", "focused_display_offset")})'
 P=$($H first-pane); $H raise
-$H run $P 'clear; for i in $(seq 1 300); do echo "fila $i"; done'; sleep 1
+# ⌘K y no `clear`: `clear` deja en el scrollback lo que había en pantalla y
+# esas filas también coinciden.
+$H cli key cmd+k; sleep 0.3
+$H run $P 'for i in $(seq 1 300); do echo "fila $i"; done'; sleep 1
 $H cli key cmd+f; $H cli type 'fila 2'; sleep 0.3
 $H cli stats | python3 -I -c "$F"; $H snapshot e8-12
 $H cli key escape; $H cli key cmd+end
@@ -896,6 +947,8 @@ $H cli key cmd+f cmd+a; $H cli type 'fila 12'; sleep 0.3
 $H cli stats | python3 -I -c "$F"; $H snapshot e8-12-revelar
 $H cli key escape
 ```
+(Esc deja seleccionada la actual; la selección de `fila 299` no se ve en
+`e8-12-revelar` porque la vista está más arriba.)
 PASS: con `fila 2`, `find_total == 111`, `find_index == 1` y
 `focused_display_offset == 0`; en `e8-12`, las filas `fila 2xx` visibles tienen
 resaltadas exactamente las 6 celdas de "fila 2", `fila 299` en el color de la
@@ -922,6 +975,42 @@ PASS: `error` → `find_total == 3`; `Error` → 1; con `find_regex == true`,
 `find_state == "invalid"` y `find_spans == 0`: en `e8-13-invalida` no hay nada
 resaltado y la barra dice "Regex inválida".
 
+### E8.14 Búsqueda: navegación y Esc
+`↩`/`cmd+g` van a la siguiente más vieja (el índice sube), `⇧↩`/`cmd+shift+g`
+a la más nueva, y dan la vuelta en los extremos. La actual es la primera por
+encima del final de la vista al abrir la barra, así que la prueba empieza con
+la vista abajo. Esc deja seleccionada la actual sin copiarla (§0, regla 4).
+```sh
+F='import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_index", "find_total", "focused_display_offset")})'
+D=/tmp/vord-test-$USER; P=$($H first-pane); $H raise
+pbpaste > $D/clip.bak
+$H run $P 'clear; for i in $(seq 1 300); do echo "fila $i"; done'; sleep 1
+$H cli key cmd+end; $H cli stats | python3 -I -c "$F"                 # 0) offset 0
+$H cli key cmd+f cmd+a; $H cli type 'fila 1'; sleep 0.3
+$H cli stats | python3 -I -c "$F"                                      # 1) 1/111
+$H cli key "enter enter enter enter enter"; sleep 0.3
+$H cli stats | python3 -I -c "$F"; $H snapshot e8-14-nav               # 2) 6/111
+$H cli key shift+enter; sleep 0.3; $H cli stats | python3 -I -c "$F"  # 3) 5
+$H cli key cmd+g; sleep 0.3; $H cli stats | python3 -I -c "$F"        # 4) 6
+$H cli key cmd+shift+g; sleep 0.3; $H cli stats | python3 -I -c "$F"  # 5) 5
+$H cli key cmd+a; $H cli type 'fila 12'; sleep 0.3
+$H cli stats | python3 -I -c "$F"; $H snapshot e8-14-revelar           # 6) 1/11
+for i in $(seq 1 11); do $H cli key enter; done; sleep 0.3
+$H cli stats | python3 -I -c "$F"                                      # 7) vuelta: 1/11
+$H cli key shift+enter; sleep 0.3; $H cli stats | python3 -I -c "$F"  # 8) vuelta: 11/11
+$H cli key cmd+a; $H cli type 'fila 129'; sleep 0.3
+$H cli key escape; sleep 0.3; $H snapshot e8-14-esc
+$H cli key cmd+c; sleep 0.3; pbpaste; echo                             # 9) fila 129
+pbcopy < $D/clip.bak
+```
+PASS: 0) `focused_display_offset == 0`; 1) `find_index == 1`,
+`find_total == 111`; 2) `find_index == 6` y en `e8-14-nav` la actual (con
+borde) es `fila 194`; 3) 5; 4) 6; 5) 5; 6) `find_index == 1`,
+`find_total == 11` y `focused_display_offset > 0`: en `e8-14-revelar`, `fila
+129` resaltada como actual y no bajo la barra; 7) `find_index == 1`; 8)
+`find_index == 11` (`fila 12`, la más vieja); en `e8-14-esc` no hay barra y
+"fila 129" está seleccionado; 9) imprime `fila 129`.
+
 ### E8.15 Resaltado de la búsqueda con salida continua
 Como E8.10 (sin el split, que cierra la barra), con la barra abierta: el
 resaltado se recalcula cada vez que se reconstruye el caché del pane.
@@ -930,13 +1019,14 @@ P=$($H first-pane); $H raise
 $H cli key cmd+f cmd+a; $H cli type 'fila 3'
 $H run $P 'clear; for i in $(seq 1 400); do echo "fila $i"; sleep 0.005; done'
 sleep 0.3; $H cli key shift+pageup; sleep 0.3; $H cli key cmd+end
-sleep 3; $H snapshot e8-15; $H cli key shift+pageup; sleep 0.3; $H snapshot e8-15-arriba
+sleep 6; $H snapshot e8-15; $H cli key shift+pageup   # la salida tarda 4–5 s; sleep 0.3; $H snapshot e8-15-arriba
 $H cli key escape
 ```
 PASS: en ambos snapshots las filas cumplen las condiciones de E8.10 y solo
 están resaltadas `fila 3`, `fila 30–39` y `fila 300–399`, exactamente sobre
 las 6 celdas de "fila 3"; `fila 400` no. El contador puede decir "Sin
-resultados": se calcula al escribir, antes de la salida.
+resultados": se calcula al escribir o navegar, y aquí se escribió antes de la
+salida.
 
 ```sh
 $H stop

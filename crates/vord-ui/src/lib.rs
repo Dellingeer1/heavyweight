@@ -94,6 +94,9 @@ pub struct PaneUi {
     pub cache: term_view::PaneCache,
     pub dirty: bool,
     scroll_acc: f32,
+    /// Límite de la historia con que se lanzó (`config.scrollback` de ese
+    /// momento), para `find::content_shift`.
+    pub scrollback: usize,
 }
 
 pub struct Toast {

@@ -68,6 +68,7 @@ impl App {
                         cache: term_view::PaneCache::default(),
                         dirty: true,
                         scroll_acc: 0.0,
+                        scrollback: opts.scrollback,
                     },
                 );
             }
@@ -105,6 +106,11 @@ impl App {
             self.project_refresh_at = Some(Instant::now() + Duration::from_millis(400));
         }
         for p in out.dirty {
+            // Salida en el pane de la barra de búsqueda: la actual, el cursor y
+            // el origen se corrigen antes de usarlos (`FindBar::sync`).
+            if let Some(bar) = self.find.as_mut().filter(|b| b.pane == p) {
+                bar.output = true;
+            }
             if let Some(pu) = self.panes.get_mut(&p) {
                 pu.dirty = true;
                 if visible.contains(&p) {

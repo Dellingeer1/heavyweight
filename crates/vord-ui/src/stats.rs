@@ -60,8 +60,13 @@ impl UiStats {
         self.instances_last = instances;
     }
 
-    pub(crate) fn record_find_pass(&mut self, cells: u64, us: u64) {
-        self.find_cells_last = cells;
+    /// Una pasada de búsqueda: `cells` son las celdas que recorrió al contar
+    /// (`None` si fue un paso de navegación sin recuento, que no cambia
+    /// `find_cells_last`).
+    pub(crate) fn record_find_pass(&mut self, cells: Option<u64>, us: u64) {
+        if let Some(cells) = cells {
+            self.find_cells_last = cells;
+        }
         self.find_us_last = us;
         self.find_us_max = self.find_us_max.max(us);
         self.find_passes += 1;
@@ -173,6 +178,11 @@ impl App {
         m.insert("find_total".into(), json!(bar.map_or(0, |b| b.total)));
         m.insert("find_exact".into(), json!(bar.is_some_and(|b| b.exact)));
         m.insert("find_spans".into(), json!(bar.map_or(0, |b| b.spans.len())));
+        // Hay coincidencia actual (se pierde si la salida no deja seguirla).
+        m.insert(
+            "find_current".into(),
+            json!(bar.is_some_and(|b| b.focus.is_some())),
+        );
         m.insert("find_cells_last".into(), json!(self.stats.find_cells_last));
         m.insert("find_us_last".into(), json!(self.stats.find_us_last));
         m.insert("find_us_max".into(), json!(self.stats.find_us_max));

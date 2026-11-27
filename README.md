@@ -69,8 +69,8 @@ lee la pantalla del agente con reglas en `assets/manifests/*.toml`.
 | `⌘N` / `⌘⇧W` | Abrir proyecto / cerrar proyecto |
 | `⌘↩` | Zoom del pane |
 | `⌘K`, `⌘C`, `⌘V`, `⌘A` | Limpiar, copiar, pegar, seleccionar todo |
-| `⌘F` | Buscar en el scrollback (`⌥⌘R` alterna expresión regular, `Esc` cierra) |
-| `⌘G` / `⌘⇧G` | Buscar siguiente / anterior (por ahora solo abren la barra) |
+| `⌘F` | Buscar en el scrollback (`↩`/`⇧↩` navegan, `⌥⌘R` alterna expresión regular, `Esc` cierra) |
+| `⌘G` / `⌘⇧G` | Buscar siguiente (más vieja) / anterior (más nueva); sin la barra, la abren |
 | `⌘=` `⌘-` `⌘0` | Tamaño de fuente |
 | `⌘,` / `⌘⇧R` | Abrir / recargar la configuración |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
@@ -91,20 +91,30 @@ desplaza, más rápido cuanto más lejos del borde.
 seleccionar su texto. Al escribir se resaltan las coincidencias visibles, la
 actual en otro color, y la barra muestra su posición desde abajo ("1/17": 1 es
 la más reciente) o "999+" si hay más de 999. La actual es la primera por
-encima del final de la vista, que se desplaza si no se ve o queda bajo la
-barra.
+encima del final de la vista que había al abrir la barra; la vista se desplaza
+si no se ve o queda bajo la barra.
 
+- `↩` o `⌘G` van a la siguiente más vieja (hacia arriba) y `⇧↩` o `⌘⇧G` a la
+  siguiente más nueva; en los extremos dan la vuelta. Sin la barra, `⌘G` y
+  `⌘⇧G` la abren con la última consulta.
 - Con alguna mayúscula distingue mayúsculas (smart case); `⌥⌘R` o el botón
   `.*` alternan expresión regular.
-- `Esc` cierra la barra, y también se cierra al cambiar de pane o de tab. Al
-  reabrirla recuerda la última consulta y el modo.
-- El contador se calcula al escribir: la salida nueva no lo actualiza (el
-  resaltado sí).
+- `Esc` cierra la barra y deja seleccionada la coincidencia actual, sin
+  copiarla: `⌘C` la copia y escribir en el pane la borra. La barra también se
+  cierra (sin seleccionar nada) al cambiar de pane o de tab. Al reabrirla
+  recuerda la última consulta y el modo.
+- El contador se calcula al escribir o navegar: la salida nueva no lo
+  actualiza hasta la próxima tecla, pero la actual y el resaltado la siguen.
+  Si la salida no deja saber cuánto subió el contenido (scrollback lleno con
+  la vista abajo), se pierde la actual y `↩` vuelve a buscar. `⌘K` con la
+  barra abierta limpia y vuelve a buscar.
 - Mientras está abierta, las teclas van a la barra y nunca al pane; los atajos
   con `⌘` siguen funcionando (`⌘End` baja al final, `⇧RePág` sube una página).
   `⌘V` pega en la barra la primera línea del portapapeles.
 - Cada búsqueda revisa como máximo unos 1,5 millones de celdas (~8 ms): con
-  un scrollback muy grande el contador no es exacto ("1/40+").
+  un scrollback muy grande el contador no es exacto ("1/40+") y, si la
+  siguiente coincidencia está más lejos, la barra muestra "↩ busca más atrás":
+  cada `↩` sigue desde donde quedó.
 
 Los programas pueden mostrar hipervínculos (OSC 8) cuyo texto no coincide con
 el destino. Con `⌘` sobre uno, un tooltip muestra el destino real, y `⌘click`

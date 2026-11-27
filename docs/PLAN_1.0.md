@@ -185,6 +185,18 @@ dependencias.
 - Sin timers ni costo en reposo: busca solo al escribir o al navegar.
 - Acción `find` en `[keys]`, en el menú y en el README.
 
+**Estado (26 de noviembre de 2026): implementada (T1–T4), falta probarla.**
+T1: editor de línea común (`line_edit`) y `vord type`. T2: núcleo `find.rs`
+(recorrido por línea lógica, smart case, presupuesto, tope 999+). T3: barra
+`⌘F` con búsqueda al escribir y resaltado. T4: navegación con `↩`/`⇧↩` y
+`⌘G`/`⌘⇧G` (más viejas hacia arriba, índice 1 = la más reciente, vuelta en
+los extremos, "↩ busca más atrás" si se agota el presupuesto), origen fijo
+al escribir, `Esc` deja seleccionada la actual, la actual sigue a la salida
+nueva y se recupera tras un resize, y `⌘K` vuelve a buscar. Queda correr con
+el arnés E0.1, E1.9, E2.10 (opcional), E3.7, E3.8, E6.7, E7.7, E8.10 y
+E8.12–E8.15, y las pruebas manuales M11 (teclas muertas e IME en la barra) y
+M12 (clic en `.*`, rueda, clic en el pane y `⌘V`).
+
 ### Fase 5: ajustes de escala, solo si el bloque I no cumple
 
 - L1: atender primero el pane enfocado en cada vuelta del reactor y bajar el

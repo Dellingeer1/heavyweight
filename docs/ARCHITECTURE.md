@@ -44,7 +44,7 @@ un tema:
 - Lógica pura con tests, sin ventana: `close_guard` (confirmación al
   cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`
   `view/titles`, `view::find_bar::{bar_rect, covered_cells}`, `find` y las
-  reglas de `find_bar` (`should_close`, `status_text`).
+  reglas de `find_bar` (`should_close`, `status_text`, `step_index`).
 
 ## Flujo de datos
 
@@ -131,11 +131,12 @@ un tema:
 - ⌘F abre una barra (overlay arriba a la derecha del pane enfocado, sin
   reservar filas: eso cambiaría el tamaño del PTY). Hay una sola, en
   `App.find`, ligada a un pane; se cierra con Esc, al cambiar el pane enfocado
-  o si el pane muere, y recuerda la consulta y el modo regex.
+  o si el pane muere, y recuerda la consulta y el modo regex. Esc, además,
+  deja la actual como selección simple del `Term` (sin copiarla).
 - Todo corre en el hilo de la UI, bajo el lock del `Term` (el reactor espera):
   sin hilos ni timers nuevos. La búsqueda corre solo al abrir la barra, al
-  escribir en ella o al alternar el modo regex; sin debounce. En reposo con la
-  barra abierta no hay frames ni trabajo.
+  escribir en ella, al alternar el modo regex, al navegar o con ⌘K; sin
+  debounce. En reposo con la barra abierta no hay frames ni trabajo.
 - El motor (`find.rs`) recorre el grid por línea lógica, siempre hacia la
   derecha y hasta la última celda no vacía, con las primitivas de
   `alacritty_terminal::term::search` (sin tocar `vendor/`): así evita dos
@@ -143,10 +144,31 @@ un tema:
   ancha y solapadas hacia la izquierda). Smart case, escape del modo literal y
   `\b` ASCII son propios.
 - Cada pasada tiene un presupuesto (`SCAN_BUDGET_CELLS`, 1,5 M celdas, ~8 ms) y
-  un tope de 999 coincidencias: cuenta de abajo hacia arriba desde el final de
-  la vista, elige como actual la primera por encima y, si no se ve o queda bajo
-  la barra, desplaza la vista (`reveal_offset`). El contador se calcula al
-  escribir; la salida nueva no lo actualiza.
+  un tope de 999 coincidencias. La de escritura cuenta de abajo hacia arriba
+  desde un **origen fijo** (el final de la vista al abrir la barra, o tras un
+  resize o ⌘K), elige como actual la primera por encima y, si no se ve o queda
+  bajo la barra, desplaza la vista (`reveal_offset`). Así una consulta que
+  desplazó la vista no cambia dónde empieza la siguiente. Si se agota el
+  presupuesto sin actual, guarda un cursor de reanudación (estado `partial`,
+  "↩ busca más atrás").
+- Navegación (↩/⌘G hacia las más viejas, ⇧↩/⌘⇧G hacia las más nuevas): un paso
+  local (`find::step`) desde la actual, o desde el cursor de reanudación si el
+  paso anterior agotó el presupuesto, con vuelta en los extremos. No recuenta:
+  el índice sube o baja de a uno (`find_bar::step_index`); dar la vuelta por
+  arriba vuelve a 1 y, si se conocía el índice, fija el total; por abajo va al
+  total si es exacto. Si se agota el presupuesto, el estado pasa a `partial` y
+  el próximo ↩ sigue desde ahí.
+- Salida nueva: `drain_reactor` marca la barra si su pane tuvo salida. Antes de
+  usar la actual (al dibujar, bajo el lock donde se recalculan los tramos, y al
+  empezar cada pasada) `FindBar::sync` aplica `find::content_shift` a la
+  actual, al cursor de reanudación y al origen; si no se puede saber cuánto
+  subió el contenido, se pierde la actual (las demás siguen resaltadas) y el
+  origen pasa al final de la vista. El contador queda como estaba hasta la
+  próxima tecla; el próximo paso recuenta con la nueva actual como origen.
+- Resize (también el zoom de fuente, que hace reflow): `sync` recupera la
+  actual por su índice desde abajo (`find::nth_from_bottom`, acotada por el
+  presupuesto) si el contador era exacto; si no, se pierde. ⌘K con la barra
+  abierta vuelve a buscar.
 - Los tramos visibles se recalculan bajo el mismo lock solo tras una pasada o
   cuando `term_view::update` reconstruye el caché del pane (salida,
   desplazamiento, geometría); con el caché vigente se reutilizan.
