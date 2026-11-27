@@ -150,9 +150,22 @@ ni comandos), el nombre del agente o la carpeta del pane.
 
 - JSON por líneas sobre un socket Unix (`vord_core::ipc`). El reactor responde
   directamente `ping`, `report` y `clear`, y reenvía el resto a la UI.
-- Las respuestas nunca bloquean: cada cliente tiene un buffer de salida con
-  tope de 4 MB y se desconecta si no lee. Un cliente que cierra su escritura
-  (`SHUT_WR`) sigue registrado hasta recibir sus respuestas.
+- Las respuestas nunca bloquean: cada cliente tiene un buffer de salida y el
+  socket se escribe solo cuando acepta datos. Un cliente que cierra su
+  escritura (`SHUT_WR`) sigue registrado hasta recibir sus respuestas.
+- Contrapresión por cliente (constantes en `vord-term/src/reactor.rs`): con
+  `MAX_IN_FLIGHT` (32) peticiones reenviadas a la UI sin respuesta, o con
+  `OUT_HIGH_WATER` (1 MiB) sin escribir, el reactor deja de procesar sus
+  líneas y de leer su socket. Lo ya leído espera en el buffer del cliente; lo
+  demás queda en el kernel y el `write` del cliente se bloquea. Se retoma al
+  llegar cada `IpcReply` o al vaciarse la salida, sin timers. Así, un cliente
+  que manda miles de peticiones y no lee retiene a lo sumo ~1 MiB, y la UI
+  nunca recibe más de 32 peticiones suyas de golpe. El 1 MiB es alto a
+  propósito: un cliente que escribe todo antes de leer (E6.4b) no queda
+  esperando al reactor mientras el reactor lo espera a él.
+- Topes de corte: una línea sin salto de más de 1 MiB, o más de 4 MiB de
+  salida pendiente (red de seguridad; con la contrapresión el peor caso
+  legítimo, 200 panes, ronda los 3 MB), desconectan al cliente.
 - `Response` es `#[serde(untagged)]`: gana la primera variante que encaje, así
   que las más específicas van primero.
 - Al instalar una versión nueva, el CLI cambia de inmediato pero la app abierta

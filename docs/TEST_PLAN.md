@@ -514,55 +514,87 @@ $H stop
 ### E6.1 a E6.5 Robustez del socket
 ```sh
 $H start; sleep 2
-python3 -I - <<'PY'
-import socket, os, time, threading
+mkdir -p /tmp/vord-test-$USER-input   # `start` borra /tmp/vord-test-$USER: el script va aparte
+cat > /tmp/vord-test-$USER-input/e6.py <<'PY'
+import socket, os, sys, time, threading
 path = f"/tmp/vord-test-{os.environ['USER']}/gt.sock"
 def req(data, read=True, timeout=2.0):
     s = socket.socket(socket.AF_UNIX); s.settimeout(timeout); s.connect(path); s.sendall(data)
     out = s.recv(65536) if read else b""; s.close(); return out
+def e64a():
+    # Cliente que nunca lee: 36 000 list_panes (~0,75 MB; ~8 MB de respuestas con 1 pane).
+    # La contrapresión deja de leerlo y su sendall se bloquea (de ahí el timeout).
+    slow = socket.socket(socket.AF_UNIX); slow.settimeout(3); slow.connect(path)
+    def send():
+        try: slow.sendall(b'{"cmd":"list_panes"}\n' * 36000)
+        except OSError: pass
+    th = threading.Thread(target=send); th.start()
+    time.sleep(1.0)
+    t = time.time(); req(b'{"cmd":"ping"}\n', timeout=30)
+    print("E6.4a ping con cliente que no lee: %.1f ms" % ((time.time() - t) * 1000))
+    th.join(); slow.close()
+def e65():
+    # Línea gigante sin salto.
+    big = socket.socket(socket.AF_UNIX); big.connect(path)
+    try:
+        big.sendall(b'x' * (2 * 1024 * 1024))
+    except Exception as e:
+        print("E6.5 conexión cerrada por el servidor:", type(e).__name__)
+    big.close()
+    print("E6.5 ping después:", req(b'{"cmd":"ping"}\n')[:40])
+if sys.argv[1] == "4a": e64a(); sys.exit()
+if sys.argv[1] == "5": e65(); sys.exit()
 print("E6.1 malformado:", req(b'{"cmd": nada}\n')[:80])
 print("E6.1 comando desconocido:", req(b'{"cmd":"inexistente"}\n')[:80])
 print("E6.1 report a pane inexistente:", req(b'{"cmd":"report","pane":999999,"state":"idle"}\n')[:80])
 t = time.time()
 for _ in range(1000): req(b'{"cmd":"ping"}\n')
-print("E6.2 1000 pings: %.3f ms promedio" % ((time.time() - t)))   # segundos totales / 1000 pings × 1000 = ms por ping
+print("E6.2 1000 pings: %.3f s en total" % (time.time() - t))   # s en total = ms por ping
 res = []
 def worker():
     for _ in range(20): res.append(b'"ok":true' in req(b'{"cmd":"ping"}\n'))
 ts = [threading.Thread(target=worker) for _ in range(50)]
 [x.start() for x in ts]; [x.join() for x in ts]
 print("E6.3 concurrentes ok:", sum(res), "de", len(res))
-# E6.4a cliente que nunca lee: ~8 MB de respuestas pendientes con 1 pane (~220 B cada una);
-# supera el tope de 4 MiB por cliente, así que debe desconectarse
-slow = socket.socket(socket.AF_UNIX); slow.connect(path); slow.sendall(b'{"cmd":"list_panes"}\n' * 36000)
-time.sleep(1.0)
-t = time.time(); req(b'{"cmd":"ping"}\n', timeout=30); print("E6.4a ping con cliente que no lee: %.0f ms" % ((time.time() - t) * 1000)); slow.close()
-# E6.4b cliente lento que sí lee: debe recibir todo
-s2 = socket.socket(socket.AF_UNIX); s2.connect(path); s2.sendall(b'{"cmd":"list_panes"}\n' * 2000); s2.settimeout(5)
+e64a()
+# E6.4b cliente lento que sí lee, pero recién después de escribir todo: debe recibir todo.
+s2 = socket.socket(socket.AF_UNIX); s2.settimeout(10); s2.connect(path); s2.sendall(b'{"cmd":"list_panes"}\n' * 2000)
 data = b""
 while data.count(b"\n") < 2000:
     ch = s2.recv(4096)
     if not ch: break
     data += ch; time.sleep(0.0005)
 print("E6.4b respuestas completas:", data.count(b"\n"), "de 2000"); s2.close()
-# E6.5 línea gigante sin salto
-big = socket.socket(socket.AF_UNIX); big.connect(path)
-try:
-    big.sendall(b'x' * (2 * 1024 * 1024))
-except Exception as e:
-    print("E6.5 conexión cerrada por el servidor:", type(e).__name__)
-big.close()
-print("E6.5 ping después:", req(b'{"cmd":"ping"}\n')[:40])
 PY
+python3 -I /tmp/vord-test-$USER-input/e6.py all
 $H metrics 3
+# E6.4a, memoria: 5 rondas en una instancia limpia
+$H stop; $H start; sleep 3; $H metrics 3          # M0
+for i in 1 2 3 4 5; do python3 -I /tmp/vord-test-$USER-input/e6.py 4a; $H metrics 3; done
+sleep 30; $H metrics 3                             # M1
+# E6.5 aislado, en otra instancia limpia para no heredar la memoria de E6.4
+$H stop; $H start; sleep 3; $H metrics 3          # F0
+python3 -I /tmp/vord-test-$USER-input/e6.py 5
+sleep 2; $H metrics 3                              # F1
+$H stop
 ```
 PASS:
 - **E6.1**: las tres respuestas tienen `"ok":false` y la app sigue viva.
 - **E6.2**: 1000 pings en `<= 2 s` (`<= 2 ms` cada uno).
 - **E6.3**: 1000 de 1000 respuestas correctas.
-- **E6.4a**: el ping con un cliente que no lee tarda `<= 50 ms` (las respuestas nunca bloquean al reactor) y el log muestra que ese cliente se desconectó ("no lee sus respuestas"). Si supera 1 s es S1: un cliente congela todas las terminales.
+- **E6.4a**: el ping con un cliente que no lee tarda `<= 50 ms` en cada ronda
+  (las respuestas nunca bloquean al reactor). Si supera 1 s es S1: un cliente
+  congela todas las terminales. Memoria: el footprint de M1 queda `<= +5 MB`
+  sobre M0, y fds e hilos no crecen. El cliente no se desconecta: la
+  contrapresión deja de leerlo (su `sendall` termina por timeout) hasta que
+  cierra la conexión.
 - **E6.4b**: 2000 de 2000 respuestas completas.
-- **E6.5**: el servidor corta o descarta la línea gigante, el ping posterior responde y el footprint no queda +2 MB.
+- **E6.5**: el servidor corta o descarta la línea gigante, el ping posterior
+  responde y F1 `<= F0 + 3 MB` (el footprint se redondea a MB y malloc puede
+  retener el buffer de ~1 MiB de la línea; en 4 corridas: +2, −4, +2, +2).
+
+Línea base (2026-11-25, MacBook Air M4): E6.4a M0 58 MB → M1 55 MB (sin
+contrapresión era 58 → 80 MB), ping ≤ 0,4 ms; E6.5 aislado 58 → 54 MB.
 
 ### E6.6 Cliente que cierra su escritura (half-close)
 ```sh
@@ -619,7 +651,10 @@ $H cli key cmd+t; sleep 1; $H cli panes
 PASS: sin panes la app no crashea y muestra el estado vacío; `cmd+t` crea un proyecto y un pane nuevos.
 
 ### E7.2 Proceso que ignora SIGHUP
+Un pane nuevo recién lanza su proceso cuando se ve: la ventana tiene que estar
+visible (`raise`).
 ```sh
+$H raise; $H raise
 $H cli key cmd+t; sleep 0.5; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
 $H run $P "bash -c \"trap '' HUP; exec -a vord-hup-test sleep 1000\""; sleep 1
 ps -A -o pid=,command= | grep vord-hup-test | grep -v grep
@@ -631,6 +666,7 @@ PASS: el proceso desaparece en `<= 4 s` (SIGKILL tras 3 s de gracia) y `zombies 
 
 ### E7.3 Trabajos en segundo plano al cerrar
 ```sh
+$H raise; $H raise
 $H cli key cmd+t; sleep 0.5; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
 $H run $P 'sleep 777 &'; sleep 0.5; $H cli key cmd+w; sleep 4
 ps -A -o command= | grep 'sleep 777' | grep -v grep || echo "sin huérfanos"

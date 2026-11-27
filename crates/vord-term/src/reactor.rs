@@ -483,10 +483,48 @@ struct Client {
     read_closed: bool,
     /// Peticiones reenviadas a la UI pendientes de `Command::IpcReply`.
     pending_replies: usize,
+    /// Se dejó de atender por la contrapresión (`saturated`): no se lee el
+    /// socket ni se procesan las líneas de `buf` hasta que haya cupo.
+    paused: bool,
 }
 
-/// Un cliente que acumula más que esto sin leer se desconecta.
+impl Client {
+    /// Contrapresión: con demasiadas peticiones en vuelo o respuestas sin
+    /// escribir, el cliente espera. Las líneas ya leídas quedan en `buf` y lo
+    /// demás en el buffer del kernel (el `write` del cliente se bloquea), así
+    /// que la memoria por cliente queda acotada aunque nunca lea.
+    fn saturated(&self) -> bool {
+        self.pending_replies >= MAX_IN_FLIGHT || self.out.len() >= OUT_HIGH_WATER
+    }
+}
+
+/// Peticiones de un cliente reenviadas a la UI sin respuesta, como máximo.
+/// Los hooks y el CLI mandan una sola; el tope solo frena a quien encadena
+/// muchas sin leer. 32 deja `out` por debajo de `MAX_CLIENT_OUT` incluso con
+/// respuestas grandes (ver allí) y no limita el ritmo: cada vuelta de la UI
+/// responde las 32 de una vez. Con 64 y 200 panes, el peor caso pasaría los
+/// 4 MiB.
+const MAX_IN_FLIGHT: usize = 32;
+
+/// Con esto pendiente de escribir en `out` se deja de procesar peticiones del
+/// cliente hasta que el socket acepte más. Es alto a propósito: un cliente que
+/// escribe todas sus peticiones antes de leer (como E6.4b, 2000 `list_panes`,
+/// ~450 KB de respuestas) no lee hasta terminar su `write`, y si el reactor
+/// se frenara antes ambos esperarían para siempre. Con 1 MiB ese patrón
+/// funciona hasta ~1 MiB de respuestas y un cliente que nunca lee retiene a
+/// lo sumo eso (más las `MAX_IN_FLIGHT` en vuelo).
+const OUT_HIGH_WATER: usize = 1024 * 1024;
+
+/// Un cliente que acumula más que esto sin leer se desconecta. Con la
+/// contrapresión, `out` no pasa de `OUT_HIGH_WATER` más las `MAX_IN_FLIGHT`
+/// respuestas en vuelo: `list_panes` con 200 panes y textos largos pesa
+/// ~66 KB, así que el peor caso legítimo es ~3,1 MB. Bajarlo cortaría a ese
+/// cliente sin ahorrar memoria (la contrapresión ya la acota); queda como red
+/// de seguridad.
 const MAX_CLIENT_OUT: usize = 4 * 1024 * 1024;
+
+/// Una línea sin salto más larga que esto corta al cliente.
+const MAX_CLIENT_LINE: usize = 1 << 20;
 
 struct Inner {
     poller: Arc<Poller>,
@@ -558,6 +596,9 @@ impl Inner {
                         }
                         if ev.readable {
                             self.read_client(id);
+                        } else {
+                            // Vaciar `out` pudo devolverle cupo.
+                            self.resume_client(id);
                         }
                     }
                     _ if ev.key == KEY_LISTENER => self.accept(),
@@ -709,6 +750,7 @@ impl Inner {
                     c.pending_replies = c.pending_replies.saturating_sub(1);
                 }
                 self.reply(client, &response);
+                self.resume_client(client);
             }
             Command::SetPalette(p) => self.palette = *p,
             Command::Shutdown => {}
@@ -1059,6 +1101,7 @@ impl Inner {
                                 out: VecDeque::new(),
                                 read_closed: false,
                                 pending_replies: 0,
+                                paused: false,
                             },
                         );
                     }
@@ -1075,57 +1118,77 @@ impl Inner {
         }
     }
 
+    /// Atiende al cliente: procesa las líneas completas de `buf` y lee más del
+    /// socket, mientras la contrapresión lo permita (`Client::saturated`). Se
+    /// llama con el evento de lectura y al recuperar cupo (`resume_client`).
     fn read_client(&mut self, id: u64) {
-        let mut read_eof = false;
-        let mut fatal = false;
-        let mut lines = Vec::new();
-        if let Some(c) = self.clients.get_mut(&id) {
-            let mut tmp = [0u8; 4096];
+        let mut tmp = [0u8; 4096];
+        loop {
+            loop {
+                let Some(c) = self.clients.get_mut(&id) else {
+                    return;
+                };
+                if c.saturated() {
+                    c.paused = true;
+                    return self.rearm_client(id);
+                }
+                let Some(pos) = c.buf.iter().position(|&b| b == b'\n') else {
+                    break;
+                };
+                let line: Vec<u8> = c.buf.drain(..=pos).collect();
+                self.client_line(id, &line);
+            }
+            let Some(c) = self.clients.get_mut(&id) else {
+                return;
+            };
+            c.paused = false;
+            // Leer hasta tener al menos una línea completa nueva.
             loop {
                 match c.stream.read(&mut tmp) {
                     Ok(0) => {
-                        read_eof = true;
-                        break;
+                        c.read_closed = true;
+                        return self.rearm_client(id);
                     }
                     Ok(n) => {
                         c.buf.extend_from_slice(&tmp[..n]);
-                        if c.buf.len() > 1 << 20 {
-                            fatal = true;
+                        if c.buf.len() > MAX_CLIENT_LINE {
+                            return self.drop_client(id);
+                        }
+                        if tmp[..n].contains(&b'\n') {
                             break;
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(_) => {
-                        fatal = true;
-                        break;
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        return self.rearm_client(id);
                     }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => return self.drop_client(id),
                 }
             }
-            while let Some(pos) = c.buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = c.buf.drain(..=pos).collect();
-                lines.push(line);
-            }
         }
-        if fatal {
-            self.drop_client(id);
+    }
+
+    /// Retoma un cliente frenado por la contrapresión si ya tiene cupo.
+    fn resume_client(&mut self, id: u64) {
+        if self
+            .clients
+            .get(&id)
+            .is_some_and(|c| c.paused && !c.saturated())
+        {
+            self.read_client(id);
+        }
+    }
+
+    fn client_line(&mut self, id: u64, line: &[u8]) {
+        let text = String::from_utf8_lossy(line);
+        let text = text.trim();
+        if text.is_empty() {
             return;
         }
-        for line in lines {
-            let text = String::from_utf8_lossy(&line);
-            let text = text.trim();
-            if text.is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Request>(text) {
-                Ok(req) => self.request(id, req),
-                Err(e) => self.reply(id, &Response::error(format!("petición inválida: {e}"))),
-            }
+        match serde_json::from_str::<Request>(text) {
+            Ok(req) => self.request(id, req),
+            Err(e) => self.reply(id, &Response::error(format!("petición inválida: {e}"))),
         }
-        if read_eof && let Some(c) = self.clients.get_mut(&id) {
-            c.read_closed = true;
-        }
-        self.rearm_client(id);
     }
 
     fn request(&mut self, client: u64, req: Request) {
@@ -1237,37 +1300,28 @@ impl Inner {
     }
 
     /// Vuelve a pedir eventos del cliente (los registros son de un solo disparo):
-    /// lectura si no hizo half-close y escritura solo si hay respuestas pendientes.
+    /// lectura si no hizo half-close ni está frenado por la contrapresión, y
+    /// escritura solo si hay respuestas pendientes.
     fn rearm_client(&mut self, id: u64) {
-        let state = self
-            .clients
-            .get(&id)
-            .map(|c| (c.read_closed, c.pending_replies, c.out.is_empty()));
-        match state {
-            None => {}
-            Some((true, 0, true)) => self.drop_client(id),
-            Some((true, _, true)) => {
-                // Half-close con respuestas aún pendientes en la UI: no rearmar lectura.
-            }
-            Some((true, _, false)) => {
-                if let Some(c) = self.clients.get(&id) {
-                    let _ = self
-                        .poller
-                        .modify(&c.stream, Event::writable(key(id, KIND_CLIENT)));
-                }
-            }
-            Some((false, _, out_empty)) => {
-                if let Some(c) = self.clients.get(&id) {
-                    let k = key(id, KIND_CLIENT);
-                    let interest = if out_empty {
-                        Event::readable(k)
-                    } else {
-                        Event::all(k)
-                    };
-                    let _ = self.poller.modify(&c.stream, interest);
-                }
-            }
+        let Some(c) = self.clients.get(&id) else {
+            return;
+        };
+        let read = !c.read_closed && !c.saturated();
+        let write = !c.out.is_empty();
+        if c.read_closed && c.pending_replies == 0 && !write {
+            // Half-close y todo respondido: cerrar.
+            return self.drop_client(id);
         }
+        // Sin lectura ni escritura (half-close o contrapresión con respuestas
+        // aún en la UI) no se arma nada: `IpcReply` lo retoma.
+        let k = key(id, KIND_CLIENT);
+        let interest = match (read, write) {
+            (true, true) => Event::all(k),
+            (true, false) => Event::readable(k),
+            (false, true) => Event::writable(k),
+            (false, false) => Event::none(k),
+        };
+        let _ = self.poller.modify(&c.stream, interest);
     }
 
     fn drop_client(&mut self, id: u64) {
@@ -1580,6 +1634,169 @@ mod tests {
         );
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_backpressure_bounds_requests_in_flight() {
+        let dir = std::env::temp_dir().join(format!("vord-reactor-bp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("bp.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&vord_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        const N: usize = MAX_IN_FLIGHT * 10;
+        let s = UnixStream::connect(&sock).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // El reactor deja de leer al llegar al tope: escribir desde otro hilo
+        // para que un `write_all` bloqueado no frene el test.
+        let mut w = s.try_clone().unwrap();
+        let writer = std::thread::spawn(move || {
+            w.write_all(&b"{\"cmd\":\"list_panes\"}\n".repeat(N))
+                .unwrap()
+        });
+        let take_ipc = |pending: &mut Vec<u64>| {
+            for ev in reactor.take().events {
+                if let ReactorEvent::Ipc { client, .. } = ev {
+                    pending.push(client);
+                }
+            }
+        };
+
+        // Sin respuestas de la "UI", nunca hay más de MAX_IN_FLIGHT en vuelo.
+        let mut pending = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && pending.len() < MAX_IN_FLIGHT {
+            std::thread::sleep(Duration::from_millis(10));
+            take_ipc(&mut pending);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        take_ipc(&mut pending);
+        assert_eq!(pending.len(), MAX_IN_FLIGHT, "peticiones en vuelo");
+
+        // El cliente frenado no frena al reactor: otro cliente recibe su ping.
+        let mut p = UnixStream::connect(&sock).unwrap();
+        p.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        p.write_all(b"{\"cmd\":\"ping\"}\n").unwrap();
+        let mut buf = [0u8; 64];
+        let n = p.read(&mut buf).unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("\"ok\":true"));
+
+        // Al responder avanzan las siguientes; cada respuesta lleva su número
+        // de orden para comprobar que el cliente las recibe en orden.
+        let reader = std::thread::spawn(move || {
+            let mut r = std::io::BufReader::new(s);
+            let mut seen = Vec::new();
+            let mut line = String::new();
+            while seen.len() < N {
+                line.clear();
+                if std::io::BufRead::read_line(&mut r, &mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let resp: Response = serde_json::from_str(line.trim()).unwrap();
+                if let Response::Pane { pane, .. } = resp {
+                    seen.push(pane);
+                }
+            }
+            seen
+        });
+        let mut answered = 0u64;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && (answered as usize) < N {
+            for client in pending.drain(..) {
+                reactor.ipc_reply(
+                    client,
+                    Response::Pane {
+                        ok: true,
+                        pane: answered,
+                    },
+                );
+                answered += 1;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            take_ipc(&mut pending);
+            assert!(
+                pending.len() <= MAX_IN_FLIGHT,
+                "en vuelo: {}",
+                pending.len()
+            );
+        }
+        writer.join().unwrap();
+        let seen = reader.join().unwrap();
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(seen, (0..N as u64).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn ipc_pipelined_client_reading_after_write_gets_all() {
+        // Patrón de E6.4b: escribe todas las peticiones y recién después lee.
+        // La contrapresión no debe dejarlo esperando para siempre.
+        let dir = std::env::temp_dir().join(format!("vord-reactor-pl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("pl.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&vord_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        const N: usize = 2000;
+        let entry = vord_core::ipc::PaneEntry {
+            pane: 1,
+            workspace: "proyecto".into(),
+            tab: 1,
+            cwd: "/Users/usuario/Proyectos/proyecto/crates/modulo".into(),
+            title: "zsh — ~/Proyectos/proyecto".into(),
+            tab_label: Some("proyecto · zsh".into()),
+            agent: None,
+            focused: true,
+            visible: true,
+            spawned: true,
+            content: Some([0.0, 0.0, 800.0, 600.0]),
+        };
+        let s = UnixStream::connect(&sock).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut w = s.try_clone().unwrap();
+        let writer =
+            std::thread::spawn(move || w.write_all(&b"{\"cmd\":\"list_panes\"}\n".repeat(N)));
+        let mut answered = 0;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && answered < N {
+            std::thread::sleep(Duration::from_millis(2));
+            for ev in reactor.take().events {
+                if let ReactorEvent::Ipc { client, .. } = ev {
+                    reactor.ipc_reply(
+                        client,
+                        Response::Panes {
+                            panes: vec![entry.clone()],
+                        },
+                    );
+                    answered += 1;
+                }
+            }
+        }
+        let wrote = writer.join().unwrap();
+        let mut r = std::io::BufReader::new(s);
+        let mut lines = 0;
+        let mut line = String::new();
+        while lines < N {
+            line.clear();
+            if std::io::BufRead::read_line(&mut r, &mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            assert!(line.contains("\"panes\""), "respuesta: {line:?}");
+            lines += 1;
+        }
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(wrote.is_ok(), "el write del cliente quedó bloqueado");
+        assert_eq!((answered, lines), (N, N));
     }
 
     #[test]
