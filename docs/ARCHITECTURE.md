@@ -19,7 +19,7 @@
 | `hw-term` | Reactor de E/S, PTY nativo (`openpty`), `Term` de alacritty_terminal, socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
 | `hw-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
 | `hw-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
-| `heavyweight` | Binario (`vord` por ahora): app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
+| `heavyweight` | Binario `heavyweight` (alias `hw` y `vord`): app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
 
 ### Módulos de `hw-ui`
 

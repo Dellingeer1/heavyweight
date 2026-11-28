@@ -245,14 +245,11 @@ fn clean_env() {
 /// …, o el binario). Los de dependencias solo pasan desde WARN. Si esto deja
 /// de reconocerlos, nuestros INFO desaparecen del log sin aviso.
 fn is_own_target(target: &str) -> bool {
-    // El binario sigue llamándose `vord` hasta que su `[[bin]]` pase a
-    // `heavyweight`, y su target es el nombre del ejecutable.
-    let bin = |name: &str| {
-        target
-            .strip_prefix(name)
+    // El target del binario es el nombre del ejecutable: `heavyweight`.
+    target.starts_with("hw_")
+        || target
+            .strip_prefix("heavyweight")
             .is_some_and(|r| r.is_empty() || r.starts_with("::"))
-    };
-    target.starts_with("hw_") || bin("heavyweight") || bin("vord")
 }
 
 struct FileLogger {
@@ -1021,14 +1018,15 @@ mod tests {
             "hw_ui::app",
             "heavyweight",
             "heavyweight::cli",
-            "vord",
         ] {
             assert!(is_own_target(t), "{t}");
         }
         for t in [
             "winit::platform",
             "alacritty_terminal::term",
+            "vord",
             "vordx",
+            "heavyweightx",
             "hwx",
             "polling",
         ] {

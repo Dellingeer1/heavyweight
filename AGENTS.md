@@ -31,20 +31,20 @@ El usuario tiene su propio Vord abierto, a menudo con agentes trabajando
 dentro (quizá tú mismo).
 
 - No matar, reiniciar ni enviar señales al proceso `Vord` del usuario.
-- No ejecutar `vord` ni `target/release/vord` contra el socket: dentro de un
-  pane, `VORD_SOCKET` y `VORD_PANE_ID` (o `HEAVYWEIGHT_*`) apuntan a la
-  instancia real; el binario nuevo usa `VORD_*` si falta `HEAVYWEIGHT_*`, y
+- No ejecutar `hw`, `vord` ni `target/release/heavyweight` contra el socket:
+  dentro de un pane, `VORD_SOCKET` y `VORD_PANE_ID` (o `HEAVYWEIGHT_*`) apuntan
+  a la instancia real; el binario nuevo usa `VORD_*` si falta `HEAVYWEIGHT_*`, y
   `send`, `new-tab`, `rename-tab`, `focus` o `key` actuarían sobre ella.
   Para probar, usar siempre `./scripts/vord-test.sh` (instancia aislada en
   `/tmp/vord-test-$USER`; ver `./scripts/vord-test.sh help`). El arnés usa
-  `target/release/vord`: recompilarlo con `./scripts/vord-test.sh build`.
+  `target/release/heavyweight`: recompilarlo con `./scripts/vord-test.sh build`.
 - No modificar `~/.config/vord` ni `~/.config/heavyweight` (config,
   `session.json`, socket). Leer sus logs sí está permitido. No arrancar la
   app con el `HOME` real: crearía `~/.config/heavyweight` con una copia de la
   sesión de ese momento.
 - `vord integration install|uninstall` edita `~/.claude/settings.json` y
   `~/.gemini/config/hooks.json`. Probarlo solo con un `HOME` temporal:
-  `HOME="$(mktemp -d)" target/release/vord integration install claude`.
+  `HOME="$(mktemp -d)" target/release/heavyweight integration install claude`.
 - Si una prueba usa el portapapeles, respaldarlo antes y restaurarlo al
   terminar (ver `docs/TEST_PLAN.md`, §0).
 
@@ -87,7 +87,8 @@ paso debe pasar:
    correrlos fuera del sandbox antes de seguir.
 4. Las pruebas del plan que correspondan (ver **Eficiencia**).
 5. `./scripts/bundle.sh --install`: compila en release, reemplaza
-   `/Applications/Vord.app` y actualiza `~/.local/bin/vord`.
+   `/Applications/Heavyweight.app` y actualiza `~/.local/bin/hw` y
+   `~/.local/bin/vord` (alias). No toca `/Applications/Vord.app`.
 6. Avisar al usuario que ya puede reiniciar Vord. No reiniciarlo tú.
 
 No instalar si el usuario pidió no hacer cambios o no instalar, si falló algún
@@ -100,7 +101,7 @@ plan y solo escribe en `test-results/`.
 
 ## Compatibilidad del IPC
 
-Después de instalar, `~/.local/bin/vord` ya es la versión nueva, pero la app
+Después de instalar, `~/.local/bin/hw` (y `vord`) ya es la versión nueva, pero la app
 del usuario sigue siendo la anterior hasta que la reinicie, y los hooks de sus
 agentes (`vord hook`, `vord report`, `vord clear`) hablan con ella.
 

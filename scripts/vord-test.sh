@@ -12,7 +12,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${VORD_BIN:-$REPO/target/release/vord}"
+BIN="${VORD_BIN:-$REPO/target/release/heavyweight}"
 DIR="${VORD_TEST_DIR:-/tmp/vord-test-${USER:-user}}"
 RESULTS="${VORD_RESULTS:-$REPO/test-results}"
 export XDG_CONFIG_HOME="$DIR/cfg"
@@ -486,7 +486,7 @@ cmd_help() {
   cat <<EOF
 Arnés de pruebas de Vord (instancia aislada en $DIR)
 
-  build                      compila target/release/vord
+  build                      compila target/release/heavyweight
   start [--keep-session] [--config ARCHIVO] [--open CARPETA] [--seed-legacy CARPETA]
                              lanza una instancia limpia y espera el ping;
                              --seed-legacy copia CARPETA como config de Vord

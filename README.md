@@ -28,18 +28,21 @@ las iniciales de cada proyecto y un punto con el estado de sus agentes, y un
 ## Instalar
 
 ```sh
-./scripts/bundle.sh --install     # compila y copia Vord.app a /Applications
+./scripts/bundle.sh --install     # compila y copia Heavyweight.app a /Applications
 ```
 
 Requisitos: macOS 14 o superior, `rustup` (el toolchain está fijado en
 `rust-toolchain.toml` y rustup lo instala solo) y las Command Line Tools de
 Xcode (no hace falta Xcode completo).
 
-`--install` también enlaza el CLI en `~/.local/bin/vord`. Si ese directorio no
-está en tu `PATH`, agrégalo o crea el enlace en otro lugar:
+`--install` también enlaza el CLI en `~/.local/bin/hw` y deja
+`~/.local/bin/vord` como alias del mismo ejecutable. No borra
+`/Applications/Vord.app`: si tus hooks de Claude Code o Antigravity todavía lo
+usan, el script lo avisa y basta con `hw integration install claude|agy`. Si
+`~/.local/bin` no está en tu `PATH`, agrégalo o crea el enlace en otro lugar:
 
 ```sh
-ln -s /Applications/Vord.app/Contents/MacOS/vord /usr/local/bin/vord
+ln -s /Applications/Heavyweight.app/Contents/MacOS/heavyweight /usr/local/bin/hw
 ```
 
 ### Integración con Claude Code y Antigravity CLI (recomendada)

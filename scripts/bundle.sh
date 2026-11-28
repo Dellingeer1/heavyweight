@@ -1,16 +1,18 @@
 #!/bin/sh
-# Construye Vord.app en target/release (firma ad-hoc).
-#   ./scripts/bundle.sh            → target/release/Vord.app
-#   ./scripts/bundle.sh --install  → además lo copia a /Applications
+# Construye Heavyweight.app en target/release (firma ad-hoc).
+#   ./scripts/bundle.sh            → target/release/Heavyweight.app
+#   ./scripts/bundle.sh --install  → además lo copia a /Applications y enlaza
+#                                    ~/.local/bin/hw y ~/.local/bin/vord (alias)
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 cargo build --release -p heavyweight
 
-APP=target/release/Vord.app
+APP=target/release/Heavyweight.app
+EXE=/Applications/Heavyweight.app/Contents/MacOS/heavyweight
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/vord "$APP/Contents/MacOS/vord"
+cp target/release/heavyweight "$APP/Contents/MacOS/heavyweight"
 sed "s/__VERSION__/$VERSION/g" assets/Info.plist > "$APP/Contents/Info.plist"
 
 # Ícono: PNG 1024 → iconset → icns.
@@ -28,9 +30,20 @@ codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "aviso: no se pudo firm
 echo "listo: $APP ($(du -sh "$APP" | cut -f1))"
 
 if [ "${1:-}" = "--install" ]; then
-  rm -rf "/Applications/Vord.app" "/Applications/GerTerm.app" "$HOME/Applications/GerTerm.app"
+  # /Applications/Vord.app no se toca: Vord 1.0 puede estar abierto y los
+  # hooks ya instalados apuntan a su ejecutable. Se quita en la 1.2.
+  rm -rf "/Applications/Heavyweight.app" "/Applications/GerTerm.app" "$HOME/Applications/GerTerm.app"
   cp -R "$APP" "/Applications/"
   mkdir -p "$HOME/.local/bin"
-  ln -sf "/Applications/Vord.app/Contents/MacOS/vord" "$HOME/.local/bin/vord"
-  echo "instalado en /Applications/Vord.app"
+  ln -sf "$EXE" "$HOME/.local/bin/hw"
+  ln -sf "$EXE" "$HOME/.local/bin/vord"
+  echo "instalado en /Applications/Heavyweight.app (CLI: ~/.local/bin/hw; vord es un alias)"
+  # Hooks que todavía llaman al binario de Vord: se reemplazan reinstalando
+  # la integración. Solo se busca el texto; no se muestra el contenido.
+  if grep -q 'Vord.app/Contents/MacOS/vord hook' "$HOME/.claude/settings.json" 2>/dev/null; then
+    echo "Claude Code tiene hooks de Vord: ejecuta \`hw integration install claude\`"
+  fi
+  if grep -q 'Vord.app/Contents/MacOS/vord hook' "$HOME/.gemini/config/hooks.json" 2>/dev/null; then
+    echo "Antigravity CLI tiene hooks de Vord: ejecuta \`hw integration install agy\`"
+  fi
 fi

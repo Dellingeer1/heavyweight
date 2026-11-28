@@ -18,9 +18,10 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
    por `./scripts/vord-test.sh`, que usa una instancia aislada
    (`/tmp/vord-test-$USER`: config, sesión, socket y PID propios).
 2. Prohibido: `pkill`, `killall`, `kill` a PIDs que no sean hijos de la
-   instancia de prueba, ejecutar `target/release/vord` o `vord` sin el
-   arnés, `open …Vord.app`, `scripts/bundle.sh`, tocar `~/.config/vord` o
-   `~/.config/heavyweight`, `~/.claude`, `/Applications`, hacer commits o push.
+   instancia de prueba, ejecutar `target/release/heavyweight`, `hw` o `vord`
+   sin el arnés, `open …Vord.app` u `open …Heavyweight.app`,
+   `scripts/bundle.sh`, tocar `~/.config/vord` o `~/.config/heavyweight`,
+   `~/.claude`, `/Applications`, hacer commits o push.
 3. No modificar código del producto (`crates/`, `assets/`, `scripts/`). Solo se
    escribe en `test-results/`.
 4. Portapapeles: antes de usarlo, `pbpaste > /tmp/vord-test-$USER/clip.bak`;
