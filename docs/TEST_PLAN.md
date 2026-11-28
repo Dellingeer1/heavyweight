@@ -581,7 +581,7 @@ En la instancia aislada `window_focused` queda en `false`, también tras `raise`
 ```sh
 $H cli send --pane $P $'\x03'; sleep 1
 $H cli key cmd+t; sleep 0.5; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
-$H run $P "VORD_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:60"; sleep 2; $H cli agents
+$H run $P "HEAVYWEIGHT_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:60"; sleep 2; $H cli agents
 $H cli send --pane $P $'\x03'; sleep 1.5; $H cli agents; $H cli panes
 ```
 PASS: el agente desaparece de la lista en `<= 1.5 s` y el pane sigue vivo con su shell.
@@ -1199,7 +1199,7 @@ V=$(python3 -I -c "$J; print(d[0]['shells'][1])" $D/scale.json)
 O=$(python3 -I -c "$J; print(d[1]['shells'][0])" $D/scale.json)
 $H throughput $O 100 > /dev/null              # genera big-100.txt
 # a) carga del escenario + un agente escribiendo a la vista, en V
-$H run $V "VORD_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:3600 --stream 30"
+$H run $V "HEAVYWEIGHT_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:3600 --stream 30"
 $H raise; $H latency $L 200 30
 # b) además, un `cat` de 100 MB en bucle en un pane oculto
 $H run $O "for i in 1 2 3 4 5 6; do cat $D/big-100.txt; done"; sleep 0.5

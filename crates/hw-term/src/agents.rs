@@ -213,8 +213,9 @@ impl Registry {
             return None;
         }
         let (args, env) = proc::args_and_env(pid);
-        // Pista explícita (como HERDR_AGENT): `VORD_AGENT=claude mi-wrapper`.
-        if let Some(name) = env.iter().find_map(|e| e.strip_prefix("VORD_AGENT="))
+        // Pista explícita (como HERDR_AGENT): `HEAVYWEIGHT_AGENT=claude
+        // mi-wrapper` (o `VORD_AGENT`).
+        if let Some(name) = hw_core::env::lookup_in("AGENT", &env)
             && let Some(m) = self.by_name(name.trim())
         {
             return Some(m);

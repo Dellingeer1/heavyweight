@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod config;
+pub mod env;
 pub mod ipc;
 pub mod layout;
 pub mod model;

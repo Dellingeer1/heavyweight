@@ -16,7 +16,10 @@ BIN="${VORD_BIN:-$REPO/target/release/vord}"
 DIR="${VORD_TEST_DIR:-/tmp/vord-test-${USER:-user}}"
 RESULTS="${VORD_RESULTS:-$REPO/test-results}"
 export XDG_CONFIG_HOME="$DIR/cfg"
-export VORD_SOCKET="$DIR/gt.sock"
+export HEAVYWEIGHT_SOCKET="$DIR/gt.sock"
+# Las de la instancia del usuario (este shell puede correr dentro de Vord): el
+# CLI las usaría de respaldo y hablaría con la app real.
+unset VORD_SOCKET VORD_PANE_ID HEAVYWEIGHT_PANE_ID
 PIDFILE="$DIR/vord.pid"
 CFG="$XDG_CONFIG_HOME/heavyweight"
 LOG="$CFG/heavyweight.log"
@@ -84,7 +87,7 @@ cmd_start() {
   pid >/dev/null && die "ya hay una instancia de prueba (PID $(pid)); usa stop"
   [ -x "$BIN" ] || cmd_build
   if [ $keep -eq 1 ]; then
-    rm -f "$PIDFILE" "$VORD_SOCKET"
+    rm -f "$PIDFILE" "$HEAVYWEIGHT_SOCKET"
   else
     rm -rf "$DIR"
   fi
@@ -102,7 +105,7 @@ cmd_start() {
   fi
   : > "$DIR/stdout.log"
   local t0; t0="$(now_ms)"
-  VORD_LOG="${VORD_LOG:-debug}" nohup "$BIN" "$open" >>"$DIR/stdout.log" 2>&1 &
+  HEAVYWEIGHT_LOG="${HEAVYWEIGHT_LOG:-debug}" nohup "$BIN" "$open" >>"$DIR/stdout.log" 2>&1 &
   echo $! > "$PIDFILE"
   if ! wait_ping; then
     echo "--- stdout:"; tail -20 "$DIR/stdout.log" || true
@@ -251,9 +254,9 @@ cmd_fake_agent() {
   require_running
   local args="$*"
   [ -n "$args" ] || args="--cycle working:5,blocked:3,idle:4"
-  # VORD_AGENT: el shim de python3 de macOS cambia argv[0], así que se
+  # HEAVYWEIGHT_AGENT: el shim de python3 de macOS cambia argv[0], así que se
   # identifica al agente por la variable de entorno (igual que un wrapper).
-  cli new-tab --command "VORD_AGENT=claude exec python3 '$REPO/scripts/fake_agent.py' $args" \
+  cli new-tab --command "HEAVYWEIGHT_AGENT=claude exec python3 '$REPO/scripts/fake_agent.py' $args" \
     | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["pane"])'
 }
 
@@ -323,7 +326,7 @@ cmd_latency() {
   s0="$(cli stats --reset)"
   PANE="$pane" N="$n" MS="$ms" python3 -I - <<'PY'
 import json, os, socket, time
-path, pane = os.environ["VORD_SOCKET"], int(os.environ["PANE"])
+path, pane = os.environ["HEAVYWEIGHT_SOCKET"], int(os.environ["PANE"])
 n, ms = int(os.environ["N"]), float(os.environ["MS"])
 for i in range(n):
     s = socket.socket(socket.AF_UNIX)
@@ -417,7 +420,7 @@ new_tab_pane() {
 cmd_scale_setup() {
   require_running
   local projects="${1:-10}" lps="${2:-30}" n a b s c list="" sep=""
-  local fa="VORD_AGENT=claude exec python3 '$REPO/scripts/fake_agent.py'"
+  local fa="HEAVYWEIGHT_AGENT=claude exec python3 '$REPO/scripts/fake_agent.py'"
   cmd_raise
   for n in $(seq 1 "$projects"); do
     if [ "$n" -gt 1 ]; then cli key cmd+n >/dev/null; sleep 0.5; fi

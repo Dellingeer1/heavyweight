@@ -151,7 +151,11 @@ y tienen prioridad sobre los incluidos.
 
 ## CLI e IPC
 
-Dentro de cada pane están definidas `VORD_PANE_ID` y `VORD_SOCKET`.
+Dentro de cada pane están definidas `HEAVYWEIGHT_PANE_ID` y
+`HEAVYWEIGHT_SOCKET`, y `TERM_PROGRAM=Heavyweight`. Durante la 1.1 también se
+exportan `VORD_PANE_ID` y `VORD_SOCKET` con los mismos valores, para que los
+hooks instalados por Vord sigan funcionando. El CLI lee `HEAVYWEIGHT_*` y, si
+falta, `VORD_*`.
 
 ```sh
 vord agents                               # agentes y estado
@@ -169,7 +173,7 @@ vord stats [--reset]                      # contadores internos (frames, reactor
 Vord reconoce al agente aunque corra detrás de un wrapper (`node` con flags,
 `env VAR=… claude` o un script): revisa todos los procesos del grupo en primer
 plano. Si aun así no lo reconoce, se puede indicar por entorno:
-`VORD_AGENT=claude mi-wrapper`.
+`HEAVYWEIGHT_AGENT=claude mi-wrapper` (también se acepta `VORD_AGENT`).
 
 El protocolo es JSON por líneas sobre un socket Unix (ver `crates/hw-core/src/ipc.rs`).
 

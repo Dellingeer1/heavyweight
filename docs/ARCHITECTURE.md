@@ -81,6 +81,14 @@ un tema:
 - PTY propio (`hw-term/src/pty.rs`): `openpty` + `Command`, con `setsid` y
   `TIOCSCTTY` en el hijo. No usa el módulo `tty` de alacritty_terminal: no abre
   pipes de señales y un `TIOCSWINSZ` que falla solo queda en el log.
+- Cada pane exporta `TERM_PROGRAM=Heavyweight`, `HEAVYWEIGHT_PANE_ID` y
+  `HEAVYWEIGHT_SOCKET`, y durante la 1.1 también `VORD_PANE_ID` y
+  `VORD_SOCKET` con los mismos valores: los hooks instalados por Vord llaman
+  al binario 1.0, que solo lee `VORD_*`, y reportan por el mismo IPC.
+  `hw_core::env` lee `HEAVYWEIGHT_<X>` y, si falta, `VORD_<X>`. Al arrancar,
+  la app quita `VORD_SOCKET`, `VORD_PANE_ID` y `HEAVYWEIGHT_PANE_ID` heredadas
+  (lanzada desde un pane de Vord no debe tomar su socket) y conserva
+  `HEAVYWEIGHT_SOCKET`.
 - Con `shell = ""`, el hijo directo es el shell del usuario (`$SHELL` o, si
   no está, el de la base de usuarios) lanzado como shell de login con
   `argv[0] = "-<nombre>"` (`-zsh`), sin `/usr/bin/login` en medio: ahorra un
@@ -192,7 +200,8 @@ Prioridad de las señales:
    Si el líder del grupo es un wrapper (`node` con flags, `env VAR=… claude`,
    un script), se revisan los demás procesos del grupo, y se vuelve a
    identificar cuando muere el proceso detectado o cambia el grupo.
-   `VORD_AGENT=<agente>` en el entorno fuerza la identificación.
+   `HEAVYWEIGHT_AGENT=<agente>` (o `VORD_AGENT`) en el entorno fuerza la
+   identificación.
 3. **Pantalla**: las últimas N líneas contra los regex del manifest. `blocked`
    tiene prioridad y es estricto; `working` lo marcan "esc to interrupt" y
    similares; si no coincide nada, es `idle`.

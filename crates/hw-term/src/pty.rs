@@ -83,10 +83,17 @@ impl Pty {
         cmd.env("HOME", &user.home);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "Vord");
+        cmd.env("TERM_PROGRAM", "Heavyweight");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-        cmd.env("VORD_PANE_ID", pane.0.to_string());
-        cmd.env("VORD_SOCKET", opts.socket.display().to_string());
+        // Ambas familias durante la 1.1: los hooks ya instalados llaman al
+        // binario de Vord 1.0, que solo lee `VORD_*`, y así reportan igual a
+        // esta app (el IPC es el mismo).
+        let pane_id = pane.0.to_string();
+        let socket = opts.socket.display().to_string();
+        for prefix in [hw_core::env::PREFIX, hw_core::env::LEGACY_PREFIX] {
+            cmd.env(format!("{prefix}PANE_ID"), &pane_id);
+            cmd.env(format!("{prefix}SOCKET"), &socket);
+        }
         if std::env::var_os("LANG").is_none() {
             let lang = std::env::var("LC_ALL")
                 .or_else(|_| std::env::var("LC_CTYPE"))

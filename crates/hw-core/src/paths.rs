@@ -121,9 +121,9 @@ pub fn agents_dir() -> PathBuf {
     config_dir().join("agents")
 }
 
-/// Socket IPC. Se puede forzar con `VORD_SOCKET`.
+/// Socket IPC. Se puede forzar con `HEAVYWEIGHT_SOCKET` (o `VORD_SOCKET`).
 pub fn socket_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("VORD_SOCKET") {
+    if let Some(p) = crate::env::var_os("SOCKET") {
         return PathBuf::from(p);
     }
     let p = config_dir().join(format!("{APP_DIR}.sock"));

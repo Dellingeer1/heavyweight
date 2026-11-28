@@ -32,7 +32,8 @@ dentro (quizá tú mismo).
 
 - No matar, reiniciar ni enviar señales al proceso `Vord` del usuario.
 - No ejecutar `vord` ni `target/release/vord` contra el socket: dentro de un
-  pane, `VORD_SOCKET` y `VORD_PANE_ID` apuntan a la instancia real, y
+  pane, `VORD_SOCKET` y `VORD_PANE_ID` (o `HEAVYWEIGHT_*`) apuntan a la
+  instancia real; el binario nuevo usa `VORD_*` si falta `HEAVYWEIGHT_*`, y
   `send`, `new-tab`, `rename-tab`, `focus` o `key` actuarían sobre ella.
   Para probar, usar siempre `./scripts/vord-test.sh` (instancia aislada en
   `/tmp/vord-test-$USER`; ver `./scripts/vord-test.sh help`). El arnés usa

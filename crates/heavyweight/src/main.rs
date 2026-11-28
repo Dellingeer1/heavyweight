@@ -92,7 +92,7 @@ fn main() {
         ),
         Some("rename-tab") => {
             let pane = flag(&args[1..], "--pane")
-                .or_else(|| std::env::var("VORD_PANE_ID").ok())
+                .or_else(|| hw_core::env::var("PANE_ID"))
                 .and_then(|p| p.trim().parse().ok());
             let name = positional(&args[1..]).join(" ");
             let name = name.trim().to_string();
@@ -214,6 +214,9 @@ fn migration_notice(m: &paths::Migration) -> Option<String> {
 
 /// Quita variables heredadas que no deben pasar a los shells de Vord
 /// (p. ej. al lanzarlo desde otra terminal o desde una sesión de un agente).
+/// `VORD_SOCKET` se quita para que, lanzada desde un pane de Vord 1.0, la app
+/// no tome el socket de esa instancia; `HEAVYWEIGHT_SOCKET` se conserva
+/// porque es la forma explícita de elegir el socket (la usa el arnés).
 fn clean_env() {
     let drop: Vec<String> = std::env::vars_os()
         .filter_map(|(k, _)| k.into_string().ok())
@@ -224,6 +227,8 @@ fn clean_env() {
                 || k == "ITERM_SESSION_ID"
                 || k == "GHOSTTY_RESOURCES_DIR"
                 || k == "VORD_PANE_ID"
+                || k == "VORD_SOCKET"
+                || k == "HEAVYWEIGHT_PANE_ID"
                 || k == "HERDR_PANE_ID"
                 || k == "TMUX"
                 || k == "TMUX_PANE"
@@ -313,11 +318,11 @@ fn init_logger() {
     else {
         return;
     };
-    let level = match std::env::var("VORD_LOG").as_deref() {
-        Ok("debug") => log::LevelFilter::Debug,
-        Ok("trace") => log::LevelFilter::Trace,
-        Ok("warn") => log::LevelFilter::Warn,
-        Ok("error") => log::LevelFilter::Error,
+    let level = match hw_core::env::var("LOG").as_deref() {
+        Some("debug") => log::LevelFilter::Debug,
+        Some("trace") => log::LevelFilter::Trace,
+        Some("warn") => log::LevelFilter::Warn,
+        Some("error") => log::LevelFilter::Error,
         _ => log::LevelFilter::Info,
     };
     let logger = Box::leak(Box::new(FileLogger {
@@ -409,7 +414,7 @@ fn positional(args: &[String]) -> Vec<String> {
 
 fn pane_arg(args: &[String]) -> Option<u64> {
     flag(args, "--pane")
-        .or_else(|| std::env::var("VORD_PANE_ID").ok())
+        .or_else(|| hw_core::env::var("PANE_ID"))
         .and_then(|p| p.trim().parse().ok())
 }
 
@@ -552,10 +557,7 @@ fn hook(event: &str, args: &[String]) -> i32 {
             }
         }
     };
-    let Some(pane) = std::env::var("VORD_PANE_ID")
-        .ok()
-        .and_then(|p| p.parse::<u64>().ok())
-    else {
+    let Some(pane) = hw_core::env::var("PANE_ID").and_then(|p| p.parse::<u64>().ok()) else {
         emit();
         return 0; // Fuera de Vord: no hacer nada (pero respetar el contrato JSON).
     };
@@ -563,7 +565,7 @@ fn hook(event: &str, args: &[String]) -> i32 {
     let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut input);
     let json: serde_json::Value = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
     let agent = flag(args, "--agent")
-        .or_else(|| std::env::var("VORD_HOOK_AGENT").ok())
+        .or_else(|| hw_core::env::var("HOOK_AGENT"))
         .unwrap_or_else(|| "claude".into());
     let report = |state| Request::Report {
         pane,
