@@ -172,7 +172,7 @@ fn run_app(open: Option<PathBuf>) -> i32 {
     let migration = paths::migrate_legacy_config();
     init_logger();
     install_panic_hook(paths::log_file());
-    log::info!("Vord {} iniciando", env!("CARGO_PKG_VERSION"));
+    log::info!("Heavyweight {} iniciando", env!("CARGO_PKG_VERSION"));
     let notice = migration.and_then(|m| migration_notice(&m));
     let cfg_path = paths::config_file();
     if !cfg_path.exists() {

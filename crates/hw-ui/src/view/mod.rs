@@ -654,7 +654,11 @@ impl App {
         let s = self.scale;
         let t = self.theme.clone();
         l.rounded(main.x, main.y, main.w, main.h, RADIUS * s, c(t.term_bg));
-        let lines = ["Vord", "⌘N  nuevo espacio de trabajo", "⌘T  nueva terminal"];
+        let lines = [
+            "Heavyweight",
+            "⌘N  nuevo espacio de trabajo",
+            "⌘T  nueva terminal",
+        ];
         let mut y = main.y + main.h / 2.0 - 40.0 * s;
         for (i, line) in lines.iter().enumerate() {
             let style = if i == 0 {

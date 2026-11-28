@@ -124,7 +124,7 @@ impl Config {
     }
 
     /// Archivo de ejemplo que se escribe la primera vez.
-    pub const TEMPLATE: &'static str = r##"# Configuración de Vord. Los cambios se aplican al guardar.
+    pub const TEMPLATE: &'static str = r##"# Configuración de Heavyweight. Los cambios se aplican al guardar.
 
 font_family = "MesloLGS Nerd Font Mono"
 font_size = 14.0

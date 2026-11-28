@@ -145,7 +145,7 @@ impl Action {
             Self::ScrollPageDown => "Bajar una página".into(),
             Self::ScrollTop => "Ir al inicio".into(),
             Self::ScrollBottom => "Ir al final".into(),
-            Self::Quit => "Salir de Vord".into(),
+            Self::Quit => "Salir de Heavyweight".into(),
         }
     }
 }

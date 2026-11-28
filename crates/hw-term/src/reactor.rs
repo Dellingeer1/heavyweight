@@ -420,7 +420,7 @@ fn bind_socket(path: &Path) -> Option<UnixListener> {
         // Otra instancia viva conserva su socket.
         if UnixStream::connect(path).is_ok() {
             log::warn!(
-                "ya hay una instancia de Vord usando {}; IPC desactivado",
+                "ya hay una instancia de Heavyweight usando {}; IPC desactivado",
                 path.display()
             );
             return None;

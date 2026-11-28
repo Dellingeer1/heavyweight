@@ -25,7 +25,7 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("Vord")
+            .with_title("Heavyweight")
             .with_inner_size(LogicalSize::new(1280.0, 820.0))
             .with_min_inner_size(LogicalSize::new(640.0, 400.0))
             .with_titlebar_transparent(true)
@@ -499,7 +499,7 @@ impl App {
     /// Sin reactor no hay terminales ni IPC: se guarda la sesión, se avisa y se
     /// cierra. Al salir el proceso se cierran los PTY y los shells reciben SIGHUP.
     fn reactor_died(&mut self, el: &ActiveEventLoop, error: &str) {
-        log::error!("Vord se cierra porque el reactor se detuvo: {error}");
+        log::error!("Heavyweight se cierra porque el reactor se detuvo: {error}");
         self.save_session();
         macos::set_badge(None);
         // Evita que ⌘Q abra otro diálogo mientras se muestra el aviso.

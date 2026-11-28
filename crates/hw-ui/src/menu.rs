@@ -29,11 +29,11 @@ pub fn build(keymap: &Keymap) -> AppMenu {
     let menu = Menu::new();
     let mut a = |x: Action| item(keymap, &mut actions, x);
 
-    let app = Submenu::new("Vord", true);
+    let app = Submenu::new("Heavyweight", true);
     let about = PredefinedMenuItem::about(
-        Some("Acerca de Vord"),
+        Some("Acerca de Heavyweight"),
         Some(AboutMetadata {
-            name: Some("Vord".into()),
+            name: Some("Heavyweight".into()),
             version: Some(env!("CARGO_PKG_VERSION").into()),
             comments: Some("Terminal nativa para programar con agentes".into()),
             ..Default::default()

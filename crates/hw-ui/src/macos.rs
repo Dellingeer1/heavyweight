@@ -68,7 +68,7 @@ pub fn confirm_quit(ns_view: NonNull<c_void>, on_done: impl Fn(bool) + 'static) 
     show_sheet(
         ns_view,
         NSAlertStyle::Warning,
-        "¿Salir de Vord?",
+        "¿Salir de Heavyweight?",
         "Hay procesos ejecutándose. Si sales ahora se cerrarán.",
         &["Salir", "Cancelar"],
         on_done,
@@ -81,8 +81,8 @@ pub fn fatal_alert(ns_view: NonNull<c_void>, on_done: impl Fn() + 'static) {
     show_sheet(
         ns_view,
         NSAlertStyle::Critical,
-        "Vord tuvo un error interno y se cerrará",
-        "La sesión quedó guardada: al abrir Vord vuelven tus proyectos y pestañas. \
+        "Heavyweight tuvo un error interno y se cerrará",
+        "La sesión quedó guardada: al abrir Heavyweight vuelven tus proyectos y pestañas. \
          Los procesos de las terminales se cerrarán. El detalle está en \
          ~/.config/heavyweight/heavyweight.log.",
         &["Cerrar"],
