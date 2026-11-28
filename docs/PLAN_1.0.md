@@ -197,9 +197,8 @@ E8.10 y E8.12–E8.15: reposo con la barra abierta en 0 frames, 3–5 ms por tec
 con 6 000 líneas largas, 7,8–8,7 ms con 20 000 y +0 MB en 50 ciclos de
 abrir/cerrar. Pendiente para la Fase 6: M11 (teclas muertas e IME en la barra)
 y M12 (clic en `.*`, rueda, clic en el pane y `⌘V`) con el teclado y el mouse
-reales. A vigilar en la regresión: una instancia de prueba terminó una vez sin
-log ni informe de crash durante estas pruebas (26 de noviembre, ~23:17); no se
-repitió en las instancias siguientes.
+reales. La instancia de prueba que terminó sola una vez (26 de noviembre, ~23:17,
+sin log ni informe de crash) no se repitió en la regresión del 28 de noviembre.
 
 ### Fase 5: ajustes de escala, solo si el bloque I no cumple
 
@@ -208,6 +207,9 @@ repitió en las instancias siguientes.
 - L2: cachear el panel lateral y la barra de tabs, como ya se hace con las
   filas de la terminal.
 - L3: según lo que se decida en D2 (D1 ya está decidida: shell directo).
+
+**Estado (28 de noviembre de 2026): no hizo falta.** El bloque I cumplió todas
+las metas de §3, así que no se hizo ningún ajuste.
 
 ### Fase 6: cierre
 
@@ -218,6 +220,36 @@ repitió en las instancias siguientes.
    (resultados de escala) y TEST_PLAN.
 4. `version = "1.0.0"` en `Cargo.toml` y tag local `v1.0.0`.
 
+**Estado (28 de noviembre de 2026): hecha**, salvo las pruebas manuales M11 y M12
+del paso 1 (pendientes) y el paso 2 (dispensado por decisión del usuario el mismo
+día). Versión 1.0.0 en `e34540e` y tag `v1.0.0`.
+
+Regresión completa sobre `3483c5c` (build con la Fase 4 completa), del 28 de
+noviembre de 01:01 a 06:20, con `caffeinate -dimsu` durante toda la corrida:
+
+| Bloque | Resultado |
+|---|---|
+| A–C | 28 PASS. E1.4 con OBS; E2.7 (10,0 MB, límite 10) y E3.8 (mediana 8,6 ms, límite 10) cerca del umbral |
+| D–F | 27 PASS y 1 BLOCKED parcial: E5.4, mitad "idle tras ver" |
+| G y E10.1 | 16 PASS, 4 OBS |
+| I | Sin FAIL; E11.2 y E11.5 (c) con OBS |
+| E10.2 (4 h, 10 agentes) | PASS |
+
+Ningún FAIL ni hallazgo S1 a S3. OBS, que no bloquean:
+
+- E1.4: 13,9 fps con un agente trabajando (OBS si supera 11).
+- E4.6 y E4.7: el proyecto se llama `~` y el tab automático, `dellingeer`.
+- E8.2: la bandera y la familia emoji se ven en piezas (limitación de D4; README).
+- E8.7: la selección de E8.6 sigue visible tras `clear` y el pegado, hasta Enter.
+- E8.15: el contador de la búsqueda va atrasado con salida continua (por diseño).
+- E10.1: `idle_wakeups` con mediana 8,6/s y carga mixta, sin tendencia.
+- E11.2: ratio 1,18 (1,24 en MiB): pasa 1,3 × y supera 1,15 ×.
+- E11.5 (c): p95 33,3 ms con un `cat` en el pane visible vecino (sin meta).
+
+Pendiente: M11 y M12 no se ejecutaron (la barra `⌘F` con teclas muertas e IME, y
+clic en `.*`, rueda, clic en el pane y `⌘V`). El usuario verificó a mano renombrar
+un tab con el teclado real. Si M11 o M12 muestran un problema, va a una 1.0.x.
+
 ## 3. Metas de escala (bloque I)
 
 Escenario de referencia: 10 proyectos, 40 panes lanzados y 20 agentes, 10 de
@@ -226,16 +258,16 @@ ellos trabajando a la vez (~30 líneas/s cada uno), con el scrollback lleno.
 | Métrica | Meta | Línea base (bloques I y H) |
 |---|---|---|
 | Reposo con 40 panes | 0 fps, CPU ≤ 0,5 %, ≤ 2 wake-ups/s | 0 fps, 0,0 %, 0,2 wake-ups/s ✅ |
-| 10 agentes trabajando, 1 visible | CPU ≤ 10 % | 7,5 % con 20 agentes (10 escribiendo) ✅ |
-| Latencia de entrada en el pane enfocado (de la tecla al frame enviado a la GPU) con esa carga más un `cat` de 100 MB en un pane oculto | p95 ≤ 20 ms, máximo ≤ 50 ms | p95 12,1 ms, máximo 29,3 ms ✅. Sin meta: p95 33 ms con el `cat` en un pane visible vecino |
-| Construcción del frame con 20 agentes en el panel | Promedio ≤ 4 ms, máximo ≤ 8 ms | Promedio 0,41 ms, máximo 0,66 ms ✅ |
-| Memoria con el scrollback lleno | ≤ base + celdas × 24 B × 1,3 | Ratio 1,22 (E11.2); ~29 B por celda en los soaks ✅ |
-| Arranque con una sesión de 40 panes | Primer frame ≤ 150 ms | 90,5 ms ✅ |
-| Soak de 4 h con 10 agentes | Footprint plano una vez lleno el scrollback; fds, hilos y zombies estables; 0 ERROR | 2 h 45 min válidas (después el Mac se suspendió): plano en 284 MB durante 2 h, fds 69, 0 zombies, CPU 2,7 %. Un salto de +17 MB al apagarse la pantalla (R7) |
-| Hilos | 2 propios, sin importar la carga | 6–8 en total ✅ |
+| 10 agentes trabajando, 1 visible | CPU ≤ 10 % | 6,7 % con 20 agentes (10 escribiendo) ✅ |
+| Latencia de entrada en el pane enfocado (de la tecla al frame enviado a la GPU) con esa carga más un `cat` de 100 MB en un pane oculto | p95 ≤ 20 ms, máximo ≤ 50 ms | p95 4,7 ms, máximo 9,5 ms ✅ (E11.5 b). Sin meta: p95 33 ms con el `cat` en un pane visible vecino |
+| Construcción del frame con 20 agentes en el panel | Promedio ≤ 4 ms, máximo ≤ 8 ms | Promedio 0,37 ms, máximo 0,65 ms ✅ |
+| Memoria con el scrollback lleno | ≤ base + celdas × 24 B × 1,3 | Ratio 1,18 (E11.2; 1,24 en MiB); ~29 B por celda en los soaks ✅ |
+| Arranque con una sesión de 40 panes | Primer frame ≤ 150 ms | 58,6 ms; listo en 146 ms ✅ |
+| Soak de 4 h con 10 agentes | Footprint plano una vez lleno el scrollback; fds, hilos y zombies estables; 0 ERROR | 4 h completas con `caffeinate -dimsu` (49 muestras): plano en 282 MB desde ~40 min, Δneto −4,1 MB; fds 69, 8 hilos, 0 zombies, CPU mediana 2,8 %. Sin apagados de pantalla ✅ |
+| Hilos | 2 propios, sin importar la carga | 5–8 en total ✅ |
 
 Además se mide, sin meta, dónde se rompe (100 panes, 20 `cat` simultáneos),
-para documentar el límite.
+para documentar el límite. Resultado en [ARCHITECTURE.md](ARCHITECTURE.md#escala).
 
 ## 4. Decisiones
 
@@ -269,3 +301,15 @@ reduce el riesgo durante el resto del trabajo.
 6. `cargo fmt`, `clippy -D warnings` y `cargo test` en verde; documentación
    al día.
 7. `1.0.0` en `Cargo.toml` y tag `v1.0.0`.
+
+**Estado (28 de noviembre de 2026):**
+
+| # | Estado |
+|---|---|
+| 1 | Hecho: R1–R6 en la Fase 2, con tests de regresión. |
+| 2 | Hecho: `⌘F` en la Fase 4, documentado en README y ARCHITECTURE. |
+| 3 | Cumplido salvo M11 y M12, que no se ejecutaron: sin FAIL ni S1/S2, y los OBS documentados (Fase 6). E5.4 tiene una mitad BLOCKED, que se verifica a mano. |
+| 4 | Cumplido: todas las metas de la tabla de §3. |
+| 5 | Dispensado por decisión del usuario (28 de noviembre de 2026). |
+| 6 | Hecho: `cargo fmt --check`, `clippy -D warnings` y `cargo test` en verde sobre `e34540e` (112 pruebas). Documentación al día. |
+| 7 | Hecho: `1.0.0` en `e34540e` y tag `v1.0.0`. |

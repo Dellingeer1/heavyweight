@@ -178,13 +178,16 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src
 | Métrica | Resultado |
 |---|---|
 | CPU en reposo | 0,0 %, 0–0,2 wake-ups/s |
-| Primer frame | ~85 ms (con la caché de shaders caliente) |
+| Primer frame | ~58 ms (con la caché de shaders caliente) |
 | Memoria (footprint) | ~58 MB con 1 terminal en reposo (33 MB son los 2 drawables Retina); ~1,1 MB por agente extra. Mientras dibuja de forma sostenida, el driver de Metal reserva ~49 MB que se liberan ~15 s después |
-| Throughput | `cat` de 30 MB en ~0,25 s |
-| Binario / .app | 1,6 MB / 1,8 MB |
-| Hilos | 5 (principal, reactor y los del sistema), sin importar cuántas terminales haya |
+| Procesos por pane | Solo el shell: `zsh` ~7 MB (depende del `.zshrc`). Sin `login`, que sumaba ~2,6 MB |
+| Throughput | `cat` de 30 MB en ~0,17 s |
+| Binario / .app | 2,4 MB / 2,5 MB |
+| Hilos | 5–8 (principal, reactor y los del sistema), sin importar cuántas terminales haya |
 
 `./scripts/bench.sh` repite estas mediciones sobre una instancia aislada.
+
+La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#escala).
 
 ## Limitaciones conocidas
 
@@ -198,6 +201,14 @@ El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src
   - `\b` y `\B` son límites de palabra ASCII;
   - los acentos combinantes no se ven: `e` seguida de un acento combinante se
     encuentra con `e`, no con `é`.
+- Sin daemon: al reiniciar Vord, también para usar una versión nueva instalada,
+  terminan todos los procesos, incluidos los agentes. Se restauran el layout, los
+  nombres que pusiste a los tabs y el cwd de cada pane, pero no los procesos.
+- Una sola ventana. Varias ventanas quedan para 1.x.
+- Shell directo: los panes lanzan el shell sin `/usr/bin/login`, así que no hay
+  mensaje "Last login" ni registro en `who` ni en `last`.
+- Firma: el bundle solo tiene firma ad hoc (`scripts/bundle.sh`). No hay Developer
+  ID ni notarización; la distribución queda fuera de la 1.0.
 
 ## Pruebas
 

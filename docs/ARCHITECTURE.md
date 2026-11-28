@@ -240,6 +240,22 @@ lo tienen), árbol de splits, ratios, cwd real de cada shell (vía
 `proc_pidinfo`) y el estado del panel. Se
 escribe de forma atómica (tmp + rename) con un debounce de 2 s.
 
+## Escala
+
+Regresión 1.0 del 28 de noviembre de 2026 (MacBook Air M4, commit `3483c5c`).
+Escenarios y metas en [PLAN_1.0.md](PLAN_1.0.md) §3.
+
+| Escenario | Resultado |
+|---|---|
+| 40 panes en reposo | 0 fps, 0,0 % de CPU, 0,2 wake-ups/s, 6 hilos, 0 zombies |
+| 40 panes con el scrollback lleno | Footprint 1,18 veces lo que dan las celdas × 24 B (límite 1,3; 1,24 en MiB) |
+| 20 agentes, 10 escribiendo | CPU 6,7 %, 7 hilos; el frame tarda 0,37 ms en promedio y 0,65 ms en el máximo |
+| Entrada con esa carga y un `cat` de 100 MB en un pane oculto | p95 4,7 ms, máximo 9,5 ms |
+| Con un `cat` masivo en el pane visible vecino | p95 33,3 ms (sin meta; igual que antes) |
+| Arranque con 40 panes | Listo en 146 ms; primer frame en 58,6 ms |
+| Soak de 4 h con 10 agentes | Footprint plano en 282 MB desde ~40 min; Δneto −4,1 MB; 69 fds, 8 hilos, 0 zombies |
+| Límite (sin meta): 100 panes y 20 `cat` a la vez | p95 20,7 ms, máximo 26,4 ms, CPU 12,3 %, 422 MB; tras 20 s, CPU 0,0 % |
+
 ## Camino al daemon
 
 La UI no toca los PTY: envía `Command`s, recibe `ReactorEvent`s y lee el grid

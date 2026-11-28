@@ -91,6 +91,8 @@ Medida al preparar el plan; sirve para detectar regresiones.
 | Latencia de entrada con un `cat` masivo en un pane visible vecino | p95 ~33 ms (2 frames a 60 Hz) |
 | Procesos por pane (MEM de `top`) | solo el shell: `zsh` ~7 MB (depende del `.zshrc` del usuario). Antes de D1 había además un `login` de ~2,6 MB |
 
+**Soak de 4 h (E10.2, 28 de noviembre de 2026):** corrió completo con `caffeinate -dimsu`: 49 muestras y footprint plano en 282 MB desde ~40 min. En la línea base el Mac se suspendió a las 2 h 45 min.
+
 **Reserva del driver de Metal:** mientras la ventana se redibuja de forma
 periódica (incluso a 1 fps), el driver mantiene ~49 MB (24 bloques de 2 MB,
 categoría "Owned physical footprint (unmapped) (graphics)"). No depende de la
@@ -530,6 +532,8 @@ sleep 6; $H cli agents           # debe decir "listo"
 $H raise; $H cli key cmd+2; sleep 1; $H cli agents   # al verlo pasa a idle
 ```
 PASS: muestra `listo` mientras no se ve y `idle` después de enfocarlo con la ventana activa.
+
+En la instancia aislada `window_focused` queda en `false`, también tras `raise`. Por eso la mitad "idle tras ver" no la puede comprobar este bloque: se verifica a mano.
 
 ### E5.5 El agente termina
 `fake-agent` usa `exec` (el tab se cierra con el agente), así que aquí se corre dentro de un shell:
@@ -1070,11 +1074,9 @@ Corre en segundo plano con `soak`; el probador solo la lanza, espera y analiza.
 $H start; sleep 2; $H raise; D=/tmp/vord-test-$USER
 $H scale-setup 5 30 | tee $D/soak-scale.json
 T=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["projects"][0]["shells"][0])' $D/soak-scale.json)
-nohup caffeinate -di ./scripts/vord-test.sh soak 14400 300 test-results/soak4h.jsonl $T > $D/soak.out 2>&1 &
+nohup caffeinate -dimsu ./scripts/vord-test.sh soak 14400 300 test-results/soak4h.jsonl $T > $D/soak.out 2>&1 &
 ```
-`caffeinate -di` evita que la pantalla se apague y que el Mac se suspenda (con la tapa
-abierta). En la línea base el Mac se suspendió a las 2 h 45 min: las muestras siguientes
-no valen y la prueba se repite.
+`caffeinate -dimsu` mantiene la pantalla encendida (`-d`, `-u`) y evita la suspensión (`-i`, y `-s` solo con corriente; `-m` para el disco). En la línea base el Mac se suspendió a las 2 h 45 min: las muestras siguientes no valen. Con `-dimsu`, la prueba corrió completa el 28 de noviembre de 2026.
 Esperar con llamadas de hasta 10 min (unas 25) y revisar el avance en cada una:
 ```sh
 sleep 590; wc -l < test-results/soak4h.jsonl; cat /tmp/vord-test-$USER/soak.out; $H status
@@ -1084,11 +1086,11 @@ Al terminar (`soak.out` dice `fin`):
 $H cli agents | tail -3; $H log 2000 | grep -E 'ERROR|WARN' | sort | uniq -c | head
 grep -c '"error"' test-results/soak4h.jsonl
 ```
-Analizar `soak4h.jsonl` (48 muestras) como en E10.1, con
+Analizar `soak4h.jsonl` (49 muestras) como en E10.1, con
 `Δneto = Δfootprint − Δgrid_cells_total × 31 B` desde la muestra 3 (el scrollback del shell
 del throughput sigue llenándose hasta la muestra ~8; desde ahí `grid_cells_total` no cambia).
-Si `window_focused` pasa a `false` sin que nadie toque la ventana, la pantalla se apagó: anotar
-desde qué muestra y no contar las siguientes.
+Si `screens_asleep` pasa a `true`, la pantalla se apagó: anotar desde qué muestra y no
+contar las siguientes. `window_focused` no sirve aquí (queda en `false`; ver E5.4).
 PASS: `Δneto <= 10 MB`; las últimas 12 muestras (1 h) crecen `<= 3 MB`; Δ`fds == 0` (±2); `threads` y `idle_wakeups_per_s` estables; `zombies == 0`; 0 líneas con `"error"`; `agents == 10` al final; sin ERROR en el log.
 
 ```sh
