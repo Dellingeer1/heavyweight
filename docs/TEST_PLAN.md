@@ -4,7 +4,7 @@ Objetivo: medir con números el consumo de Vord (CPU, wake-ups, frames,
 memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
-Lo ejecuta el subagente `vord-tester` (`.claude/agents/vord-tester.md`)
+Lo ejecuta el subagente `tester` (`.claude/agents/tester.md`)
 por bloques (A–I). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
