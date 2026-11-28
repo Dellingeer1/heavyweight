@@ -430,7 +430,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "heavyweight"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "hw-core",
  "hw-term",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "hw-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "log",
  "serde",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "hw-render"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "log",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "hw-term"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "hw-core",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "hw-ui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "block2 0.6.2",
