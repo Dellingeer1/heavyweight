@@ -1,0 +1,275 @@
+//! UI de Vord: ventana nativa (winit/AppKit), layout, input y render.
+//!
+//! Modelo de energía: `ControlFlow::Wait` siempre que no haya animaciones;
+//! solo se dibuja cuando hay daño (salida de un PTY visible, input, resize).
+
+mod actions;
+mod app;
+mod close_guard;
+mod find;
+mod find_bar;
+mod ipc;
+mod keyboard;
+mod keys;
+mod line_edit;
+mod links;
+mod macos;
+mod menu;
+mod mouse;
+mod panes;
+mod png;
+mod session_io;
+mod stats;
+mod tab_edit;
+mod term_view;
+mod view;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
+
+use alacritty_terminal::event::WindowSize;
+use hw_core::config::{Config, OptionAsAlt};
+use hw_core::theme::Theme;
+use hw_core::{AgentState, AgentStatus, PaneId, Session, paths};
+use hw_render::Renderer;
+use hw_term::agents::Registry;
+use hw_term::palette::Palette;
+use hw_term::{PaneHandle, Reactor};
+use rustc_hash::FxHashMap;
+use winit::event_loop::{EventLoop, EventLoopProxy};
+use winit::keyboard::ModifiersState;
+use winit::platform::macos::{EventLoopBuilderExtMacOS, OptionAsAlt as WOptionAsAlt};
+use winit::window::Window;
+
+pub use crate::find::REGEX_TOO_COMPLEX;
+
+use crate::close_guard::CloseGuard;
+use crate::find_bar::{FindBar, FindMemory};
+use crate::keyboard::PendingInput;
+use crate::keys::{AgentKeys, Keymap};
+use crate::mouse::{LinkHover, Press};
+use crate::session_io::mtime;
+use crate::stats::{InputProbe, UiStats};
+use crate::tab_edit::TabEdit;
+use crate::view::{Hit, HitBox};
+
+#[derive(Debug)]
+pub enum UserEvent {
+    Reactor,
+    Menu(muda::MenuId),
+    QuitConfirm(bool),
+    /// El usuario cerró el aviso de que el reactor se detuvo.
+    FatalAck,
+    /// Las pantallas se apagaron (`true`) o se encendieron (`false`).
+    ScreensAsleep(bool),
+}
+
+pub struct AgentUi {
+    pub kind: String,
+    pub state: AgentState,
+    pub reported: bool,
+    pub since: Instant,
+    pub unseen: bool,
+}
+
+impl AgentUi {
+    pub fn status(&self) -> AgentStatus {
+        if self.unseen {
+            return AgentStatus::DoneUnseen;
+        }
+        match self.state {
+            AgentState::Working => AgentStatus::Working,
+            AgentState::Blocked => AgentStatus::Blocked,
+            AgentState::Idle => AgentStatus::Idle,
+        }
+    }
+}
+
+pub struct PaneUi {
+    pub handle: PaneHandle,
+    pub title: Option<String>,
+    pub agent: Option<AgentUi>,
+    pub size: WindowSize,
+    pub cache: term_view::PaneCache,
+    pub dirty: bool,
+    scroll_acc: f32,
+    /// Límite de la historia con que se lanzó (`config.scrollback` de ese
+    /// momento), para `find::content_shift`.
+    pub scrollback: usize,
+}
+
+pub struct Toast {
+    pub msg: String,
+    pub until: Instant,
+    pub accent: Option<hw_core::theme::Color>,
+}
+
+pub struct App {
+    pub config: Config,
+    pub theme: Theme,
+    pub palette: Palette,
+    keymap: Keymap,
+    agent_keys: AgentKeys,
+    pub session: Session,
+    pub panes: FxHashMap<PaneId, PaneUi>,
+    reactor: Reactor,
+    window: Option<Arc<Window>>,
+    pub renderer: Option<Renderer>,
+    menu: Option<menu::AppMenu>,
+    pub scale: f32,
+    pub size: (u32, u32),
+    modifiers: ModifiersState,
+    pub mouse: (f32, f32),
+    pub hits: Vec<HitBox>,
+    hover: Option<Hit>,
+    press: Option<Press>,
+    last_click: Option<(Instant, (f32, f32), u8)>,
+    pub sidebar_anim: Option<(f32, Instant)>,
+    pub window_focused: bool,
+    occluded: bool,
+    /// Pantallas apagadas: AppKit no marca la ventana como oculta, pero no se ve.
+    screens_asleep: bool,
+    /// Error con el que se detuvo el reactor; la app se cierra al verlo.
+    reactor_error: Option<String>,
+    /// Hipervínculo OSC 8 bajo el mouse con `⌘`, para mostrar su destino.
+    pub link_hover: Option<LinkHover>,
+    pub toast: Option<Toast>,
+    close_guard: CloseGuard,
+    event_proxy: EventLoopProxy<UserEvent>,
+    confirming_quit: bool,
+    save_at: Option<Instant>,
+    needs_redraw: bool,
+    pub preedit: Option<String>,
+    pub tab_edit: Option<TabEdit>,
+    /// Barra de búsqueda (⌘F) abierta, ligada a un pane.
+    pub find: Option<FindBar>,
+    /// Consulta y modo regex de la última barra, para reabrirla igual.
+    find_memory: FindMemory,
+    last_ime_area: Option<(i32, i32, i32, i32)>,
+    pub started: Instant,
+    last_tick: Option<Instant>,
+    config_mtime: Option<SystemTime>,
+    badge: usize,
+    font_size_base: f32,
+    startup: Instant,
+    first_frame_logged: bool,
+    /// Entrada simulada por el IPC, en orden (ver `keyboard::PendingInput`).
+    pending_input: Vec<PendingInput>,
+    project_refresh_at: Option<Instant>,
+    stats: UiStats,
+    input_probe: Option<InputProbe>,
+}
+
+/// Punto de entrada de la UI.
+pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<(), String> {
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    builder.with_default_menu(false);
+    let event_loop = builder.build().map_err(|e| e.to_string())?;
+
+    let mut theme = Theme::one_dark();
+    theme.apply(&config.colors);
+    let palette = Palette::from_theme(&theme);
+
+    let waker_proxy = Mutex::new(event_loop.create_proxy());
+    let waker = Box::new(move || {
+        if let Ok(p) = waker_proxy.lock() {
+            let _ = p.send_event(UserEvent::Reactor);
+        }
+    });
+    let reactor = Reactor::start(
+        waker,
+        Registry::load(&paths::agents_dir()),
+        palette.clone(),
+        &paths::socket_path(),
+    )
+    .map_err(|e| format!("no se pudo iniciar el reactor: {e}"))?;
+
+    let menu_proxy = Mutex::new(event_loop.create_proxy());
+    muda::MenuEvent::set_event_handler(Some(move |e: muda::MenuEvent| {
+        if let Ok(p) = menu_proxy.lock() {
+            let _ = p.send_event(UserEvent::Menu(e.id));
+        }
+    }));
+
+    let keymap = Keymap::new(&config.keys);
+    let agent_keys = AgentKeys::new(&config.agent_keys);
+    let mut session = session;
+    if let Some(path) = open {
+        match session.workspaces.iter().position(|w| w.root == path) {
+            Some(i) => session.active = i,
+            None => {
+                session.add_workspace(path);
+            }
+        }
+    }
+    if session.workspaces.is_empty() {
+        let cwd = std::env::current_dir()
+            .ok()
+            .filter(|p| p != &PathBuf::from("/"))
+            .unwrap_or_else(paths::home);
+        session.add_workspace(cwd);
+    }
+
+    let event_proxy = event_loop.create_proxy();
+    let font_size_base = config.font_size;
+    let mut app = App {
+        theme,
+        palette,
+        keymap,
+        agent_keys,
+        session,
+        panes: FxHashMap::default(),
+        reactor,
+        window: None,
+        renderer: None,
+        menu: None,
+        scale: 2.0,
+        size: (1, 1),
+        modifiers: ModifiersState::empty(),
+        mouse: (-1.0, -1.0),
+        hits: Vec::new(),
+        hover: None,
+        press: None,
+        last_click: None,
+        sidebar_anim: None,
+        window_focused: true,
+        occluded: false,
+        screens_asleep: false,
+        reactor_error: None,
+        link_hover: None,
+        toast: None,
+        close_guard: CloseGuard::default(),
+        event_proxy,
+        confirming_quit: false,
+        save_at: None,
+        needs_redraw: true,
+        preedit: None,
+        tab_edit: None,
+        find: None,
+        find_memory: FindMemory::default(),
+        last_ime_area: None,
+        started: Instant::now(),
+        last_tick: None,
+        config_mtime: mtime(&paths::config_file()),
+        badge: 0,
+        font_size_base,
+        startup: Instant::now(),
+        first_frame_logged: false,
+        pending_input: Vec::new(),
+        project_refresh_at: None,
+        stats: UiStats::default(),
+        input_probe: None,
+        config,
+    };
+    event_loop.run_app(&mut app).map_err(|e| e.to_string())
+}
+
+fn option_as_alt(o: OptionAsAlt) -> WOptionAsAlt {
+    match o {
+        OptionAsAlt::None => WOptionAsAlt::None,
+        OptionAsAlt::Left => WOptionAsAlt::OnlyLeft,
+        OptionAsAlt::Right => WOptionAsAlt::OnlyRight,
+        OptionAsAlt::Both => WOptionAsAlt::Both,
+    }
+}

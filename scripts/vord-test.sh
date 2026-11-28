@@ -63,7 +63,7 @@ EOF
 cmd_build() {
   # shellcheck disable=SC1091
   [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
-  (cd "$REPO" && cargo build --release -p vord)
+  (cd "$REPO" && cargo build --release -p heavyweight)
 }
 
 cmd_start() {

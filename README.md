@@ -171,7 +171,7 @@ Vord reconoce al agente aunque corra detrás de un wrapper (`node` con flags,
 plano. Si aun así no lo reconoce, se puede indicar por entorno:
 `VORD_AGENT=claude mi-wrapper`.
 
-El protocolo es JSON por líneas sobre un socket Unix (ver `crates/vord-core/src/ipc.rs`).
+El protocolo es JSON por líneas sobre un socket Unix (ver `crates/hw-core/src/ipc.rs`).
 
 ## Rendimiento (MacBook Air M4, Retina)
 

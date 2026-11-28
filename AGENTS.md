@@ -11,9 +11,10 @@ macOS escrita en Rust cuyo objetivo principal es la máxima eficiencia.
   `export PATH="$HOME/.cargo/bin:$PATH"`.
 - El proyecto está en español: comentarios, textos de la interfaz,
   documentación y mensajes de commit.
-- Crates: `vord-core` (modelo, layout, config, IPC; sin código de plataforma),
-  `vord-term` (reactor kqueue, PTY, detección de agentes), `vord-render`
-  (Metal y Core Text), `vord-ui` (app winit) y `vord` (binario: app y CLI).
+- Crates: `hw-core` (modelo, layout, config, IPC; sin código de plataforma),
+  `hw-term` (reactor kqueue, PTY, detección de agentes), `hw-render`
+  (Metal y Core Text), `hw-ui` (app winit) y `heavyweight` (binario `vord`:
+  app y CLI).
   Detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - `vendor/alacritty_terminal` es alacritty_terminal 0.26.0 con un solo cambio,
   documentado en `vendor/alacritty_terminal/VORD.md`.
@@ -78,7 +79,7 @@ paso debe pasar:
    tenía diferencias ajenas a tu cambio, no las corrijas dentro de él: avisa
    al usuario (un reformateo general va en su propio commit).
 2. `cargo clippy --workspace --all-targets -- -D warnings`.
-3. `cargo test --workspace`. Los tests de `vord-term` abren PTYs y sockets
+3. `cargo test --workspace`. Los tests de `hw-term` abren PTYs y sockets
    reales: dentro de un sandbox pueden fallar sin que sea un bug; en ese caso,
    correrlos fuera del sandbox antes de seguir.
 4. Las pruebas del plan que correspondan (ver **Eficiencia**).
@@ -100,7 +101,7 @@ Después de instalar, `~/.local/bin/vord` ya es la versión nueva, pero la app
 del usuario sigue siendo la anterior hasta que la reinicie, y los hooks de sus
 agentes (`vord hook`, `vord report`, `vord clear`) hablan con ella.
 
-- En `vord_core::ipc`, agregar campos con `#[serde(default)]`; no renombrar
+- En `hw_core::ipc`, agregar campos con `#[serde(default)]`; no renombrar
   ni quitar variantes ni campos.
 - Una petición nueva falla con "petición inválida" en la app anterior: los
   hooks no deben depender de peticiones nuevas.
@@ -113,7 +114,7 @@ Actualizarla en el mismo cambio:
 
 - Hilos, flujo de datos, render, detección de agentes o persistencia →
   `docs/ARCHITECTURE.md`.
-- Opciones de config → `Config::TEMPLATE` en `crates/vord-core/src/config.rs`
+- Opciones de config → `Config::TEMPLATE` en `crates/hw-core/src/config.rs`
   y la sección "Configuración" del README.
 - Atajos, comandos del CLI o integraciones → README.
 - Pruebas nuevas de eficiencia → `docs/TEST_PLAN.md`.

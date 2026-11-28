@@ -473,7 +473,7 @@ PASS: con config inválida arranca con valores por defecto (y lo registra en el 
 ### E4.6 Nombre de proyecto automático
 ```sh
 P=$($H first-pane); $H run $P 'cd /tmp'; sleep 1.5; $H cli panes
-$H run $P "cd $PWD/crates/vord-ui"; sleep 1.5; $H cli panes
+$H run $P "cd $PWD/crates/hw-ui"; sleep 1.5; $H cli panes
 $H run $P 'cd ~'; sleep 1.5; $H cli panes
 ```
 PASS: el proyecto se llama `tmp`, luego `vord` (raíz git) y luego `~`.

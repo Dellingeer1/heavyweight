@@ -9,10 +9,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-vord-core = { path = "crates/vord-core" }
-vord-term = { path = "crates/vord-term" }
-vord-render = { path = "crates/vord-render" }
-vord-ui = { path = "crates/vord-ui" }
+hw-core = { path = "crates/hw-core" }
+hw-term = { path = "crates/hw-term" }
+hw-render = { path = "crates/hw-render" }
+hw-ui = { path = "crates/hw-ui" }
 alacritty_terminal = "0.26"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 raw-window-handle = "0.6"

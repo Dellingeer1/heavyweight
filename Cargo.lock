@@ -429,6 +429,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
+name = "heavyweight"
+version = "1.0.0"
+dependencies = [
+ "hw-core",
+ "hw-term",
+ "hw-ui",
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -441,6 +452,69 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc627f471c528ff0c4a49e1d5e60450c8f6461dd6d10ba9dcd3a61d3dff7728d"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hw-core"
+version = "1.0.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "hw-render"
+version = "1.0.0"
+dependencies = [
+ "bytemuck",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "rustc-hash",
+]
+
+[[package]]
+name = "hw-term"
+version = "1.0.0"
+dependencies = [
+ "alacritty_terminal",
+ "hw-core",
+ "libc",
+ "log",
+ "polling",
+ "regex-lite",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "hw-ui"
+version = "1.0.0"
+dependencies = [
+ "alacritty_terminal",
+ "block2 0.6.2",
+ "hw-core",
+ "hw-render",
+ "hw-term",
+ "log",
+ "muda",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "rustc-hash",
+ "serde_json",
+ "winit",
 ]
 
 [[package]]
@@ -1648,80 +1722,6 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
-
-[[package]]
-name = "vord"
-version = "1.0.0"
-dependencies = [
- "log",
- "serde_json",
- "vord-core",
- "vord-term",
- "vord-ui",
-]
-
-[[package]]
-name = "vord-core"
-version = "1.0.0"
-dependencies = [
- "log",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "vord-render"
-version = "1.0.0"
-dependencies = [
- "bytemuck",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-text",
- "objc2-foundation 0.3.2",
- "objc2-metal 0.3.2",
- "objc2-quartz-core 0.3.2",
- "rustc-hash",
-]
-
-[[package]]
-name = "vord-term"
-version = "1.0.0"
-dependencies = [
- "alacritty_terminal",
- "libc",
- "log",
- "polling",
- "regex-lite",
- "rustc-hash",
- "serde",
- "serde_json",
- "toml",
- "vord-core",
-]
-
-[[package]]
-name = "vord-ui"
-version = "1.0.0"
-dependencies = [
- "alacritty_terminal",
- "block2 0.6.2",
- "log",
- "muda",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "raw-window-handle",
- "rustc-hash",
- "serde_json",
- "vord-core",
- "vord-render",
- "vord-term",
- "winit",
-]
 
 [[package]]
 name = "vte"

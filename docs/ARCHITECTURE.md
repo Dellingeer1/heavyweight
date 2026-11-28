@@ -6,22 +6,22 @@
    cursor parpadeante. Solo se dibuja cuando hay daño visible.
 2. **Dos hilos propios**, sin importar cuántas terminales haya: el principal
    (AppKit, input, layout, Metal) y un reactor kqueue para toda la E/S
-   (`vord-reactor`).
+   (`hw-reactor`).
 3. **Sin capas intermedias**: Metal y Core Text directos (objc2), sin wgpu, egui
    ni tokio.
-4. **Núcleo sin plataforma** (`vord-core`), que es la costura para un futuro daemon.
+4. **Núcleo sin plataforma** (`hw-core`), que es la costura para un futuro daemon.
 
 ## Crates
 
 | Crate | Responsabilidad | Depende de plataforma |
 |---|---|---|
-| `vord-core` | Modelo (proyecto → tab → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
-| `vord-term` | Reactor de E/S, PTY nativo (`openpty`), `Term` de alacritty_terminal, socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
-| `vord-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
-| `vord-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
+| `hw-core` | Modelo (proyecto → tab → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
+| `hw-term` | Reactor de E/S, PTY nativo (`openpty`), `Term` de alacritty_terminal, socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
+| `hw-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
+| `hw-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
 | `vord` | Binario: app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
 
-### Módulos de `vord-ui`
+### Módulos de `hw-ui`
 
 `App` y su estado están en `lib.rs`; cada módulo agrega métodos a `App` sobre
 un tema:
@@ -49,7 +49,7 @@ un tema:
 ## Flujo de datos
 
 ```
- teclado/mouse ─► vord-ui ──Command──► Reactor (kqueue) ──write──► PTY ─► shell/agente
+ teclado/mouse ─► hw-ui ──Command──► Reactor (kqueue) ──write──► PTY ─► shell/agente
                     ▲                    │
                     │     Outbox         │ read 64 KB ─► vte ─► Term (FairMutex)
                     └──── wakeup ◄───────┘   (+ sync DEC 2026, eventos de Term)
@@ -78,7 +78,7 @@ un tema:
 
 ## Procesos y PTY
 
-- PTY propio (`vord-term/src/pty.rs`): `openpty` + `Command`, con `setsid` y
+- PTY propio (`hw-term/src/pty.rs`): `openpty` + `Command`, con `setsid` y
   `TIOCSCTTY` en el hijo. No usa el módulo `tty` de alacritty_terminal: no abre
   pipes de señales y un `TIOCSWINSZ` que falla solo queda en el log.
 - Con `shell = ""`, el hijo directo es el shell del usuario (`$SHELL` o, si
@@ -174,7 +174,7 @@ un tema:
   desplazamiento, geometría); con el caché vigente se reutilizan.
 - Si el DFA perezoso de vendor se rinde con una regex patológica, registra un
   WARN por línea: el logger del binario lo descarta y cuenta en
-  `vord_ui::REGEX_TOO_COMPLEX`, y la pasada aborta ("Regex muy compleja").
+  `hw_ui::REGEX_TOO_COMPLEX`, y la pasada aborta ("Regex muy compleja").
 - Con la barra abierta: ⌥⌘R alterna regex; los atajos con ⌘ o ⌃ del keymap van
   primero (⌘End baja al final); después la edición; ninguna tecla llega al
   pane. El IME confirma en la barra, su preedit se dibuja en ella y la ventana
@@ -209,12 +209,12 @@ ni comandos), el nombre del agente o la carpeta del pane.
 
 ## IPC
 
-- JSON por líneas sobre un socket Unix (`vord_core::ipc`). El reactor responde
+- JSON por líneas sobre un socket Unix (`hw_core::ipc`). El reactor responde
   directamente `ping`, `report` y `clear`, y reenvía el resto a la UI.
 - Las respuestas nunca bloquean: cada cliente tiene un buffer de salida y el
   socket se escribe solo cuando acepta datos. Un cliente que cierra su
   escritura (`SHUT_WR`) sigue registrado hasta recibir sus respuestas.
-- Contrapresión por cliente (constantes en `vord-term/src/reactor.rs`): con
+- Contrapresión por cliente (constantes en `hw-term/src/reactor.rs`): con
   `MAX_IN_FLIGHT` (32) peticiones reenviadas a la UI sin respuesta, o con
   `OUT_HIGH_WATER` (1 MiB) sin escribir, el reactor deja de procesar sus
   líneas y de leer su socket. Lo ya leído espera en el buffer del cliente; lo
