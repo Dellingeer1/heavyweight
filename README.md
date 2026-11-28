@@ -1,6 +1,6 @@
-# Vord
+# Heavyweight
 
-Terminal nativa para macOS, escrita en Rust, para programar con agentes de IA
+(Antes Vord.) Terminal nativa para macOS, escrita en Rust, para programar con agentes de IA
 (Claude Code, Antigravity CLI, Codex, OpenCode…). La idea es la de herdr, pero como
 **app propia con ventana nativa**:
 
@@ -45,16 +45,38 @@ usan, el script lo avisa y basta con `hw integration install claude|agy`. Si
 ln -s /Applications/Heavyweight.app/Contents/MacOS/heavyweight /usr/local/bin/hw
 ```
 
+### Transición desde Vord
+
+Heavyweight es otra app para macOS (`io.github.dellingeer1.heavyweight`), así
+que se instala junto a Vord sin reemplazarlo:
+
+1. `./scripts/bundle.sh --install`: instala `Heavyweight.app` y los comandos
+   `hw` y `vord` (alias). `/Applications/Vord.app` queda intacto.
+2. Cierra Vord con `⌘Q` para que guarde la sesión.
+3. Abre Heavyweight. En el primer arranque copia `config.toml`,
+   `session.json` y `agents/` de `~/.config/vord` a `~/.config/heavyweight`;
+   `~/.config/vord` no se toca. Si Vord seguía abierto, copia igual y avisa
+   con un toast que la sesión es la de ese momento.
+4. `hw integration install claude` y `hw integration install agy`:
+   reemplazan los hooks que apuntan a `Vord.app` (el script de instalación
+   avisa si quedan). Mientras tanto, los hooks viejos siguen funcionando,
+   porque cada pane exporta también `VORD_PANE_ID` y `VORD_SOCKET`.
+5. Para macOS es una app nueva: vuelve a pedir el acceso a carpetas como
+   Documentos o Escritorio, y si Vord tenía "Acceso total al disco" hay que
+   dárselo a mano en Ajustes del Sistema → Privacidad y seguridad.
+6. Cuando todo funcione, borra `/Applications/Vord.app` (y, si quieres,
+   `~/.config/vord`). La 1.2 quita el alias `vord` y las variables `VORD_*`.
+
 ### Integración con Claude Code y Antigravity CLI (recomendada)
 
 ```sh
-vord integration install claude      # agrega hooks a ~/.claude/settings.json (con backup)
-vord integration uninstall claude    # los quita y deja intacto lo demás
-vord integration install agy         # agrega hooks a ~/.gemini/config/hooks.json (con backup)
-vord integration uninstall agy       # los quita y deja intacto lo demás
+hw integration install claude      # agrega hooks a ~/.claude/settings.json (con backup)
+hw integration uninstall claude    # los quita y deja intacto lo demás
+hw integration install agy         # agrega hooks a ~/.gemini/config/hooks.json (con backup)
+hw integration uninstall agy       # los quita y deja intacto lo demás
 ```
 
-Con los hooks, el estado working, blocked o idle es exacto. Sin ellos, Vord
+Con los hooks, el estado working, blocked o idle es exacto. Sin ellos, Heavyweight
 lee la pantalla del agente con reglas en `assets/manifests/*.toml`.
 
 ## Atajos
@@ -145,7 +167,7 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   corre ese agente. Por defecto, en Claude, `ctrl+m` → `alt+p` (selector de
   modelo; Claude recibe Ctrl+M como Enter y no permite asignarlo).
 
-Las combinaciones con ⌘ que no son atajos de Vord llegan al programa si éste
+Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
 bindings como `cmd+p` en `~/.claude/keybindings.json`.
 
@@ -161,19 +183,19 @@ hooks instalados por Vord sigan funcionando. El CLI lee `HEAVYWEIGHT_*` y, si
 falta, `VORD_*`.
 
 ```sh
-vord agents                               # agentes y estado
-vord panes                                # panes, cwd, agente
-vord report --state blocked --agent mi-agente
-vord new-tab --cwd ~/Proyectos/x --command claude
-vord send --pane 12 "npm test"
-vord rename-tab "API"                     # renombra el tab del pane actual (sin nombre: automático)
-vord snapshot /tmp/vord.png            # depuración: PNG de la ventana
-vord key "cmd+t cmd+d"                    # automatización: atajos (o, con un campo abierto —renombre de tab o búsqueda—, enter/escape/backspace; alt+cmd+r alterna regex en la búsqueda)
-vord type "API"                           # pruebas: escribe en el campo de texto abierto; sin campo no hace nada
-vord stats [--reset]                      # contadores internos (frames, reactor, atlas, latencia de entrada)
+hw agents                                 # agentes y estado
+hw panes                                  # panes, cwd, agente
+hw report --state blocked --agent mi-agente
+hw new-tab --cwd ~/Proyectos/x --command claude
+hw send --pane 12 "npm test"
+hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
+hw snapshot /tmp/hw.png                   # depuración: PNG de la ventana
+hw key "cmd+t cmd+d"                      # automatización: atajos (o, con un campo abierto —renombre de tab o búsqueda—, enter/escape/backspace; alt+cmd+r alterna regex en la búsqueda)
+hw type "API"                             # pruebas: escribe en el campo de texto abierto; sin campo no hace nada
+hw stats [--reset]                        # contadores internos (frames, reactor, atlas, latencia de entrada)
 ```
 
-Vord reconoce al agente aunque corra detrás de un wrapper (`node` con flags,
+Heavyweight reconoce al agente aunque corra detrás de un wrapper (`node` con flags,
 `env VAR=… claude` o un script): revisa todos los procesos del grupo en primer
 plano. Si aun así no lo reconoce, se puede indicar por entorno:
 `HEAVYWEIGHT_AGENT=claude mi-wrapper` (también se acepta `VORD_AGENT`).
@@ -208,7 +230,7 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
   - `\b` y `\B` son límites de palabra ASCII;
   - los acentos combinantes no se ven: `e` seguida de un acento combinante se
     encuentra con `e`, no con `é`.
-- Sin daemon: al reiniciar Vord, también para usar una versión nueva instalada,
+- Sin daemon: al reiniciar Heavyweight, también para usar una versión nueva instalada,
   terminan todos los procesos, incluidos los agentes. Se restauran el layout, los
   nombres que pusiste a los tabs y el cwd de cada pane, pero no los procesos.
 - Una sola ventana. Varias ventanas quedan para 1.x.
@@ -220,10 +242,10 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
 ## Pruebas
 
 - `AGENTS.md`: reglas para agentes de código (verificación, instalación y
-  cómo no tocar el Vord que tengas abierto).
+  cómo no tocar la app que tengas abierta).
 - `scripts/hw-test.sh`: arnés que lanza y controla una **instancia aislada**
-  (config, sesión, socket y PID propios). Nunca toca el Vord que tengas
-  abierto. Ver `./scripts/hw-test.sh help`.
+  (config, sesión, socket y PID propios). Nunca toca la app que tengas
+  abierta. Ver `./scripts/hw-test.sh help`.
 - `scripts/fake_agent.py`: agente falso que imita la pantalla de Claude Code
   (working, blocked, idle) para probar la detección sin gastar cuota.
 - `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–I), centrado en eficiencia,

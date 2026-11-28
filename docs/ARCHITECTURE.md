@@ -1,4 +1,4 @@
-# Arquitectura de Vord
+# Arquitectura de Heavyweight
 
 ## Principios
 
@@ -33,12 +33,12 @@ un tema:
   codifica las teclas para el PTY y `links` decide qué enlaces se abren.
   `line_edit` es el editor de una línea de los campos de texto (el renombre de
   un tab y la barra de búsqueda): con un campo abierto, el teclado, ⌘C/⌘V/⌘A y
-  el IME van al campo y nunca al pane. `vord key` y `vord type` encolan su entrada
+  el IME van al campo y nunca al pane. `hw key` y `hw type` encolan su entrada
   (`PendingInput`) y se enrutan igual que el teclado tras atender el socket.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
-  `vord stats`. `session_io`: guardado de la sesión y recarga de la config.
+  `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `view/`: la escena (barra de tabs, panel lateral, panes, barra de búsqueda
   y overlays) y las heurísticas de títulos. `term_view` arma las filas de un pane con caché.
 - Lógica pura con tests, sin ventana: `close_guard` (confirmación al
@@ -192,8 +192,8 @@ un tema:
 
 Prioridad de las señales:
 
-1. **Autorreporte** por hooks o CLI (`vord report`, `vord hook …`).
-   `vord integration install claude|agy` instala los hooks de Claude Code y de
+1. **Autorreporte** por hooks o CLI (`hw report`, `hw hook …`).
+   `hw integration install claude|agy` instala los hooks de Claude Code y de
    Antigravity CLI. Reemplaza los propios y los de Vord o GerTerm: entradas
    cuyo primer token es un ejecutable llamado `heavyweight`, `hw`, `vord` o
    `gerterm` seguido de ` hook ` (en agy, las claves `heavyweight` y `vord`).
@@ -282,7 +282,7 @@ Escenarios y metas en [PLAN_1.0.md](PLAN_1.0.md) §3.
 La UI no toca los PTY: envía `Command`s, recibe `ReactorEvent`s y lee el grid
 con `PaneHandle.term`. Para separar en daemon:
 
-1. `vord daemon` ejecuta `Reactor` y el modelo.
+1. `hw daemon` ejecuta `Reactor` y el modelo.
 2. El socket IPC (ya existente) transporta los comandos y eventos, más los bytes
    crudos del PTY por pane.
 3. La UI mantiene un `Term` espejo por pane alimentado con esos bytes, más un

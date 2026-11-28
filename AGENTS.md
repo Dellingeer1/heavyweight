@@ -1,7 +1,8 @@
 # AGENTS.md
 
-Instrucciones para agentes que trabajan en **Vord**, una terminal nativa para
-macOS escrita en Rust cuyo objetivo principal es la máxima eficiencia.
+Instrucciones para agentes que trabajan en **Heavyweight** (antes Vord), una
+terminal nativa para macOS escrita en Rust cuyo objetivo principal es la
+máxima eficiencia.
 
 ## Contexto
 
@@ -13,8 +14,8 @@ macOS escrita en Rust cuyo objetivo principal es la máxima eficiencia.
   documentación y mensajes de commit.
 - Crates: `hw-core` (modelo, layout, config, IPC; sin código de plataforma),
   `hw-term` (reactor kqueue, PTY, detección de agentes), `hw-render`
-  (Metal y Core Text), `hw-ui` (app winit) y `heavyweight` (binario `vord`:
-  app y CLI).
+  (Metal y Core Text), `hw-ui` (app winit) y `heavyweight` (app y CLI;
+  ejecutable `heavyweight`, con `hw` y `vord` como alias).
   Detalle en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - `vendor/alacritty_terminal` es alacritty_terminal 0.26.0 con un solo cambio,
   documentado en `vendor/alacritty_terminal/VORD.md`.
@@ -27,10 +28,11 @@ no hiciste. Si se cruzan con los tuyos, preguntar.
 
 ## La instancia del usuario es intocable
 
-El usuario tiene su propio Vord abierto, a menudo con agentes trabajando
-dentro (quizá tú mismo).
+El usuario tiene su propio Heavyweight (o Vord, durante la transición)
+abierto, a menudo con agentes trabajando dentro (quizá tú mismo).
 
-- No matar, reiniciar ni enviar señales al proceso `Vord` del usuario.
+- No matar, reiniciar ni enviar señales a los procesos `Heavyweight` o `Vord`
+  del usuario.
 - No ejecutar `hw`, `vord` ni `target/release/heavyweight` contra el socket:
   dentro de un pane, `VORD_SOCKET` y `VORD_PANE_ID` (o `HEAVYWEIGHT_*`) apuntan
   a la instancia real; el binario nuevo usa `VORD_*` si falta `HEAVYWEIGHT_*`, y
@@ -42,7 +44,7 @@ dentro (quizá tú mismo).
   `session.json`, socket). Leer sus logs sí está permitido. No arrancar la
   app con el `HOME` real: crearía `~/.config/heavyweight` con una copia de la
   sesión de ese momento.
-- `vord integration install|uninstall` edita `~/.claude/settings.json` y
+- `hw integration install|uninstall` edita `~/.claude/settings.json` y
   `~/.gemini/config/hooks.json`. Probarlo solo con un `HOME` temporal:
   `HOME="$(mktemp -d)" target/release/heavyweight integration install claude`.
 - Si una prueba usa el portapapeles, respaldarlo antes y restaurarlo al
@@ -89,7 +91,7 @@ paso debe pasar:
 5. `./scripts/bundle.sh --install`: compila en release, reemplaza
    `/Applications/Heavyweight.app` y actualiza `~/.local/bin/hw` y
    `~/.local/bin/vord` (alias). No toca `/Applications/Vord.app`.
-6. Avisar al usuario que ya puede reiniciar Vord. No reiniciarlo tú.
+6. Avisar al usuario que ya puede reiniciar Heavyweight. No reiniciarlo tú.
 
 No instalar si el usuario pidió no hacer cambios o no instalar, si falló algún
 paso anterior, o si el árbol tiene cambios a medio hacer de otro agente: el
@@ -101,9 +103,11 @@ plan y solo escribe en `test-results/`.
 
 ## Compatibilidad del IPC
 
-Después de instalar, `~/.local/bin/hw` (y `vord`) ya es la versión nueva, pero la app
-del usuario sigue siendo la anterior hasta que la reinicie, y los hooks de sus
-agentes (`vord hook`, `vord report`, `vord clear`) hablan con ella.
+Después de instalar, `~/.local/bin/hw` (y su alias `vord`) ya es la versión
+nueva, pero la app del usuario sigue siendo la anterior hasta que la reinicie,
+y los hooks de sus agentes (`hw hook`, `hw report`, `hw clear`) hablan con
+ella. Durante la 1.1 también hay hooks que llaman al binario de Vord 1.0
+(`Vord.app`) y hablan con Heavyweight por el mismo IPC.
 
 - En `hw_core::ipc`, agregar campos con `#[serde(default)]`; no renombrar
   ni quitar variantes ni campos.
