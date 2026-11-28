@@ -123,7 +123,7 @@ se abren.
 
 ## Configuración
 
-`~/.config/vord/config.toml` se crea la primera vez. Se recarga al volver a
+`~/.config/heavyweight/config.toml` se crea la primera vez. Se recarga al volver a
 la ventana o con `⌘⇧R`. Las opciones principales son estas:
 
 - `font_family`, `font_size`, `line_height`: por defecto MesloLGS Nerd Font Mono 14, sin interlineado extra (misma proporción de celda que Ghostty).
@@ -146,7 +146,7 @@ Las combinaciones con ⌘ que no son atajos de Vord llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
 bindings como `cmd+p` en `~/.claude/keybindings.json`.
 
-Los manifests propios de agentes van en `~/.config/vord/agents/<agente>.toml`
+Los manifests propios de agentes van en `~/.config/heavyweight/agents/<agente>.toml`
 y tienen prioridad sobre los incluidos.
 
 ## CLI e IPC

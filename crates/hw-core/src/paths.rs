@@ -1,24 +1,107 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// `~/.config/vord` (se respeta `XDG_CONFIG_HOME` si existe).
+/// Nombre de la carpeta de configuración (y de `heavyweight.log` y `.sock`).
+const APP_DIR: &str = "heavyweight";
+
+/// Nombres anteriores de la app, en orden de preferencia para migrar.
+const LEGACY_DIRS: [&str; 2] = ["vord", "gerterm"];
+
+/// Lo que se copia al migrar. Sockets, logs y temporales (`*.tmp`, `*.bad`)
+/// quedan fuera: son del proceso viejo o se regeneran.
+const MIGRATED_FILES: [&str; 2] = ["config.toml", "session.json"];
+
+/// `~/.config/heavyweight` (se respeta `XDG_CONFIG_HOME` si existe).
 pub fn config_dir() -> PathBuf {
-    let base = match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(dir) => PathBuf::from(dir),
-        None => home().join(".config"),
-    };
-    base.join("vord")
+    config_base().join(APP_DIR)
 }
 
-/// La app se llamaba GerTerm: si solo existe `~/.config/gerterm`, se renombra
-/// a `~/.config/vord` para conservar configuración y sesión.
-pub fn migrate_legacy_config() {
-    let new = config_dir();
-    let Some(parent) = new.parent() else { return };
-    let old = parent.join("gerterm");
-    if !new.exists() && old.is_dir() && std::fs::rename(&old, &new).is_ok() {
-        let _ = std::fs::remove_file(new.join("gerterm.sock"));
-        let _ = std::fs::rename(new.join("gerterm.log"), new.join("vord.log"));
+fn config_base() -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => home().join(".config"),
     }
+}
+
+/// Resultado de copiar la configuración de una versión anterior.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Migration {
+    /// Carpeta de origen (`~/.config/vord` o `~/.config/gerterm`).
+    pub from: PathBuf,
+    /// Socket por defecto de esa versión: si acepta conexiones, la app vieja
+    /// sigue abierta y la sesión copiada es una foto de este momento.
+    pub old_socket: PathBuf,
+}
+
+/// La app se llamó Vord (y antes GerTerm): si todavía no existe
+/// `~/.config/heavyweight`, se copia la configuración de la anterior.
+pub fn migrate_legacy_config() -> Option<Migration> {
+    migrate_from(&config_base())
+}
+
+/// Copia `config.toml`, `session.json` y `agents/` desde `<parent>/vord` (o
+/// `<parent>/gerterm`) a `<parent>/heavyweight`. Copia y no mueve: la versión
+/// anterior puede seguir abierta y necesita su carpeta (socket, guardado de
+/// sesión). Se arma en `heavyweight.tmp-<pid>` y se renombra al final, para
+/// que un corte a la mitad no deje una carpeta incompleta que impida
+/// reintentar. No hace nada si `heavyweight` ya existe.
+pub fn migrate_from(parent: &Path) -> Option<Migration> {
+    let new = parent.join(APP_DIR);
+    if new.exists() {
+        return None;
+    }
+    let (name, old) = LEGACY_DIRS
+        .iter()
+        .map(|n| (*n, parent.join(n)))
+        .find(|(_, d)| d.is_dir())?;
+    let tmp = parent.join(format!("{APP_DIR}.tmp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let copied = copy_config(&old, &tmp).and_then(|()| std::fs::rename(&tmp, &new));
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return None;
+    }
+    Some(Migration {
+        old_socket: old.join(format!("{name}.sock")),
+        from: old,
+    })
+}
+
+fn copy_config(old: &Path, tmp: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(tmp)?;
+    for f in MIGRATED_FILES {
+        let src = old.join(f);
+        if src.is_file() {
+            std::fs::copy(&src, tmp.join(f))?;
+        }
+    }
+    let agents = old.join("agents");
+    if agents.is_dir() {
+        copy_tree(&agents, &tmp.join("agents"))?;
+    }
+    Ok(())
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            copy_tree(&path, &dst.join(entry.file_name()))?;
+        } else if ty.is_file() && !is_transient(&path) {
+            std::fs::copy(&path, dst.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Archivos que no se migran: sockets, logs y restos de escrituras.
+fn is_transient(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("sock" | "log" | "old" | "tmp" | "bad")
+    )
 }
 
 pub fn config_file() -> PathBuf {
@@ -30,7 +113,7 @@ pub fn session_file() -> PathBuf {
 }
 
 pub fn log_file() -> PathBuf {
-    config_dir().join("vord.log")
+    config_dir().join(format!("{APP_DIR}.log"))
 }
 
 /// Directorio de manifests de agentes definidos por el usuario.
@@ -43,13 +126,13 @@ pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("VORD_SOCKET") {
         return PathBuf::from(p);
     }
-    let p = config_dir().join("vord.sock");
+    let p = config_dir().join(format!("{APP_DIR}.sock"));
     // sockaddr_un admite ~104 bytes; con rutas largas se usa el tmp del usuario.
     if p.as_os_str().len() < 100 {
         return p;
     }
     let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    std::env::temp_dir().join(format!("vord-{user}.sock"))
+    std::env::temp_dir().join(format!("{APP_DIR}-{user}.sock"))
 }
 
 pub fn home() -> PathBuf {
@@ -65,5 +148,123 @@ pub fn tildify(path: &std::path::Path) -> String {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hw-paths-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn seed_vord(parent: &Path) -> PathBuf {
+        let old = parent.join("vord");
+        std::fs::create_dir_all(old.join("agents")).unwrap();
+        std::fs::write(old.join("config.toml"), "font_size = 15.0\n").unwrap();
+        std::fs::write(old.join("session.json"), "{}").unwrap();
+        std::fs::write(old.join("session.json.tmp"), "x").unwrap();
+        std::fs::write(old.join("session.json.bad"), "x").unwrap();
+        std::fs::write(old.join("vord.log"), "log").unwrap();
+        std::fs::write(old.join("vord.sock"), "").unwrap();
+        std::fs::write(old.join("agents/mio.toml"), "name = 'mio'").unwrap();
+        std::fs::write(old.join("agents/mio.toml.tmp"), "x").unwrap();
+        old
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn migra_copiando_sin_tocar_el_origen() {
+        let parent = scratch("copia");
+        let old = seed_vord(&parent);
+        let before = names(&old);
+
+        let m = migrate_from(&parent).expect("debería migrar");
+        assert_eq!(m.from, old);
+        assert_eq!(m.old_socket, old.join("vord.sock"));
+
+        let new = parent.join("heavyweight");
+        assert_eq!(names(&new), ["agents", "config.toml", "session.json"]);
+        assert_eq!(names(&new.join("agents")), ["mio.toml"]);
+        assert_eq!(
+            std::fs::read_to_string(new.join("config.toml")).unwrap(),
+            "font_size = 15.0\n"
+        );
+        // El origen queda intacto y no sobra la carpeta temporal.
+        assert_eq!(names(&old), before);
+        assert_eq!(names(&parent), ["heavyweight", "vord"]);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn no_pisa_ni_re_migra() {
+        let parent = scratch("existe");
+        seed_vord(&parent);
+        let new = parent.join("heavyweight");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("config.toml"), "propia").unwrap();
+        assert_eq!(migrate_from(&parent), None);
+        assert_eq!(names(&new), ["config.toml"]);
+        assert_eq!(
+            std::fs::read_to_string(new.join("config.toml")).unwrap(),
+            "propia"
+        );
+
+        // Una vez migrada, una segunda pasada no hace nada.
+        let parent2 = scratch("dos");
+        seed_vord(&parent2);
+        assert!(migrate_from(&parent2).is_some());
+        std::fs::write(parent2.join("vord/config.toml"), "cambiada").unwrap();
+        assert_eq!(migrate_from(&parent2), None);
+        assert_eq!(
+            std::fs::read_to_string(parent2.join("heavyweight/config.toml")).unwrap(),
+            "font_size = 15.0\n"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+        let _ = std::fs::remove_dir_all(&parent2);
+    }
+
+    #[test]
+    fn migra_desde_gerterm_y_sin_origen_no_hace_nada() {
+        let parent = scratch("gerterm");
+        assert_eq!(migrate_from(&parent), None);
+        assert!(!parent.join("heavyweight").exists());
+
+        let old = parent.join("gerterm");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("session.json"), "{}").unwrap();
+        std::fs::write(old.join("gerterm.sock"), "").unwrap();
+        let m = migrate_from(&parent).expect("debería migrar");
+        assert_eq!(m.old_socket, old.join("gerterm.sock"));
+        assert_eq!(names(&parent.join("heavyweight")), ["session.json"]);
+        assert!(old.join("session.json").exists());
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn prefiere_vord_a_gerterm() {
+        let parent = scratch("ambos");
+        seed_vord(&parent);
+        std::fs::create_dir_all(parent.join("gerterm")).unwrap();
+        std::fs::write(parent.join("gerterm/config.toml"), "vieja").unwrap();
+        let m = migrate_from(&parent).unwrap();
+        assert_eq!(m.from, parent.join("vord"));
+        assert_eq!(
+            std::fs::read_to_string(parent.join("heavyweight/config.toml")).unwrap(),
+            "font_size = 15.0\n"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
     }
 }

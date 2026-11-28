@@ -162,7 +162,14 @@ pub struct App {
 }
 
 /// Punto de entrada de la UI.
-pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<(), String> {
+/// `notice`, si viene, se muestra como toast al abrir la ventana (p. ej. el
+/// aviso de la migración desde Vord).
+pub fn run(
+    config: Config,
+    session: Session,
+    open: Option<PathBuf>,
+    notice: Option<String>,
+) -> Result<(), String> {
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     builder.with_default_menu(false);
     let event_loop = builder.build().map_err(|e| e.to_string())?;
@@ -238,7 +245,11 @@ pub fn run(config: Config, session: Session, open: Option<PathBuf>) -> Result<()
         screens_asleep: false,
         reactor_error: None,
         link_hover: None,
-        toast: None,
+        toast: notice.map(|msg| Toast {
+            msg,
+            until: Instant::now() + std::time::Duration::from_secs(8),
+            accent: None,
+        }),
         close_guard: CloseGuard::default(),
         event_proxy,
         confirming_quit: false,

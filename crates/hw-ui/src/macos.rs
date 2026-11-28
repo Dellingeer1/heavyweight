@@ -84,7 +84,7 @@ pub fn fatal_alert(ns_view: NonNull<c_void>, on_done: impl Fn() + 'static) {
         "Vord tuvo un error interno y se cerrará",
         "La sesión quedó guardada: al abrir Vord vuelven tus proyectos y pestañas. \
          Los procesos de las terminales se cerrarán. El detalle está en \
-         ~/.config/vord/vord.log.",
+         ~/.config/heavyweight/heavyweight.log.",
         &["Cerrar"],
         move |_| on_done(),
     );

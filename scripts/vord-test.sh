@@ -18,7 +18,8 @@ RESULTS="${VORD_RESULTS:-$REPO/test-results}"
 export XDG_CONFIG_HOME="$DIR/cfg"
 export VORD_SOCKET="$DIR/gt.sock"
 PIDFILE="$DIR/vord.pid"
-LOG="$XDG_CONFIG_HOME/vord/vord.log"
+CFG="$XDG_CONFIG_HOME/heavyweight"
+LOG="$CFG/heavyweight.log"
 
 die() { echo "vord-test: $*" >&2; exit 1; }
 now_ms() { python3 -I -c 'import time; print(int(time.time()*1000))'; }
@@ -45,13 +46,15 @@ wait_ping() {
   return 1
 }
 
+# write_config [ARCHIVO] [CARPETA=$CFG]: config de prueba en CARPETA/config.toml.
 write_config() {
-  mkdir -p "$XDG_CONFIG_HOME/vord"
+  local dest="${2:-$CFG}"
+  mkdir -p "$dest"
   if [ -n "${1:-}" ]; then
-    cp "$1" "$XDG_CONFIG_HOME/vord/config.toml"
+    cp "$1" "$dest/config.toml"
   else
     # Sin sonidos, rebotes del Dock ni confirmación al salir: las pruebas no deben molestar al usuario.
-    cat > "$XDG_CONFIG_HOME/vord/config.toml" <<'EOF'
+    cat > "$dest/config.toml" <<'EOF'
 notify_sound = false
 notify_bounce = false
 confirm_quit = false
@@ -67,10 +70,11 @@ cmd_build() {
 }
 
 cmd_start() {
-  local keep=0 config="" open="$REPO"
+  local keep=0 config="" open="$REPO" legacy=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --keep-session) keep=1 ;;
+      --seed-legacy) legacy="$2"; shift ;;
       --config) config="$2"; shift ;;
       --open) open="$2"; shift ;;
       *) die "opción desconocida: $1" ;;
@@ -85,7 +89,17 @@ cmd_start() {
     rm -rf "$DIR"
   fi
   mkdir -p "$DIR" "$RESULTS"
-  write_config "$config"
+  if [ -n "$legacy" ]; then
+    # Simula una instalación de Vord 1.0: la app debe copiarla a heavyweight/.
+    # Con --keep-session no se borra nada (cfg/heavyweight, si existe, impide
+    # la migración; un socket escuchando en cfg/vord simula Vord abierto).
+    [ -d "$legacy" ] || die "no existe la carpeta $legacy"
+    mkdir -p "$XDG_CONFIG_HOME/vord"
+    cp -R "$legacy/." "$XDG_CONFIG_HOME/vord/"
+    [ -f "$XDG_CONFIG_HOME/vord/config.toml" ] || write_config "" "$XDG_CONFIG_HOME/vord"
+  else
+    write_config "$config"
+  fi
   : > "$DIR/stdout.log"
   local t0; t0="$(now_ms)"
   VORD_LOG="${VORD_LOG:-debug}" nohup "$BIN" "$open" >>"$DIR/stdout.log" 2>&1 &
@@ -470,8 +484,10 @@ cmd_help() {
 Arnés de pruebas de Vord (instancia aislada en $DIR)
 
   build                      compila target/release/vord
-  start [--keep-session] [--config ARCHIVO] [--open CARPETA]
-                             lanza una instancia limpia y espera el ping
+  start [--keep-session] [--config ARCHIVO] [--open CARPETA] [--seed-legacy CARPETA]
+                             lanza una instancia limpia y espera el ping;
+                             --seed-legacy copia CARPETA como config de Vord
+                             (cfg/vord) para probar la migración
   stop                       cierra la instancia (cmd+q → SIGTERM → SIGKILL)
   kill9                      SIGKILL a la instancia (simula un crash)
   status                     PID si está corriendo

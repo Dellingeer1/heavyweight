@@ -19,8 +19,8 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
    (`/tmp/vord-test-$USER`: config, sesión, socket y PID propios).
 2. Prohibido: `pkill`, `killall`, `kill` a PIDs que no sean hijos de la
    instancia de prueba, ejecutar `target/release/vord` o `vord` sin el
-   arnés, `open …Vord.app`, `scripts/bundle.sh`, tocar `~/.config/vord`,
-   `~/.claude`, `/Applications`, hacer commits o push.
+   arnés, `open …Vord.app`, `scripts/bundle.sh`, tocar `~/.config/vord` o
+   `~/.config/heavyweight`, `~/.claude`, `/Applications`, hacer commits o push.
 3. No modificar código del producto (`crates/`, `assets/`, `scripts/`). Solo se
    escribe en `test-results/`.
 4. Portapapeles: antes de usarlo, `pbpaste > /tmp/vord-test-$USER/clip.bak`;
@@ -455,8 +455,8 @@ PASS: la sesión restaurada tiene los panes creados antes del crash (con un máx
 
 ### E4.4 Sesión corrupta
 ```sh
-$H stop; echo '{basura' > /tmp/vord-test-$USER/cfg/vord/session.json
-$H start --keep-session; $H cli panes; ls /tmp/vord-test-$USER/cfg/vord/
+$H stop; echo '{basura' > /tmp/vord-test-$USER/cfg/heavyweight/session.json
+$H start --keep-session; $H cli panes; ls /tmp/vord-test-$USER/cfg/heavyweight/
 ```
 PASS: arranca con una sesión nueva, existe `session.json.bad` y no crashea.
 
@@ -465,7 +465,7 @@ PASS: arranca con una sesión nueva, existe `session.json.bad` y no crashea.
 $H stop; mkdir -p /tmp/vord-test-$USER-input   # `start` borra el directorio de prueba
 printf 'font_size = "grande"\n' > /tmp/vord-test-$USER-input/c.toml
 $H start --config /tmp/vord-test-$USER-input/c.toml; $H cli ping; $H log 50 | grep -i config
-printf 'font_size = 18.0\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/vord-test-$USER/cfg/vord/config.toml
+printf 'font_size = 18.0\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/vord-test-$USER/cfg/heavyweight/config.toml
 $H cli stats | grep cell_h; $H cli key cmd+shift+r; sleep 1; $H cli stats | grep cell_h
 ```
 PASS: con config inválida arranca con valores por defecto (y lo registra en el log); tras la recarga, `cell_h` aumenta.
@@ -491,6 +491,47 @@ $H cli rename-tab --pane $($H first-pane); sleep 1                      # sin no
 $H cli panes --json | python3 -I -c "$LBL"
 ```
 PASS: `API pagos` antes y después del reinicio; tras el último `rename-tab`, la etiqueta vuelve a ser automática (la carpeta, p. ej. `vord`).
+
+```sh
+$H stop
+```
+
+### E4.8 Migración desde Vord 1.0
+`start --seed-legacy CARPETA` copia CARPETA a `cfg/vord` y no crea
+`cfg/heavyweight`: la app debe copiar la config de Vord al arrancar. La carpeta
+de origen vive en `-input` porque `start` borra el directorio de prueba.
+```sh
+LBL='import json,sys; print([p.get("tab_label") for p in json.load(sys.stdin)["panes"]])'
+T=/tmp/vord-test-$USER; S=$T-input/legacy
+$H start; $H cli rename-tab --pane $($H first-pane) "Legado"; sleep 3; $H stop
+rm -rf $S; mkdir -p $S/agents
+cp $T/cfg/heavyweight/config.toml $T/cfg/heavyweight/session.json $S/
+cp assets/manifests/aider.toml $S/agents/mio.toml
+echo viejo > $S/vord.log; echo x > $S/session.json.bad; echo x > $S/session.json.tmp
+$H start --seed-legacy $S; $H log 50 | grep -E 'copiada|sigue abierta'
+ls $T/cfg/heavyweight $T/cfg/heavyweight/agents; ls $T/cfg/vord
+diff -r $S $T/cfg/vord && echo "origen intacto"
+$H cli panes --json | python3 -I -c "$LBL"
+```
+PASS: el log dice `configuración copiada de …/cfg/vord` (sin "sigue abierta");
+`cfg/heavyweight` tiene `agents/mio.toml`, `config.toml`, `session.json` y
+`heavyweight.log`, pero no `vord.log`, `session.json.bad` ni
+`session.json.tmp`; `cfg/vord` queda igual que la semilla; el tab se llama
+`Legado`; no queda ninguna carpeta `heavyweight.tmp-*` en `cfg/`.
+
+Vord abierto: un socket escuchando en `cfg/vord/vord.sock` lo simula.
+```sh
+$H stop; rm -rf $T/cfg/heavyweight
+python3 -I -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(20)' $T/cfg/vord/vord.sock &
+sleep 0.5; $H start --keep-session --seed-legacy $S; $H log 50 | grep -E 'copiada|sigue abierta'
+$H snapshot e4-8-toast; wait; rm -f $T/cfg/vord/vord.sock
+$H cli panes --json | python3 -I -c "$LBL"
+$H stop; $H start --keep-session; $H log 50 | grep -c 'configuración copiada'
+```
+PASS: migra igual (tab `Legado`), el log tiene un WARN "la versión anterior
+sigue abierta" y la captura muestra el toast "Vord sigue abierto: la sesión
+copiada es la de este momento". En el último arranque no vuelve a migrar: el
+conteo de líneas "configuración copiada" es 1 (el log empezó de cero con el `rm -rf`).
 
 ```sh
 $H stop
@@ -856,7 +897,7 @@ PASS: líneas continuas, sin huecos verticales, y esquinas redondeadas.
 
 ### E8.4 Apps de pantalla alternativa
 ```sh
-$H run $P 'vim -u NONE -c "set nocompatible" /tmp/vord-test-$USER/cfg/vord/config.toml'; sleep 1; $H snapshot e8-vim
+$H run $P 'vim -u NONE -c "set nocompatible" /tmp/vord-test-$USER/cfg/heavyweight/config.toml'; sleep 1; $H snapshot e8-vim
 $H cli send --pane $P $'\x1b:q!\r'; sleep 0.5
 $H run $P 'seq 1 500 | less'; sleep 1; $H cli send --pane $P ' '; sleep 0.5; $H snapshot e8-less
 $H cli send --pane $P 'q'; sleep 0.5; $H snapshot e8-despues

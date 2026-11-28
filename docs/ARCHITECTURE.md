@@ -70,7 +70,7 @@ un tema:
 
 ## Fallos
 
-- Con `panic = "abort"`, un hook escribe en `vord.log` el hilo, la ubicación y
+- Con `panic = "abort"`, un hook escribe en `heavyweight.log` el hilo, la ubicación y
   el mensaje de cualquier panic antes de que el proceso aborte.
 - Si el poller del reactor falla, el reactor emite `ReactorEvent::Fatal` y se
   detiene. La UI guarda la sesión, muestra un aviso y se cierra; al salir el
@@ -235,10 +235,19 @@ ni comandos), el nombre del agente o la carpeta del pane.
 
 ## Persistencia
 
-`~/.config/vord/session.json` guarda proyectos, tabs (con su nombre manual, si
+`~/.config/heavyweight/session.json` guarda proyectos, tabs (con su nombre manual, si
 lo tienen), árbol de splits, ratios, cwd real de cada shell (vía
 `proc_pidinfo`) y el estado del panel. Se
 escribe de forma atómica (tmp + rename) con un debounce de 2 s.
+
+Migración desde Vord (y GerTerm): en el primer arranque, antes de abrir el
+log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o
+`~/.config/gerterm`), `paths::migrate_from` copia `config.toml`,
+`session.json` y `agents/` a `heavyweight.tmp-<pid>` y la renombra a
+`heavyweight`. Copia y no mueve: Vord 1.0 puede seguir abierto con su socket y
+su guardado de sesión. Sockets, logs, `*.tmp` y `*.bad` no se copian. Si el
+socket de Vord acepta conexiones, se registra un WARN y la app muestra un
+toast: la sesión copiada es una foto de ese momento.
 
 ## Escala
 

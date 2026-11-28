@@ -37,8 +37,10 @@ dentro (quizá tú mismo).
   Para probar, usar siempre `./scripts/vord-test.sh` (instancia aislada en
   `/tmp/vord-test-$USER`; ver `./scripts/vord-test.sh help`). El arnés usa
   `target/release/vord`: recompilarlo con `./scripts/vord-test.sh build`.
-- No modificar `~/.config/vord` (config, `session.json`, socket). Leer
-  `vord.log` sí está permitido.
+- No modificar `~/.config/vord` ni `~/.config/heavyweight` (config,
+  `session.json`, socket). Leer sus logs sí está permitido. No arrancar la
+  app con el `HOME` real: crearía `~/.config/heavyweight` con una copia de la
+  sesión de ese momento.
 - `vord integration install|uninstall` edita `~/.claude/settings.json` y
   `~/.gemini/config/hooks.json`. Probarlo solo con un `HOME` temporal:
   `HOME="$(mktemp -d)" target/release/vord integration install claude`.

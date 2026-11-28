@@ -1,4 +1,4 @@
-//! Configuración en `~/.config/vord/config.toml`.
+//! Configuración en `~/.config/heavyweight/config.toml`.
 
 use std::collections::BTreeMap;
 use std::path::Path;

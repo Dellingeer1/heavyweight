@@ -168,10 +168,11 @@ fn main() {
 
 fn run_app(open: Option<PathBuf>) -> i32 {
     clean_env();
-    paths::migrate_legacy_config();
+    let migration = paths::migrate_legacy_config();
     init_logger();
     install_panic_hook(paths::log_file());
     log::info!("Vord {} iniciando", env!("CARGO_PKG_VERSION"));
+    let notice = migration.and_then(|m| migration_notice(&m));
     let cfg_path = paths::config_file();
     if !cfg_path.exists() {
         let _ = std::fs::create_dir_all(paths::config_dir());
@@ -185,7 +186,7 @@ fn run_app(open: Option<PathBuf>) -> i32 {
         }
     };
     let session = persist::load(&paths::session_file()).unwrap_or_default();
-    match hw_ui::run(config, session, open) {
+    match hw_ui::run(config, session, open, notice) {
         Ok(()) => 0,
         Err(e) => {
             log::error!("{e}");
@@ -193,6 +194,22 @@ fn run_app(open: Option<PathBuf>) -> i32 {
             1
         }
     }
+}
+
+/// Registra la copia de la configuración de la versión anterior. Si esa
+/// versión sigue abierta (su socket acepta conexiones), la sesión copiada es
+/// una foto de este momento: se devuelve un aviso para mostrarlo en la app.
+fn migration_notice(m: &paths::Migration) -> Option<String> {
+    let from = paths::tildify(&m.from);
+    log::info!("configuración copiada de {from}");
+    if std::os::unix::net::UnixStream::connect(&m.old_socket).is_err() {
+        return None;
+    }
+    log::warn!(
+        "la versión anterior sigue abierta ({}): la sesión copiada es la de este momento",
+        m.old_socket.display()
+    );
+    Some("Vord sigue abierto: la sesión copiada es la de este momento".into())
 }
 
 /// Quita variables heredadas que no deben pasar a los shells de Vord
@@ -341,7 +358,7 @@ fn install_panic_hook(path: PathBuf) {
     }));
 }
 
-/// Línea de `vord.log` para un panic, con el mismo formato que el logger.
+/// Línea de `heavyweight.log` para un panic, con el mismo formato que el logger.
 fn panic_record(
     ts: Duration,
     thread: Option<&str>,
