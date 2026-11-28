@@ -477,11 +477,11 @@ P=$($H first-pane); $H run $P 'cd /tmp'; sleep 1.5; $H cli panes
 $H run $P "cd $PWD/crates/hw-ui"; sleep 1.5; $H cli panes
 $H run $P 'cd ~'; sleep 1.5; $H cli panes
 ```
-PASS: el proyecto se llama `tmp`, luego `vord` (raíz git) y luego `~`.
+PASS: el proyecto se llama `tmp`, luego `heavyweight` (raíz git) y luego `~`.
 
 ### E4.7 El nombre manual del tab sobrevive al reinicio
 El arnés siempre abre el repo (`--open`): si E4.6 dejó el pane en `~`, al
-reiniciar aparece además un proyecto `vord`. Es lo esperado, no un fallo.
+reiniciar aparece además un proyecto `heavyweight`. Es lo esperado, no un fallo.
 ```sh
 LBL='import json,sys; print([p.get("tab_label") for p in json.load(sys.stdin)["panes"]])'
 P=$($H first-pane); $H cli rename-tab --pane $P "API pagos"; sleep 3      # debounce del guardado: 2 s
@@ -491,7 +491,7 @@ $H cli panes --json | python3 -I -c "$LBL"
 $H cli rename-tab --pane $($H first-pane); sleep 1                      # sin nombre: vuelve al automático
 $H cli panes --json | python3 -I -c "$LBL"
 ```
-PASS: `API pagos` antes y después del reinicio; tras el último `rename-tab`, la etiqueta vuelve a ser automática (la carpeta, p. ej. `vord`).
+PASS: `API pagos` antes y después del reinicio; tras el último `rename-tab`, la etiqueta vuelve a ser automática (la carpeta, p. ej. `heavyweight`).
 
 ```sh
 $H stop
