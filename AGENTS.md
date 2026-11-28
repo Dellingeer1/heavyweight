@@ -63,7 +63,7 @@ abierto, a menudo con agentes trabajando dentro (quizá tú mismo).
   dependencia nueva debe justificarse por su costo en tamaño, hilos y
   wake-ups.
 - Si el cambio puede afectar la eficiencia, correr con el arnés los bloques
-  del plan que correspondan, o pedírselo al subagente `tester`:
+  del plan que correspondan, o pedírselo al subagente `hw-qa`:
 
   | Si tocas… | Bloque |
   |---|---|
@@ -97,7 +97,7 @@ No instalar si el usuario pidió no hacer cambios o no instalar, si falló algú
 paso anterior, o si el árbol tiene cambios a medio hacer de otro agente: el
 bundle los incluiría, así que hay que preguntar antes.
 
-Quien solo prueba (el subagente `tester` o quien siga
+Quien solo prueba (el subagente `hw-qa` o quien siga
 `docs/TEST_PLAN.md`) no instala ni hace commits: sigue las reglas del §0 del
 plan y solo escribe en `test-results/`.
 

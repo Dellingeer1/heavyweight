@@ -1,5 +1,5 @@
 ---
-name: tester
+name: hw-qa
 description: Ejecuta el plan de pruebas de Heavyweight (docs/TEST_PLAN.md) sobre una instancia aislada, mide eficiencia (CPU, wake-ups, frames, memoria, fds, hilos, latencia) y registra bugs en test-results/REPORT.md. Usar cuando se pida probar, medir o hacer QA de Heavyweight, indicando qué bloques (A–I) o IDs ejecutar.
 tools: Bash, Read, Write, Edit, Grep, Glob
 model: haiku

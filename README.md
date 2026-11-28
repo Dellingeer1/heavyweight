@@ -250,8 +250,8 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
   (working, blocked, idle) para probar la detección sin gastar cuota.
 - `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–I), centrado en eficiencia,
   con umbrales, y una lista de pruebas manuales.
-- `.claude/agents/tester.md`: subagente de Claude Code (Haiku) que
+- `.claude/agents/hw-qa.md`: subagente de Claude Code (Haiku) que
   ejecuta el plan. Desde Claude Code en este repo: *"usa el subagente
-  tester para ejecutar los bloques A y B de docs/TEST_PLAN.md"*.
+  hw-qa para ejecutar los bloques A y B de docs/TEST_PLAN.md"*.
   Escribe el reporte en `test-results/REPORT.md`. La arquitectura está en
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
