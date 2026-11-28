@@ -56,7 +56,7 @@ pub struct Config {
     pub colors: ColorOverrides,
     /// Atajos: `"cmd+t" = "new_tab"`. Se mezclan con los por defecto.
     pub keys: BTreeMap<String, String>,
-    /// Atajos que Vord traduce solo cuando el pane enfocado corre ese
+    /// Atajos que Heavyweight traduce solo cuando el pane enfocado corre ese
     /// agente: `[agent_keys.claude] "ctrl+m" = "alt+p"`. `"none"` desactiva.
     pub agent_keys: BTreeMap<String, BTreeMap<String, String>>,
 }

@@ -1,4 +1,4 @@
-//! Núcleo de Vord: modelo de sesión, layout de panes, configuración,
+//! Núcleo de Heavyweight: modelo de sesión, layout de panes, configuración,
 //! persistencia y protocolo IPC. No depende de ninguna API de plataforma,
 //! para que en el futuro pueda correr dentro de un daemon.
 

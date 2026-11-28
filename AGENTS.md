@@ -35,9 +35,9 @@ dentro (quizá tú mismo).
   dentro de un pane, `VORD_SOCKET` y `VORD_PANE_ID` (o `HEAVYWEIGHT_*`) apuntan
   a la instancia real; el binario nuevo usa `VORD_*` si falta `HEAVYWEIGHT_*`, y
   `send`, `new-tab`, `rename-tab`, `focus` o `key` actuarían sobre ella.
-  Para probar, usar siempre `./scripts/vord-test.sh` (instancia aislada en
-  `/tmp/vord-test-$USER`; ver `./scripts/vord-test.sh help`). El arnés usa
-  `target/release/heavyweight`: recompilarlo con `./scripts/vord-test.sh build`.
+  Para probar, usar siempre `./scripts/hw-test.sh` (instancia aislada en
+  `/tmp/hw-test-$USER`; ver `./scripts/hw-test.sh help`). El arnés usa
+  `target/release/heavyweight`: recompilarlo con `./scripts/hw-test.sh build`.
 - No modificar `~/.config/vord` ni `~/.config/heavyweight` (config,
   `session.json`, socket). Leer sus logs sí está permitido. No arrancar la
   app con el `HOME` real: crearía `~/.config/heavyweight` con una copia de la

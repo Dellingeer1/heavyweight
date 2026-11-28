@@ -1,6 +1,6 @@
-# Plan de pruebas de Vord: eficiencia primero
+# Plan de pruebas de Heavyweight: eficiencia primero
 
-Objetivo: medir con números el consumo de Vord (CPU, wake-ups, frames,
+Objetivo: medir con números el consumo de Heavyweight (CPU, wake-ups, frames,
 memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
@@ -14,9 +14,9 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
 
 ## 0. Reglas de seguridad (obligatorias)
 
-1. **Nunca tocar la instancia del usuario.** Toda interacción con Vord pasa
-   por `./scripts/vord-test.sh`, que usa una instancia aislada
-   (`/tmp/vord-test-$USER`: config, sesión, socket y PID propios).
+1. **Nunca tocar la instancia del usuario.** Toda interacción con Heavyweight pasa
+   por `./scripts/hw-test.sh`, que usa una instancia aislada
+   (`/tmp/hw-test-$USER`: config, sesión, socket y PID propios).
 2. Prohibido: `pkill`, `killall`, `kill` a PIDs que no sean hijos de la
    instancia de prueba, ejecutar `target/release/heavyweight`, `hw` o `vord`
    sin el arnés, `open …Vord.app` u `open …Heavyweight.app`,
@@ -24,18 +24,18 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
    `~/.claude`, `/Applications`, hacer commits o push.
 3. No modificar código del producto (`crates/`, `assets/`, `scripts/`). Solo se
    escribe en `test-results/`.
-4. Portapapeles: antes de usarlo, `pbpaste > /tmp/vord-test-$USER/clip.bak`;
-   al terminar, `pbcopy < /tmp/vord-test-$USER/clip.bak`.
+4. Portapapeles: antes de usarlo, `pbpaste > /tmp/hw-test-$USER/clip.bak`;
+   al terminar, `pbcopy < /tmp/hw-test-$USER/clip.bak`.
 5. Al terminar un bloque (o ante cualquier error que corte la ejecución):
-   `./scripts/vord-test.sh stop`.
-6. La ventana de prueba aparece en pantalla. `vord-test.sh raise` la trae al
+   `./scripts/hw-test.sh stop`.
+6. La ventana de prueba aparece en pantalla. `hw-test.sh raise` la trae al
    frente y le quita el foco al usuario: usarlo solo en las pruebas que lo piden.
 
 ## 1. Herramientas
 
 | Comando | Para qué |
 |---|---|
-| `H=./scripts/vord-test.sh` | Alias usado en todo el plan |
+| `H=./scripts/hw-test.sh` | Alias usado en todo el plan |
 | `$H start [--keep-session]` | Instancia limpia (o conservando la sesión). Imprime "listo en X ms" y "primer frame en …" |
 | `$H stop` / `$H kill9` | Cierre normal / crash simulado |
 | `$H raise` | Ventana al frente. **Una ventana tapada no dibuja**: sin `raise`, las pruebas de frames no valen |
@@ -43,7 +43,7 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
 | `$H footprint` | Desglose de memoria |
 | `$H cli stats` | Contadores internos acumulados. Los `*_max` cuentan desde el último `stats --reset` (que hace cada `metrics`) |
 | `$H cli stats --reset` | Muestra los contadores y después pone en cero los máximos y las muestras de latencia |
-| `$H latency PANE [N] [MS]` | Corre `cat` en el pane, lo enfoca, envía N caracteres (uno cada MS ms) y da `samples`, `p50_ms`, `p95_ms`, `max_ms`: desde que Vord escribe la tecla hasta que envía a la GPU el frame con el eco (no incluye el vsync del monitor). Si `samples` es 0, la ventana estaba tapada |
+| `$H latency PANE [N] [MS]` | Corre `cat` en el pane, lo enfoca, envía N caracteres (uno cada MS ms) y da `samples`, `p50_ms`, `p95_ms`, `max_ms`: desde que Heavyweight escribe la tecla hasta que envía a la GPU el frame con el eco (no incluye el vsync del monitor). Si `samples` es 0, la ventana estaba tapada |
 | `$H tree-mem` | Memoria real (MEM de `top`, sin root) de los procesos hijos de la instancia, agrupada por comando (`zsh`, `Python`…) |
 | `$H scale-setup [PROY] [LPS]` | Sobre una instancia recién iniciada: por proyecto, 2 shells en el primer tab, un agente falso que escribe LPS líneas/s (`streaming`) y otro que alterna idle/blocked (`cycling`). Imprime los ids en JSON |
 | `$H soak SEG INTERVALO ARCHIVO [PANE]` | `metrics 10` cada INTERVALO s durante SEG s (una línea JSON por muestra) y, con PANE, un `cat` de 10 MB en ese pane. Pensado para `nohup … &` |
@@ -115,7 +115,7 @@ dibujando, no contra el reposo.
 
 ### E0.1 Compilación y tests
 ```sh
-H=./scripts/vord-test.sh
+H=./scripts/hw-test.sh
 $H build 2>&1 | tail -2
 . ~/.cargo/env && cargo test 2>&1 | grep -E 'test result|FAILED|panicked'
 ```
@@ -270,7 +270,7 @@ PASS: F1 − F0 `<= 10 MB` (los atlas viejos se liberan) y F2 − F1 `<= 2 MB` (
 
 ### E2.8 Diez agentes simultáneos
 ```sh
-for i in $(seq 1 10); do $H fake-agent --cycle working:6,idle:4 >> /tmp/vord-test-$USER/agents.txt; done
+for i in $(seq 1 10); do $H fake-agent --cycle working:6,idle:4 >> /tmp/hw-test-$USER/agents.txt; done
 sleep 5; $H raise; $H cli agents
 for i in 1 2 3; do $H metrics 10; done
 ```
@@ -340,19 +340,19 @@ PASS: tiempo similar a E3.1 (±30 %) y frames cercanos a 0 (`<= 5`).
 ```sh
 $H cli key "cmd+1 cmd+d"; sleep 0.5; $H cli panes
 # lanzar en ambos panes visibles, casi a la vez:
-$H run A "{ time cat /tmp/vord-test-$USER/big-100.txt; } 2> /tmp/vord-test-$USER/a.time" &
-$H run B "{ time cat /tmp/vord-test-$USER/big-100.txt; } 2> /tmp/vord-test-$USER/b.time"; wait
-sleep 6; cat /tmp/vord-test-$USER/a.time /tmp/vord-test-$USER/b.time
+$H run A "{ time cat /tmp/hw-test-$USER/big-100.txt; } 2> /tmp/hw-test-$USER/a.time" &
+$H run B "{ time cat /tmp/hw-test-$USER/big-100.txt; } 2> /tmp/hw-test-$USER/b.time"; wait
+sleep 6; cat /tmp/hw-test-$USER/a.time /tmp/hw-test-$USER/b.time
 ```
 (reemplazar A y B por los ids de los dos panes visibles; generar antes `big-100.txt` con E3.1)
 PASS: ambos terminan; la diferencia de tiempos es `<= 50 %`.
 
 ### E3.4 Latencia del IPC durante carga
 ```sh
-$H run $P "cat /tmp/vord-test-$USER/big-100.txt" &
+$H run $P "cat /tmp/hw-test-$USER/big-100.txt" &
 python3 -I - <<'PY'
 import socket, time, os
-path = f"/tmp/vord-test-{os.environ['USER']}/gt.sock"
+path = f"/tmp/hw-test-{os.environ['USER']}/gt.sock"
 lat = []
 for _ in range(50):
     t = time.time(); s = socket.socket(socket.AF_UNIX); s.connect(path)
@@ -365,18 +365,18 @@ PASS: p95 `<= 50 ms` mientras hay salida pesada.
 
 ### E3.5 Pegado grande
 ```sh
-pbpaste > /tmp/vord-test-$USER/clip.bak
+pbpaste > /tmp/hw-test-$USER/clip.bak
 python3 -I -c "import sys; sys.stdout.write(('linea de prueba ' * 8 + '\n') * 8000)" | pbcopy   # ~1 MB
 $H cli focus --pane $P          # ⌘V pega en el pane enfocado (tras E3.3 es el split)
 $H run $P 'cat > /dev/null'; sleep 0.5
 $H cli key cmd+v; for i in 1 2 3 4 5; do $H cli ping >/dev/null && echo "ping ok"; sleep 0.5; done
 $H cli send --pane $P $'\x04'
-pbcopy < /tmp/vord-test-$USER/clip.bak
+pbcopy < /tmp/hw-test-$USER/clip.bak
 $H cli ping; $H metrics 3
 ```
 PASS: la app responde al ping durante y después; `cpu_pct` vuelve a `<= 0.5` y no hay errores en el log.
 Si el pegado cae en un zsh en vez del `cat`, zsh tarda minutos en procesar 1 MB
-en su editor de línea (~100 % de CPU) y Vord dibuja su salida a la frecuencia de
+en su editor de línea (~100 % de CPU) y Heavyweight dibuja su salida a la frecuencia de
 la pantalla: es correcto, pero invalida la prueba.
 
 ### E3.6 Tiempos de frame con pantalla llena
@@ -396,8 +396,8 @@ proceso y la pasada tarda 2–3 veces más.
 python3 -I -c "
 import random; random.seed(1)
 w = ['alpha','beta','gamma','delta','error','agente','target','release','build','modulo','fila','rust','vord']
-open('/tmp/vord-test-$USER/e3-7.txt','w').write(''.join(' '.join(random.choice(w) for _ in range(40))[:196] + '\n' for _ in range(6000)))"
-$H raise; $H run $P "clear; cat /tmp/vord-test-$USER/e3-7.txt"; sleep 2
+open('/tmp/hw-test-$USER/e3-7.txt','w').write(''.join(' '.join(random.choice(w) for _ in range(40))[:196] + '\n' for _ in range(6000)))"
+$H raise; $H run $P "clear; cat /tmp/hw-test-$USER/e3-7.txt"; sleep 2
 $H cli key cmd+f; $H cli stats --reset > /dev/null
 for i in 1 2 3 4 5; do $H cli type q; done; sleep 0.3
 $H cli stats | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_exact", "find_us_max", "build_us_max")})'
@@ -416,8 +416,8 @@ $H start --config test-results/e3-8.toml; $H raise; P=$($H first-pane)
 python3 -I -c "
 import random; random.seed(2)
 w = ['alpha','beta','gamma','delta','error','agente','target','release','build','modulo','fila','rust','vord']
-open('/tmp/vord-test-$USER/e3-8.txt','w').write(''.join(' '.join(random.choice(w) for _ in range(40))[:196] + '\n' for _ in range(21000)))"
-$H run $P "clear; cat /tmp/vord-test-$USER/e3-8.txt"; sleep 3
+open('/tmp/hw-test-$USER/e3-8.txt','w').write(''.join(' '.join(random.choice(w) for _ in range(40))[:196] + '\n' for _ in range(21000)))"
+$H run $P "clear; cat /tmp/hw-test-$USER/e3-8.txt"; sleep 3
 $H cli key cmd+f; $H cli stats --reset > /dev/null; $H cli type qqq; sleep 0.3
 $H cli stats | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_exact", "find_cells_last", "find_us_max")})'
 $H cli ping; $H stop
@@ -456,17 +456,17 @@ PASS: la sesión restaurada tiene los panes creados antes del crash (con un máx
 
 ### E4.4 Sesión corrupta
 ```sh
-$H stop; echo '{basura' > /tmp/vord-test-$USER/cfg/heavyweight/session.json
-$H start --keep-session; $H cli panes; ls /tmp/vord-test-$USER/cfg/heavyweight/
+$H stop; echo '{basura' > /tmp/hw-test-$USER/cfg/heavyweight/session.json
+$H start --keep-session; $H cli panes; ls /tmp/hw-test-$USER/cfg/heavyweight/
 ```
 PASS: arranca con una sesión nueva, existe `session.json.bad` y no crashea.
 
 ### E4.5 Config inválida y recarga
 ```sh
-$H stop; mkdir -p /tmp/vord-test-$USER-input   # `start` borra el directorio de prueba
-printf 'font_size = "grande"\n' > /tmp/vord-test-$USER-input/c.toml
-$H start --config /tmp/vord-test-$USER-input/c.toml; $H cli ping; $H log 50 | grep -i config
-printf 'font_size = 18.0\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/vord-test-$USER/cfg/heavyweight/config.toml
+$H stop; mkdir -p /tmp/hw-test-$USER-input   # `start` borra el directorio de prueba
+printf 'font_size = "grande"\n' > /tmp/hw-test-$USER-input/c.toml
+$H start --config /tmp/hw-test-$USER-input/c.toml; $H cli ping; $H log 50 | grep -i config
+printf 'font_size = 18.0\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/hw-test-$USER/cfg/heavyweight/config.toml
 $H cli stats | grep cell_h; $H cli key cmd+shift+r; sleep 1; $H cli stats | grep cell_h
 ```
 PASS: con config inválida arranca con valores por defecto (y lo registra en el log); tras la recarga, `cell_h` aumenta.
@@ -503,7 +503,7 @@ $H stop
 de origen vive en `-input` porque `start` borra el directorio de prueba.
 ```sh
 LBL='import json,sys; print([p.get("tab_label") for p in json.load(sys.stdin)["panes"]])'
-T=/tmp/vord-test-$USER; S=$T-input/legacy
+T=/tmp/hw-test-$USER; S=$T-input/legacy
 $H start; $H cli rename-tab --pane $($H first-pane) "Legado"; sleep 3; $H stop
 rm -rf $S; mkdir -p $S/agents
 cp $T/cfg/heavyweight/config.toml $T/cfg/heavyweight/session.json $S/
@@ -542,7 +542,7 @@ $H stop
 
 ### E5.1 Latencia de detección
 ```sh
-$H start; sleep 2; D=/tmp/vord-test-$USER
+$H start; sleep 2; D=/tmp/hw-test-$USER
 P=$($H fake-agent --cycle working:4,blocked:3,idle:3 --log $D/fa.log)
 $H watch-agents 65 $D/watch.log
 python3 -I scripts/agent_latency.py $D/fa.log $D/watch.log $P
@@ -598,7 +598,7 @@ PASS: el pane `B` queda con la marca `*` (enfocado).
 Un script llamado `claude` que lanza el agente falso como proceso hijo, igual
 que los shims de asdf o un wrapper propio:
 ```sh
-D=/tmp/vord-test-$USER; mkdir -p $D/bin
+D=/tmp/hw-test-$USER; mkdir -p $D/bin
 printf '#!/bin/bash\npython3 -I %s/scripts/fake_agent.py "$@"\n' "$PWD" > $D/bin/claude; chmod +x $D/bin/claude
 FOC='import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])'
 NEW='import json,sys; print(json.load(sys.stdin)["pane"])'
@@ -611,7 +611,7 @@ $H run $B "env FOO=1 $D/bin/claude --cycle working:60"
 # c) como hijo de un líder que no se reconoce (`bash -c '…; true'`)
 $H cli key cmd+t; sleep 0.5; C=$($H cli panes --json | python3 -I -c "$FOC")
 $H run $C "bash -c '$D/bin/claude --cycle working:60; true'"
-# d) como comando de un tab nuevo (`vord new-tab --command`)
+# d) como comando de un tab nuevo (`hw new-tab --command`)
 E=$($H cli new-tab --command "$D/bin/claude --cycle working:60" | python3 -I -c "$NEW")
 sleep 3; $H cli agents; echo "A=$A B=$B C=$C E=$E"
 for x in $A $B $C; do $H cli send --pane $x $'\x03'; done; sleep 2; $H cli agents
@@ -627,10 +627,10 @@ $H stop
 ### E6.1 a E6.5 Robustez del socket
 ```sh
 $H start; sleep 2
-mkdir -p /tmp/vord-test-$USER-input   # `start` borra /tmp/vord-test-$USER: el script va aparte
-cat > /tmp/vord-test-$USER-input/e6.py <<'PY'
+mkdir -p /tmp/hw-test-$USER-input   # `start` borra /tmp/hw-test-$USER: el script va aparte
+cat > /tmp/hw-test-$USER-input/e6.py <<'PY'
 import socket, os, sys, time, threading
-path = f"/tmp/vord-test-{os.environ['USER']}/gt.sock"
+path = f"/tmp/hw-test-{os.environ['USER']}/gt.sock"
 def req(data, read=True, timeout=2.0):
     s = socket.socket(socket.AF_UNIX); s.settimeout(timeout); s.connect(path); s.sendall(data)
     out = s.recv(65536) if read else b""; s.close(); return out
@@ -679,15 +679,15 @@ while data.count(b"\n") < 2000:
     data += ch; time.sleep(0.0005)
 print("E6.4b respuestas completas:", data.count(b"\n"), "de 2000"); s2.close()
 PY
-python3 -I /tmp/vord-test-$USER-input/e6.py all
+python3 -I /tmp/hw-test-$USER-input/e6.py all
 $H metrics 3
 # E6.4a, memoria: 5 rondas en una instancia limpia
 $H stop; $H start; sleep 3; $H metrics 3          # M0
-for i in 1 2 3 4 5; do python3 -I /tmp/vord-test-$USER-input/e6.py 4a; $H metrics 3; done
+for i in 1 2 3 4 5; do python3 -I /tmp/hw-test-$USER-input/e6.py 4a; $H metrics 3; done
 sleep 30; $H metrics 3                             # M1
 # E6.5 aislado, en otra instancia limpia para no heredar la memoria de E6.4
 $H stop; $H start; sleep 3; $H metrics 3          # F0
-python3 -I /tmp/vord-test-$USER-input/e6.py 5
+python3 -I /tmp/hw-test-$USER-input/e6.py 5
 sleep 2; $H metrics 3                              # F1
 $H stop
 ```
@@ -713,7 +713,7 @@ contrapresión era 58 → 80 MB), ping ≤ 0,4 ms; E6.5 aislado 58 → 54 MB.
 ```sh
 python3 -I - <<'PY'
 import socket, os, json
-path = f"/tmp/vord-test-{os.environ['USER']}/gt.sock"
+path = f"/tmp/hw-test-{os.environ['USER']}/gt.sock"
 s = socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(path)
 s.sendall(b'{"cmd":"list_panes"}\n'); s.shutdown(socket.SHUT_WR)
 data = b""
@@ -741,20 +741,48 @@ $H cli key cmd+shift+e; $H cli type Otro; $H cli key escape; sleep 0.3
 $H cli panes --json | python3 -I -c "$LBL"                              # ['API'] (Esc cancela)
 $H cli key cmd+shift+e; $H cli type 'API v22'; $H cli key "alt+backspace backspace enter"; sleep 0.3
 $H cli panes --json | python3 -I -c "$LBL"                              # ['API'] (⌥⌫ y ⌫ en el campo)
-pbpaste > /tmp/vord-test-$USER/clip.bak; printf 'pegado\nx' | pbcopy
-$H run $P "cat > /tmp/vord-test-$USER/e6-7.txt"; sleep 0.5
+pbpaste > /tmp/hw-test-$USER/clip.bak; printf 'pegado\nx' | pbcopy
+$H run $P "cat > /tmp/hw-test-$USER/e6-7.txt"; sleep 0.5
 $H cli key "cmd+shift+e cmd+v enter"; sleep 0.3                         # ⌘V pega en el campo, no en el pane
 $H cli panes --json | python3 -I -c "$LBL"                              # ['pegado x']
 $H cli type ZZQ; $H cli key "enter escape backspace"; sleep 0.3         # sin campo abierto: nada
 $H cli send --pane $P $'\x04'; sleep 0.3
-pbcopy < /tmp/vord-test-$USER/clip.bak
-wc -c < /tmp/vord-test-$USER/e6-7.txt                                   # 0
+pbcopy < /tmp/hw-test-$USER/clip.bak
+wc -c < /tmp/hw-test-$USER/e6-7.txt                                   # 0
 $H log 300 | grep -c ERROR
 $H cli rename-tab --pane $P
 ```
 PASS: las etiquetas son `API`, `API`, `API` y `pegado x` (las líneas pegadas
 se unen con espacios); el archivo del `cat` queda con 0 bytes (ni ⌘V, ni
 `type`, ni `enter` llegaron al pane) y el log no tiene ERROR.
+
+### E6.8 Hooks del binario de Vord 1.0
+Durante la 1.1 cada pane exporta ambas familias de variables. Así, los hooks
+ya instalados, que llaman al binario de `Vord.app` (1.0, que solo lee
+`VORD_*`), siguen reportando a Heavyweight por el mismo IPC. El binario 1.0 se
+compila desde el tag una sola vez (~2 min) en el directorio `-input`, y se
+ejecuta con `env -i` y el socket de prueba: nunca contra la instancia real.
+```sh
+IN=/tmp/hw-test-$USER-input; V1=$IN/v1/target/release/vord; T=/tmp/hw-test-$USER
+[ -x $V1 ] || { rm -rf $IN/v1; mkdir -p $IN/v1; git archive v1.0.0 | tar -x -C $IN/v1
+                (cd $IN/v1 && cargo build --release -p vord); }
+$H stop; $H start; P=$($H first-pane)
+$H run $P "env | grep -E '^(HEAVYWEIGHT|VORD)_(PANE_ID|SOCKET)=|^TERM_PROGRAM=' | sort > $T/env.txt"
+sleep 1; cat $T/env.txt
+old() { env -i HOME=$T VORD_SOCKET=$T/gt.sock VORD_PANE_ID=$P $V1 "$@"; }   # función: zsh no parte variables
+echo '{}' | old hook prompt; sleep 0.3; $H cli agents
+echo '{"notification_type":"permission_prompt","message":"Permiso"}' | old hook notification
+sleep 0.3; $H cli agents
+echo '{}' | old hook end; sleep 0.3; $H cli agents
+$H stop
+```
+PASS:
+- `env.txt` tiene `HEAVYWEIGHT_PANE_ID` y `VORD_PANE_ID` iguales a `P`,
+  `HEAVYWEIGHT_SOCKET` y `VORD_SOCKET` iguales a `$T/gt.sock`, y
+  `TERM_PROGRAM=Heavyweight`.
+- Después de `hook prompt`, `agents` muestra el pane `P` como Claude en
+  `working`; después de `notification`, en `blocked`; después de `end`, ya
+  no aparece.
 
 ### E7.1 `exit` cierra el pane; sin panes queda el estado vacío
 ```sh
@@ -769,10 +797,10 @@ visible (`raise`).
 ```sh
 $H raise; $H raise
 $H cli key cmd+t; sleep 0.5; P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
-$H run $P "bash -c \"trap '' HUP; exec -a vord-hup-test sleep 1000\""; sleep 1
-ps -A -o pid=,command= | grep vord-hup-test | grep -v grep
+$H run $P "bash -c \"trap '' HUP; exec -a hw-hup-test sleep 1000\""; sleep 1
+ps -A -o pid=,command= | grep hw-hup-test | grep -v grep
 $H cli key cmd+w; sleep 5
-ps -A -o pid=,command= | grep vord-hup-test | grep -v grep || echo "sin procesos huérfanos"
+ps -A -o pid=,command= | grep hw-hup-test | grep -v grep || echo "sin procesos huérfanos"
 $H metrics 3
 ```
 PASS: el proceso desaparece en `<= 4 s` (SIGKILL tras 3 s de gracia) y `zombies == 0`.
@@ -788,9 +816,9 @@ PASS: no queda `sleep 777` vivo.
 
 ### E7.4 Shell configurado (sin `login`)
 ```sh
-$H stop; mkdir -p /tmp/vord-test-$USER-input     # `start` borra el directorio de prueba
-printf 'shell = "/bin/bash"\nnotify_sound = false\nnotify_bounce = false\nconfirm_quit = false\n' > /tmp/vord-test-$USER-input/bash.toml
-$H start --config /tmp/vord-test-$USER-input/bash.toml; sleep 2; $H raise
+$H stop; mkdir -p /tmp/hw-test-$USER-input     # `start` borra el directorio de prueba
+printf 'shell = "/bin/bash"\nnotify_sound = false\nnotify_bounce = false\nconfirm_quit = false\n' > /tmp/hw-test-$USER-input/bash.toml
+$H start --config /tmp/hw-test-$USER-input/bash.toml; sleep 2; $H raise
 ps -A -o pid=,ppid=,command= | awk -v p=$($H pid) '$2==p'
 P=$($H first-pane); $H run $P 'echo "shell-ok $BASH_VERSION"'; sleep 0.5; $H snapshot e7-bash
 $H run $P 'exit'; sleep 1; $H cli panes; $H metrics 3
@@ -813,12 +841,12 @@ PASS: imprime `True`, `True` y `False`; a los 4 s no queda el proceso del agente
 
 ### E7.6 Confirmación al salir
 ```sh
-$H stop; printf 'confirm_quit = true\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/vord-test-$USER-input/quit.toml
+$H stop; printf 'confirm_quit = true\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/hw-test-$USER-input/quit.toml
 # a) sin agentes ni procesos en primer plano: sale sin preguntar
-$H start --config /tmp/vord-test-$USER-input/quit.toml; sleep 2
+$H start --config /tmp/hw-test-$USER-input/quit.toml; sleep 2
 $H cli key cmd+q; sleep 2; $H status
 # b) con un proceso en primer plano: muestra un diálogo y la app sigue abierta
-$H start --config /tmp/vord-test-$USER-input/quit.toml; sleep 2; $H raise
+$H start --config /tmp/hw-test-$USER-input/quit.toml; sleep 2; $H raise
 P=$($H first-pane); $H run $P 'sleep 300'; sleep 1
 $H cli key cmd+q; sleep 2; $H status
 $H stop                         # el diálogo sigue abierto: stop termina con SIGTERM
@@ -898,7 +926,7 @@ PASS: líneas continuas, sin huecos verticales, y esquinas redondeadas.
 
 ### E8.4 Apps de pantalla alternativa
 ```sh
-$H run $P 'vim -u NONE -c "set nocompatible" /tmp/vord-test-$USER/cfg/heavyweight/config.toml'; sleep 1; $H snapshot e8-vim
+$H run $P 'vim -u NONE -c "set nocompatible" /tmp/hw-test-$USER/cfg/heavyweight/config.toml'; sleep 1; $H snapshot e8-vim
 $H cli send --pane $P $'\x1b:q!\r'; sleep 0.5
 $H run $P 'seq 1 500 | less'; sleep 1; $H cli send --pane $P ' '; sleep 0.5; $H snapshot e8-less
 $H cli send --pane $P 'q'; sleep 0.5; $H snapshot e8-despues
@@ -915,19 +943,19 @@ PASS: el contenido sigue legible, el prompt queda abajo y no hay restos.
 
 ### E8.6 Seleccionar todo y copiar
 ```sh
-pbpaste > /tmp/vord-test-$USER/clip.bak
+pbpaste > /tmp/hw-test-$USER/clip.bak
 $H run $P 'echo MARCA-GT-123'; sleep 0.5; $H cli key "cmd+a cmd+c"; sleep 0.3
-pbpaste | grep -c MARCA-GT-123; pbcopy < /tmp/vord-test-$USER/clip.bak
+pbpaste | grep -c MARCA-GT-123; pbcopy < /tmp/hw-test-$USER/clip.bak
 ```
 PASS: imprime un número `>= 1`.
 
 ### E8.7 Pegado con bracketed paste (zsh)
 ```sh
-pbpaste > /tmp/vord-test-$USER/clip.bak
+pbpaste > /tmp/hw-test-$USER/clip.bak
 printf 'echo pegado-uno\necho pegado-dos' | pbcopy
 $H run $P 'clear'; $H cli key cmd+v; sleep 0.5; $H snapshot e8-pegado-antes-enter
 $H cli send --pane $P $'\r'; sleep 0.5; $H snapshot e8-pegado
-pbcopy < /tmp/vord-test-$USER/clip.bak
+pbcopy < /tmp/hw-test-$USER/clip.bak
 ```
 PASS: antes de Enter no se ejecutó nada (las dos líneas quedan en el prompt); después de Enter se ejecutan.
 
@@ -963,7 +991,7 @@ Un hipervínculo muestra un texto y apunta a otro destino. Con `⌘` sobre él,
 un tooltip muestra el destino; `⌘clic` solo abre `http`, `https` y `mailto`.
 `cli mouse X Y --cmd` mueve el puntero como si se mantuviera `⌘`.
 ```sh
-D=/tmp/vord-test-$USER; P=$($H first-pane)
+D=/tmp/hw-test-$USER; P=$($H first-pane)
 printf '\033]8;;file:///etc/hosts\033\\enlace-local\033]8;;\033\\\n' > $D/osc8-file.txt
 printf '\033]8;;https://example.com/ruta\033\\enlace-web\033]8;;\033\\\n' > $D/osc8-web.txt
 pos() { $H cli panes --json | python3 -I -c 'import json,sys; c=[p for p in json.load(sys.stdin)["panes"] if p["focused"]][0]["content"]; print(int(c[0]+20), int(c[1]+8))'; }
@@ -1028,7 +1056,7 @@ encima del final de la vista al abrir la barra, así que la prueba empieza con
 la vista abajo. Esc deja seleccionada la actual sin copiarla (§0, regla 4).
 ```sh
 F='import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in ("find_state", "find_index", "find_total", "focused_display_offset")})'
-D=/tmp/vord-test-$USER; P=$($H first-pane); $H raise
+D=/tmp/hw-test-$USER; P=$($H first-pane); $H raise
 pbpaste > $D/clip.bak
 $H run $P 'clear; for i in $(seq 1 300); do echo "fila $i"; done'; sleep 1
 $H cli key cmd+end; $H cli stats | python3 -I -c "$F"                 # 0) offset 0
@@ -1083,7 +1111,7 @@ $H stop
 
 ### E10.1 30 minutos de carga mixta
 ```sh
-$H start; sleep 2; $H raise; D=/tmp/vord-test-$USER
+$H start; sleep 2; $H raise; D=/tmp/hw-test-$USER
 for c in working:5,idle:7 working:3,blocked:4,idle:5 working:8,idle:2 blocked:6,working:4; do $H fake-agent --cycle $c >> $D/soak-agents.txt; sleep 0.5; done
 $H cli key "cmd+n"; sleep 0.5; R=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["focused"]][0])')
 $H run $R 'while true; do date; sleep 0.5; done'
@@ -1113,15 +1141,15 @@ Corre en segundo plano con `soak`; el probador solo la lanza, espera y analiza.
 5 proyectos de `scale-setup`: 20 panes y 10 agentes, 5 de ellos escribiendo
 30 líneas/s (llenan su scrollback en ~3 min). El throughput va a un shell oculto.
 ```sh
-$H start; sleep 2; $H raise; D=/tmp/vord-test-$USER
+$H start; sleep 2; $H raise; D=/tmp/hw-test-$USER
 $H scale-setup 5 30 | tee $D/soak-scale.json
 T=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["projects"][0]["shells"][0])' $D/soak-scale.json)
-nohup caffeinate -dimsu ./scripts/vord-test.sh soak 14400 300 test-results/soak4h.jsonl $T > $D/soak.out 2>&1 &
+nohup caffeinate -dimsu ./scripts/hw-test.sh soak 14400 300 test-results/soak4h.jsonl $T > $D/soak.out 2>&1 &
 ```
 `caffeinate -dimsu` mantiene la pantalla encendida (`-d`, `-u`) y evita la suspensión (`-i`, y `-s` solo con corriente; `-m` para el disco). En la línea base el Mac se suspendió a las 2 h 45 min: las muestras siguientes no valen. Con `-dimsu`, la prueba corrió completa el 28 de noviembre de 2026.
 Esperar con llamadas de hasta 10 min (unas 25) y revisar el avance en cada una:
 ```sh
-sleep 590; wc -l < test-results/soak4h.jsonl; cat /tmp/vord-test-$USER/soak.out; $H status
+sleep 590; wc -l < test-results/soak4h.jsonl; cat /tmp/hw-test-$USER/soak.out; $H status
 ```
 Al terminar (`soak.out` dice `fin`):
 ```sh
@@ -1181,7 +1209,7 @@ PASS: primer frame `<= 150 ms`, "listo en" `<= 600 ms`, `panes_model == 40` y `p
 
 ### E11.4 Veinte agentes, diez escribiendo
 ```sh
-$H start; sleep 2; $H raise; D=/tmp/vord-test-$USER
+$H start; sleep 2; $H raise; D=/tmp/hw-test-$USER
 $H scale-setup 10 30 | tee $D/scale.json
 S=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["projects"][0]["streaming"])' $D/scale.json)
 $H cli focus --pane $S; sleep 60; $H raise   # un agente escribiendo a la vista; los scrollbacks se llenan
@@ -1238,7 +1266,7 @@ $H metrics 10; $H latency $($H first-pane) 100 30
 $H throughput $($H first-pane) 30 > /dev/null    # genera big-30.txt
 # Sustitución directa (no una variable): zsh no separa en palabras `$VAR` sin comillas.
 for P in $($H cli panes --json | python3 -I -c 'import json,sys; print(" ".join(str(p["pane"]) for p in json.load(sys.stdin)["panes"][1:21]))'); do
-  $H run $P "for i in 1 2 3; do cat /tmp/vord-test-$USER/big-30.txt; done"
+  $H run $P "for i in 1 2 3; do cat /tmp/hw-test-$USER/big-30.txt; done"
 done
 sleep 1; $H raise; $H latency $($H first-pane) 100 30; $H metrics 10
 sleep 20; $H metrics 10; $H cli ping; $H log 400 | grep -E 'ERROR|WARN' | sort | uniq -c | head
@@ -1258,7 +1286,7 @@ ejecuta el subagente. Anotar el resultado en el reporte con el ID.
 | M3 | IME japonés: escribir `nihongo` y convertir | El texto en composición se ve en el cursor y se inserta bien |
 | M4 | Monitor externo sin Retina: mover la ventana entre pantallas | El texto se re-rasteriza nítido en cada pantalla, sin cortes |
 | M5 | Suspender y reactivar el Mac con un agente trabajando | Los panes siguen vivos y la CPU vuelve a ~0 en reposo |
-| M5b | Pantalla apagada con un agente escribiendo: `$H fake-agent --stream 30`, `$H footprint \| head -1`, luego `($H metrics 20 > /tmp/vord-test-$USER/m5b.json &); pmset displaysleepnow`, despertar a los ~25 s y leer `m5b.json`. Repetir el apagado 3 veces y volver a mirar el footprint | `frames` ≈ 0 mientras la pantalla estuvo apagada (antes de esta versión seguía dibujando a ~4 fps) y el footprint no crece más de 5 MB entre el primer y el tercer ciclo |
+| M5b | Pantalla apagada con un agente escribiendo: `$H fake-agent --stream 30`, `$H footprint \| head -1`, luego `($H metrics 20 > /tmp/hw-test-$USER/m5b.json &); pmset displaysleepnow`, despertar a los ~25 s y leer `m5b.json`. Repetir el apagado 3 veces y volver a mirar el footprint | `frames` ≈ 0 mientras la pantalla estuvo apagada (antes de esta versión seguía dibujando a ~4 fps) y el footprint no crece más de 5 MB entre el primer y el tercer ciclo |
 | M6 | Pantalla completa y salir de ella | Layout correcto, sin parpadeos ni frames continuos después |
 | M7 | Arrastrar una selección por encima y por debajo del pane | El scrollback se desplaza, más rápido cuanto más lejos; al soltar, `$H metrics 5` da `frames == 0` |
 | M8 | Reordenar proyectos arrastrándolos en el panel lateral y reiniciar | El orden se mantiene; `frames == 0` después de soltar |

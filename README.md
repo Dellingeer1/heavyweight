@@ -221,9 +221,9 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
 
 - `AGENTS.md`: reglas para agentes de código (verificación, instalación y
   cómo no tocar el Vord que tengas abierto).
-- `scripts/vord-test.sh`: arnés que lanza y controla una **instancia aislada**
+- `scripts/hw-test.sh`: arnés que lanza y controla una **instancia aislada**
   (config, sesión, socket y PID propios). Nunca toca el Vord que tengas
-  abierto. Ver `./scripts/vord-test.sh help`.
+  abierto. Ver `./scripts/hw-test.sh help`.
 - `scripts/fake_agent.py`: agente falso que imita la pantalla de Claude Code
   (working, blocked, idle) para probar la detección sin gastar cuota.
 - `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–I), centrado en eficiencia,

@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let dir = std::env::temp_dir().join(format!("vord-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hw-persist-test-{}", std::process::id()));
         let path = dir.join("session.json");
         let mut s = Session::new();
         s.add_workspace("/tmp/x".into());

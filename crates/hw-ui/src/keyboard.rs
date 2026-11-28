@@ -185,7 +185,7 @@ impl App {
         };
         let Some(pu) = self.panes.get(&p) else { return };
         let mode = *pu.handle.term.lock().mode();
-        // Cmd+tecla sin atajo de Vord: solo llega a la terminal si el programa
+        // Cmd+tecla sin atajo de Heavyweight: solo llega a la terminal si el programa
         // activó el protocolo kitty (que puede reportar Super); si no, se descarta.
         if self.modifiers.super_key() && !mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
             return;

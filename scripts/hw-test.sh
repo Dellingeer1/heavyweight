@@ -1,30 +1,30 @@
 #!/bin/bash
-# Arnés de pruebas de Vord.
+# Arnés de pruebas de Heavyweight.
 #
 # Lanza y controla una instancia AISLADA (config, sesión, socket y PID propios
-# en $VORD_TEST_DIR). Nunca toca la instancia que el usuario tiene abierta: no
+# en $HEAVYWEIGHT_TEST_DIR). Nunca toca la instancia que el usuario tiene abierta: no
 # usa pkill/killall ni el socket por defecto.
 #
-#   ./scripts/vord-test.sh help
+#   ./scripts/hw-test.sh help
 #
 # Compatible con el bash 3.2 de macOS.
 
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${VORD_BIN:-$REPO/target/release/heavyweight}"
-DIR="${VORD_TEST_DIR:-/tmp/vord-test-${USER:-user}}"
-RESULTS="${VORD_RESULTS:-$REPO/test-results}"
+BIN="${HEAVYWEIGHT_BIN:-$REPO/target/release/heavyweight}"
+DIR="${HEAVYWEIGHT_TEST_DIR:-/tmp/hw-test-${USER:-user}}"
+RESULTS="${HEAVYWEIGHT_RESULTS:-$REPO/test-results}"
 export XDG_CONFIG_HOME="$DIR/cfg"
 export HEAVYWEIGHT_SOCKET="$DIR/gt.sock"
-# Las de la instancia del usuario (este shell puede correr dentro de Vord): el
+# Las de la instancia del usuario (este shell puede correr dentro de Vord o de Heavyweight): el
 # CLI las usaría de respaldo y hablaría con la app real.
 unset VORD_SOCKET VORD_PANE_ID HEAVYWEIGHT_PANE_ID
-PIDFILE="$DIR/vord.pid"
+PIDFILE="$DIR/hw.pid"
 CFG="$XDG_CONFIG_HOME/heavyweight"
 LOG="$CFG/heavyweight.log"
 
-die() { echo "vord-test: $*" >&2; exit 1; }
+die() { echo "hw-test: $*" >&2; exit 1; }
 now_ms() { python3 -I -c 'import time; print(int(time.time()*1000))'; }
 
 pid() {
@@ -141,7 +141,7 @@ cmd_kill9() {
 }
 
 # Métricas de un intervalo: CPU, wake-ups, hilos, memoria, fds, zombis y el
-# delta de los contadores internos (`vord stats`).
+# delta de los contadores internos (`hw stats`).
 cmd_metrics() {
   require_running
   local secs="${1:-10}" p; p="$(pid)"
@@ -287,7 +287,7 @@ cmd_throughput() {
     python3 -I -c "
 import sys
 target = $mb * 1024 * 1024
-line = 'Vord throughput 0123456789 abcdefghijklmnopqrstuvwxyz ÁÉÍÓÚ ñ ─│╭╮ \x1b[32mverde\x1b[0m\n'
+line = 'Heavyweight throughput 0123456789 abcdefghijklmnopqrstuvwxyz ÁÉÍÓÚ ñ ─│╭╮ \x1b[32mverde\x1b[0m\n'
 n = target // len(line.encode())
 sys.stdout.write(line * n)
 " > "$f"
@@ -314,7 +314,7 @@ print("  bytes leídos por el reactor: %d" % rb)
 
 # Latencia de entrada: con `cat` en el pane (el eco lo hace el kernel, no el
 # shell), envía N caracteres por IPC separados por MS ms y lee las muestras de
-# `vord stats` (de la escritura al primer frame con la respuesta). El pane pasa a
+# `hw stats` (de la escritura al primer frame con la respuesta). El pane pasa a
 # estar enfocado; la ventana debe estar visible (`raise`).
 cmd_latency() {
   require_running
@@ -484,7 +484,7 @@ cmd_bench() {
 
 cmd_help() {
   cat <<EOF
-Arnés de pruebas de Vord (instancia aislada en $DIR)
+Arnés de pruebas de Heavyweight (instancia aislada en $DIR)
 
   build                      compila target/release/heavyweight
   start [--keep-session] [--config ARCHIVO] [--open CARPETA] [--seed-legacy CARPETA]
@@ -494,7 +494,7 @@ Arnés de pruebas de Vord (instancia aislada en $DIR)
   stop                       cierra la instancia (cmd+q → SIGTERM → SIGKILL)
   kill9                      SIGKILL a la instancia (simula un crash)
   status                     PID si está corriendo
-  cli ARGS...                ejecuta el CLI de vord contra la instancia
+  cli ARGS...                ejecuta el CLI (hw) contra la instancia
                              (stats, panes, agents, key, send, new-tab, report…)
   panes | first-pane         lista panes / id del primero
   run PANE 'comando'         escribe el comando en el pane y presiona Enter

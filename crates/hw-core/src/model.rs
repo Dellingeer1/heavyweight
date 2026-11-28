@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn project_detection() {
-        let base = std::env::temp_dir().join(format!("vord-proj-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("hw-proj-{}", std::process::id()));
         let sub = base.join("repo/src/deep");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::create_dir_all(base.join("repo/.git")).unwrap();

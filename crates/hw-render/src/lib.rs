@@ -1,4 +1,4 @@
-//! Render de Vord: Metal directo + Core Text.
+//! Render de Heavyweight: Metal directo + Core Text.
 //!
 //! La UI arma una [`Scene`] (capas de rects y glifos instanciados) y el
 //! [`Renderer`] la dibuja con 3 draw calls por capa. No hay render continuo:

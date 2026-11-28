@@ -14,7 +14,7 @@
 //! se corta a la mitad.
 //!
 //! Si el DFA perezoso de vendor se rinde con una regex patológica, registra un
-//! WARN y devuelve "sin resultados". El logger de Vord cuenta esos WARN en
+//! WARN y devuelve "sin resultados". El logger de Heavyweight cuenta esos WARN en
 //! [`REGEX_TOO_COMPLEX`]; las pasadas lo revisan tras cada línea y abortan con
 //! [`TooComplex`].
 

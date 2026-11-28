@@ -1,4 +1,4 @@
-//! Terminales de Vord: reactor de E/S (un hilo para todos los PTY),
+//! Terminales de Heavyweight: reactor de E/S (un hilo para todos los PTY),
 //! emulación VT (alacritty_terminal), IPC y detección de agentes.
 
 pub mod agents;

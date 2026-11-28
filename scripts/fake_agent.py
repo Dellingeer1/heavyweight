@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Agente falso que imita la pantalla de Claude Code, para probar Vord sin
+"""Agente falso que imita la pantalla de Claude Code, para probar Heavyweight sin
 gastar cuota de un agente real.
 
-Se lanza con VORD_AGENT=claude para que Vord lo detecte como Claude:
+Se lanza con HEAVYWEIGHT_AGENT=claude para que Heavyweight lo detecte como
+Claude:
 
-    VORD_AGENT=claude python3 scripts/fake_agent.py --cycle working:5,blocked:3,idle:4 --log /tmp/fa.log
+    HEAVYWEIGHT_AGENT=claude python3 scripts/fake_agent.py --cycle working:5,blocked:3,idle:4 --log /tmp/fa.log
 
 Estados:
   working  spinner que se redibuja (~10 fps) con "esc to interrupt"
@@ -51,7 +52,7 @@ def draw(state: str, t0: float, frame: int, full: bool) -> None:
     cols, rows = size()
     header = [
         "\x1b[38;2;215;119;87m ▐▛███▜▌\x1b[0m   \x1b[1mClaude Code\x1b[0m (falso)",
-        "\x1b[38;2;215;119;87m▝▜█████▛▘\x1b[0m  Opus 5.5 · prueba de Vord",
+        "\x1b[38;2;215;119;87m▝▜█████▛▘\x1b[0m  Opus 5.5 · prueba de Heavyweight",
         "\x1b[38;2;215;119;87m  ▘▘ ▝▝  \x1b[0m  ~/Proyectos/vord",
     ]
     if state == "working":

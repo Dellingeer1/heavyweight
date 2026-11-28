@@ -75,7 +75,7 @@ pub fn confirm_quit(ns_view: NonNull<c_void>, on_done: impl Fn(bool) + 'static) 
     );
 }
 
-/// Avisa que Vord se cerrará por un error interno. Llama a `on_done` al
+/// Avisa que Heavyweight se cerrará por un error interno. Llama a `on_done` al
 /// cerrar el aviso.
 pub fn fatal_alert(ns_view: NonNull<c_void>, on_done: impl Fn() + 'static) {
     show_sheet(
@@ -136,7 +136,7 @@ fn show_sheet(
 
 /// Llama a `on_change(true)` cuando las pantallas se apagan y a
 /// `on_change(false)` cuando se encienden. AppKit no marca la ventana como
-/// oculta en ese caso, y sin esto Vord seguiría dibujando sin que nadie la vea.
+/// oculta en ese caso, y sin esto Heavyweight seguiría dibujando sin que nadie la vea.
 pub fn observe_screens(on_change: impl Fn(bool) + 'static) {
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     let queue = NSOperationQueue::mainQueue();

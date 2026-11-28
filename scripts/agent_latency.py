@@ -4,9 +4,9 @@
 Uso: python3 scripts/agent_latency.py FAKE_LOG WATCH_LOG [PANE]
 
 FAKE_LOG  : líneas "epoch_ms estado" que escribe fake_agent.py --log
-WATCH_LOG : líneas "epoch_ms pane estado" que escribe `vord-test.sh watch-agents`
+WATCH_LOG : líneas "epoch_ms pane estado" que escribe `hw-test.sh watch-agents`
 
-Para cada transición del agente falso busca el primer cambio de Vord al
+Para cada transición del agente falso busca el primer cambio de Heavyweight al
 mismo estado después de ella e informa la latencia (ms). Una transición sin
 detección en 10 s cuenta como perdida.
 """

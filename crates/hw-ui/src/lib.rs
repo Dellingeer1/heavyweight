@@ -1,4 +1,4 @@
-//! UI de Vord: ventana nativa (winit/AppKit), layout, input y render.
+//! UI de Heavyweight: ventana nativa (winit/AppKit), layout, input y render.
 //!
 //! Modelo de energía: `ControlFlow::Wait` siempre que no haya animaciones;
 //! solo se dibuja cuando hay daño (salida de un PTY visible, input, resize).

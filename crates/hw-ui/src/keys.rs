@@ -1,7 +1,7 @@
 //! Atajos de la app y codificación de teclas hacia el PTY (legacy + kitty CSI u).
 //!
 //! El codificador está inspirado en `alacritty/src/input/keyboard.rs`
-//! (Apache-2.0 / MIT), simplificado para Vord.
+//! (Apache-2.0 / MIT), simplificado para Heavyweight.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

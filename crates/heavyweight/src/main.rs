@@ -213,7 +213,7 @@ fn migration_notice(m: &paths::Migration) -> Option<String> {
     Some("Vord sigue abierto: la sesión copiada es la de este momento".into())
 }
 
-/// Quita variables heredadas que no deben pasar a los shells de Vord
+/// Quita variables heredadas que no deben pasar a los shells de Heavyweight
 /// (p. ej. al lanzarlo desde otra terminal o desde una sesión de un agente).
 /// `VORD_SOCKET` se quita para que, lanzada desde un pane de Vord 1.0, la app
 /// no tome el socket de esa instancia; `HEAVYWEIGHT_SOCKET` se conserva
