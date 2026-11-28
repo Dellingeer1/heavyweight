@@ -1,4 +1,4 @@
-# Antigravity CLI (agy). Con `vord integration install agy` el estado llega
+# Antigravity CLI (agy). Con `hw integration install agy` el estado llega
 # por hooks en ~/.gemini/config/hooks.json y estas reglas quedan como respaldo.
 name = "antigravity"
 process = ["agy", "antigravity"]

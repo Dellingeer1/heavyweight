@@ -1,4 +1,4 @@
-//! Binario de Vord: sin argumentos abre la app; con subcomandos actúa como
+//! Binario de Heavyweight: sin argumentos abre la app; con subcomandos actúa como
 //! CLI del socket IPC (lo usan los hooks de los agentes).
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,35 +11,36 @@ use hw_core::ipc::{Request, Response};
 use hw_core::{AgentState, paths, persist};
 
 const HELP: &str = "\
-Vord — terminal nativa para programar con agentes
+Heavyweight — terminal nativa para programar con agentes
 
 USO:
-  vord [CARPETA]                 Abre la app (y el proyecto CARPETA)
-  vord agents [--json]           Lista agentes y su estado
-  vord panes [--json]            Lista panes (* enfocado, v visible, - sin lanzar)
-  vord report --state S [--agent A] [--pane N] [--summary T]
+  hw [CARPETA]                   Abre la app (y el proyecto CARPETA)
+  hw agents [--json]             Lista agentes y su estado
+  hw panes [--json]              Lista panes (* enfocado, v visible, - sin lanzar)
+  hw report --state S [--agent A] [--pane N] [--summary T]
                                     Reporta el estado de un agente (working|blocked|idle)
-  vord clear [--pane N]          Vuelve a la detección por pantalla
-  vord send --pane N TEXTO       Escribe TEXTO en un pane
-  vord new-tab [--cwd DIR] [--command CMD]
-  vord rename-tab [--pane N] [NOMBRE]
+  hw clear [--pane N]            Vuelve a la detección por pantalla
+  hw send --pane N TEXTO         Escribe TEXTO en un pane
+  hw new-tab [--cwd DIR] [--command CMD]
+  hw rename-tab [--pane N] [NOMBRE]
                                     Renombra el tab (sin NOMBRE vuelve al automático)
-  vord focus --pane N
-  vord hook EVENTO [--agent A] [--json]
+  hw focus --pane N
+  hw hook EVENTO [--agent A] [--json]
                                     Para hooks de agentes (lee JSON de stdin)
-  vord integration install|uninstall claude|agy
-  vord stats [--reset]           (diagnóstico) contadores en JSON; --reset pone
+  hw integration install|uninstall claude|agy
+  hw stats [--reset]             (diagnóstico) contadores en JSON; --reset pone
                                     en cero los máximos después de mostrarlos
-  vord snapshot ARCHIVO.png      (depuración) PNG de la ventana
-  vord key 'cmd+t cmd+d'         (automatización) teclas: atajos de la app o, con
+  hw snapshot ARCHIVO.png        (depuración) PNG de la ventana
+  hw key 'cmd+t cmd+d'           (automatización) teclas: atajos de la app o, con
                                     un campo de texto abierto, edición (enter, escape…)
-  vord type TEXTO                (pruebas) escribe TEXTO en el campo de texto
+  hw type TEXTO                  (pruebas) escribe TEXTO en el campo de texto
                                     abierto (renombre de un tab); sin campo, nada
-  vord mouse X Y [--cmd]         (automatización) mueve el puntero (puntos);
+  hw mouse X Y [--cmd]           (automatización) mueve el puntero (puntos);
                                     --cmd: como si se mantuviera ⌘
-  vord --version | --help
+  hw --version | --help
 
-Dentro de un pane, VORD_PANE_ID y VORD_SOCKET ya están definidos.";
+Dentro de un pane, HEAVYWEIGHT_PANE_ID y HEAVYWEIGHT_SOCKET ya están definidos
+(y, durante la 1.1, VORD_PANE_ID y VORD_SOCKET). `vord` sigue como alias de `hw`.";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,7 +56,7 @@ fn main() {
             0
         }
         Some("-V" | "--version") => {
-            println!("vord {}", env!("CARGO_PKG_VERSION"));
+            println!("heavyweight {}", env!("CARGO_PKG_VERSION"));
             0
         }
         Some("panes") if args.iter().any(|a| a == "--json") => cli_json(Request::ListPanes),
@@ -119,7 +120,7 @@ fn main() {
                 )
             }
             None => {
-                eprintln!("uso: vord snapshot ARCHIVO.png");
+                eprintln!("uso: hw snapshot ARCHIVO.png");
                 2
             }
         },
@@ -152,12 +153,12 @@ fn main() {
             if p.is_dir() {
                 run_app(Some(p))
             } else {
-                eprintln!("vord: comando o carpeta desconocida: {path}\n\n{HELP}");
+                eprintln!("hw: comando o carpeta desconocida: {path}\n\n{HELP}");
                 2
             }
         }
         Some(other) => {
-            eprintln!("vord: opción desconocida: {other}\n\n{HELP}");
+            eprintln!("hw: opción desconocida: {other}\n\n{HELP}");
             2
         }
     };
@@ -190,7 +191,7 @@ fn run_app(open: Option<PathBuf>) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             log::error!("{e}");
-            eprintln!("vord: {e}");
+            eprintln!("hw: {e}");
             1
         }
     }
@@ -419,14 +420,14 @@ fn pane_arg(args: &[String]) -> Option<u64> {
 }
 
 fn missing_pane() -> i32 {
-    eprintln!("vord: falta --pane (o VORD_PANE_ID)");
+    eprintln!("hw: falta --pane (o HEAVYWEIGHT_PANE_ID)");
     2
 }
 
 fn request(req: &Request, timeout: Duration) -> Result<Response, String> {
     let sock = paths::socket_path();
     let mut s = UnixStream::connect(&sock)
-        .map_err(|e| format!("Vord no está corriendo ({}): {e}", sock.display()))?;
+        .map_err(|e| format!("Heavyweight no está corriendo ({}): {e}", sock.display()))?;
     let _ = s.set_read_timeout(Some(timeout));
     let _ = s.set_write_timeout(Some(timeout));
     let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
@@ -441,7 +442,7 @@ fn request(req: &Request, timeout: Duration) -> Result<Response, String> {
 fn cli(req: Request, print: bool) -> i32 {
     match request(&req, Duration::from_secs(3)) {
         Ok(Response::Error { error, .. }) => {
-            eprintln!("vord: {error}");
+            eprintln!("hw: {error}");
             1
         }
         Ok(Response::Agents { agents }) => {
@@ -506,7 +507,7 @@ fn cli(req: Request, print: bool) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("vord: {e}");
+            eprintln!("hw: {e}");
             1
         }
     }
@@ -520,7 +521,7 @@ fn cli_json(req: Request) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("vord: {e}");
+            eprintln!("hw: {e}");
             1
         }
     }
@@ -528,7 +529,7 @@ fn cli_json(req: Request) -> i32 {
 
 fn report(args: &[String]) -> i32 {
     let Some(state) = flag(args, "--state").and_then(|s| AgentState::parse(&s)) else {
-        eprintln!("vord: --state debe ser working, blocked o idle");
+        eprintln!("hw: --state debe ser working, blocked o idle");
         return 2;
     };
     let Some(pane) = pane_arg(args) else {
@@ -559,7 +560,7 @@ fn hook(event: &str, args: &[String]) -> i32 {
     };
     let Some(pane) = hw_core::env::var("PANE_ID").and_then(|p| p.parse::<u64>().ok()) else {
         emit();
-        return 0; // Fuera de Vord: no hacer nada (pero respetar el contrato JSON).
+        return 0; // Fuera de Heavyweight: no hacer nada (pero respetar el contrato JSON).
     };
     let mut input = String::new();
     let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut input);
@@ -617,58 +618,72 @@ fn integration(args: &[String]) -> i32 {
     ) {
         (Some("install"), Some("claude")) => match claude_hooks(true) {
             Ok(p) => {
-                println!("Hooks de Vord agregados a {}", p.display());
+                println!("Hooks de Heavyweight agregados a {}", p.display());
                 println!("Claude Code reportará working / blocked / idle con precisión.");
                 0
             }
             Err(e) => {
-                eprintln!("vord: {e}");
+                eprintln!("hw: {e}");
                 1
             }
         },
         (Some("uninstall"), Some("claude")) => match claude_hooks(false) {
             Ok(p) => {
-                println!("Hooks de Vord quitados de {}", p.display());
+                println!("Hooks de Heavyweight quitados de {}", p.display());
                 0
             }
             Err(e) => {
-                eprintln!("vord: {e}");
+                eprintln!("hw: {e}");
                 1
             }
         },
         (Some("install"), Some("agy" | "antigravity")) => match agy_hooks(true) {
             Ok(p) => {
-                println!("Hooks de Vord agregados a {}", p.display());
+                println!("Hooks de Heavyweight agregados a {}", p.display());
                 println!("Antigravity CLI (agy) reportará working / idle con precisión.");
                 0
             }
             Err(e) => {
-                eprintln!("vord: {e}");
+                eprintln!("hw: {e}");
                 1
             }
         },
         (Some("uninstall"), Some("agy" | "antigravity")) => match agy_hooks(false) {
             Ok(p) => {
-                println!("Hooks de Vord quitados de {}", p.display());
+                println!("Hooks de Heavyweight quitados de {}", p.display());
                 0
             }
             Err(e) => {
-                eprintln!("vord: {e}");
+                eprintln!("hw: {e}");
                 1
             }
         },
         _ => {
-            eprintln!("uso: vord integration install|uninstall claude|agy");
+            eprintln!("uso: hw integration install|uninstall claude|agy");
             2
         }
     }
 }
 
-const HOOK_MARK: &str = " hook ";
+/// Ejecutables que instalaron hooks propios: el actual, su alias y los
+/// nombres anteriores (Vord y, antes, GerTerm). Al instalar se reemplazan.
+const OWN_EXES: [&str; 4] = ["heavyweight", "hw", "vord", "gerterm"];
 
-fn is_vord_hook(cmd: &str) -> bool {
-    // "gerterm": hooks instalados antes del cambio de nombre.
-    (cmd.contains("vord") || cmd.contains("gerterm")) && cmd.contains(HOOK_MARK)
+/// Si `cmd` es un hook nuestro: el primer token (con comillas si la ruta
+/// tiene espacios) es uno de [`OWN_EXES`] y le sigue ` hook `. Se mira el
+/// nombre del ejecutable y no una subcadena, para no quitar hooks ajenos
+/// que contengan "hw" o "vord" en otra parte.
+fn is_own_hook(cmd: &str) -> bool {
+    let cmd = cmd.trim_start();
+    let (exe, rest) = match cmd.chars().next() {
+        Some(q @ ('"' | '\'')) => match cmd[1..].find(q) {
+            Some(end) => (&cmd[1..=end], &cmd[end + 2..]),
+            None => return false,
+        },
+        _ => cmd.split_at(cmd.find(char::is_whitespace).unwrap_or(cmd.len())),
+    };
+    let name = exe.rsplit('/').next().unwrap_or(exe);
+    OWN_EXES.contains(&name) && rest.starts_with(" hook ")
 }
 
 fn claude_hooks(install: bool) -> Result<PathBuf, String> {
@@ -683,7 +698,7 @@ fn claude_hooks(install: bool) -> Result<PathBuf, String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     if path.exists() {
-        let _ = std::fs::copy(&path, path.with_extension("json.vord-backup"));
+        let _ = std::fs::copy(&path, path.with_extension("json.heavyweight-backup"));
     }
     let out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     std::fs::write(&path, out + "\n").map_err(|e| e.to_string())?;
@@ -704,7 +719,7 @@ fn apply_claude_hooks(
         .as_object_mut()
         .ok_or("\"hooks\" debe ser un objeto")?;
 
-    // Quitar entradas previas de Vord (idempotente).
+    // Quitar entradas previas propias o de Vord (idempotente).
     for (_, groups) in hooks.iter_mut() {
         if let Some(arr) = groups.as_array_mut() {
             for g in arr.iter_mut() {
@@ -712,7 +727,7 @@ fn apply_claude_hooks(
                     inner.retain(|h| {
                         !h.get("command")
                             .and_then(Value::as_str)
-                            .is_some_and(is_vord_hook)
+                            .is_some_and(is_own_hook)
                     });
                 }
             }
@@ -773,7 +788,7 @@ fn agy_hooks(install: bool) -> Result<PathBuf, String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     if path.exists() {
-        let _ = std::fs::copy(&path, path.with_extension("json.vord-backup"));
+        let _ = std::fs::copy(&path, path.with_extension("json.heavyweight-backup"));
     }
     let out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     std::fs::write(&path, out + "\n").map_err(|e| e.to_string())?;
@@ -785,7 +800,9 @@ fn apply_agy_hooks(root: &mut serde_json::Value, exe: &Path, install: bool) -> R
     let obj = root
         .as_object_mut()
         .ok_or("hooks.json debe ser un objeto")?;
+    // Clave propia; "vord" es la que instalaba Vord.
     obj.remove("vord");
+    obj.remove("heavyweight");
     if install {
         let exe = exe.display().to_string();
         let quoted = if exe.contains(' ') {
@@ -801,7 +818,7 @@ fn apply_agy_hooks(root: &mut serde_json::Value, exe: &Path, install: bool) -> R
             })
         };
         obj.insert(
-            "vord".into(),
+            "heavyweight".into(),
             json!({
                 "SessionStart": [cmd("idle")],
                 "PreInvocation": [cmd("working")],
@@ -853,7 +870,7 @@ mod tests {
             r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#,
         )
         .unwrap();
-        let exe = Path::new("/Applications/Vord.app/Contents/MacOS/vord");
+        let exe = Path::new("/Applications/Heavyweight.app/Contents/MacOS/heavyweight");
         apply_claude_hooks(&mut v, exe, true).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert!(
@@ -878,23 +895,121 @@ mod tests {
             r#"{"mi-hook":{"Stop":[{"type":"command","command":"echo ok"}]}}"#,
         )
         .unwrap();
-        let exe = Path::new("/Applications/Vord.app/Contents/MacOS/vord");
+        let exe = Path::new("/Applications/Heavyweight.app/Contents/MacOS/heavyweight");
         apply_agy_hooks(&mut v, exe, true).unwrap();
         assert!(v.get("mi-hook").is_some());
         assert!(
-            v["vord"]["PreInvocation"][0]["command"]
+            v["heavyweight"]["PreInvocation"][0]["command"]
                 .as_str()
                 .unwrap()
                 .ends_with("hook working --agent antigravity --json")
         );
-        assert_eq!(v["vord"]["PostToolUse"][0]["matcher"], "*");
+        assert_eq!(v["heavyweight"]["PostToolUse"][0]["matcher"], "*");
         // Idempotente.
         apply_agy_hooks(&mut v, exe, true).unwrap();
-        assert_eq!(v["vord"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(v["heavyweight"]["Stop"].as_array().unwrap().len(), 1);
         // Desinstalar conserva lo del usuario.
         apply_agy_hooks(&mut v, exe, false).unwrap();
+        assert!(v.get("heavyweight").is_none());
+        assert!(v.get("mi-hook").is_some());
+    }
+
+    #[test]
+    fn agy_replaces_vord_key() {
+        let mut v: serde_json::Value = serde_json::from_str(
+            r#"{"vord":{"Stop":[{"type":"command","command":"/Applications/Vord.app/Contents/MacOS/vord hook stop --agent antigravity --json"}]},"mi-hook":{}}"#,
+        )
+        .unwrap();
+        let exe = Path::new("/Applications/Heavyweight.app/Contents/MacOS/heavyweight");
+        apply_agy_hooks(&mut v, exe, true).unwrap();
         assert!(v.get("vord").is_none());
         assert!(v.get("mi-hook").is_some());
+        assert!(
+            v["heavyweight"]["Stop"][0]["command"]
+                .as_str()
+                .unwrap()
+                .starts_with("/Applications/Heavyweight.app/")
+        );
+        // Desinstalar también quita una clave de Vord que haya quedado.
+        v["vord"] = serde_json::json!({});
+        apply_agy_hooks(&mut v, exe, false).unwrap();
+        assert!(v.get("vord").is_none() && v.get("heavyweight").is_none());
+    }
+
+    #[test]
+    fn own_hook_detection() {
+        for cmd in [
+            "/Applications/Vord.app/Contents/MacOS/vord hook stop",
+            "/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook prompt",
+            "\"/Users/a b/bin/hw\" hook post-tool",
+            "'/Users/a b/bin/vord' hook end",
+            "/usr/local/bin/gerterm hook notification",
+            "hw hook stop",
+            "  vord hook working --agent antigravity --json",
+        ] {
+            assert!(is_own_hook(cmd), "{cmd}");
+        }
+        for cmd in [
+            "say done",
+            "~/bin/hw-notify hook stop",
+            "/opt/hwtools/run hook stop",
+            "/usr/bin/afplay /Users/x/vord/hook done.aiff",
+            "python3 ~/hooks/hw.py hook stop",
+            "notify --app vord hook stop",
+            "\"/Users/a b/bin/hw hook stop",
+            "/bin/hw stats",
+            "/bin/hw",
+        ] {
+            assert!(!is_own_hook(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn claude_replaces_vord_hooks_and_keeps_foreign() {
+        let mut v: serde_json::Value = serde_json::from_str(
+            r#"{"hooks":{
+                "Stop":[
+                    {"hooks":[{"type":"command","command":"/Applications/Vord.app/Contents/MacOS/vord hook stop","timeout":5}]},
+                    {"hooks":[{"type":"command","command":"~/bin/hw-notify hook stop"}]}
+                ],
+                "PostToolUse":[{"matcher":"*","hooks":[
+                    {"type":"command","command":"/Applications/Vord.app/Contents/MacOS/vord hook post-tool"},
+                    {"type":"command","command":"python3 ~/hooks/hw.py hook post"}
+                ]}]
+            }}"#,
+        )
+        .unwrap();
+        let exe = Path::new("/Applications/Heavyweight.app/Contents/MacOS/heavyweight");
+        apply_claude_hooks(&mut v, exe, true).unwrap();
+        fn cmds(v: &serde_json::Value, ev: &str) -> Vec<String> {
+            v["hooks"][ev]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|g| g["hooks"].as_array().unwrap().iter())
+                .map(|h| h["command"].as_str().unwrap().to_string())
+                .collect()
+        }
+        assert_eq!(
+            cmds(&v, "Stop"),
+            [
+                "~/bin/hw-notify hook stop",
+                "/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook stop"
+            ]
+        );
+        assert_eq!(
+            cmds(&v, "PostToolUse"),
+            [
+                "python3 ~/hooks/hw.py hook post",
+                "/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook post-tool"
+            ]
+        );
+        assert!(!v.to_string().contains("Vord.app"));
+        // Desinstalar deja solo lo ajeno.
+        apply_claude_hooks(&mut v, exe, false).unwrap();
+        assert_eq!(cmds(&v, "Stop"), ["~/bin/hw-notify hook stop"]);
+        assert_eq!(cmds(&v, "PostToolUse"), ["python3 ~/hooks/hw.py hook post"]);
+        assert!(v["hooks"].get("UserPromptSubmit").is_none());
     }
 
     #[test]

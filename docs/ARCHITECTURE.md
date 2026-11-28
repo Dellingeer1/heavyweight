@@ -19,7 +19,7 @@
 | `hw-term` | Reactor de E/S, PTY nativo (`openpty`), `Term` de alacritty_terminal, socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
 | `hw-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
 | `hw-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
-| `vord` | Binario: app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
+| `heavyweight` | Binario (`vord` por ahora): app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
 
 ### Módulos de `hw-ui`
 
@@ -194,7 +194,10 @@ Prioridad de las señales:
 
 1. **Autorreporte** por hooks o CLI (`vord report`, `vord hook …`).
    `vord integration install claude|agy` instala los hooks de Claude Code y de
-   Antigravity CLI.
+   Antigravity CLI. Reemplaza los propios y los de Vord o GerTerm: entradas
+   cuyo primer token es un ejecutable llamado `heavyweight`, `hw`, `vord` o
+   `gerterm` seguido de ` hook ` (en agy, las claves `heavyweight` y `vord`).
+   Antes de escribir deja una copia `*.json.heavyweight-backup`.
 2. **Proceso en primer plano**: `tcgetpgrp` y luego `proc_pidpath` y `KERN_PROCARGS2`.
    Se identifica por (pid, ejecutable) porque `zsh -c` hace `exec` del agente.
    Si el líder del grupo es un wrapper (`node` con flags, `env VAR=… claude`,
