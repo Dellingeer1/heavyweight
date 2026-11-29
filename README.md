@@ -236,8 +236,10 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
 - Una sola ventana. Varias ventanas quedan para 1.x.
 - Shell directo: los panes lanzan el shell sin `/usr/bin/login`, así que no hay
   mensaje "Last login" ni registro en `who` ni en `last`.
-- Firma: el bundle solo tiene firma ad hoc (`scripts/bundle.sh`). No hay Developer
-  ID ni notarización; la distribución queda fuera de la 1.0.
+- Firma: `scripts/bundle.sh` firma con el certificado local autofirmado
+  `Dellingeer` (otro con `SIGN_IDENTITY=nombre`; ad hoc si no existe), así
+  macOS conserva los permisos entre versiones. No hay Developer ID ni
+  notarización; la distribución queda fuera de la 1.0.
 
 ## Pruebas
 

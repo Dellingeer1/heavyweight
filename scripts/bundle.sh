@@ -1,5 +1,6 @@
 #!/bin/sh
-# Construye Heavyweight.app en target/release (firma ad-hoc).
+# Construye Heavyweight.app en target/release, firmado con el certificado
+# estable SIGN_IDENTITY (por defecto "Dellingeer"; ad-hoc si no existe).
 #   ./scripts/bundle.sh            → target/release/Heavyweight.app
 #   ./scripts/bundle.sh --install  → además lo copia a /Applications y enlaza
 #                                    ~/.local/bin/hw y ~/.local/bin/vord (alias)
@@ -26,7 +27,15 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET"
 
-codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "aviso: no se pudo firmar (ad-hoc)"
+# Firma estable: con el mismo certificado, macOS reconoce cada compilación
+# como la misma app y conserva los permisos (TCC) entre versiones.
+SIGN_IDENTITY="${SIGN_IDENTITY:-Dellingeer}"
+if codesign --force --sign "$SIGN_IDENTITY" "$APP" >/dev/null 2>&1; then
+  echo "firmado con el certificado \"$SIGN_IDENTITY\""
+else
+  echo "aviso: no se encontró el certificado \"$SIGN_IDENTITY\"; se usa firma ad-hoc"
+  codesign --force --sign - "$APP" >/dev/null 2>&1 || echo "aviso: no se pudo firmar (ad-hoc)"
+fi
 echo "listo: $APP ($(du -sh "$APP" | cut -f1))"
 
 if [ "${1:-}" = "--install" ]; then
