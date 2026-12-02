@@ -13,6 +13,7 @@ use crate::term_view::{self, Ctx};
 
 mod find_bar;
 mod overlays;
+mod settings;
 mod sidebar;
 mod tabs;
 mod titles;
@@ -49,19 +50,33 @@ pub enum Hit {
     FindBar,
     /// Botón ".*" de la barra de búsqueda.
     FindRegex,
+    /// Fondo traslúcido del modal de configuración.
+    SettingsBackdrop,
+    /// Tarjeta del modal de configuración.
+    SettingsCard,
+    /// Fila de un interruptor en el modal de configuración.
+    SettingsToggle(usize),
+    /// Botón "Abrir config.toml" del modal de configuración.
+    SettingsOpenConfig,
 }
 
 impl Hit {
     pub fn is_button(&self) -> bool {
         !matches!(
             self,
-            Hit::Pane(_) | Hit::Titlebar | Hit::Divider { .. } | Hit::FindBar
+            Hit::Pane(_)
+                | Hit::Titlebar
+                | Hit::Divider { .. }
+                | Hit::FindBar
+                | Hit::SettingsBackdrop
+                | Hit::SettingsCard
         )
     }
 
-    /// Cuando varias zonas se superponen: el botón ".*" sobre la barra de
-    /// búsqueda, botones y barra sobre tabs, tabs sobre divisores, divisores
-    /// sobre panes y todo sobre la barra de título.
+    /// Cuando varias zonas se superponen: el modal tapa el resto de la ventana
+    /// (controles sobre tarjeta, tarjeta sobre fondo); debajo, el botón ".*"
+    /// sobre la barra de búsqueda, botones y barra sobre tabs, tabs sobre
+    /// divisores, divisores sobre panes y todo sobre la barra de título.
     fn priority(&self) -> u8 {
         match self {
             Hit::Titlebar => 0,
@@ -69,6 +84,9 @@ impl Hit {
             Hit::Divider { .. } => 2,
             Hit::Tab(_) => 3,
             Hit::FindRegex => 5,
+            Hit::SettingsBackdrop => 10,
+            Hit::SettingsCard => 11,
+            Hit::SettingsToggle(_) | Hit::SettingsOpenConfig => 12,
             _ => 4,
         }
     }
@@ -470,17 +488,30 @@ impl App {
         // Con un campo de texto abierto, el preedit se dibuja en el campo.
         if self.tab_edit.is_none()
             && self.find.is_none()
+            && self.settings.is_none()
             && let Some(text) = self.preedit.clone()
             && let Some(fp) = focused
         {
             self.draw_preedit(&mut overlay, fp, &visible, &text);
+        }
+        let mut layers = vec![base, overlay];
+        if self.settings.is_some() {
+            let mut modal = Layer::default();
+            self.draw_settings(&mut modal, &mut hits);
+            layers.push(modal);
         }
         if let Some(toast) = &self.toast
             && toast.until > now
         {
             let msg = toast.msg.clone();
             let accent = toast.accent;
-            self.draw_toast(&mut overlay, main, &msg, accent);
+            if self.settings.is_some() {
+                let mut top = Layer::default();
+                self.draw_toast(&mut top, main, &msg, accent);
+                layers.push(top);
+            } else {
+                self.draw_toast(layers.last_mut().expect("overlay"), main, &msg, accent);
+            }
         }
         // Tooltip del elemento bajo el mouse (suprimido durante arrastres).
         let (mx, my) = self.mouse;
@@ -488,7 +519,7 @@ impl App {
             && let Some(hb) = hits.iter().rev().find(|hb| hb.rect.contains(mx, my))
             && let Some(tip) = hb.tooltip.clone()
         {
-            self.draw_tooltip(&mut overlay, hb.rect, &tip, false);
+            self.draw_tooltip(layers.last_mut().expect("overlay"), hb.rect, &tip, false);
         }
         // Destino real del hipervínculo OSC 8 bajo el mouse (con ⌘), debajo de la celda.
         if let Some(lh) = self.link_hover.clone()
@@ -503,13 +534,16 @@ impl App {
                 cw,
                 ch,
             );
-            self.draw_tooltip(&mut overlay, anchor, &crate::links::tooltip(&lh.uri), true);
+            self.draw_tooltip(
+                layers.last_mut().expect("overlay"),
+                anchor,
+                &crate::links::tooltip(&lh.uri),
+                true,
+            );
         }
 
         self.hits = hits;
-        Scene {
-            layers: vec![base, overlay],
-        }
+        Scene { layers }
     }
 
     fn ts(&mut self) -> &mut hw_render::TextSystem {
@@ -730,6 +764,35 @@ mod tests {
             hb(0.0, 0.0, 50.0, 50.0, Hit::Agent(PaneId(2))),
         ];
         assert_eq!(hit_test(&stacked, 10.0, 10.0), Some(Hit::Agent(PaneId(2))));
+
+        // El modal de configuración tapa los panes y controles debajo:
+        // interruptor/botón > tarjeta > fondo > todo lo demás.
+        let mut with_modal = hits;
+        with_modal.push(hb(0.0, 0.0, 200.0, 140.0, Hit::SettingsBackdrop));
+        with_modal.push(hb(30.0, 20.0, 140.0, 100.0, Hit::SettingsCard));
+        with_modal.push(hb(40.0, 50.0, 120.0, 20.0, Hit::SettingsToggle(2)));
+        with_modal.push(hb(100.0, 95.0, 60.0, 18.0, Hit::SettingsOpenConfig));
+        assert_eq!(
+            hit_test(&with_modal, 10.0, 80.0),
+            Some(Hit::SettingsBackdrop)
+        );
+        assert_eq!(
+            hit_test(&with_modal, 175.0, 50.0),
+            Some(Hit::SettingsBackdrop)
+        );
+        assert_eq!(hit_test(&with_modal, 50.0, 30.0), Some(Hit::SettingsCard));
+        assert_eq!(
+            hit_test(&with_modal, 80.0, 60.0),
+            Some(Hit::SettingsToggle(2))
+        );
+        assert_eq!(
+            hit_test(&with_modal, 120.0, 100.0),
+            Some(Hit::SettingsOpenConfig)
+        );
+        assert!(!Hit::SettingsBackdrop.is_button());
+        assert!(!Hit::SettingsCard.is_button());
+        assert!(Hit::SettingsToggle(0).is_button());
+        assert!(Hit::SettingsOpenConfig.is_button());
     }
 
     #[test]

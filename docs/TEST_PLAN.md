@@ -197,6 +197,15 @@ $H cli key escape; sleep 0.5; $H metrics 10
 ```
 PASS (mediana), abierta y cerrada: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `occluded == false`.
 
+### E1.10 Reposo con el modal de configuración abierto
+El modal no tiene timers ni animaciones: mientras está abierto no dibuja nada nuevo.
+```sh
+$H raise; $H cli key 'cmd+,'; sleep 0.5
+for i in 1 2 3; do $H metrics 10; done
+$H cli key escape; sleep 0.5; $H metrics 10
+```
+PASS (mediana), abierto y cerrado: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `occluded == false`.
+
 ```sh
 $H stop
 ```
@@ -533,6 +542,27 @@ PASS: migra igual (tab `Legado`), el log tiene un WARN "la versión anterior
 sigue abierta" y la captura muestra el toast "Vord sigue abierto: la sesión
 copiada es la de este momento". En el último arranque no vuelve a migrar: el
 conteo de líneas "configuración copiada" es 1 (el log empezó de cero con el `rm -rf`).
+
+```sh
+$H stop
+```
+
+### E4.9 Interruptores del modal
+Cada cambio en el modal escribe `config.toml` al instante conservando el resto y se aplica sin recargar todo.
+```sh
+$H start; sleep 2
+C=/tmp/hw-test-$USER/cfg/heavyweight/config.toml
+$H cli key 'cmd+,' space down space; sleep 0.5; $H snapshot E4.9-modal
+grep -nE '^(resume_agents|confirm_quit)' "$C"
+$H cli key space; sleep 0.5; grep -nE '^confirm_quit' "$C"
+$H cli key escape
+$H log 50 | grep -iE 'recargada|WARN|ERROR' || true
+```
+PASS: tras la primera tanda, `resume_agents = true` (insertada, no estaba) y
+`confirm_quit = true` (cambió de `false`); tras el segundo `space`,
+`confirm_quit = false`; el resto de `config.toml` no cambia; la captura
+muestra el modal con el foco en "Confirmar al salir"; el log no tiene
+"Configuración recargada" ni errores.
 
 ```sh
 $H stop

@@ -10,9 +10,12 @@ use alacritty_terminal::term::TermMode;
 use hw_core::{PaneId, Rect, SplitDir, WorkspaceId};
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+use winit::event_loop::ActiveEventLoop;
 use winit::window::CursorIcon;
 
 use crate::close_guard::PendingClose;
+use crate::keys::Action;
+use crate::settings::FOCUS_OPEN_CONFIG;
 use crate::view::Hit;
 use crate::{App, links, macos, view};
 
@@ -423,8 +426,35 @@ impl App {
         }
     }
 
-    pub(crate) fn mouse_input(&mut self, state: ElementState, button: MouseButton) {
+    pub(crate) fn mouse_input(
+        &mut self,
+        state: ElementState,
+        button: MouseButton,
+        el: &ActiveEventLoop,
+    ) {
         let (x, y) = self.mouse;
+        if self.settings.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_at(x, y) {
+                    Some(Hit::SettingsToggle(i)) => {
+                        if let Some(m) = &mut self.settings {
+                            m.focus = i;
+                        }
+                        self.toggle_setting(i);
+                    }
+                    Some(Hit::SettingsOpenConfig) => {
+                        if let Some(m) = &mut self.settings {
+                            m.focus = FOCUS_OPEN_CONFIG;
+                        }
+                        self.needs_redraw = true;
+                        self.action(Action::OpenConfig, el);
+                    }
+                    Some(Hit::SettingsCard) => {}
+                    _ => self.close_settings(),
+                }
+            }
+            return;
+        }
         if state == ElementState::Released {
             match self.press.take() {
                 Some(Press::MouseReport { pane }) => {
@@ -625,7 +655,13 @@ impl App {
                     });
                 }
             }
-            None => {}
+            Some(
+                Hit::SettingsBackdrop
+                | Hit::SettingsCard
+                | Hit::SettingsToggle(_)
+                | Hit::SettingsOpenConfig,
+            )
+            | None => {}
         }
     }
 

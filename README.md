@@ -100,7 +100,8 @@ versión, vuelve a correr `hw integration install claude` para agregar el hook
 | `⌘F` | Buscar en el scrollback (`↩`/`⇧↩` navegan, `⌥⌘R` alterna expresión regular, `Esc` cierra) |
 | `⌘G` / `⌘⇧G` | Buscar siguiente (más vieja) / anterior (más nueva); sin la barra, la abren |
 | `⌘=` `⌘-` `⌘0` | Tamaño de fuente |
-| `⌘,` / `⌘⇧R` | Abrir / recargar la configuración |
+| `⌘,` | Configuración (interruptores) |
+| `⌘⇧R` | Recargar `config.toml` |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
 Todos los atajos se pueden cambiar en `[keys]` del config. El menú nativo se
@@ -150,6 +151,13 @@ solo abre enlaces `http`, `https` y `mailto`: los `file://` o de otras apps no
 se abren.
 
 ## Configuración
+
+`⌘,` abre el modal de configuración (también desde Heavyweight →
+"Configuración…") con 7 interruptores (`resume_agents`, `confirm_quit`,
+`confirm_close_working`, `copy_on_select`, `notify_sound`, `notify_bounce` y
+`animations`) y el botón "Abrir config.toml". Cada cambio se aplica al momento y
+escribe `~/.config/heavyweight/config.toml` de forma atómica conservando el
+resto del archivo y sus comentarios.
 
 `~/.config/heavyweight/config.toml` se crea la primera vez. Se recarga al volver a
 la ventana o con `⌘⇧R`. Las opciones principales son estas:

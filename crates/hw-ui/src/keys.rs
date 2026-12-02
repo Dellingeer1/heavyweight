@@ -43,6 +43,7 @@ pub enum Action {
     FontBigger,
     FontSmaller,
     FontReset,
+    Settings,
     OpenConfig,
     ReloadConfig,
     ScrollPageUp,
@@ -95,6 +96,7 @@ impl Action {
             "font_bigger" => Self::FontBigger,
             "font_smaller" => Self::FontSmaller,
             "font_reset" => Self::FontReset,
+            "settings" => Self::Settings,
             "open_config" => Self::OpenConfig,
             "reload_config" => Self::ReloadConfig,
             "scroll_page_up" => Self::ScrollPageUp,
@@ -139,7 +141,8 @@ impl Action {
             Self::FontBigger => "Agrandar fuente".into(),
             Self::FontSmaller => "Achicar fuente".into(),
             Self::FontReset => "Tamaño de fuente original".into(),
-            Self::OpenConfig => "Abrir configuración".into(),
+            Self::Settings => "Configuración…".into(),
+            Self::OpenConfig => "Abrir config.toml".into(),
             Self::ReloadConfig => "Recargar configuración".into(),
             Self::ScrollPageUp => "Subir una página".into(),
             Self::ScrollPageDown => "Bajar una página".into(),
@@ -337,7 +340,7 @@ impl Keymap {
         bind("cmd++", Action::FontBigger);
         bind("cmd+-", Action::FontSmaller);
         bind("cmd+0", Action::FontReset);
-        bind("cmd+,", Action::OpenConfig);
+        bind("cmd+,", Action::Settings);
         bind("cmd+shift+r", Action::ReloadConfig);
         bind("shift+pageup", Action::ScrollPageUp);
         bind("shift+pagedown", Action::ScrollPageDown);
@@ -896,5 +899,19 @@ mod tests {
         assert_eq!(control_code('c'), Some(3));
         assert_eq!(control_code('['), Some(27));
         assert_eq!(control_code('é'), None);
+    }
+
+    #[test]
+    fn settings_atajo_y_etiquetas() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("settings"), Some(Action::Settings));
+        assert_eq!(Action::Settings.label(), "Configuración…");
+        assert_eq!(Action::OpenConfig.label(), "Abrir config.toml");
+        assert_eq!(k.lookup(MOD_CMD, ","), Some(Action::Settings));
+        assert_eq!(
+            k.chord_for(Action::Settings).unwrap().to_muda().unwrap(),
+            "Cmd+Comma"
+        );
+        assert_eq!(k.chord_for(Action::OpenConfig), None);
     }
 }

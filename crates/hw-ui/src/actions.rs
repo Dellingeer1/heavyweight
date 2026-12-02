@@ -93,6 +93,14 @@ impl App {
         if !matches!(a, Action::Close | Action::CloseProject) {
             self.close_guard.cancel();
         }
+        if self.settings.is_some()
+            && !matches!(
+                a,
+                Action::Settings | Action::OpenConfig | Action::ReloadConfig | Action::Quit
+            )
+        {
+            self.close_settings();
+        }
         // Con un campo de texto activo, ⌘C, ⌘V y ⌘A son del campo; las demás
         // acciones (salvo volver a renombrar) confirman el renombre. La barra
         // de búsqueda sigue abierta: se cierra sola si cambia el pane enfocado.
@@ -242,6 +250,13 @@ impl App {
                     r.text.set_config(fc);
                 }
                 self.invalidate_all();
+            }
+            Action::Settings => {
+                if self.settings.is_some() {
+                    self.close_settings();
+                } else {
+                    self.open_settings();
+                }
             }
             Action::OpenConfig => {
                 let path = paths::config_file();

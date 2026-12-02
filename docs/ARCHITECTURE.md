@@ -37,14 +37,19 @@ un tema:
   (`PendingInput`) y se enrutan igual que el teclado tras atender el socket.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
+- `settings` (estado del modal ⌘,, tabla de los 7 interruptores, guardado
+  atómico en `config.toml` con `config::set_bool` y navegación por teclado; con
+  el modal abierto ninguna tecla llega al pane).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
-- `view/`: la escena (barra de tabs, panel lateral, panes, barra de búsqueda
-  y overlays) y las heurísticas de títulos. `term_view` arma las filas de un pane con caché.
+- `view/`: la escena (barra de tabs, panel lateral, panes, barra de búsqueda,
+  `view/settings` para el modal de configuración y overlays) y las heurísticas
+  de títulos. `term_view` arma las filas de un pane con caché.
 - Lógica pura con tests, sin ventana: `close_guard` (confirmación al
-  cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`
-  `view/titles`, `view::find_bar::{bar_rect, covered_cells}`, `find` y las
-  reglas de `find_bar` (`should_close`, `status_text`, `step_index`).
+  cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`,
+  `view/titles`, `view::find_bar::{bar_rect, covered_cells}`, `find`, las
+  reglas de `find_bar` (`should_close`, `status_text`, `step_index`) y
+  `settings` (`step_focus` y la tabla de interruptores `TOGGLES`).
 
 ## Flujo de datos
 
@@ -137,6 +142,13 @@ un tema:
   de emitir el caché del pane: quedan sobre el fondo de las celdas y bajo el
   texto (en cada capa los rects van antes que los glifos), y nunca reconstruyen
   filas.
+- El modal de configuración (`⌘,`) se dibuja en una `Layer` propia —y solo
+  mientras está abierto— después de `base` y `overlay`, sin timers ni
+  animación. Hace falta una capa aparte porque dentro de cada capa el
+  `Renderer` dibuja todos los rects antes que todos los glifos: en la misma
+  capa, el texto del fondo o de `overlay` quedaría sobre el fondo y la tarjeta
+  del modal (por lo mismo, si hay un toast activo mientras está abierto, va en
+  otra capa encima).
 
 ## Búsqueda
 

@@ -1,7 +1,8 @@
 //! Configuración en `~/.config/heavyweight/config.toml`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -166,6 +167,134 @@ notify_bounce = true       # rebote del Dock si la ventana no está activa
 "##;
 }
 
+/// Indica si una línea de la zona de primer nivel tiene la forma `clave = valor`.
+fn is_kv_line(content: &str) -> bool {
+    let t = content.trim_start();
+    if t.is_empty() || t.starts_with('#') || t.starts_with('[') {
+        return false;
+    }
+    let before_comment = t.split('#').next().unwrap_or("");
+    before_comment
+        .split_once('=')
+        .is_some_and(|(k, _)| !k.trim().is_empty())
+}
+
+/// Cambia una clave booleana de primer nivel en `config.toml` conservando todo
+/// lo demás (comentarios, espacios, otras secciones) byte a byte.
+pub fn set_bool(text: &str, key: &str, value: bool) -> Result<String, String> {
+    if key.is_empty() {
+        return Err("la clave de configuración no puede estar vacía".into());
+    }
+    let val_str = if value { "true" } else { "false" };
+
+    let mut pos = 0usize;
+    let mut found_range: Option<(usize, usize)> = None;
+    let mut last_kv_end: Option<usize> = None;
+    let mut first_header_start: Option<usize> = None;
+
+    for raw in text.split_inclusive('\n') {
+        let line_start = pos;
+        pos += raw.len();
+        let content = raw.strip_suffix('\n').unwrap_or(raw);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let trimmed = content.trim_start();
+
+        if trimmed.starts_with('[') {
+            first_header_start = Some(line_start);
+            break;
+        }
+        if trimmed.starts_with('#') {
+            continue;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix(key)
+            && rest.trim_start().starts_with('=')
+        {
+            let leading_ws = content.len() - trimmed.len();
+            let after_key = leading_ws + key.len();
+            let eq_rel = content[after_key..].find('=').expect("verificado arriba");
+            let eq_pos = after_key + eq_rel;
+            let after_eq = &content[eq_pos + 1..];
+            let val_ws = after_eq.len() - after_eq.trim_start_matches([' ', '\t']).len();
+            let val_start = eq_pos + 1 + val_ws;
+            let rest_val = &content[val_start..];
+            let val_len = rest_val.find([' ', '\t', '#']).unwrap_or(rest_val.len());
+            found_range = Some((line_start + val_start, line_start + val_start + val_len));
+            break;
+        }
+
+        if is_kv_line(content) {
+            last_kv_end = Some(pos);
+        }
+    }
+
+    let nuevo = if let Some((start, end)) = found_range {
+        let mut out = String::with_capacity(text.len() + 5);
+        out.push_str(&text[..start]);
+        out.push_str(val_str);
+        out.push_str(&text[end..]);
+        out
+    } else {
+        let line = format!("{key} = {val_str}");
+        let mut out = String::with_capacity(text.len() + line.len() + 2);
+        if let Some(insert_at) = last_kv_end {
+            out.push_str(&text[..insert_at]);
+            if !text[..insert_at].ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&line);
+            out.push('\n');
+            out.push_str(&text[insert_at..]);
+        } else if let Some(header_at) = first_header_start {
+            out.push_str(&text[..header_at]);
+            out.push_str(&line);
+            out.push('\n');
+            out.push_str(&text[header_at..]);
+        } else {
+            out.push_str(text);
+            if !text.is_empty() && !text.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
+    };
+
+    let table = nuevo
+        .parse::<toml::Table>()
+        .map_err(|e| format!("no se pudo verificar config.toml: {e}"))?;
+    if table.get(key) != Some(&toml::Value::Boolean(value)) {
+        return Err(format!("la opción `{key}` no quedó con el valor esperado"));
+    }
+    Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
+    Ok(nuevo)
+}
+
+/// Escribe `text` en `path` de forma atómica (temporal + `sync_data` + `rename`).
+/// Si `path` existe (incluso como symlink), escribe sobre su destino canónico.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let target = if path.exists() {
+        std::fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
+    if let Some(dir) = target.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp_os = target.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp = PathBuf::from(tmp_os);
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_data()?;
+    }
+    std::fs::rename(&tmp, &target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +327,122 @@ mod tests {
         assert_eq!(c.font_size, 72.0);
         assert_eq!(c.keys.get("cmd+j").map(String::as_str), Some("new_tab"));
         assert_eq!(c.font_family, Config::default().font_family);
+    }
+
+    #[test]
+    fn set_bool_cambia_cada_booleano_del_template_sin_tocar_el_resto() {
+        type BoolGetter = fn(&Config) -> bool;
+        let casos: [(&str, BoolGetter); 7] = [
+            ("resume_agents", |c| c.resume_agents),
+            ("confirm_quit", |c| c.confirm_quit),
+            ("confirm_close_working", |c| c.confirm_close_working),
+            ("copy_on_select", |c| c.copy_on_select),
+            ("notify_sound", |c| c.notify_sound),
+            ("notify_bounce", |c| c.notify_bounce),
+            ("animations", |c| c.animations),
+        ];
+        let orig_lines: Vec<&str> = Config::TEMPLATE.lines().collect();
+        for (key, get) in casos {
+            let orig_val = get(&Config::parse(Config::TEMPLATE).unwrap());
+            let nuevo = set_bool(Config::TEMPLATE, key, !orig_val).unwrap();
+            let parsed = Config::parse(&nuevo).unwrap();
+            assert_eq!(get(&parsed), !orig_val, "clave {key}");
+
+            let new_lines: Vec<&str> = nuevo.lines().collect();
+            assert_eq!(orig_lines.len(), new_lines.len(), "clave {key}");
+            let mut changed = 0;
+            for (a, b) in orig_lines.iter().zip(&new_lines) {
+                if a != b {
+                    changed += 1;
+                    assert!(a.trim_start().starts_with(key), "línea cambiada: {a}");
+                    // El comentario final y el espaciado posterior se conservan intactos.
+                    if let Some((_, comment)) = a.split_once('#') {
+                        assert_eq!(b.split_once('#').map(|(_, c)| c), Some(comment));
+                    }
+                }
+            }
+            assert_eq!(changed, 1, "solo debe cambiar la línea de {key}");
+        }
+    }
+
+    #[test]
+    fn set_bool_inserta_clave_ausente_en_primer_nivel() {
+        let src = "font_size = 14.0\n\n[colors]\nbackground = \"#282c34\"\n\n[agent_keys.claude]\n\"ctrl+m\" = \"alt+p\"\n";
+        let nuevo = set_bool(src, "resume_agents", true).unwrap();
+        let parsed = Config::parse(&nuevo).unwrap();
+        assert!(parsed.resume_agents);
+        assert!(nuevo.starts_with("font_size = 14.0\nresume_agents = true\n\n[colors]\n"));
+
+        // Sin ninguna clave de primer nivel: inserta antes del primer encabezado.
+        let solo_tablas = "[colors]\nbackground = \"#282c34\"\n";
+        let nuevo2 = set_bool(solo_tablas, "animations", false).unwrap();
+        assert_eq!(
+            nuevo2,
+            "animations = false\n[colors]\nbackground = \"#282c34\"\n"
+        );
+        assert!(!Config::parse(&nuevo2).unwrap().animations);
+    }
+
+    #[test]
+    fn set_bool_ignora_clave_comentada_y_prefijos_similares() {
+        let src = "# copy_on_select = true\ncopy_on_select_x = true\n\n[colors]\n";
+        let nuevo = set_bool(src, "copy_on_select", false).unwrap();
+        assert!(nuevo.contains("# copy_on_select = true\n"));
+        assert!(nuevo.contains("copy_on_select_x = true\n"));
+        assert!(nuevo.contains("copy_on_select = false\n"));
+        assert!(!Config::parse(&nuevo).unwrap().copy_on_select);
+    }
+
+    #[test]
+    fn set_bool_en_texto_sin_encabezados() {
+        let sin_salto = "# solo comentario";
+        let nuevo = set_bool(sin_salto, "notify_sound", false).unwrap();
+        assert_eq!(nuevo, "# solo comentario\nnotify_sound = false\n");
+        assert!(!Config::parse(&nuevo).unwrap().notify_sound);
+
+        let vacio = "";
+        let nuevo2 = set_bool(vacio, "notify_bounce", false).unwrap();
+        assert_eq!(nuevo2, "notify_bounce = false\n");
+        assert!(!Config::parse(&nuevo2).unwrap().notify_bounce);
+    }
+
+    #[test]
+    fn write_atomic_archivo_normal_y_symlink() {
+        let dir =
+            std::env::temp_dir().join(format!("hw-config-atomic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Archivo normal en subcarpeta nueva.
+        let normal = dir.join("sub/config.toml");
+        write_atomic(&normal, "animations = false\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&normal).unwrap(),
+            "animations = false\n"
+        );
+
+        // Symlink a un archivo de dotfiles: el symlink sigue siéndolo y cambia el destino.
+        let real = dir.join("dotfiles/config.toml");
+        write_atomic(&real, "animations = true\n").unwrap();
+        let link = dir.join("link-config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_atomic(&link, "animations = false\n").unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&real).unwrap(),
+            "animations = false\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&link).unwrap(),
+            "animations = false\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

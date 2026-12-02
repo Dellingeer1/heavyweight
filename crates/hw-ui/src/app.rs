@@ -179,7 +179,7 @@ impl ApplicationHandler<UserEvent> for App {
                 is_synthetic: false,
                 ..
             } => self.key(event, el),
-            WindowEvent::Ime(ime) => match ime {
+            WindowEvent::Ime(ime) if self.settings.is_none() => match ime {
                 Ime::Preedit(text, _) => {
                     self.preedit = (!text.is_empty()).then_some(text);
                     self.needs_redraw = true;
@@ -205,9 +205,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.needs_redraw = true;
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => self.mouse_input(state, button),
+            WindowEvent::MouseInput { state, button, .. } => self.mouse_input(state, button, el),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
-            WindowEvent::DroppedFile(path) => {
+            WindowEvent::DroppedFile(path) if self.settings.is_none() => {
                 if let Some(p) = self.session.focused_pane() {
                     let s = shell_quote(&path.display().to_string());
                     self.reactor.write(p, format!("{s} ").into_bytes());

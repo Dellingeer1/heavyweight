@@ -93,6 +93,12 @@ impl App {
     /// Procesa la entrada simulada encolada por el IPC.
     pub(crate) fn run_pending_input(&mut self, el: &ActiveEventLoop) {
         for input in std::mem::take(&mut self.pending_input) {
+            if self.settings.is_some() {
+                if let PendingInput::Chord(c) = input {
+                    self.settings_chord(c.mods, Some(&c.key), el);
+                }
+                continue;
+            }
             match input {
                 PendingInput::Chord(c) => {
                     if self.tab_edit.is_none() && self.find.is_some() {
@@ -137,6 +143,17 @@ impl App {
     }
 
     pub(crate) fn key(&mut self, event: KeyEvent, el: &ActiveEventLoop) {
+        // Con el modal de configuración abierto, es el único destino del teclado.
+        if self.settings.is_some() {
+            if event.state == ElementState::Pressed {
+                self.settings_chord(
+                    keys::mods_bits(self.modifiers),
+                    keys::chord_key(&event).as_deref(),
+                    el,
+                );
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta nada llega al pane.
         if self.tab_edit.is_none() && self.find.is_some() {
             if event.state == ElementState::Pressed {

@@ -19,6 +19,7 @@ mod mouse;
 mod panes;
 mod png;
 mod session_io;
+mod settings;
 mod stats;
 mod tab_edit;
 mod term_view;
@@ -50,6 +51,7 @@ use crate::keyboard::PendingInput;
 use crate::keys::{AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
 use crate::session_io::mtime;
+use crate::settings::SettingsModal;
 use crate::stats::{InputProbe, UiStats};
 use crate::tab_edit::TabEdit;
 use crate::view::{Hit, HitBox};
@@ -146,6 +148,8 @@ pub struct App {
     pub find: Option<FindBar>,
     /// Consulta y modo regex de la última barra, para reabrirla igual.
     find_memory: FindMemory,
+    /// Modal de configuración (⌘,) abierto.
+    pub(crate) settings: Option<SettingsModal>,
     last_ime_area: Option<(i32, i32, i32, i32)>,
     pub started: Instant,
     last_tick: Option<Instant>,
@@ -262,6 +266,7 @@ pub fn run(
         tab_edit: None,
         find: None,
         find_memory: FindMemory::default(),
+        settings: None,
         last_ime_area: None,
         started: Instant::now(),
         last_tick: None,
