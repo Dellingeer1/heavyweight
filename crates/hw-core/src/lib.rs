@@ -10,6 +10,7 @@ pub mod layout;
 pub mod model;
 pub mod paths;
 pub mod persist;
+pub mod resume;
 pub mod theme;
 
 pub use agent::{AgentState, AgentStatus};

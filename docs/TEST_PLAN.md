@@ -538,6 +538,47 @@ conteo de líneas "configuración copiada" es 1 (el log empezó de cero con el `
 $H stop
 ```
 
+### E4.10 Reanudar chats de Claude
+Usa un `claude` falso y un shell que lo pone primero en el `PATH` (sin leer `.zshrc`), para no lanzar el Claude real.
+```sh
+UUID=550e8400-e29b-41d4-a716-446655440000; BIN=$PWD/target/release/heavyweight
+FK=/tmp/hw-test-fake-$USER; rm -rf $FK; mkdir -p $FK
+printf '#!/bin/sh\necho "FAKE-CLAUDE $*" >> %s/claude.log\necho "FAKE-CLAUDE $*"\n' $FK > $FK/claude
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' $FK > $FK/zsh
+chmod +x $FK/claude $FK/zsh
+printf 'notify_sound = false\nnotify_bounce = false\nconfirm_quit = false\nresume_agents = true\nshell = "%s/zsh"\n' $FK > $FK/config.toml
+RES='import json,sys; s=json.load(open(sys.argv[1])); print([m.get("resume") for w in s["workspaces"] for t in w["tabs"] for m in t["panes"].values()])'
+SJ=/tmp/hw-test-$USER/cfg/heavyweight/session.json
+hook() { env -u VORD_SOCKET -u VORD_PANE_ID HEAVYWEIGHT_SOCKET=/tmp/hw-test-$USER/gt.sock \
+         HEAVYWEIGHT_PANE_ID=$P $BIN hook "$1" <<< "{\"session_id\":\"$UUID\",\"cwd\":\"$PWD\"}"; }
+
+# 1. Registrar: un proceso en primer plano (como Claude) y el hook UserPromptSubmit.
+$H start --config $FK/config.toml; P=$($H first-pane)
+$H run $P 'sleep 600'; sleep 1; hook prompt; sleep 3
+python3 -I -c "$RES" $SJ
+
+# 2. Reanudar al abrir.
+$H stop; $H start --keep-session --config $FK/config.toml; sleep 3
+cat $FK/claude.log; $H panes; python3 -I -c "$RES" $SJ
+
+# 3. Olvidar con SessionEnd (/exit, /clear).
+P=$($H first-pane); $H run $P 'sleep 600'; sleep 1; hook prompt; sleep 3; hook end; sleep 3
+python3 -I -c "$RES" $SJ
+
+# 4. Con la opción apagada no se reanuda.
+hook prompt; sleep 3; $H stop
+sed 's/resume_agents = true/resume_agents = false/' $FK/config.toml > $FK/off.toml
+: > $FK/claude.log; $H start --keep-session --config $FK/off.toml; sleep 3; cat $FK/claude.log
+```
+PASS: (1) el `resume` del pane tiene `agent = "claude"`, el `UUID` y el `cwd`;
+(2) `claude.log` tiene `FAKE-CLAUDE --resume <UUID>`, el pane sigue vivo con un
+shell y su `resume` ya no está (se consume una vez); (3) tras `hook end` el
+`resume` desaparece; (4) `claude.log` queda vacío.
+
+```sh
+$H stop; rm -rf $FK
+```
+
 ## Bloque E: Agentes
 
 ### E5.1 Latencia de detección

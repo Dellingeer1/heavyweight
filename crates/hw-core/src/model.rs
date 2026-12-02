@@ -28,6 +28,9 @@ pub struct PaneMeta {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Chat del agente que corría en el pane, para reanudarlo al abrir (`resume_agents`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<crate::resume::ResumeInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,6 +248,7 @@ impl Session {
             PaneMeta {
                 cwd: cwd.to_path_buf(),
                 name: None,
+                resume: None,
             },
         );
         (
@@ -281,7 +285,14 @@ impl Session {
         if !tab.tree.split(target, pid, dir) {
             return None;
         }
-        tab.panes.insert(pid, PaneMeta { cwd, name: None });
+        tab.panes.insert(
+            pid,
+            PaneMeta {
+                cwd,
+                name: None,
+                resume: None,
+            },
+        );
         tab.focused = pid;
         tab.zoomed = false;
         Some(pid)
@@ -374,6 +385,22 @@ impl Session {
                 ws.active_tab = ((ws.active_tab as isize + delta).rem_euclid(n)) as usize;
             }
         }
+    }
+
+    /// Borra la información de reanudación de todos los panes de todos los tabs.
+    /// Devuelve `true` si cambió alguno.
+    pub fn clear_resume(&mut self) -> bool {
+        let mut changed = false;
+        for w in &mut self.workspaces {
+            for t in &mut w.tabs {
+                for m in t.panes.values_mut() {
+                    if m.resume.take().is_some() {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
     }
 
     /// Corrige índices fuera de rango tras cargar una sesión.
@@ -504,5 +531,64 @@ mod tests {
         assert!(!s.move_workspace(1, 1));
         assert!(!s.move_workspace(0, 10));
         assert!(!s.move_workspace(10, 0));
+    }
+
+    #[test]
+    fn clear_resume_limpia_todos_los_panes() {
+        use crate::resume::ResumeInfo;
+
+        let mut s = Session::new();
+        let p1 = s.add_workspace("/tmp/a".into());
+        let p2 = s.add_tab("/tmp/a".into()).unwrap();
+        let p3 = s.add_workspace("/tmp/b".into());
+        assert!(!s.clear_resume());
+
+        let r1 = ResumeInfo::new(
+            "claude",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "/tmp/a".into(),
+        )
+        .unwrap();
+        let r3 = ResumeInfo::new(
+            "claude",
+            "660e8400-e29b-41d4-a716-446655440000",
+            "/tmp/b".into(),
+        )
+        .unwrap();
+        s.pane_meta_mut(p1).unwrap().resume = Some(r1);
+        s.pane_meta_mut(p3).unwrap().resume = Some(r3);
+
+        assert!(s.clear_resume());
+        assert!(s.pane_meta(p1).unwrap().resume.is_none());
+        assert!(s.pane_meta(p2).unwrap().resume.is_none());
+        assert!(s.pane_meta(p3).unwrap().resume.is_none());
+        assert!(!s.clear_resume());
+    }
+
+    #[test]
+    fn session_json_sin_resume_es_compatible() {
+        let json = r#"{
+            "version": 1,
+            "workspaces": [{
+                "id": 1,
+                "name": "a",
+                "root": "/tmp/a",
+                "tabs": [{
+                    "id": 2,
+                    "tree": {"leaf": 3},
+                    "focused": 3,
+                    "panes": {
+                        "3": {"cwd": "/tmp/a"}
+                    }
+                }]
+            }]
+        }"#;
+        let s: Session = serde_json::from_str(json).unwrap();
+        let meta = s.pane_meta(PaneId(3)).unwrap();
+        assert_eq!(meta.cwd, PathBuf::from("/tmp/a"));
+        assert!(meta.resume.is_none());
+
+        let serialized = serde_json::to_string(&s).unwrap();
+        assert!(!serialized.contains("\"resume\""));
     }
 }

@@ -217,6 +217,9 @@ pub fn run(
             .unwrap_or_else(paths::home);
         session.add_workspace(cwd);
     }
+    if !config.resume_agents {
+        session.clear_resume();
+    }
 
     let event_proxy = event_loop.create_proxy();
     let font_size_base = config.font_size;

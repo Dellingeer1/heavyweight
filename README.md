@@ -76,8 +76,11 @@ hw integration install agy         # agrega hooks a ~/.gemini/config/hooks.json 
 hw integration uninstall agy       # los quita y deja intacto lo demás
 ```
 
-Con los hooks, el estado working, blocked o idle es exacto. Sin ellos, Heavyweight
-lee la pantalla del agente con reglas en `assets/manifests/*.toml`.
+Con los hooks, el estado working, blocked o idle es exacto y los de Claude también
+permiten reanudar chats (`resume_agents`). Si los instalaste antes de esta
+versión, vuelve a correr `hw integration install claude` para agregar el hook
+`SessionStart`. Sin ellos, Heavyweight lee la pantalla del agente con reglas en
+`assets/manifests/*.toml`.
 
 ## Atajos
 
@@ -161,6 +164,12 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   (`⌘W`), un tab (la `×` de la pestaña) o un proyecto (`⌘⇧W`) pide repetir la acción.
 - `confirm_quit = true`: al intentar salir (`⌘Q`, menú o botón de cierre), pide
   confirmación si hay agentes de IA abiertos o algún proceso ejecutándose en primer plano.
+- `resume_agents = false`: al abrir, reanuda los chats de Claude Code que
+  estaban abiertos en cada pane restaurado (`claude --resume <id>` cuando el
+  pane se muestra por primera vez, y al salir de Claude deja un shell de login).
+  Solo funciona con Claude Code y requiere sus hooks (`hw integration install claude`);
+  corta cualquier tarea en curso (al reanudar se ve la conversación) y no
+  conserva los flags con que se lanzó Claude ni restaura otros procesos.
 - `animations = true`, `notify_sound = true`, `notify_bounce = true`.
 
 - `[agent_keys.<agente>]`: atajos que se traducen solo cuando el pane enfocado
@@ -232,7 +241,10 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
     encuentra con `e`, no con `é`.
 - Sin daemon: al reiniciar Heavyweight, también para usar una versión nueva instalada,
   terminan todos los procesos, incluidos los agentes. Se restauran el layout, los
-  nombres que pusiste a los tabs y el cwd de cada pane, pero no los procesos.
+  nombres que pusiste a los tabs y el cwd de cada pane, pero no los procesos. Con
+  `resume_agents = true`, los chats de Claude Code se reanudan con
+  `claude --resume` (no el proceso en sí: una tarea en curso se corta y no se
+  conservan los flags).
 - Una sola ventana. Varias ventanas quedan para 1.x.
 - Shell directo: los panes lanzan el shell sin `/usr/bin/login`, así que no hay
   mensaje "Last login" ni registro en `who` ni en `last`.

@@ -140,11 +140,21 @@ pub struct SpawnOptions {
     pub cwd: PathBuf,
     /// Comando a ejecutar dentro de un shell de login; `None` = shell interactivo.
     pub command: Option<String>,
+    /// Comando que corre el shell interactivo al arrancar; al terminar, el pane
+    /// queda en un shell de login. Se ignora si hay `command`.
+    pub first_command: Option<String>,
     /// Shell a usar; `None` = `$SHELL`.
     pub shell: Option<String>,
     pub scrollback: usize,
     pub size: WindowSize,
     pub socket: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentSession {
+    pub kind: String,
+    pub id: String,
+    pub cwd: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +185,11 @@ pub enum ReactorEvent {
     Agent {
         pane: PaneId,
         agent: Option<AgentSnapshot>,
+    },
+    /// `Some` cuando el agente reportó su conversación; `None` cuando terminó.
+    AgentSession {
+        pane: PaneId,
+        session: Option<AgentSession>,
     },
     Ipc {
         client: u64,
@@ -451,6 +466,8 @@ struct AgentTrack {
     exe: String,
     manifest: Option<String>,
     snapshot: Option<AgentSnapshot>,
+    /// Último id de conversación emitido para el pane.
+    session: Option<String>,
 }
 
 fn pgrp_sig(pids: &[i32]) -> u64 {
@@ -1072,6 +1089,9 @@ impl Inner {
             }
         };
 
+        if next.is_none() {
+            p.agent.session = None;
+        }
         if next != p.agent.snapshot {
             p.agent.snapshot = next.clone();
             self.shared
@@ -1203,6 +1223,8 @@ impl Inner {
                 state,
                 agent,
                 summary,
+                session,
+                cwd,
             } => {
                 let pane = PaneId(pane);
                 let Some(p) = self.panes.get_mut(&pane) else {
@@ -1213,7 +1235,7 @@ impl Inner {
                     .or_else(|| p.agent.snapshot.as_ref().map(|s| s.kind.clone()))
                     .unwrap_or_else(|| "agent".into());
                 let snap = AgentSnapshot {
-                    kind,
+                    kind: kind.clone(),
                     state,
                     summary,
                     reported: true,
@@ -1227,6 +1249,22 @@ impl Inner {
                         })
                     });
                 }
+                if let Some(id) = session.filter(|s| !s.is_empty())
+                    && p.agent.session.as_deref() != Some(id.as_str())
+                {
+                    p.agent.session = Some(id.clone());
+                    let session = AgentSession {
+                        kind,
+                        id,
+                        cwd: cwd.map(PathBuf::from),
+                    };
+                    self.shared.emit(|ob| {
+                        ob.events.push(ReactorEvent::AgentSession {
+                            pane,
+                            session: Some(session),
+                        })
+                    });
+                }
                 self.reply(client, &Response::ok());
             }
             Request::Clear { pane } => {
@@ -1234,6 +1272,14 @@ impl Inner {
                 if let Some(p) = self.panes.get_mut(&pane) {
                     if let Some(s) = &mut p.agent.snapshot {
                         s.reported = false;
+                    }
+                    if p.agent.session.take().is_some() {
+                        self.shared.emit(|ob| {
+                            ob.events.push(ReactorEvent::AgentSession {
+                                pane,
+                                session: None,
+                            })
+                        });
                     }
                     p.agent.pid = 0;
                     p.check_at = Some(Instant::now());
@@ -1407,6 +1453,7 @@ mod tests {
         let opts = SpawnOptions {
             cwd: dir.clone(),
             command: None,
+            first_command: None,
             shell: Some("/bin/sh".into()),
             scrollback: 100,
             size: size(),
@@ -1488,6 +1535,7 @@ mod tests {
         let opts = SpawnOptions {
             cwd: dir.clone(),
             command: None,
+            first_command: None,
             shell: Some("/bin/sh".into()),
             scrollback: 100,
             size: size(),
@@ -1546,6 +1594,7 @@ mod tests {
         let opts = SpawnOptions {
             cwd: dir.clone(),
             command: Some("exit 7".into()),
+            first_command: None,
             shell: Some("/bin/sh".into()),
             scrollback: 100,
             size: size(),
@@ -1814,6 +1863,7 @@ mod tests {
         let opts = SpawnOptions {
             cwd: dir.clone(),
             command: None,
+            first_command: None,
             shell: Some("/bin/sh".into()),
             scrollback: 100,
             size: size(),
@@ -1862,6 +1912,138 @@ mod tests {
             pane.has_foreground_process(),
             "exec sleep debía detectarse aunque conserve el PID del shell"
         );
+
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_session_y_clear_emiten_agent_session() {
+        let dir = std::env::temp_dir().join(format!("hw-reactor-sess-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("s.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        // Script silencioso como "shell": no lee perfiles ni imprime prompt,
+        // así no produce salida ni dispara `check_agent` durante el test.
+        let silent = dir.join("silent.sh");
+        std::fs::write(&silent, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&silent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let opts = SpawnOptions {
+            cwd: dir.clone(),
+            command: None,
+            first_command: None,
+            shell: Some(silent.display().to_string()),
+            scrollback: 100,
+            size: size(),
+            socket: sock.clone(),
+        };
+        let _pane = reactor.spawn(PaneId(21), &opts).unwrap();
+
+        let send_ipc = |req: &Request| {
+            let mut s = UnixStream::connect(&sock).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut line = serde_json::to_vec(req).unwrap();
+            line.push(b'\n');
+            s.write_all(&line).unwrap();
+            let mut resp = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(s), &mut resp).unwrap();
+            assert!(resp.contains("\"ok\":true"), "respuesta: {resp:?}");
+        };
+
+        // Esperar a que el pane quede adjunto al reactor.
+        let id1 = "550e8400-e29b-41d4-a716-446655440000";
+        let id2 = "660e8400-e29b-41d4-a716-446655440000";
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut s = UnixStream::connect(&sock).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let req = Request::Report {
+                pane: 21,
+                state: AgentState::Working,
+                agent: Some("claude".into()),
+                summary: None,
+                session: Some(id1.into()),
+                cwd: Some("/tmp/proy".into()),
+            };
+            let mut line = serde_json::to_vec(&req).unwrap();
+            line.push(b'\n');
+            s.write_all(&line).unwrap();
+            let mut resp = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(s), &mut resp).unwrap();
+            if resp.contains("\"ok\":true") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "el pane no se adjuntó a tiempo");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Repetir el mismo id no debe emitir otro AgentSession.
+        send_ipc(&Request::Report {
+            pane: 21,
+            state: AgentState::Idle,
+            agent: Some("claude".into()),
+            summary: None,
+            session: Some(id1.into()),
+            cwd: Some("/tmp/proy".into()),
+        });
+        // Cambiar de id sí emite otro AgentSession.
+        send_ipc(&Request::Report {
+            pane: 21,
+            state: AgentState::Working,
+            agent: Some("claude".into()),
+            summary: None,
+            session: Some(id2.into()),
+            cwd: Some("/tmp/otro".into()),
+        });
+        // Clear emite session: None una sola vez.
+        send_ipc(&Request::Clear { pane: 21 });
+        send_ipc(&Request::Clear { pane: 21 });
+
+        let sessions: Vec<Option<AgentSession>> = reactor
+            .take()
+            .events
+            .into_iter()
+            .filter_map(|ev| match ev {
+                ReactorEvent::AgentSession {
+                    pane: PaneId(21),
+                    session,
+                } => Some(session),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sessions,
+            vec![
+                Some(AgentSession {
+                    kind: "claude".into(),
+                    id: id1.into(),
+                    cwd: Some(PathBuf::from("/tmp/proy")),
+                }),
+                Some(AgentSession {
+                    kind: "claude".into(),
+                    id: id2.into(),
+                    cwd: Some(PathBuf::from("/tmp/otro")),
+                }),
+                None,
+            ]
+        );
+
+        let bytes_read = reactor
+            .stats()
+            .into_iter()
+            .find(|(k, _)| *k == "reactor_bytes_read")
+            .unwrap()
+            .1;
+        assert_eq!(bytes_read, 0, "el pane silencioso no debe producir salida");
 
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

@@ -538,9 +538,84 @@ fn report(args: &[String]) -> i32 {
             state,
             agent: flag(args, "--agent"),
             summary: flag(args, "--summary"),
+            session: None,
+            cwd: None,
         },
         false,
     )
+}
+
+/// Construye la petición IPC para un evento de hook, o `None` si no corresponde
+/// enviar nada (p. ej. `SessionStart` con `source != "resume"` o evento desconocido).
+fn hook_request(event: &str, pane: u64, agent: &str, json: &serde_json::Value) -> Option<Request> {
+    let str_field = |key: &str| {
+        json.get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let session = str_field("session_id");
+    let cwd = str_field("cwd");
+    let report = |state| Request::Report {
+        pane,
+        state,
+        agent: Some(agent.to_string()),
+        summary: None,
+        session: None,
+        cwd: None,
+    };
+    let req = match event {
+        "prompt" => Request::Report {
+            pane,
+            state: AgentState::Working,
+            agent: Some(agent.to_string()),
+            summary: None,
+            session,
+            cwd,
+        },
+        "working" | "post-tool" => report(AgentState::Working),
+        "stop" | "idle" => report(AgentState::Idle),
+        "blocked" => report(AgentState::Blocked),
+        "start" | "session-start" => {
+            if json.get("source").and_then(|v| v.as_str()) == Some("resume") {
+                Request::Report {
+                    pane,
+                    state: AgentState::Idle,
+                    agent: Some(agent.to_string()),
+                    summary: None,
+                    session,
+                    cwd,
+                }
+            } else {
+                return None;
+            }
+        }
+        "notification" => {
+            let kind = json
+                .get("notification_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let msg = json.get("message").and_then(|v| v.as_str()).unwrap_or("");
+            let idle =
+                kind == "idle_prompt" || msg.to_lowercase().contains("waiting for your input");
+            let state = if idle {
+                AgentState::Idle
+            } else {
+                AgentState::Blocked
+            };
+            Request::Report {
+                pane,
+                state,
+                agent: Some(agent.to_string()),
+                summary: (!msg.is_empty()).then(|| msg.to_string()),
+                session: None,
+                cwd: None,
+            }
+        }
+        "end" | "session-end" => Request::Clear { pane },
+        _ => return None,
+    };
+    Some(req)
 }
 
 /// Hooks de agentes: nunca fallan ni bloquean al agente.
@@ -565,43 +640,9 @@ fn hook(event: &str, args: &[String]) -> i32 {
     let agent = flag(args, "--agent")
         .or_else(|| hw_core::env::var("HOOK_AGENT"))
         .unwrap_or_else(|| "claude".into());
-    let report = |state| Request::Report {
-        pane,
-        state,
-        agent: Some(agent.clone()),
-        summary: None,
-    };
-    let req = match event {
-        "prompt" | "working" | "post-tool" => report(AgentState::Working),
-        "stop" | "idle" => report(AgentState::Idle),
-        "blocked" => report(AgentState::Blocked),
-        "notification" => {
-            let kind = json
-                .get("notification_type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let msg = json.get("message").and_then(|v| v.as_str()).unwrap_or("");
-            let idle =
-                kind == "idle_prompt" || msg.to_lowercase().contains("waiting for your input");
-            let state = if idle {
-                AgentState::Idle
-            } else {
-                AgentState::Blocked
-            };
-            Request::Report {
-                pane,
-                state,
-                agent: Some(agent.clone()),
-                summary: (!msg.is_empty()).then(|| msg.to_string()),
-            }
-        }
-        "end" | "session-end" => Request::Clear { pane },
-        _ => {
-            emit();
-            return 0;
-        }
-    };
-    let _ = request(&req, Duration::from_millis(300));
+    if let Some(req) = hook_request(event, pane, &agent, &json) {
+        let _ = request(&req, Duration::from_millis(300));
+    }
     emit();
     0
 }
@@ -745,6 +786,7 @@ fn apply_claude_hooks(
             exe
         };
         let entries = [
+            ("SessionStart", None, "start"),
             ("UserPromptSubmit", None, "prompt"),
             ("PostToolUse", Some("*"), "post-tool"),
             ("Notification", None, "notification"),
@@ -864,12 +906,26 @@ mod tests {
     #[test]
     fn hooks_merge_and_remove() {
         let mut v: serde_json::Value = serde_json::from_str(
-            r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#,
+            r#"{"model":"opus","hooks":{
+                "Stop":[{"hooks":[{"type":"command","command":"say done"}]}],
+                "SessionStart":[{"hooks":[{"type":"command","command":"~/.claude/hooks/guard.sh"}]}]
+            }}"#,
         )
         .unwrap();
         let exe = Path::new("/Applications/Heavyweight.app/Contents/MacOS/heavyweight");
         apply_claude_hooks(&mut v, exe, true).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            v["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "~/.claude/hooks/guard.sh"
+        );
+        assert!(
+            v["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("hook start")
+        );
         assert!(
             v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
                 .as_str()
@@ -879,11 +935,94 @@ mod tests {
         // Idempotente.
         apply_claude_hooks(&mut v, exe, true).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
         // Desinstalar conserva lo del usuario.
         apply_claude_hooks(&mut v, exe, false).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            v["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            "~/.claude/hooks/guard.sh"
+        );
         assert!(v["hooks"].get("UserPromptSubmit").is_none());
         assert_eq!(v["model"], "opus");
+    }
+
+    #[test]
+    fn hook_request_pasa_session_solo_en_prompt_y_resume() {
+        let payload = serde_json::json!({
+            "session_id": "550e8400-e29b-41d4-a716-446655440000",
+            "cwd": "/tmp/proyecto",
+        });
+        assert_eq!(
+            hook_request("prompt", 7, "claude", &payload),
+            Some(Request::Report {
+                pane: 7,
+                state: AgentState::Working,
+                agent: Some("claude".into()),
+                summary: None,
+                session: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+                cwd: Some("/tmp/proyecto".into()),
+            })
+        );
+        // Otros eventos no registran session ni cwd.
+        for ev in [
+            "working",
+            "post-tool",
+            "stop",
+            "idle",
+            "blocked",
+            "notification",
+        ] {
+            let Some(Request::Report { session, cwd, .. }) =
+                hook_request(ev, 7, "claude", &payload)
+            else {
+                panic!("se esperaba Report para {ev}");
+            };
+            assert!(session.is_none(), "{ev} no debe llevar session");
+            assert!(cwd.is_none(), "{ev} no debe llevar cwd");
+        }
+        // SessionStart: solo con source == "resume" reporta Idle + session + cwd.
+        let resume_payload = serde_json::json!({
+            "source": "resume",
+            "session_id": "550e8400-e29b-41d4-a716-446655440000",
+            "cwd": "/tmp/proyecto",
+        });
+        for ev in ["start", "session-start"] {
+            assert_eq!(
+                hook_request(ev, 7, "claude", &resume_payload),
+                Some(Request::Report {
+                    pane: 7,
+                    state: AgentState::Idle,
+                    agent: Some("claude".into()),
+                    summary: None,
+                    session: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+                    cwd: Some("/tmp/proyecto".into()),
+                })
+            );
+            for src in ["startup", "clear", "compact"] {
+                let p = serde_json::json!({
+                    "source": src,
+                    "session_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "cwd": "/tmp/proyecto",
+                });
+                assert_eq!(hook_request(ev, 7, "claude", &p), None);
+            }
+            assert_eq!(hook_request(ev, 7, "claude", &payload), None);
+        }
+        // Strings vacíos en session_id / cwd se ignoran.
+        let empty = serde_json::json!({ "session_id": "", "cwd": "" });
+        assert_eq!(
+            hook_request("prompt", 7, "claude", &empty),
+            Some(Request::Report {
+                pane: 7,
+                state: AgentState::Working,
+                agent: Some("claude".into()),
+                summary: None,
+                session: None,
+                cwd: None,
+            })
+        );
     }
 
     #[test]

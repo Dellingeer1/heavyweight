@@ -77,7 +77,7 @@ impl App {
                     return Response::error("sin proyecto");
                 };
                 let size = self.window_size_for(self.content_rect(self.main_rect()));
-                self.spawn_pane(pane, cwd, command, size);
+                self.spawn_pane(pane, cwd, command, None, size);
                 self.after_layout_change();
                 Response::Pane {
                     ok: true,

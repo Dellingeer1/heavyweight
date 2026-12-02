@@ -61,18 +61,24 @@ impl Pty {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| user.shell.clone());
 
-        let mut cmd = match &opts.command {
-            Some(c) => {
+        let mut cmd = match (&opts.command, &opts.first_command) {
+            (Some(c), _) => {
                 let mut cmd = Command::new(&shell_path);
                 cmd.args(["-l", "-i", "-c", c]);
                 cmd
             }
-            None if opts.shell.as_deref().is_some_and(|s| !s.is_empty()) => {
+            (None, Some(c)) => {
+                let mut cmd = Command::new(&shell_path);
+                let script = first_command_script(c, &shell_path);
+                cmd.args(["-l", "-i", "-c", &script]);
+                cmd
+            }
+            (None, None) if opts.shell.as_deref().is_some_and(|s| !s.is_empty()) => {
                 let mut cmd = Command::new(&shell_path);
                 cmd.arg("-l");
                 cmd
             }
-            None => default_login_command(&shell_path, &user.user),
+            (None, None) => default_login_command(&shell_path, &user.user),
         };
 
         cmd.stdin(Stdio::from(slave.try_clone()?));
@@ -299,6 +305,13 @@ impl ShellUser {
     }
 }
 
+/// Script para `-c`: corre `cmd` y al terminar reemplaza el shell por uno de
+/// login con el mismo PID. Escapa comillas simples en la ruta del shell.
+fn first_command_script(cmd: &str, shell: &str) -> String {
+    let quoted = shell.replace('\'', "'\\''");
+    format!("{cmd}; exec '{quoted}' -l")
+}
+
 /// Programa y `argv[0]` del shell de login por defecto: el propio shell con
 /// `argv[0]` = `-<nombre>` (`/bin/zsh` → `-zsh`), la convención con la que un
 /// shell se reconoce como de login, igual que cuando lo lanza `login`.
@@ -356,5 +369,21 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "-zsh");
+    }
+
+    #[test]
+    fn first_command_script_escapa_ruta_del_shell() {
+        assert_eq!(
+            first_command_script("claude --resume abc", "/bin/zsh"),
+            "claude --resume abc; exec '/bin/zsh' -l"
+        );
+        assert_eq!(
+            first_command_script("claude --resume abc", "/opt/mi shell/zsh"),
+            "claude --resume abc; exec '/opt/mi shell/zsh' -l"
+        );
+        assert_eq!(
+            first_command_script("claude --resume abc", "/opt/it's a/shell"),
+            "claude --resume abc; exec '/opt/it'\\''s a/shell' -l"
+        );
     }
 }

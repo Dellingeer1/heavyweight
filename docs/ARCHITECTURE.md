@@ -96,6 +96,10 @@ un tema:
   si falta, un `PATH` mínimo que `path_helper` (en `/etc/zprofile`) completa.
   No hay mensaje "Last login" ni registro en `who`/`last`. Con `shell`
   configurado se lanza `SHELL -l`, y con `command`, `SHELL -l -i -c CMD`.
+- Con `SpawnOptions.first_command` (usado para reanudar chats), se lanza
+  `SHELL -l -i -c "<cmd>; exec '<shell>' -l"`: al terminar el comando, `exec`
+  reemplaza el proceso por un shell de login conservando el mismo PID que
+  esperan `has_foreground_process` y la detección de agentes.
 - En todos los casos el PID del hijo directo es el del shell: la detección de
   agentes y `has_foreground_process` comparan el grupo en primer plano con él.
 - La salida del hijo llega por kqueue (`EVFILT_PROC`). Al leer EOF o EIO, el
@@ -193,11 +197,19 @@ un tema:
 Prioridad de las señales:
 
 1. **Autorreporte** por hooks o CLI (`hw report`, `hw hook …`).
-   `hw integration install claude|agy` instala los hooks de Claude Code y de
-   Antigravity CLI. Reemplaza los propios y los de Vord o GerTerm: entradas
-   cuyo primer token es un ejecutable llamado `heavyweight`, `hw`, `vord` o
-   `gerterm` seguido de ` hook ` (en agy, las claves `heavyweight` y `vord`).
-   Antes de escribir deja una copia `*.json.heavyweight-backup`.
+   `hw integration install claude|agy` instala los hooks de Claude Code
+   (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`,
+   `SessionEnd`) y de Antigravity CLI. Reemplaza los propios y los de Vord o
+   GerTerm: entradas cuyo primer token es un ejecutable llamado `heavyweight`,
+   `hw`, `vord` o `gerterm` seguido de ` hook ` (en agy, las claves
+   `heavyweight` y `vord`). Antes de escribir deja una copia
+   `*.json.heavyweight-backup`.
+   En Claude Code, `UserPromptSubmit` (`hw hook prompt`) y `SessionStart`
+   (`hw hook start`, solo cuando `source == "resume"`) envían `session_id` y
+   `cwd`. El reactor emite `ReactorEvent::AgentSession` cuando cambia el id de
+   conversación (sin repetir el mismo id) y `None` cuando recibe `Clear`
+   (`SessionEnd`, p. ej. `/exit` o `/clear`). También se olvida si el agente
+   sale (`Agent { agent: None }`).
 2. **Proceso en primer plano**: `tcgetpgrp` y luego `proc_pidpath` y `KERN_PROCARGS2`.
    Se identifica por (pid, ejecutable) porque `zsh -c` hace `exec` del agente.
    Si el líder del grupo es un wrapper (`node` con flags, `env VAR=… claude`,
@@ -243,14 +255,26 @@ ni comandos), el nombre del agente o la carpeta del pane.
   que las más específicas van primero.
 - Al instalar una versión nueva, el CLI cambia de inmediato pero la app abierta
   sigue siendo la anterior hasta reiniciarla: el protocolo debe seguir siendo
-  compatible (campos nuevos con `#[serde(default)]`).
+  compatible (campos nuevos con `#[serde(default)]`). Por ejemplo,
+  `Request::Report` incluye los campos opcionales `session` y `cwd` (con
+  `#[serde(default, skip_serializing_if = "Option::is_none")]`), que la app
+  anterior ignora y se omiten si no están presentes.
 
 ## Persistencia
 
 `~/.config/heavyweight/session.json` guarda proyectos, tabs (con su nombre manual, si
 lo tienen), árbol de splits, ratios, cwd real de cada shell (vía
-`proc_pidinfo`) y el estado del panel. Se
-escribe de forma atómica (tmp + rename) con un debounce de 2 s.
+`proc_pidinfo`), el estado del panel y, por pane, `resume` (`agent`, `session`,
+`cwd` en `PaneMeta`). Se escribe de forma atómica (tmp + rename) con un debounce
+de 2 s.
+
+`resume` se guarda siempre que el agente reporta un id válido con forma de UUID
+(`hw_core::resume`), aunque `resume_agents` esté apagado, y se borra cuando el
+agente termina (`Agent { agent: None }`) o llega `AgentSession(None)`. Al
+arrancar con `resume_agents = false` se limpian todos los `resume` cargados. Con
+`resume_agents = true`, al lanzar un pane restaurado por primera vez se consume
+su `resume` una sola vez y, si la carpeta existe, se pasa `claude --resume
+<uuid>` en `first_command`.
 
 Migración desde Vord (y GerTerm): en el primer arranque, antes de abrir el
 log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o

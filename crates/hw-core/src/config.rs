@@ -47,6 +47,8 @@ pub struct Config {
     pub confirm_close_working: bool,
     /// Pedir confirmación al salir si hay agentes abiertos o procesos en primer plano.
     pub confirm_quit: bool,
+    /// Al abrir, reanudar los chats de Claude Code que estaban abiertos.
+    pub resume_agents: bool,
     /// Copiar al portapapeles automáticamente al soltar una selección con el mouse.
     pub copy_on_select: bool,
     /// Sonido al cambiar un agente en segundo plano a blocked o listo.
@@ -87,6 +89,7 @@ impl Default for Config {
             new_tab_cwd: NewTabCwd::Pane,
             confirm_close_working: true,
             confirm_quit: true,
+            resume_agents: false,
             copy_on_select: true,
             notify_sound: true,
             notify_bounce: true,
@@ -142,6 +145,7 @@ sidebar_width = 240
 new_tab_cwd = "pane"       # "pane" o "project"
 confirm_close_working = true
 confirm_quit = true
+resume_agents = false      # al abrir, reanuda los chats de Claude Code (requiere hw integration install claude)
 copy_on_select = true      # copiar automáticamente al soltar una selección con el mouse
 notify_sound = true
 notify_bounce = true       # rebote del Dock si la ventana no está activa
@@ -173,6 +177,7 @@ mod tests {
         assert_eq!(c.scrollback, 5000);
         assert!(c.copy_on_select);
         assert!(c.confirm_quit);
+        assert!(!c.resume_agents);
     }
 
     #[test]

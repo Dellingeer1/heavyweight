@@ -33,12 +33,28 @@ impl App {
             }
             return;
         }
-        let cwd = self
-            .session
-            .pane_meta(pane)
-            .map(|m| m.cwd.clone())
-            .unwrap_or_else(paths::home);
-        self.spawn_pane(pane, cwd, None, size);
+        let (cwd, first_command) = if self.config.resume_agents
+            && let Some(meta) = self.session.pane_meta_mut(pane)
+            && let Some(r) = meta.resume.take()
+        {
+            let fallback = meta.cwd.clone();
+            self.schedule_save();
+            if r.cwd.is_dir()
+                && let Some(cmd) = hw_core::resume::command(&r)
+            {
+                (r.cwd, Some(cmd))
+            } else {
+                (fallback, None)
+            }
+        } else {
+            let cwd = self
+                .session
+                .pane_meta(pane)
+                .map(|m| m.cwd.clone())
+                .unwrap_or_else(paths::home);
+            (cwd, None)
+        };
+        self.spawn_pane(pane, cwd, None, first_command, size);
     }
 
     pub(crate) fn spawn_pane(
@@ -46,11 +62,13 @@ impl App {
         pane: PaneId,
         cwd: PathBuf,
         command: Option<String>,
+        first_command: Option<String>,
         size: WindowSize,
     ) {
         let opts = SpawnOptions {
             cwd,
             command,
+            first_command,
             shell: Some(self.config.shell.clone()).filter(|s| !s.is_empty()),
             scrollback: self.config.scrollback,
             size,
@@ -162,13 +180,50 @@ impl App {
                     }
                 }
                 ReactorEvent::ClipboardStore { text } => macos::clipboard_set(&text),
-                ReactorEvent::Agent { pane, agent } => self.agent_changed(pane, agent, &visible),
+                ReactorEvent::Agent { pane, agent } => {
+                    if agent.is_none() {
+                        self.forget_resume(pane);
+                    }
+                    self.agent_changed(pane, agent, &visible);
+                }
+                ReactorEvent::AgentSession { pane, session } => match session {
+                    Some(s) => self.record_resume(pane, s),
+                    None => self.forget_resume(pane),
+                },
                 ReactorEvent::Ipc { client, request } => {
                     let resp = self.ipc(request);
                     self.reactor.ipc_reply(client, resp);
                 }
                 ReactorEvent::Fatal { error } => self.reactor_error = Some(error),
             }
+        }
+    }
+
+    fn record_resume(&mut self, pane: PaneId, session: hw_term::AgentSession) {
+        let Some(meta) = self.session.pane_meta_mut(pane) else {
+            return;
+        };
+        let cwd = match session.cwd {
+            Some(c) if c.is_absolute() => c,
+            _ => meta.cwd.clone(),
+        };
+        let Some(info) = hw_core::resume::ResumeInfo::new(&session.kind, &session.id, cwd) else {
+            return;
+        };
+        if meta.resume.as_ref() != Some(&info) {
+            meta.resume = Some(info);
+            self.schedule_save();
+        }
+    }
+
+    fn forget_resume(&mut self, pane: PaneId) {
+        if self
+            .session
+            .pane_meta_mut(pane)
+            .and_then(|m| m.resume.take())
+            .is_some()
+        {
+            self.schedule_save();
         }
     }
 

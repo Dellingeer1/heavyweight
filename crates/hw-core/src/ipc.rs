@@ -22,6 +22,12 @@ pub enum Request {
         agent: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
+        /// Id de la conversación del agente, para reanudarla.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        /// Carpeta del agente según el hook.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     /// Deja de considerar el pane como agente reportado (vuelve a heurística).
     Clear {
@@ -187,11 +193,45 @@ mod tests {
                 pane: 3,
                 state: AgentState::Blocked,
                 agent: Some("claude".into()),
-                summary: None
+                summary: None,
+                session: None,
+                cwd: None,
             }
         );
         let s = serde_json::to_string(&Request::ListAgents).unwrap();
         assert_eq!(s, r#"{"cmd":"list_agents"}"#);
+    }
+
+    #[test]
+    fn report_session_y_cwd_son_compatibles() {
+        let old: Request =
+            serde_json::from_str(r#"{"cmd":"report","pane":1,"state":"idle"}"#).unwrap();
+        assert_eq!(
+            old,
+            Request::Report {
+                pane: 1,
+                state: AgentState::Idle,
+                agent: None,
+                summary: None,
+                session: None,
+                cwd: None,
+            }
+        );
+        let serialized_old = serde_json::to_string(&old).unwrap();
+        assert!(!serialized_old.contains("\"session\""));
+        assert!(!serialized_old.contains("\"cwd\""));
+
+        let full = Request::Report {
+            pane: 1,
+            state: AgentState::Working,
+            agent: Some("claude".into()),
+            summary: None,
+            session: Some("550e8400-e29b-41d4-a716-446655440000".into()),
+            cwd: Some("/tmp/proyecto".into()),
+        };
+        let s = serde_json::to_string(&full).unwrap();
+        let back: Request = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, full);
     }
 
     #[test]
