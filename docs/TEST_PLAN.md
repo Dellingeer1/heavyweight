@@ -855,6 +855,30 @@ PASS:
   `working`; después de `notification`, en `blocked`; después de `end`, ya
   no aparece.
 
+### E6.9 Abrir proyecto por IPC (`hw open`)
+Usa rutas dentro de `/tmp/hw-test-$USER` (creadas después de `$H start`).
+```sh
+$H start; sleep 2; $H raise
+D=/tmp/hw-test-$USER; mkdir -p $D/proj/.git $D/proj/sub; touch $D/archivo
+Q='import json,sys; print([(p["workspace"], p["tab"], p["cwd"], p["focused"]) for p in json.load(sys.stdin)["panes"]])'
+$H cli open $D/proj; $H cli panes --json | python3 -I -c "$Q"
+$H cli key cmd+alt+1; $H cli open $D/proj; $H cli panes --json | python3 -I -c "$Q"
+$H cli open $D/proj/sub; $H cli panes --json | python3 -I -c "$Q"
+$H cli key cmd+alt+1; $H cli open $D/proj/sub; $H cli panes --json | python3 -I -c "$Q"
+$H cli open ""; echo "exit=$?"
+$H cli open $D/no-existe; echo "exit=$?"
+$H cli open $D/archivo; echo "exit=$?"
+$H cli panes --json | python3 -I -c "$Q"
+$H stop
+```
+PASS:
+- Tras el primer `open`: aparece el proyecto `proj` con 1 tab y su pane con `focused == True`.
+- Tras volver al proyecto 1 y repetir `open $D/proj`: sigue habiendo un solo proyecto `proj` con 1 tab (no se duplica) y su pane vuelve a quedar con `focused == True`.
+- Tras `open $D/proj/sub`: `proj` tiene 2 tabs, el tab 2 queda con `focused == True` y su `cwd` termina en `/proj/sub`.
+- Tras volver al proyecto 1 y reabrir `$D/proj/sub`: `proj` sigue teniendo 2 tabs (no abre un tercero) y vuelve a quedar enfocado el tab 2 (`sub`).
+- `""` imprime `uso: hw open CARPETA` y sale con código `2`.
+- `no-existe` y `archivo` imprimen `hw: no es una carpeta: …`, salen con código `1` y no cambian los panes.
+
 ### E7.1 `exit` cierra el pane; sin panes queda el estado vacío
 ```sh
 P=$($H first-pane); $H run $P 'exit'; sleep 1; $H cli panes; $H snapshot e7-vacio
@@ -1365,6 +1389,7 @@ ejecuta el subagente. Anotar el resultado en el reporte con el ID.
 | M11 | Barra de búsqueda (`⌘F`) con teclas muertas (`´` + `e`) y con el IME japonés (`nihongo`) | El texto en composición se ve dentro de la barra (no en el cursor de la terminal), la ventana de candidatos aparece junto a la barra y lo confirmado queda en la consulta |
 | M12 | Con la barra abierta: clic en `.*`, rueda sobre la barra, clic en el pane, `⌘V` con texto de varias líneas | `.*` alterna regex y vuelve a buscar; la rueda desplaza el pane; el clic en el pane selecciona texto y la barra sigue abierta; `⌘V` pega en la barra solo la primera línea |
 | M10 | `⌘click` en una URL y en un hipervínculo OSC 8 (`printf '\e]8;;https://example.com\e\\enlace\e]8;;\e\\\n'`); luego en uno a `file:///etc/hosts` | Los dos primeros abren el navegador; el de `file://` no abre nada y muestra el aviso "No se abren enlaces file" |
+| M13 | Servicio de Finder "Abrir en Heavyweight" (con `Heavyweight.app` instalada tras `./scripts/bundle.sh --install`, actúa sobre la instancia real): clic derecho en una carpeta nueva, en la misma otra vez, en una subcarpeta de un repo abierto, y con la app cerrada (arranque en frío) | En todos los casos Heavyweight pasa al frente; la carpeta nueva crea proyecto, la repetida solo lo activa, la subcarpeta agrega un tab, y en frío abre la app y aplica la carpeta al aparecer la ventana |
 
 ---
 

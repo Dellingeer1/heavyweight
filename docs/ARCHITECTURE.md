@@ -26,7 +26,14 @@
 `App` y su estado están en `lib.rs`; cada módulo agrega métodos a `App` sobre
 un tema:
 
-- `app`: ciclo de eventos de winit, armado y envío del frame, cierre.
+- `app`: ciclo de eventos de winit, armado y envío del frame, cierre; también
+  `open_folders`, `raise_window` y `pending_open` (para carpetas recibidas en
+  arranque en frío antes de `resumed`).
+- `macos`: integraciones con AppKit (portapapeles, diálogos, Dock, sonidos,
+  activación de la app con `activate_app`, observador de pantallas y
+  `ServicesProvider`, registrado con `setServicesProvider` antes de `run_app`
+  para atender el servicio `openFolder` de Finder declarado en
+  `assets/Info.plist`).
 - `panes`: lanzar shells, escribir la entrada, procesar la salida del reactor
   y los cambios de estado de los agentes.
 - `actions`, `keyboard`, `mouse`, `tab_edit`: entrada del usuario. `keys`
@@ -50,6 +57,20 @@ un tema:
   `view/titles`, `view::find_bar::{bar_rect, covered_cells}`, `find`, las
   reglas de `find_bar` (`should_close`, `status_text`, `step_index`) y
   `settings` (`step_focus` y la tabla de interruptores `TOGGLES`).
+
+Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
+`App::open_folders` actualiza antes los directorios reales de los panes vivos
+con `sync_pane_cwds` (`session_io`) y luego llama a `Session::open_folder`
+(`hw-core/src/model.rs`). Esta calcula `project_root` (el repositorio git que
+contiene la carpeta, sin subir más allá del home, o la propia carpeta): si ya hay
+un proyecto con esa raíz lo activa —sin crear nada si coincide con la raíz; si
+es una subcarpeta, busca primero en ese proyecto un pane cuyo `cwd == path` (en
+cualquier tab o split) y lo enfoca, o abre un tab nuevo con `cwd = path` solo si
+no hay ninguno—; si no existe, crea un proyecto nuevo. En el arranque en frío
+desde Finder, si `UserEvent::OpenFolders` llega antes de que `resumed` cree la
+ventana (`window.is_none()`), `open_folders` guarda las rutas en
+`pending_open` y `resumed` las aplica al final, antes del primer redraw,
+trayendo la ventana al frente (`raise_window`).
 
 ## Flujo de datos
 
@@ -246,7 +267,10 @@ ni comandos), el nombre del agente o la carpeta del pane.
 ## IPC
 
 - JSON por líneas sobre un socket Unix (`hw_core::ipc`). El reactor responde
-  directamente `ping`, `report` y `clear`, y reenvía el resto a la UI.
+  directamente `ping`, `report` y `clear`, y reenvía el resto a la UI (entre
+  ellas `open_project`, que valida que la ruta sea carpeta, aplica
+  `open_folders` y trae la ventana al frente; ningún hook la usa, y una app
+  anterior responde "petición inválida").
 - Las respuestas nunca bloquean: cada cliente tiene un buffer de salida y el
   socket se escribe solo cuando acepta datos. Un cliente que cierra su
   escritura (`SHUT_WR`) sigue registrado hasta recibir sus respuestas.

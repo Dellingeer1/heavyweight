@@ -126,10 +126,16 @@ impl App {
                 }
             }
             Request::Raise => {
-                if let Some(w) = &self.window {
-                    w.set_minimized(false);
-                    w.focus_window();
+                self.raise_window();
+                Response::ok()
+            }
+            Request::OpenProject { path } => {
+                let raw = PathBuf::from(path);
+                let canon = std::fs::canonicalize(&raw).unwrap_or(raw);
+                if !canon.is_dir() {
+                    return Response::error(format!("no es una carpeta: {}", canon.display()));
                 }
+                self.open_folders(vec![canon]);
                 Response::ok()
             }
             Request::Stats { reset } => Response::Stats {

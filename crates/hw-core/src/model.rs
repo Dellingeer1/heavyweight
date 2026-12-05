@@ -221,6 +221,37 @@ impl Session {
             .collect()
     }
 
+    /// Abre una carpeta en la sesión según la raíz de su proyecto:
+    /// - Si ya hay un proyecto con la misma raíz, lo activa. Si `path` es esa
+    ///   raíz, no crea nada y devuelve `None`. Si es una subcarpeta, busca
+    ///   primero un pane existente en ese proyecto cuyo `cwd == path` (en
+    ///   cualquier tab, incluso dentro de splits) y, si existe, lo enfoca y
+    ///   devuelve `None`; solo si no existe agrega un tab nuevo con
+    ///   `cwd = path`, lo deja activo y devuelve su pane.
+    /// - Si no existe, crea el proyecto con [`Self::add_workspace`] y devuelve
+    ///   su pane.
+    pub fn open_folder(&mut self, path: PathBuf) -> Option<PaneId> {
+        let root = project_root(&path);
+        if let Some(i) = self.workspaces.iter().position(|w| w.root == root) {
+            self.active = i;
+            if path == root {
+                return None;
+            }
+            let existing = self.workspaces[i].tabs.iter().find_map(|t| {
+                t.tree
+                    .leaves()
+                    .into_iter()
+                    .find(|p| t.panes.get(p).is_some_and(|m| m.cwd == path))
+            });
+            if let Some(pane) = existing {
+                self.focus_pane(pane);
+                return None;
+            }
+            return self.add_tab(path);
+        }
+        Some(self.add_workspace(path))
+    }
+
     /// Crea un proyecto con un tab y un pane. Devuelve el pane creado.
     /// El proyecto (raíz y nombre) se deduce de `cwd`.
     pub fn add_workspace(&mut self, cwd: PathBuf) -> PaneId {
@@ -448,6 +479,98 @@ mod tests {
         assert_eq!(project_name(&base.join("repo")), "repo");
         assert_eq!(project_root(&base), base);
         assert_eq!(project_name(&crate::paths::home()), "~");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn open_folder_rules() {
+        let base = std::env::temp_dir().join(format!("hw-open-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let sub = repo.join("src");
+        let otro = base.join("otro");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&otro).unwrap();
+
+        let mut s = Session::new();
+
+        // Carpeta nueva: crea proyecto y devuelve su pane.
+        let p1 = s.open_folder(repo.clone()).expect("debe crear pane");
+        assert_eq!(s.workspaces.len(), 1);
+        assert_eq!(s.active, 0);
+        assert_eq!(s.workspaces[0].root, repo);
+        assert_eq!(s.focused_pane(), Some(p1));
+
+        // Misma carpeta dos veces: no duplica ni crea tab.
+        assert_eq!(s.open_folder(repo.clone()), None);
+        assert_eq!(s.workspaces.len(), 1);
+        assert_eq!(s.workspaces[0].tabs.len(), 1);
+        assert_eq!(s.active, 0);
+
+        // Subcarpeta de un repo ya abierto: agrega tab en ese proyecto con cwd = sub.
+        let p2 = s.open_folder(sub.clone()).expect("debe crear tab");
+        assert_eq!(s.workspaces.len(), 1);
+        assert_eq!(s.workspaces[0].tabs.len(), 2);
+        assert_eq!(s.workspaces[0].active_tab, 1);
+        assert_eq!(s.focused_pane(), Some(p2));
+        assert_eq!(s.pane_meta(p2).unwrap().cwd, sub);
+
+        // Reabrir la misma subcarpeta desde otro tab no crea tab y enfoca el existente.
+        assert!(s.focus_pane(p1));
+        assert_eq!(s.workspaces[0].active_tab, 0);
+        assert_eq!(s.open_folder(sub.clone()), None);
+        assert_eq!(s.workspaces[0].tabs.len(), 2);
+        assert_eq!(s.workspaces[0].active_tab, 1);
+        assert_eq!(s.focused_pane(), Some(p2));
+
+        // Un pane con ese cwd dentro de un split también se reutiliza.
+        let sub_split = repo.join("tests");
+        std::fs::create_dir_all(&sub_split).unwrap();
+        assert!(s.focus_pane(p1));
+        let p_split = s
+            .split_focused(SplitDir::Horizontal, sub_split.clone())
+            .expect("debe dividir pane");
+        assert!(s.focus_pane(p2));
+        assert_eq!(s.workspaces[0].active_tab, 1);
+        assert_eq!(s.open_folder(sub_split.clone()), None);
+        assert_eq!(s.workspaces[0].tabs.len(), 2);
+        assert_eq!(s.workspaces[0].active_tab, 0);
+        assert_eq!(s.focused_pane(), Some(p_split));
+
+        // Varias carpetas seguidas: la última queda activa; volver a abrir la
+        // primera solo la reactiva sin duplicar ni crear tabs.
+        let tercero = base.join("tercero");
+        std::fs::create_dir_all(&tercero).unwrap();
+        let p3 = s
+            .open_folder(otro.clone())
+            .expect("debe crear segundo proyecto");
+        let p4 = s
+            .open_folder(tercero.clone())
+            .expect("debe crear tercer proyecto");
+        assert_eq!(s.workspaces.len(), 3);
+        assert_eq!(s.active, 2);
+        assert_eq!(s.workspaces[1].root, otro);
+        assert_eq!(s.workspaces[2].root, tercero);
+        assert_ne!(p3, p4);
+        assert_eq!(s.focused_pane(), Some(p4));
+
+        // Reabrir la subcarpeta desde otro proyecto vuelve al proyecto, tab y pane existentes.
+        assert_eq!(s.open_folder(sub.clone()), None);
+        assert_eq!(s.workspaces.len(), 3);
+        assert_eq!(s.active, 0);
+        assert_eq!(s.workspaces[0].tabs.len(), 2);
+        assert_eq!(s.workspaces[0].active_tab, 1);
+        assert_eq!(s.focused_pane(), Some(p2));
+
+        // Volver a abrir la raíz desde otro proyecto la activa sin crear nada.
+        assert_eq!(s.open_folder(otro.clone()), None);
+        assert_eq!(s.active, 1);
+        assert_eq!(s.open_folder(repo.clone()), None);
+        assert_eq!(s.workspaces.len(), 3);
+        assert_eq!(s.active, 0);
+        assert_eq!(s.workspaces[0].tabs.len(), 2);
+
         let _ = std::fs::remove_dir_all(&base);
     }
 

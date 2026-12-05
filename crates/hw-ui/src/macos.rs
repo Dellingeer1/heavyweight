@@ -1,17 +1,26 @@
 //! Integraciones con AppKit: portapapeles, diálogos, Dock, sonidos y estado de las pantallas.
 
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
-use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponse, NSPasteboard,
-    NSPasteboardTypeString, NSRequestUserAttentionType, NSSound, NSView, NSWorkspace,
-    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
+    NSPasteboardTypeString, NSPasteboardURLReadingFileURLsOnlyKey, NSRequestUserAttentionType,
+    NSSound, NSView, NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceScreensDidWakeNotification,
 };
-use objc2_foundation::{NSNotification, NSOperationQueue, NSString, NSURL};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNotification, NSNumber, NSObject, NSOperationQueue, NSString, NSURL,
+};
+use winit::event_loop::EventLoopProxy;
+
+use crate::UserEvent;
 
 pub fn clipboard_get() -> Option<String> {
     let pb = NSPasteboard::generalPasteboard();
@@ -42,6 +51,15 @@ pub fn request_attention() {
     };
     let app = NSApplication::sharedApplication(mtm);
     app.requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+}
+
+/// Activa la aplicación para traerla al primer plano (p. ej. cuando llega un
+/// pedido desde Finder o el IPC).
+pub fn activate_app() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    NSApplication::sharedApplication(mtm).activate();
 }
 
 pub fn play_sound(name: &str) {
@@ -164,4 +182,124 @@ pub fn observe_screens(on_change: impl Fn(bool) + 'static) {
         // El observador vive lo que la app.
         std::mem::forget(token);
     }
+}
+
+struct ServicesIvars {
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+define_class!(
+    // SAFETY:
+    // - `NSObject` no tiene requisitos especiales de subclase.
+    // - `ServicesProvider` no implementa `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ServicesIvars]
+    struct ServicesProvider;
+
+    impl ServicesProvider {
+        /// Selector declarado en `Info.plist` (`NSMessage = openFolder`).
+        /// Recibe las carpetas enviadas por Finder en el pasteboard.
+        #[unsafe(method(openFolder:userData:error:))]
+        fn open_folder(
+            &self,
+            pboard: Option<&NSPasteboard>,
+            _user_data: Option<&NSString>,
+            error: *mut *mut NSString,
+        ) {
+            let folders = pboard.map(read_folders_from_pasteboard).unwrap_or_default();
+            if folders.is_empty() {
+                if !error.is_null() {
+                    // SAFETY: AppKit pasa un `NSString **` válido cuando pide el
+                    // mensaje de error; la convención de NSServices espera un
+                    // objeto autoreleased (+0).
+                    unsafe {
+                        *error = Retained::autorelease_ptr(NSString::from_str(
+                            "No se recibieron carpetas para abrir en Heavyweight.",
+                        ));
+                    }
+                }
+                return;
+            }
+            if let Err(e) = self.ivars().proxy.send_event(UserEvent::OpenFolders(folders)) {
+                log::warn!("no se pudo reenviar el servicio de Finder al event loop: {e}");
+            }
+        }
+    }
+);
+
+impl ServicesProvider {
+    fn new(mtm: MainThreadMarker, proxy: EventLoopProxy<UserEvent>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(ServicesIvars { proxy });
+        // SAFETY: `NSObject::init` siempre devuelve una instancia válida.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+fn read_folders_from_pasteboard(pboard: &NSPasteboard) -> Vec<PathBuf> {
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    let yes = NSNumber::new_bool(true);
+    let yes_obj: &AnyObject = yes.as_ref();
+    // SAFETY: `NSPasteboardURLReadingFileURLsOnlyKey` es una constante global de AppKit.
+    let key = unsafe { NSPasteboardURLReadingFileURLsOnlyKey };
+    let options = NSDictionary::from_slices(&[key], &[yes_obj]);
+    // SAFETY: `classes` contiene `NSURL` (que implementa `NSPasteboardReading`) y
+    // `options` usa la clave de lectura documentada con un `NSNumber` booleano.
+    let Some(objects) = (unsafe { pboard.readObjectsForClasses_options(&classes, Some(&options)) })
+    else {
+        return Vec::new();
+    };
+    let mut folders = Vec::new();
+    for obj in objects {
+        if let Ok(url) = obj.downcast::<NSURL>()
+            && url.isFileURL()
+        {
+            let resolved = url.filePathURL();
+            let target = resolved.as_deref().unwrap_or(&url);
+            if let Some(p) = target.path() {
+                let path = PathBuf::from(p.to_string());
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    log::warn!(
+                        "el servicio de Finder ignoró una ruta que no es carpeta: {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    folders
+}
+
+/// Mantiene vivo al proveedor de servicios de macOS mientras dure la aplicación.
+pub struct ServicesRegistration {
+    _provider: Retained<ServicesProvider>,
+}
+
+impl Drop for ServicesRegistration {
+    fn drop(&mut self) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            // SAFETY: pasar `None` desregistra el proveedor al salir.
+            unsafe { NSApplication::sharedApplication(mtm).setServicesProvider(None) };
+        }
+    }
+}
+
+/// Registra el servicio de Finder "Abrir en Heavyweight" en `NSApplication`.
+/// Debe llamarse en el hilo principal antes de `EventLoop::run_app` para atender
+/// también lanzamientos en frío.
+pub fn register_services_provider(
+    proxy: EventLoopProxy<UserEvent>,
+) -> Option<ServicesRegistration> {
+    let mtm = MainThreadMarker::new()?;
+    let provider = ServicesProvider::new(mtm, proxy);
+    let app = NSApplication::sharedApplication(mtm);
+    let obj: &AnyObject = provider.as_ref();
+    // SAFETY: `provider` hereda de `NSObject`, implementa `openFolder:userData:error:`
+    // y permanece vivo mientras exista el `ServicesRegistration` devuelto.
+    unsafe { app.setServicesProvider(Some(obj)) };
+    Some(ServicesRegistration {
+        _provider: provider,
+    })
 }

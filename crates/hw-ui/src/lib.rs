@@ -65,6 +65,8 @@ pub enum UserEvent {
     FatalAck,
     /// Las pantallas se apagaron (`true`) o se encendieron (`false`).
     ScreensAsleep(bool),
+    /// Carpetas recibidas del servicio de Finder "Abrir en Heavyweight".
+    OpenFolders(Vec<PathBuf>),
 }
 
 pub struct AgentUi {
@@ -160,6 +162,8 @@ pub struct App {
     first_frame_logged: bool,
     /// Entrada simulada por el IPC, en orden (ver `keyboard::PendingInput`).
     pending_input: Vec<PendingInput>,
+    /// Carpetas recibidas antes de que exista la ventana (arranque en frío).
+    pending_open: Vec<PathBuf>,
     project_refresh_at: Option<Instant>,
     stats: UiStats,
     input_probe: Option<InputProbe>,
@@ -177,6 +181,7 @@ pub fn run(
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     builder.with_default_menu(false);
     let event_loop = builder.build().map_err(|e| e.to_string())?;
+    let _services = macos::register_services_provider(event_loop.create_proxy());
 
     let mut theme = Theme::one_dark();
     theme.apply(&config.colors);
@@ -207,12 +212,7 @@ pub fn run(
     let agent_keys = AgentKeys::new(&config.agent_keys);
     let mut session = session;
     if let Some(path) = open {
-        match session.workspaces.iter().position(|w| w.root == path) {
-            Some(i) => session.active = i,
-            None => {
-                session.add_workspace(path);
-            }
-        }
+        session.open_folder(path);
     }
     if session.workspaces.is_empty() {
         let cwd = std::env::current_dir()
@@ -276,6 +276,7 @@ pub fn run(
         startup: Instant::now(),
         first_frame_logged: false,
         pending_input: Vec::new(),
+        pending_open: Vec::new(),
         project_refresh_at: None,
         stats: UiStats::default(),
         input_probe: None,

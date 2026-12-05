@@ -114,6 +114,29 @@ comandos), el nombre del agente o la carpeta del pane.
 Al arrastrar una selección por encima o por debajo del pane, el scrollback se
 desplaza, más rápido cuanto más lejos del borde.
 
+### Proyectos
+
+Además de `⌘N`, puedes abrir una carpeta en Heavyweight desde Finder (clic
+derecho en una carpeta → *Servicios* o *Acciones rápidas* → **Abrir en
+Heavyweight**), con `hw open CARPETA` en la instancia actual o al arrancar con
+`hw CARPETA`. En los tres casos se aplica la misma regla:
+
+- La raíz del proyecto es el repositorio git que contiene la carpeta (o la
+  propia carpeta si no hay repo): si ya hay un proyecto con esa raíz, se activa
+  (si la carpeta es la raíz no crea nada; si es una subcarpeta, enfoca el pane
+  que ya esté en esa carpeta o, si no hay ninguno, abre un tab nuevo en ella).
+- Si no hay ningún proyecto con esa raíz, se crea un proyecto nuevo.
+- Desde Finder y `hw open`, la ventana pasa al frente (si la app estaba cerrada
+  al usar el servicio de Finder, macOS la abre y aplica la carpeta apenas
+  aparece la ventana).
+
+`./scripts/bundle.sh --install` ejecuta `/System/Library/CoreServices/pbs -update`
+para registrar el servicio. Si **Abrir en Heavyweight** no aparece en Finder
+después de instalar, puedes ejecutar `/System/Library/CoreServices/pbs -update` o
+habilitarlo en **Ajustes del Sistema → Teclado → Atajos de teclado… → Servicios**
+(en español latinoamericano: **Configuración del Sistema → Teclado → Funciones
+rápidas de teclado… → Servicios**).
+
 ### Búsqueda
 
 `⌘F` abre una barra arriba a la derecha del pane; si ya está abierta, vuelve a
@@ -200,6 +223,8 @@ hooks instalados por Vord sigan funcionando. El CLI lee `HEAVYWEIGHT_*` y, si
 falta, `VORD_*`.
 
 ```sh
+hw [CARPETA]                              # abre la app (y el proyecto CARPETA; subcarpeta de repo abierto: tab nuevo)
+hw open CARPETA                           # abre CARPETA en la instancia actual (misma regla; error si no es carpeta)
 hw agents                                 # agentes y estado
 hw panes                                  # panes, cwd, agente
 hw report --state blocked --agent mi-agente

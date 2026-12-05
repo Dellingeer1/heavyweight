@@ -23,9 +23,8 @@ impl App {
         self.save_at = Some(Instant::now() + SAVE_DEBOUNCE);
     }
 
-    pub(crate) fn save_session(&mut self) {
-        self.save_at = None;
-        // Actualizar cwd reales antes de guardar.
+    /// Actualiza en `PaneMeta` el `cwd` real de cada pane vivo.
+    pub(crate) fn sync_pane_cwds(&mut self) {
         let cwds: Vec<(PaneId, PathBuf)> = self
             .panes
             .iter()
@@ -36,6 +35,11 @@ impl App {
                 m.cwd = cwd;
             }
         }
+    }
+
+    pub(crate) fn save_session(&mut self) {
+        self.save_at = None;
+        self.sync_pane_cwds();
         if let Err(e) = persist::save(&paths::session_file(), &self.session) {
             log::warn!("no se pudo guardar la sesión: {e}");
         }

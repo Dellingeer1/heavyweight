@@ -43,6 +43,8 @@ if [ "${1:-}" = "--install" ]; then
   # hooks ya instalados apuntan a su ejecutable. Se quita en la 1.2.
   rm -rf "/Applications/Heavyweight.app" "/Applications/GerTerm.app" "$HOME/Applications/GerTerm.app"
   cp -R "$APP" "/Applications/"
+  # Refresca el registro de servicios de Finder ("Abrir en Heavyweight").
+  /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
   mkdir -p "$HOME/.local/bin"
   ln -sf "$EXE" "$HOME/.local/bin/hw"
   ln -sf "$EXE" "$HOME/.local/bin/vord"

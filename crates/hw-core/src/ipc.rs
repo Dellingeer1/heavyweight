@@ -68,6 +68,11 @@ pub enum Request {
     },
     /// Trae la ventana al frente y la activa.
     Raise,
+    /// Abre una carpeta como proyecto (o activa el existente) y trae la ventana
+    /// al frente. Ningún hook la usa: la app anterior responde "petición inválida".
+    OpenProject {
+        path: String,
+    },
     /// Depuración: guarda un PNG de la ventana (render fuera de pantalla).
     Snapshot {
         path: String,
@@ -271,6 +276,16 @@ mod tests {
         assert_eq!(r, Request::Type { text: "x".into() });
         let s = serde_json::to_string(&Request::Type { text: "API".into() }).unwrap();
         assert_eq!(s, r#"{"cmd":"type","text":"API"}"#);
+    }
+
+    #[test]
+    fn open_project_request() {
+        let req = Request::OpenProject {
+            path: "/tmp/mi-proyecto".into(),
+        };
+        let json = r#"{"cmd":"open_project","path":"/tmp/mi-proyecto"}"#;
+        assert_eq!(serde_json::to_string(&req).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Request>(json).unwrap(), req);
     }
 
     #[test]

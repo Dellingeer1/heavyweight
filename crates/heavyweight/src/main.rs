@@ -15,6 +15,7 @@ Heavyweight — terminal nativa para programar con agentes
 
 USO:
   hw [CARPETA]                   Abre la app (y el proyecto CARPETA)
+  hw open CARPETA                Abre CARPETA como proyecto en la instancia actual
   hw agents [--json]             Lista agentes y su estado
   hw panes [--json]              Lista panes (* enfocado, v visible, - sin lanzar)
   hw report --state S [--agent A] [--pane N] [--summary T]
@@ -71,6 +72,24 @@ fn main() {
             true,
         ),
         Some("raise") => cli(Request::Raise, false),
+        Some("open") => match args.get(1).map(String::as_str) {
+            Some(path) if !path.is_empty() => {
+                let p = PathBuf::from(path);
+                let p = std::fs::canonicalize(&p)
+                    .or_else(|_| std::path::absolute(&p))
+                    .unwrap_or(p);
+                cli(
+                    Request::OpenProject {
+                        path: p.display().to_string(),
+                    },
+                    false,
+                )
+            }
+            _ => {
+                eprintln!("uso: hw open CARPETA");
+                2
+            }
+        },
         Some("report") => report(&args[1..]),
         Some("clear") => match pane_arg(&args[1..]) {
             Some(pane) => cli(Request::Clear { pane }, false),

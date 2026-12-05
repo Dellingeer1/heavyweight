@@ -70,6 +70,10 @@ impl ApplicationHandler<UserEvent> for App {
             let _ = proxy.send_event(UserEvent::ScreensAsleep(asleep));
         });
         self.window = Some(window.clone());
+        if !self.pending_open.is_empty() {
+            let paths = std::mem::take(&mut self.pending_open);
+            self.open_folders(paths);
+        }
         log::info!("ventana lista en {:?}", self.startup.elapsed());
         window.request_redraw();
     }
@@ -111,6 +115,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.invalidate_all();
                 }
             }
+            UserEvent::OpenFolders(paths) => self.open_folders(paths),
         }
         self.maybe_redraw();
     }
@@ -306,6 +311,40 @@ impl App {
     /// apagadas. No se dibuja ni se anima.
     pub(crate) fn hidden(&self) -> bool {
         self.occluded || self.screens_asleep
+    }
+
+    /// Activa la app, desminimiza la ventana si hacía falta y la trae al frente.
+    pub(crate) fn raise_window(&self) {
+        macos::activate_app();
+        if let Some(w) = &self.window {
+            w.set_minimized(false);
+            w.focus_window();
+        }
+    }
+
+    /// Abre una o más carpetas en la sesión (vía servicio de Finder o IPC) y
+    /// trae la ventana al frente. Si llega antes de `resumed`, las guarda para
+    /// aplicarlas apenas se cree la ventana.
+    pub(crate) fn open_folders(&mut self, paths: Vec<std::path::PathBuf>) {
+        if self.window.is_none() {
+            self.pending_open.extend(paths);
+            return;
+        }
+        self.sync_pane_cwds();
+        let mut opened = false;
+        for raw in paths {
+            let path = std::fs::canonicalize(&raw).unwrap_or(raw);
+            if !path.is_dir() {
+                log::warn!("se ignora ruta que no es carpeta: {}", path.display());
+                continue;
+            }
+            self.session.open_folder(path);
+            opened = true;
+        }
+        if opened {
+            self.after_layout_change();
+            self.raise_window();
+        }
     }
 
     fn maybe_redraw(&mut self) {
