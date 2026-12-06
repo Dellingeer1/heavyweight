@@ -214,13 +214,7 @@ pub fn run(
     if let Some(path) = open {
         session.open_folder(path);
     }
-    if session.workspaces.is_empty() {
-        let cwd = std::env::current_dir()
-            .ok()
-            .filter(|p| p != &PathBuf::from("/"))
-            .unwrap_or_else(paths::home);
-        session.add_workspace(cwd);
-    }
+    ensure_startup_pane(&mut session);
     if !config.resume_agents {
         session.clear_resume();
     }
@@ -285,11 +279,73 @@ pub fn run(
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
 }
 
+fn ensure_startup_pane(session: &mut Session) {
+    if !session.all_panes().is_empty() {
+        return;
+    }
+    if let Some(root) = session.active_workspace().map(|w| w.root.clone()) {
+        session.add_tab(root);
+    } else {
+        let cwd = std::env::current_dir()
+            .ok()
+            .filter(|p| p != &PathBuf::from("/"))
+            .unwrap_or_else(paths::home);
+        session.add_workspace(cwd);
+    }
+}
+
 fn option_as_alt(o: OptionAsAlt) -> WOptionAsAlt {
     match o {
         OptionAsAlt::None => WOptionAsAlt::None,
         OptionAsAlt::Left => WOptionAsAlt::OnlyLeft,
         OptionAsAlt::Right => WOptionAsAlt::OnlyRight,
         OptionAsAlt::Both => WOptionAsAlt::Both,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_opens_tab_in_active_empty_workspace() {
+        let mut s = Session::new();
+        let p1 = s.add_workspace("/tmp/uno".into());
+        let p2 = s.add_workspace("/tmp/dos".into());
+        assert!(s.remove_pane(p1));
+        assert!(s.remove_pane(p2));
+        s.active = 1;
+
+        ensure_startup_pane(&mut s);
+
+        assert_eq!(s.workspaces.len(), 2);
+        assert_eq!(s.active, 1);
+        assert!(s.workspaces[0].tabs.is_empty());
+        assert_eq!(s.workspaces[1].tabs.len(), 1);
+        let pane = s.focused_pane().unwrap();
+        assert_eq!(s.pane_meta(pane).unwrap().cwd, PathBuf::from("/tmp/dos"));
+    }
+
+    #[test]
+    fn startup_keeps_session_when_any_pane_exists() {
+        let mut s = Session::new();
+        let _p1 = s.add_workspace("/tmp/uno".into());
+        let p2 = s.add_workspace("/tmp/dos".into());
+        assert!(s.remove_pane(p2));
+        s.active = 1;
+
+        ensure_startup_pane(&mut s);
+
+        assert_eq!(s.workspaces[0].tabs.len(), 1);
+        assert!(s.workspaces[1].tabs.is_empty());
+        assert_eq!(s.active, 1);
+    }
+
+    #[test]
+    fn startup_creates_workspace_when_session_is_empty() {
+        let mut s = Session::new();
+        ensure_startup_pane(&mut s);
+        assert_eq!(s.workspaces.len(), 1);
+        assert_eq!(s.workspaces[0].tabs.len(), 1);
     }
 }

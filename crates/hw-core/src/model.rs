@@ -222,18 +222,23 @@ impl Session {
     }
 
     /// Abre una carpeta en la sesión según la raíz de su proyecto:
-    /// - Si ya hay un proyecto con la misma raíz, lo activa. Si `path` es esa
-    ///   raíz, no crea nada y devuelve `None`. Si es una subcarpeta, busca
-    ///   primero un pane existente en ese proyecto cuyo `cwd == path` (en
-    ///   cualquier tab, incluso dentro de splits) y, si existe, lo enfoca y
-    ///   devuelve `None`; solo si no existe agrega un tab nuevo con
-    ///   `cwd = path`, lo deja activo y devuelve su pane.
+    /// - Si ya hay un proyecto con la misma raíz, lo activa. Si no tiene
+    ///   terminales, abre un tab nuevo en `path`, lo deja activo y devuelve su
+    ///   pane. Si ya tiene terminales y `path` es esa raíz, no crea nada y
+    ///   devuelve `None`. Si es una subcarpeta, busca primero un pane existente
+    ///   en ese proyecto cuyo `cwd == path` (en cualquier tab, incluso dentro
+    ///   de splits) y, si existe, lo enfoca y devuelve `None`; solo si no
+    ///   existe agrega un tab nuevo con `cwd = path`, lo deja activo y devuelve
+    ///   su pane.
     /// - Si no existe, crea el proyecto con [`Self::add_workspace`] y devuelve
     ///   su pane.
     pub fn open_folder(&mut self, path: PathBuf) -> Option<PaneId> {
         let root = project_root(&path);
         if let Some(i) = self.workspaces.iter().position(|w| w.root == root) {
             self.active = i;
+            if self.workspaces[i].tabs.is_empty() {
+                return self.add_tab(path);
+            }
             if path == root {
                 return None;
             }
@@ -310,6 +315,7 @@ impl Session {
 
     /// Divide el pane enfocado del tab activo.
     pub fn split_focused(&mut self, dir: SplitDir, cwd: PathBuf) -> Option<PaneId> {
+        self.active_tab()?;
         let pid = PaneId(self.alloc_id());
         let tab = self.active_tab_mut()?;
         let target = tab.focused;
@@ -329,8 +335,8 @@ impl Session {
         Some(pid)
     }
 
-    /// Quita un pane del modelo. Cierra el tab o el proyecto si quedan vacíos.
-    /// Devuelve `true` si se quitó.
+    /// Quita un pane del modelo. Cierra el tab si queda vacío, pero mantiene el
+    /// proyecto. Devuelve `true` si se quitó.
     pub fn remove_pane(&mut self, pane: PaneId) -> bool {
         let Some(loc) = self.locate(pane) else {
             return false;
@@ -354,15 +360,20 @@ impl Session {
                 } else if ws.active_tab > loc.tab {
                     ws.active_tab -= 1;
                 }
-                if ws.tabs.is_empty() {
-                    self.workspaces.remove(loc.workspace);
-                    if self.active >= self.workspaces.len() {
-                        self.active = self.workspaces.len().saturating_sub(1);
-                    } else if self.active > loc.workspace {
-                        self.active -= 1;
-                    }
-                }
             }
+        }
+        true
+    }
+
+    pub fn remove_workspace(&mut self, id: WorkspaceId) -> bool {
+        let Some(idx) = self.workspaces.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        self.workspaces.remove(idx);
+        if self.active >= self.workspaces.len() {
+            self.active = self.workspaces.len().saturating_sub(1);
+        } else if self.active > idx {
+            self.active -= 1;
         }
         true
     }
@@ -436,7 +447,6 @@ impl Session {
 
     /// Corrige índices fuera de rango tras cargar una sesión.
     pub fn sanitize(&mut self) {
-        self.workspaces.retain(|w| !w.tabs.is_empty());
         for w in &mut self.workspaces {
             if w.active_tab >= w.tabs.len() {
                 w.active_tab = 0;
@@ -591,7 +601,7 @@ mod tests {
             .split_focused(SplitDir::Horizontal, "/tmp/a".into())
             .unwrap();
         assert_eq!(s.focused_pane(), Some(p3));
-        let _q1 = s.add_workspace("/tmp/b".into());
+        let q1 = s.add_workspace("/tmp/b".into());
         assert_eq!(s.active, 1);
         assert!(s.focus_pane(p2));
         assert_eq!(s.active, 0);
@@ -601,8 +611,113 @@ mod tests {
         assert!(s.remove_pane(p2));
         assert_eq!(s.workspaces[0].tabs.len(), 1);
         assert!(s.remove_pane(p1));
+        assert_eq!(s.workspaces.len(), 2);
+        assert_eq!(s.active, 0);
+        assert_eq!(s.workspaces[0].name, "a");
+        assert!(s.workspaces[0].tabs.is_empty());
+        assert_eq!(s.workspaces[0].active_tab, 0);
+        assert_eq!(s.active_tab(), None);
+        assert_eq!(s.focused_pane(), None);
+        assert_eq!(s.workspaces[1].name, "b");
+        assert_eq!(s.workspaces[1].tabs.len(), 1);
+        assert_eq!(s.workspaces[1].active_tab().unwrap().focused, q1);
+    }
+
+    #[test]
+    fn remove_workspace_adjusts_active() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/a".into());
+        s.add_workspace("/tmp/b".into());
+        s.add_workspace("/tmp/c".into());
+        s.add_workspace("/tmp/d".into());
+        let ids: Vec<WorkspaceId> = s.workspaces.iter().map(|w| w.id).collect();
+        s.active = 2;
+
+        assert!(!s.remove_workspace(WorkspaceId(999)));
+        assert_eq!(s.workspaces.len(), 4);
+        assert_eq!(s.active, 2);
+
+        assert!(s.remove_workspace(ids[0]));
+        assert_eq!(s.active, 1);
+        assert_eq!(s.active_workspace().unwrap().name, "c");
+
+        assert!(s.remove_workspace(ids[3]));
+        assert_eq!(s.active, 1);
+        assert_eq!(s.active_workspace().unwrap().name, "c");
+
+        assert!(s.remove_workspace(ids[2]));
         assert_eq!(s.workspaces.len(), 1);
-        assert_eq!(s.workspaces[0].name, "b");
+        assert_eq!(s.active, 0);
+        assert_eq!(s.active_workspace().unwrap().name, "b");
+
+        s.add_workspace("/tmp/e".into());
+        let id_b = s.workspaces[0].id;
+        let id_e = s.workspaces[1].id;
+        s.active = 0;
+        assert!(s.remove_workspace(id_b));
+        assert_eq!(s.active, 0);
+        assert_eq!(s.active_workspace().unwrap().name, "e");
+
+        assert!(s.remove_workspace(id_e));
+        assert!(s.workspaces.is_empty());
+        assert_eq!(s.active, 0);
+        assert_eq!(s.active_workspace(), None);
+    }
+
+    #[test]
+    fn sanitize_keeps_empty_workspaces() {
+        let mut s = Session::new();
+        let p1 = s.add_workspace("/tmp/a".into());
+        let _p2 = s.add_workspace("/tmp/b".into());
+        assert!(s.remove_pane(p1));
+        s.workspaces[0].active_tab = 5;
+        s.next_id = 0;
+        s.sanitize();
+        assert_eq!(s.workspaces.len(), 2);
+        assert_eq!(s.workspaces[0].name, "a");
+        assert!(s.workspaces[0].tabs.is_empty());
+        assert_eq!(s.workspaces[0].active_tab, 0);
+        assert!(s.next_id > s.workspaces[1].id.0);
+    }
+
+    #[test]
+    fn open_folder_on_empty_workspace() {
+        let base =
+            std::env::temp_dir().join(format!("hw-open-folder-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let sub = repo.join("src");
+        let otro = base.join("otro");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&otro).unwrap();
+
+        let mut s = Session::new();
+        let p1 = s.open_folder(repo.clone()).unwrap();
+        let _p2 = s.open_folder(otro.clone()).unwrap();
+        assert!(s.remove_pane(p1));
+        assert_eq!(s.active, 1);
+        assert!(s.workspaces[0].tabs.is_empty());
+
+        let reopened_root = s.open_folder(repo.clone()).expect("debe abrir tab en raíz");
+        assert_eq!(s.active, 0);
+        assert_eq!(s.workspaces[0].tabs.len(), 1);
+        assert_eq!(s.workspaces[0].active_tab, 0);
+        assert_eq!(s.focused_pane(), Some(reopened_root));
+        assert_eq!(s.pane_meta(reopened_root).unwrap().cwd, repo);
+
+        assert!(s.remove_pane(reopened_root));
+        s.active = 1;
+        let reopened_sub = s
+            .open_folder(sub.clone())
+            .expect("debe abrir tab en subcarpeta");
+        assert_eq!(s.active, 0);
+        assert_eq!(s.workspaces[0].tabs.len(), 1);
+        assert_eq!(s.workspaces[0].active_tab, 0);
+        assert_eq!(s.focused_pane(), Some(reopened_sub));
+        assert_eq!(s.pane_meta(reopened_sub).unwrap().cwd, sub);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

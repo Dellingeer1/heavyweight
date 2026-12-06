@@ -49,9 +49,10 @@ un tema:
   el modal abierto ninguna tecla llega al pane).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
-- `view/`: la escena (barra de tabs, panel lateral, panes, barra de búsqueda,
-  `view/settings` para el modal de configuración y overlays) y las heurísticas
-  de títulos. `term_view` arma las filas de un pane con caché.
+- `view/`: la escena (barra de tabs, panel lateral, panes, pantalla de proyecto
+  vacío cuando el activo tiene 0 tabs, barra de búsqueda, `view/settings` para el
+  modal de configuración y overlays) y las heurísticas de títulos. `term_view`
+  arma las filas de un pane con caché.
 - Lógica pura con tests, sin ventana: `close_guard` (confirmación al
   cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`,
   `view/titles`, `view::find_bar::{bar_rect, covered_cells}`, `find`, las
@@ -63,8 +64,9 @@ Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
 con `sync_pane_cwds` (`session_io`) y luego llama a `Session::open_folder`
 (`hw-core/src/model.rs`). Esta calcula `project_root` (el repositorio git que
 contiene la carpeta, sin subir más allá del home, o la propia carpeta): si ya hay
-un proyecto con esa raíz lo activa —sin crear nada si coincide con la raíz; si
-es una subcarpeta, busca primero en ese proyecto un pane cuyo `cwd == path` (en
+un proyecto con esa raíz lo activa —si no tiene terminales abre un tab nuevo en
+`path`; si ya tiene terminales y coincide con la raíz no crea nada; si es una
+subcarpeta, busca primero en ese proyecto un pane cuyo `cwd == path` (en
 cualquier tab o split) y lo enfoca, o abre un tab nuevo con `cwd = path` solo si
 no hay ninguno—; si no existe, crea un proyecto nuevo. En el arranque en frío
 desde Finder, si `UserEvent::OpenFolders` llega antes de que `resumed` cree la
@@ -303,6 +305,20 @@ lo tienen), árbol de splits, ratios, cwd real de cada shell (vía
 `proc_pidinfo`), el estado del panel y, por pane, `resume` (`agent`, `session`,
 `cwd` en `PaneMeta`). Se escribe de forma atómica (tmp + rename) con un debounce
 de 2 s.
+
+`Session::remove_pane` cierra el tab si queda vacío, pero mantiene el proyecto
+con `"tabs": []` (sin procesos); solo `Session::remove_workspace` (usado por
+`Action::CloseProject`, `⌘⇧W`) lo quita de la sesión. `Session::sanitize`
+conserva esos proyectos sin tabs al cargar (una versión anterior que lea ese
+`session.json` los descarta). En el arranque (`ensure_startup_pane` en
+`hw-ui/src/lib.rs`), si la sesión no tiene ningún pane tras aplicar la carpeta
+recibida, abre un tab en la raíz del proyecto activo o, si no hay proyectos,
+crea uno en el cwd o el home. En la UI, los proyectos con 0 tabs se dibujan
+atenuados en el panel lateral (`view/sidebar.rs`, tanto expandido como en el
+rail, sin número de tabs ni punto de estado) y, si el activo no tiene tabs,
+`draw_empty_workspace` (`view/mod.rs`) muestra su nombre, su raíz con `~`, el
+botón clicable `nueva terminal` (`Hit::NewTab`) y `quitar proyecto` con los
+atajos resueltos desde `Keymap` (`chord_for` + `Chord::to_symbols`).
 
 `resume` se guarda siempre que el agente reporta un id válido con forma de UUID
 (`hw_core::resume`), aunque `resume_agents` esté apagado, y se borra cuando el

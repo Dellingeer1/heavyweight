@@ -609,6 +609,74 @@ shell y su `resume` ya no está (se consume una vez); (3) tras `hook end` el
 $H stop; rm -rf $FK
 ```
 
+### E4.11 Proyectos sin terminales
+Verifica que cerrar la última terminal deja el proyecto sin procesos ni tabs
+(`"tabs": []`), su aspecto atenuado y pantalla vacía, la navegación, el
+arranque con `--keep-session`, `hw open`, `⌘⇧W` y el reposo. (`$H start` siempre
+pasa `--open $REPO`, así que en el punto 4 se deja `heavyweight` como proyecto
+activo; el caso general para cualquier proyecto activo sin carpeta de arranque lo
+cubren los tests unitarios de `hw-ui`.)
+```sh
+D=/tmp/hw-test-$USER; SJ=$D/cfg/heavyweight/session.json
+WS='import json,sys; s=json.load(open(sys.argv[1])); print([(w["name"], len(w["tabs"])) for w in s["workspaces"]], "active=", s["active"])'
+PANES='import json,sys; print([(p["workspace"], p["cwd"], p["focused"]) for p in json.load(sys.stdin)["panes"]])'
+
+# 1. Al cerrar la última terminal de un proyecto queda en session.json con "tabs": [].
+$H start; sleep 2; $H raise
+mkdir -p $D/proj/.git $D/proj/sub
+$H cli open $D/proj; sleep 1
+$H cli key cmd+w; sleep 3                            # debounce del guardado: 2 s
+python3 -I -c "$WS" $SJ
+grep -c '"tabs": \[\]' $SJ
+$H snapshot e4-11-vacio                              # proyecto atenuado y pantalla vacía
+
+# 2. Recorrer proyectos con el teclado no crea panes; --keep-session lo conserva.
+$H cli key "cmd+alt+1 cmd+alt+2 cmd+shift+up cmd+shift+down"; sleep 0.5
+$H cli panes --json | python3 -I -c "$PANES"         # solo 1 pane (en heavyweight)
+$H stop; $H start --keep-session; sleep 2
+$H cli key cmd+alt+2; sleep 0.5
+$H cli panes --json | python3 -I -c "$PANES"         # sigue con 1 pane; proj sigue vacío
+
+# 3. ⌘T abre una terminal en la raíz del proyecto vacío (proj).
+$H cli key cmd+t; sleep 1
+$H cli panes --json | python3 -I -c "$PANES"
+
+# 4. Si todos quedan sin terminales, al arrancar se abre 1 tab en la raíz del activo.
+$H cli key cmd+w; sleep 0.5                          # vacía proj
+$H cli key cmd+alt+1; sleep 0.3; $H cli key cmd+w; sleep 3   # vacía heavyweight (activo = 0)
+python3 -I -c "$WS" $SJ
+$H stop; $H start --keep-session; sleep 2
+$H cli panes --json | python3 -I -c "$PANES"
+
+# 5. hw open sobre raíz y subcarpeta de un proyecto sin terminales abre un tab.
+$H cli open $D/proj; sleep 1
+$H cli panes --json | python3 -I -c "$PANES"
+$H cli key cmd+w; sleep 0.5
+$H cli open $D/proj/sub; sleep 1
+$H cli panes --json | python3 -I -c "$PANES"
+
+# 6. ⌘⇧W con agente trabajando avisa primero y quita al repetir; vacío quita directo.
+$H cli key cmd+w; sleep 0.5                          # deja proj sin terminales
+P=$($H fake-agent --cycle working:60); sleep 2; $H cli agents
+$H cli key cmd+shift+w; sleep 0.5; $H cli panes --json | python3 -I -c "$PANES"   # sigue vivo
+$H cli key cmd+shift+w; sleep 3; python3 -I -c "$WS" $SJ
+$H cli open $D/proj; sleep 0.5; $H cli key cmd+w; sleep 0.5
+$H cli key cmd+shift+w; sleep 3; python3 -I -c "$WS" $SJ
+
+# 7. Reposo con el proyecto vacío activo (umbrales de E1.1).
+$H cli key cmd+w; sleep 1; $H raise; sleep 2
+for i in 1 2 3; do $H metrics 10; done
+$H stop
+```
+PASS:
+- (1) `WS` muestra `[('heavyweight', 1), ('proj', 0)]` y `"tabs": []` aparece `1` vez; `e4-11-vacio.jpg` muestra `proj` atenuado en el panel (sin contador) y la pantalla vacía con `proj`, su ruta y `⌘T  nueva terminal` / `⌘⇧W  quitar proyecto`.
+- (2) Al recorrer proyectos sigue habiendo solo 1 pane (`heavyweight`), y tras `--keep-session` `proj` se conserva con 0 panes.
+- (3) Tras `cmd+t` aparece un pane enfocado de `proj` cuyo `cwd` termina en `/proj`.
+- (4) Antes del reinicio ambos proyectos tienen `0` tabs; tras arrancar hay exactamente 1 pane, en `heavyweight` y con `cwd` en la raíz del repo (`proj` sigue con 0 tabs).
+- (5) `open $D/proj` abre un tab en `proj` con `cwd` terminado en `/proj`; tras cerrarlo, `open $D/proj/sub` abre un tab en `proj` con `cwd` terminado en `/proj/sub`.
+- (6) El primer `cmd+shift+w` con el agente trabajando mantiene vivo el pane; el segundo lo cierra y quita `proj` de `session.json`; en un `proj` sin terminales, un solo `cmd+shift+w` lo quita de `session.json`.
+- (7) Mediana con el proyecto vacío activo: mismos umbrales que E1.1 (`frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`).
+
 ## Bloque E: Agentes
 
 ### E5.1 Latencia de detección
@@ -879,12 +947,12 @@ PASS:
 - `""` imprime `uso: hw open CARPETA` y sale con código `2`.
 - `no-existe` y `archivo` imprimen `hw: no es una carpeta: …`, salen con código `1` y no cambian los panes.
 
-### E7.1 `exit` cierra el pane; sin panes queda el estado vacío
+### E7.1 `exit` cierra el pane; el proyecto queda sin terminales
 ```sh
 P=$($H first-pane); $H run $P 'exit'; sleep 1; $H cli panes; $H snapshot e7-vacio
 $H cli key cmd+t; sleep 1; $H cli panes
 ```
-PASS: sin panes la app no crashea y muestra el estado vacío; `cmd+t` crea un proyecto y un pane nuevos.
+PASS: sin panes la app no crashea; en `e7-vacio` el proyecto sigue en el panel lateral sin terminales (atenuado, sin contador) y el área principal muestra la pantalla del proyecto vacío (con su nombre, su ruta y `⌘T  nueva terminal`, no la de "Heavyweight" sin proyectos); `cmd+t` abre un pane en la raíz de **ese** mismo proyecto (`heavyweight`), sin crear uno nuevo.
 
 ### E7.2 Proceso que ignora SIGHUP
 Un pane nuevo recién lanza su proceso cuando se ve: la ventana tiene que estar
@@ -1390,6 +1458,7 @@ ejecuta el subagente. Anotar el resultado en el reporte con el ID.
 | M12 | Con la barra abierta: clic en `.*`, rueda sobre la barra, clic en el pane, `⌘V` con texto de varias líneas | `.*` alterna regex y vuelve a buscar; la rueda desplaza el pane; el clic en el pane selecciona texto y la barra sigue abierta; `⌘V` pega en la barra solo la primera línea |
 | M10 | `⌘click` en una URL y en un hipervínculo OSC 8 (`printf '\e]8;;https://example.com\e\\enlace\e]8;;\e\\\n'`); luego en uno a `file:///etc/hosts` | Los dos primeros abren el navegador; el de `file://` no abre nada y muestra el aviso "No se abren enlaces file" |
 | M13 | Servicio de Finder "Abrir en Heavyweight" (con `Heavyweight.app` instalada tras `./scripts/bundle.sh --install`, actúa sobre la instancia real): clic derecho en una carpeta nueva, en la misma otra vez, en una subcarpeta de un repo abierto, y con la app cerrada (arranque en frío) | En todos los casos Heavyweight pasa al frente; la carpeta nueva crea proyecto, la repetida solo lo activa, la subcarpeta agrega un tab, y en frío abre la app y aplica la carpeta al aparecer la ventana |
+| M14 | Proyecto sin terminales: cerrar el único pane de un proyecto (verlo en el panel expandido y en el minimizado con `⌘B`), pasar el mouse sobre `⌘T  nueva terminal` en la pantalla vacía y hacer clic | El proyecto se ve atenuado (avatar e iniciales más tenues, sin número de tabs ni punto) en ambos modos del panel; `⌘T  nueva terminal` resalta al pasar el mouse y al hacer clic abre una terminal en la raíz del proyecto |
 
 ---
 

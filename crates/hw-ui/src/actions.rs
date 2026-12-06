@@ -133,7 +133,10 @@ impl App {
                 if let Some(ws) = self.session.active_workspace() {
                     let ws_id = ws.id;
                     let panes: Vec<PaneId> = ws.tabs.iter().flat_map(|t| t.tree.leaves()).collect();
-                    self.close_panes(PendingClose::Project(ws_id), &panes, "⌘⇧W otra vez");
+                    if self.close_panes(PendingClose::Project(ws_id), &panes, "⌘⇧W otra vez") {
+                        self.session.remove_workspace(ws_id);
+                        self.after_layout_change();
+                    }
                 }
             }
             Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
@@ -304,7 +307,7 @@ impl App {
         target: PendingClose,
         panes: &[PaneId],
         repeat_hint: &str,
-    ) {
+    ) -> bool {
         let working = if self.config.confirm_close_working {
             panes
                 .iter()
@@ -323,13 +326,14 @@ impl App {
                 .check(target, working, repeat_hint, Instant::now())
         {
             self.toast(msg);
-            return;
+            return false;
         }
         for &p in panes {
             self.kill_pane(p);
         }
         self.after_layout_change();
         self.update_badge();
+        true
     }
 
     fn next_attention(&mut self) {

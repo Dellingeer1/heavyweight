@@ -29,6 +29,7 @@ impl App {
         let s = self.scale;
         let t = self.theme.clone();
         let active = item.idx == self.session.active;
+        let empty = item.ntabs == 0;
         if floating {
             l.bordered(
                 r.x,
@@ -49,7 +50,14 @@ impl App {
         let ax = r.x + 8.0 * s;
         let ay = r.y + (r.h - av) / 2.0;
         let col = t.avatar_color(&item.name);
-        l.rounded(ax, ay, av, av, 6.0 * s, ca(col, 0.22));
+        l.rounded(
+            ax,
+            ay,
+            av,
+            av,
+            6.0 * s,
+            ca(col, if empty { 0.10 } else { 0.22 }),
+        );
         let ts = self.ts();
         let iw = ts.measure(&item.initials, FontStyle::UiSmallBold);
         let (sa, sh) = ts.ui_line(FontStyle::UiSmallBold);
@@ -59,17 +67,19 @@ impl App {
             (ax + (av - iw) / 2.0).round(),
             (ay + (av - sh) / 2.0 + sa).round(),
             FontStyle::UiSmallBold,
-            c(col),
+            if empty { ca(col, 0.45) } else { c(col) },
             av,
         );
         let (ua, uh) = self.ts().ui_line(FontStyle::Ui);
         let fg = if active || floating {
             c(t.text_bright)
+        } else if empty {
+            c(t.text_dim)
         } else {
             c(t.text)
         };
         let base = (r.y + (r.h - uh) / 2.0 + ua).round();
-        let right_w = 40.0 * s;
+        let right_w = if empty { 0.0 } else { 40.0 * s };
         let ts = self.ts();
         l.text(
             ts,
@@ -80,29 +90,31 @@ impl App {
             fg,
             r.w - av - 26.0 * s - right_w,
         );
-        // Derecha: estado agregado + número de tabs.
-        let cnt = format!("{}", item.ntabs);
-        let ts = self.ts();
-        let cw = ts.measure(&cnt, FontStyle::UiSmall);
-        let (sa2, sh2) = ts.ui_line(FontStyle::UiSmall);
-        l.text(
-            ts,
-            &cnt,
-            r.right() - 10.0 * s - cw,
-            (r.y + (r.h - sh2) / 2.0 + sa2).round(),
-            FontStyle::UiSmall,
-            c(t.text_dim),
-            right_w,
-        );
-        if let Some(st) = self.aggregate(item.panes.iter().copied()) {
-            self.dot(
-                l,
-                r.right() - 22.0 * s - cw,
-                r.y + r.h / 2.0,
-                7.0 * s,
-                status_color(self, st),
-                None,
+        if !empty {
+            // Derecha: estado agregado + número de tabs.
+            let cnt = format!("{}", item.ntabs);
+            let ts = self.ts();
+            let cw = ts.measure(&cnt, FontStyle::UiSmall);
+            let (sa2, sh2) = ts.ui_line(FontStyle::UiSmall);
+            l.text(
+                ts,
+                &cnt,
+                r.right() - 10.0 * s - cw,
+                (r.y + (r.h - sh2) / 2.0 + sa2).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                right_w,
             );
+            if let Some(st) = self.aggregate(item.panes.iter().copied()) {
+                self.dot(
+                    l,
+                    r.right() - 22.0 * s - cw,
+                    r.y + r.h / 2.0,
+                    7.0 * s,
+                    status_color(self, st),
+                    None,
+                );
+            }
         }
     }
 
@@ -118,28 +130,22 @@ impl App {
         let s = self.scale;
         let t = self.theme.clone();
         let active = item.idx == self.session.active;
+        let empty = item.ntabs == 0;
         let col = t.avatar_color(&item.name);
         let hover = allow_hover && self.hovered(r);
         if floating {
             l.rounded(r.x, r.y, r.w, r.h, 8.0 * s, c(t.sidebar_bg));
         }
-        l.rounded(
-            r.x,
-            r.y,
-            r.w,
-            r.h,
-            8.0 * s,
-            ca(
-                col,
-                if active || floating {
-                    0.32
-                } else if hover {
-                    0.26
-                } else {
-                    0.18
-                },
-            ),
-        );
+        let bg_alpha = if active || floating {
+            0.32
+        } else if hover {
+            if empty { 0.16 } else { 0.26 }
+        } else if empty {
+            0.09
+        } else {
+            0.18
+        };
+        l.rounded(r.x, r.y, r.w, r.h, 8.0 * s, ca(col, bg_alpha));
         if floating {
             l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.0 * s, ca(t.accent, 0.75));
         } else if active {
@@ -162,7 +168,7 @@ impl App {
             (r.x + (r.w - iw) / 2.0).round(),
             (r.y + (r.h - sh) / 2.0 + sa).round(),
             FontStyle::UiSmallBold,
-            c(col),
+            if empty { ca(col, 0.45) } else { c(col) },
             r.w,
         );
         if let Some(st) = self.aggregate(item.panes.iter().copied()) {

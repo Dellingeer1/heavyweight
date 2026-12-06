@@ -52,4 +52,27 @@ mod tests {
         assert_eq!(back.workspaces[0].tabs.len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn roundtrip_empty_workspace() {
+        let dir =
+            std::env::temp_dir().join(format!("hw-persist-empty-test-{}", std::process::id()));
+        let path = dir.join("session.json");
+        let mut s = Session::new();
+        let p1 = s.add_workspace("/tmp/vacio".into());
+        s.add_workspace("/tmp/activo".into());
+        assert!(s.remove_pane(p1));
+        s.active = 0;
+        save(&path, &s).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"tabs\": []"));
+        let back = load(&path).unwrap();
+        assert_eq!(back.workspaces.len(), 2);
+        assert_eq!(back.active, 0);
+        assert_eq!(back.workspaces[0].name, "vacio");
+        assert!(back.workspaces[0].tabs.is_empty());
+        assert_eq!(back.workspaces[0].active_tab, 0);
+        assert_eq!(back.workspaces[1].tabs.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

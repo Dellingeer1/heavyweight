@@ -94,7 +94,7 @@ versión, vuelve a correr `hw integration install claude` para agregar el hook
 | `⌘⌥1…9`, `⌘⇧↑↓` | Ir a un proyecto |
 | `⌘B` | Expandir o minimizar el panel lateral |
 | `⌘⇧A` | Saltar al siguiente agente que necesita atención |
-| `⌘N` / `⌘⇧W` | Abrir proyecto / cerrar proyecto |
+| `⌘N` / `⌘⇧W` | Abrir proyecto / cerrar sus terminales y quitarlo del panel |
 | `⌘↩` | Zoom del pane |
 | `⌘K`, `⌘C`, `⌘V`, `⌘A` | Limpiar, copiar, pegar, seleccionar todo |
 | `⌘F` | Buscar en el scrollback (`↩`/`⇧↩` navegan, `⌥⌘R` alterna expresión regular, `Esc` cierra) |
@@ -123,12 +123,25 @@ Heavyweight**), con `hw open CARPETA` en la instancia actual o al arrancar con
 
 - La raíz del proyecto es el repositorio git que contiene la carpeta (o la
   propia carpeta si no hay repo): si ya hay un proyecto con esa raíz, se activa
-  (si la carpeta es la raíz no crea nada; si es una subcarpeta, enfoca el pane
-  que ya esté en esa carpeta o, si no hay ninguno, abre un tab nuevo en ella).
+  (si no tiene terminales, abre un tab nuevo en esa carpeta; si ya tiene y la
+  carpeta es la raíz, no crea nada; si es una subcarpeta, enfoca el pane que ya
+  esté en esa carpeta o, si no hay ninguno, abre un tab nuevo en ella).
 - Si no hay ningún proyecto con esa raíz, se crea un proyecto nuevo.
 - Desde Finder y `hw open`, la ventana pasa al frente (si la app estaba cerrada
   al usar el servicio de Finder, macOS la abre y aplica la carpeta apenas
   aparece la ventana).
+
+Al cerrar la última terminal de un proyecto (`⌘W`, la `×` de la pestaña o
+`exit` en el shell), el proyecto queda en el panel lateral sin terminales ni
+procesos y se guarda en `session.json` (con `"tabs": []`): se muestra atenuado
+(avatar e iniciales más tenues, sin número de tabs) tanto en el panel expandido
+como en el minimizado. Seleccionarlo (clic, `⌘⌥1…9` o `⌘⇧↑↓`) nunca abre una
+terminal sola; el área principal muestra su nombre, su raíz (con `~`),
+`⌘T  nueva terminal` (clicable, para abrir una en su raíz) y `⌘⇧W  quitar
+proyecto` (con los atajos configurados en `[keys]`). `⌘⇧W` cierra todas sus
+terminales y lo quita del panel (en un proyecto sin terminales lo quita
+directamente; si hay un agente trabajando, pide repetir). Al arrancar, si la
+sesión no tiene ningún pane, se abre un tab en la raíz del proyecto activo.
 
 `./scripts/bundle.sh --install` ejecuta `/System/Library/CoreServices/pbs -update`
 para registrar el servicio. Si **Abrir en Heavyweight** no aparece en Finder

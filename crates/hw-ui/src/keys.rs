@@ -232,6 +232,44 @@ impl Chord {
         s.push_str(k);
         Some(s)
     }
+
+    pub fn to_symbols(&self) -> String {
+        let mut s = String::new();
+        if self.mods & MOD_CMD != 0 {
+            s.push('⌘');
+        }
+        if self.mods & MOD_CTRL != 0 {
+            s.push('⌃');
+        }
+        if self.mods & MOD_ALT != 0 {
+            s.push('⌥');
+        }
+        if self.mods & MOD_SHIFT != 0 {
+            s.push('⇧');
+        }
+        let k = match self.key.as_str() {
+            "left" => "←",
+            "right" => "→",
+            "up" => "↑",
+            "down" => "↓",
+            "enter" => "↩",
+            "tab" => "⇥",
+            "escape" => "Esc",
+            "backspace" => "⌫",
+            "delete" => "⌦",
+            "space" => "Space",
+            "pageup" => "⇞",
+            "pagedown" => "⇟",
+            "home" => "↖",
+            "end" => "↘",
+            other => {
+                s.push_str(&other.to_uppercase());
+                return s;
+            }
+        };
+        s.push_str(k);
+        s
+    }
 }
 
 fn normalize_key(k: &str) -> String {
@@ -833,6 +871,9 @@ mod tests {
             Chord::parse("cmd+alt+left").unwrap().to_muda().unwrap(),
             "Cmd+Alt+ArrowLeft"
         );
+        assert_eq!(Chord::parse("cmd+t").unwrap().to_symbols(), "⌘T");
+        assert_eq!(Chord::parse("cmd+shift+w").unwrap().to_symbols(), "⌘⇧W");
+        assert_eq!(Chord::parse("cmd+alt+left").unwrap().to_symbols(), "⌘⌥←");
     }
 
     #[test]

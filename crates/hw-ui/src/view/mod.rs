@@ -9,6 +9,7 @@ use hw_core::{AgentStatus, PaneId, Rect, SplitDir};
 use hw_render::{FontStyle, Layer, Rgba, Scene};
 
 use crate::App;
+use crate::keys::Action;
 use crate::term_view::{self, Ctx};
 
 mod find_bar;
@@ -477,6 +478,12 @@ impl App {
         }
         if self.session.workspaces.is_empty() {
             self.draw_empty(&mut base, main);
+        } else if let Some(ws) = self.session.active_workspace()
+            && ws.active_tab().is_none()
+        {
+            let name = ws.name.clone();
+            let path = hw_core::paths::tildify(&ws.root);
+            self.draw_empty_workspace(&mut base, &mut hits, main, &name, &path);
         }
 
         // ---------------------------------------------------- overlays
@@ -713,6 +720,109 @@ impl App {
             );
             y += 26.0 * s;
         }
+    }
+
+    fn shortcut_line(&self, action: Action, label: &str) -> String {
+        match self.keymap.chord_for(action) {
+            Some(c) => format!("{}  {label}", c.to_symbols()),
+            None => label.to_string(),
+        }
+    }
+
+    fn draw_empty_workspace(
+        &mut self,
+        l: &mut Layer,
+        hits: &mut Vec<HitBox>,
+        main: Rect,
+        name: &str,
+        path: &str,
+    ) {
+        let s = self.scale;
+        let t = self.theme.clone();
+        l.rounded(main.x, main.y, main.w, main.h, RADIUS * s, c(t.term_bg));
+        let new_line = self.shortcut_line(Action::NewTab, "nueva terminal");
+        let close_line = self.shortcut_line(Action::CloseProject, "quitar proyecto");
+        let max_w = (main.w - 32.0 * s).max(1.0);
+        let (bold_a, bold_lh, small_a, small_lh, ui_a, ui_lh, name_w, path_w, new_w, close_w) = {
+            let ts = self.ts();
+            let (ba, blh) = ts.ui_line(FontStyle::UiBold);
+            let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
+            let (ua, ulh) = ts.ui_line(FontStyle::Ui);
+            let nw = ts.measure(name, FontStyle::UiBold);
+            let pw = ts.measure(path, FontStyle::UiSmall);
+            let ntw = ts.measure(&new_line, FontStyle::Ui);
+            let cw = ts.measure(&close_line, FontStyle::Ui);
+            (ba, blh, sa, slh, ua, ulh, nw, pw, ntw, cw)
+        };
+        let btn_h = (ui_lh + 10.0 * s).round();
+        let btn_w = (new_w + 24.0 * s).min(max_w).round();
+        let total_h = bold_lh + 4.0 * s + small_lh + 18.0 * s + btn_h + 8.0 * s + ui_lh;
+        let mut y = (main.y + (main.h - total_h) / 2.0).round();
+
+        let name_x = main.x + (main.w - name_w.min(max_w)) / 2.0;
+        let path_x = main.x + (main.w - path_w.min(max_w)) / 2.0;
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                name,
+                name_x,
+                (y + bold_a).round(),
+                FontStyle::UiBold,
+                c(t.text_bright),
+                max_w,
+            );
+            y += bold_lh + 4.0 * s;
+            l.text(
+                ts,
+                path,
+                path_x,
+                (y + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                max_w,
+            );
+        }
+        y += small_lh + 18.0 * s;
+
+        let btn = Rect::new(
+            (main.x + (main.w - btn_w) / 2.0).round(),
+            y.round(),
+            btn_w,
+            btn_h,
+        );
+        let hovered = self.settings.is_none() && self.hovered(btn);
+        if hovered {
+            l.rounded(btn.x, btn.y, btn.w, btn.h, 7.0 * s, c(t.hover_bg));
+        }
+        hits.push(HitBox {
+            rect: btn,
+            hit: Hit::NewTab,
+            tooltip: None,
+        });
+        let new_max = (btn.w - 16.0 * s).max(1.0);
+        let new_x = btn.x + (btn.w - new_w.min(new_max)) / 2.0;
+        let close_x = main.x + (main.w - close_w.min(max_w)) / 2.0;
+        let close_y = btn.bottom() + 8.0 * s;
+        let ts = self.ts();
+        l.text(
+            ts,
+            &new_line,
+            new_x,
+            (btn.y + (btn.h - ui_lh) / 2.0 + ui_a).round(),
+            FontStyle::Ui,
+            c(if hovered { t.text_bright } else { t.text_dim }),
+            new_max,
+        );
+        l.text(
+            ts,
+            &close_line,
+            close_x,
+            (close_y + ui_a).round(),
+            FontStyle::Ui,
+            c(t.text_dim),
+            max_w,
+        );
     }
 }
 
