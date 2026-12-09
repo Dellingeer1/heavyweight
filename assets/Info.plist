@@ -15,6 +15,7 @@
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
   <key>CFBundleDevelopmentRegion</key><string>es</string>
+  <key>NSMicrophoneUsageDescription</key><string>Los programas que ejecutas en Heavyweight, como el modo de voz de Claude Code, pueden usar el micrófono.</string>
   <key>NSServices</key>
   <array>
     <dict>

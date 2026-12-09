@@ -82,6 +82,21 @@ versión, vuelve a correr `hw integration install claude` para agregar el hook
 `SessionStart`. Sin ellos, Heavyweight lee la pantalla del agente con reglas en
 `assets/manifests/*.toml`.
 
+### Micrófono
+
+Heavyweight declara el uso del micrófono para que los programas de la terminal,
+como el modo de voz de Claude Code, puedan usarlo. macOS pregunta la primera vez
+que un programa lo usa, no al abrir la app; si no lo usas, nunca te lo pide. El
+permiso es de Heavyweight y vale para todo lo que corre en sus terminales.
+
+- Se cambia en **Ajustes del Sistema → Privacidad y seguridad → Micrófono** (en
+  español latinoamericano: **Configuración del Sistema → Privacidad y
+  seguridad → Micrófono**).
+- Para que macOS vuelva a preguntar:
+  `tccutil reset Microphone io.github.dellingeer1.heavyweight`.
+- Después de instalar una versión con este cambio, reinicia Heavyweight para
+  que los programas puedan pedir el permiso.
+
 ## Atajos
 
 | Atajo | Acción |

@@ -33,7 +33,8 @@ un tema:
   activación de la app con `activate_app`, observador de pantallas y
   `ServicesProvider`, registrado con `setServicesProvider` antes de `run_app`
   para atender el servicio `openFolder` de Finder declarado en
-  `assets/Info.plist`).
+  `assets/Info.plist`, que también declara `NSMicrophoneUsageDescription` para
+  que los programas de los panes puedan pedir el micrófono).
 - `panes`: lanzar shells, escribir la entrada, procesar la salida del reactor
   y los cambios de estado de los agentes.
 - `actions`, `keyboard`, `mouse`, `tab_edit`: entrada del usuario. `keys`
