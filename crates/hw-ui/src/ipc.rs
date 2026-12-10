@@ -9,6 +9,19 @@ use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::{App, keys, png};
 
+fn ipc_chord(token: &str) -> Option<keys::Chord> {
+    let mut chars = token.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && c.is_ascii_uppercase()
+    {
+        return Some(keys::Chord {
+            mods: keys::MOD_SHIFT,
+            key: c.to_ascii_lowercase().to_string(),
+        });
+    }
+    keys::Chord::parse(token)
+}
+
 impl App {
     pub(crate) fn ipc(&mut self, req: Request) -> Response {
         match req {
@@ -160,7 +173,7 @@ impl App {
                 // Se enruta como el teclado: al campo de texto si hay uno
                 // abierto, si no al keymap; nunca llega al pane.
                 for k in keys.split_whitespace() {
-                    if let Some(c) = keys::Chord::parse(k) {
+                    if let Some(c) = ipc_chord(k) {
                         self.pending_input.push(PendingInput::Chord(c));
                     }
                 }
@@ -181,5 +194,31 @@ impl App {
             }
             _ => Response::error("no soportado"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::{Chord, MOD_CMD, MOD_SHIFT, chord_text};
+
+    #[test]
+    fn acordes_del_ipc_para_el_modo_navegacion() {
+        let c = |t: &str| ipc_chord(t).unwrap();
+        assert_eq!(
+            c("cmd+j"),
+            Chord {
+                mods: MOD_CMD,
+                key: "j".into()
+            }
+        );
+        assert_eq!(chord_text(&c("G")).as_deref(), Some("G"));
+        assert_eq!(chord_text(&c("shift+l")).as_deref(), Some("L"));
+        assert_eq!(chord_text(&c("?")).as_deref(), Some("?"));
+        assert_eq!(chord_text(&c("shift+/")).as_deref(), Some("?"));
+        assert_eq!(c("?").mods, MOD_SHIFT);
+        assert_eq!(chord_text(&c("j")).as_deref(), Some("j"));
+        assert_eq!(chord_text(&c("esc")), None);
+        assert_eq!(chord_text(&c("1")).as_deref(), Some("1"));
     }
 }

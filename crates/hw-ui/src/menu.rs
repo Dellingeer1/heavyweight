@@ -95,6 +95,8 @@ pub fn build(keymap: &Keymap) -> AppMenu {
 
     let go = Submenu::new("Ir", true);
     let _ = go.append_items(&[
+        &a(Action::NavMode),
+        &PredefinedMenuItem::separator(),
         &a(Action::NextAttention),
         &PredefinedMenuItem::separator(),
         &a(Action::NextTab),
@@ -123,7 +125,10 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &PredefinedMenuItem::maximize(None),
     ]);
 
-    let _ = menu.append_items(&[&app, &file, &edit, &view, &go, &window]);
+    let help = Submenu::new("Ayuda", true);
+    let _ = help.append(&a(Action::Shortcuts));
+
+    let _ = menu.append_items(&[&app, &file, &edit, &view, &go, &window, &help]);
     menu.init_for_nsapp();
     window.set_as_windows_menu_for_nsapp();
     AppMenu {

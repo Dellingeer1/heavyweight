@@ -1,0 +1,303 @@
+use winit::event_loop::ActiveEventLoop;
+
+use crate::App;
+use crate::keys::{Action, Chord, Keymap};
+use crate::nav::{HINT_KEYS, NAV_KEYS, nav_token};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShortcutRow {
+    pub keys: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShortcutSection {
+    pub title: String,
+    pub rows: Vec<ShortcutRow>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct ShortcutsPanel {
+    pub scroll: f32,
+    pub max_scroll: f32,
+}
+
+enum Item {
+    One(Action),
+    Numbered(fn(u8) -> Action, &'static str),
+}
+
+const APP_SECTIONS: &[(&str, &[Item])] = &[
+    (
+        "Terminal y tabs",
+        &[
+            Item::One(Action::NewTab),
+            Item::One(Action::RenameTab),
+            Item::One(Action::Close),
+            Item::One(Action::NextTab),
+            Item::One(Action::PrevTab),
+            Item::Numbered(Action::Tab, "Tab N (9 = último)"),
+            Item::One(Action::Clear),
+            Item::One(Action::ScrollPageUp),
+            Item::One(Action::ScrollPageDown),
+            Item::One(Action::ScrollTop),
+            Item::One(Action::ScrollBottom),
+        ],
+    ),
+    (
+        "Splits",
+        &[
+            Item::One(Action::SplitRight),
+            Item::One(Action::SplitDown),
+            Item::One(Action::FocusLeft),
+            Item::One(Action::FocusRight),
+            Item::One(Action::FocusUp),
+            Item::One(Action::FocusDown),
+            Item::One(Action::Zoom),
+        ],
+    ),
+    (
+        "Proyectos y agentes",
+        &[
+            Item::One(Action::NewProject),
+            Item::One(Action::CloseProject),
+            Item::One(Action::NextProject),
+            Item::One(Action::PrevProject),
+            Item::Numbered(Action::Project, "Proyecto N"),
+            Item::One(Action::NextAttention),
+            Item::One(Action::ToggleSidebar),
+        ],
+    ),
+    (
+        "Búsqueda",
+        &[
+            Item::One(Action::Find),
+            Item::One(Action::FindNext),
+            Item::One(Action::FindPrev),
+        ],
+    ),
+    (
+        "Texto y fuente",
+        &[
+            Item::One(Action::Copy),
+            Item::One(Action::Paste),
+            Item::One(Action::SelectAll),
+            Item::One(Action::FontBigger),
+            Item::One(Action::FontSmaller),
+            Item::One(Action::FontReset),
+        ],
+    ),
+    (
+        "Ventana y configuración",
+        &[
+            Item::One(Action::NavMode),
+            Item::One(Action::Shortcuts),
+            Item::One(Action::Settings),
+            Item::One(Action::OpenConfig),
+            Item::One(Action::ReloadConfig),
+            Item::One(Action::Quit),
+        ],
+    ),
+];
+
+fn join(chords: &[&Chord]) -> String {
+    chords
+        .iter()
+        .map(|c| c.to_symbols())
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+fn numbered_rows(keymap: &Keymap, make: fn(u8) -> Action, label: &str) -> Vec<ShortcutRow> {
+    let per: Vec<Vec<&Chord>> = (1..=9).map(|n| keymap.chords_for(make(n))).collect();
+    let mods = per.first().and_then(|c| c.first()).map(|c| c.mods);
+    let uniform = mods.is_some()
+        && per.iter().enumerate().all(|(i, cs)| {
+            cs.len() == 1 && Some(cs[0].mods) == mods && cs[0].key == (i + 1).to_string()
+        });
+    if uniform {
+        let first = per[0][0].to_symbols();
+        return vec![ShortcutRow {
+            keys: format!("{first}…9"),
+            label: label.to_string(),
+        }];
+    }
+    (1..=9u8)
+        .zip(per)
+        .filter(|(_, cs)| !cs.is_empty())
+        .map(|(n, cs)| ShortcutRow {
+            keys: join(&cs),
+            label: make(n).label(),
+        })
+        .collect()
+}
+
+pub(crate) fn sections(keymap: &Keymap) -> Vec<ShortcutSection> {
+    let mut out = Vec::new();
+    for (title, items) in APP_SECTIONS {
+        let mut rows = Vec::new();
+        for item in *items {
+            match item {
+                Item::One(a) => {
+                    let chords = keymap.chords_for(*a);
+                    if !chords.is_empty() {
+                        rows.push(ShortcutRow {
+                            keys: join(&chords),
+                            label: a.label(),
+                        });
+                    }
+                }
+                Item::Numbered(make, label) => rows.extend(numbered_rows(keymap, *make, label)),
+            }
+        }
+        if !rows.is_empty() {
+            out.push(ShortcutSection {
+                title: title.to_string(),
+                rows,
+            });
+        }
+    }
+    let nav_title = match keymap.chord_for(Action::NavMode) {
+        Some(c) => format!("Modo navegación {}", c.to_symbols()),
+        None => "Modo navegación".to_string(),
+    };
+    out.push(ShortcutSection {
+        title: nav_title,
+        rows: NAV_KEYS
+            .iter()
+            .map(|b| ShortcutRow {
+                keys: b.display.to_string(),
+                label: b.label.to_string(),
+            })
+            .collect(),
+    });
+    out.push(ShortcutSection {
+        title: "Hints".to_string(),
+        rows: HINT_KEYS
+            .iter()
+            .map(|(k, l)| ShortcutRow {
+                keys: k.to_string(),
+                label: l.to_string(),
+            })
+            .collect(),
+    });
+    out
+}
+
+pub(crate) const SCROLL_STEP_PT: f32 = 24.0;
+
+impl App {
+    pub(crate) fn open_shortcuts(&mut self) {
+        self.press = None;
+        self.link_hover = None;
+        self.preedit = None;
+        if let Some(n) = &mut self.nav {
+            n.hints = None;
+            n.pending_g = false;
+        }
+        self.shortcuts = Some(ShortcutsPanel::default());
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn close_shortcuts(&mut self) {
+        if self.shortcuts.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn scroll_shortcuts(&mut self, delta_pt: f32) {
+        let scale = self.scale;
+        if let Some(p) = &mut self.shortcuts {
+            let next = (p.scroll + delta_pt * scale).clamp(0.0, p.max_scroll.max(0.0));
+            if next != p.scroll {
+                p.scroll = next;
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    pub(crate) fn shortcuts_input(
+        &mut self,
+        mods: u8,
+        key: Option<&str>,
+        text: Option<&str>,
+        el: &ActiveEventLoop,
+    ) {
+        if let Some(token) = nav_token(mods, key, text) {
+            match token.as_str() {
+                "escape" | "?" | "q" => self.close_shortcuts(),
+                "j" | "down" => self.scroll_shortcuts(SCROLL_STEP_PT),
+                "k" | "up" => self.scroll_shortcuts(-SCROLL_STEP_PT),
+                "pagedown" | "space" => self.scroll_shortcuts(SCROLL_STEP_PT * 10.0),
+                "pageup" => self.scroll_shortcuts(-SCROLL_STEP_PT * 10.0),
+                _ => {}
+            }
+            return;
+        }
+        let Some(k) = key else {
+            return;
+        };
+        match self.keymap.lookup_with_text(mods, k, text) {
+            Some(Action::Shortcuts) => self.close_shortcuts(),
+            Some(a @ (Action::Quit | Action::Settings)) => self.action(a, el),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn find<'a>(s: &'a [ShortcutSection], label: &str) -> Option<&'a ShortcutRow> {
+        s.iter().flat_map(|x| &x.rows).find(|r| r.label == label)
+    }
+
+    #[test]
+    fn secciones_por_defecto() {
+        let s = sections(&Keymap::new(&BTreeMap::new()));
+        let titles: Vec<&str> = s.iter().map(|x| x.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Terminal y tabs",
+                "Splits",
+                "Proyectos y agentes",
+                "Búsqueda",
+                "Texto y fuente",
+                "Ventana y configuración",
+                "Modo navegación ⌘J",
+                "Hints",
+            ]
+        );
+        assert_eq!(find(&s, "Atajos de teclado").unwrap().keys, "⌘?");
+        assert_eq!(find(&s, "Modo navegación").unwrap().keys, "⌘J");
+        assert_eq!(find(&s, "Tab N (9 = último)").unwrap().keys, "⌘1…9");
+        assert_eq!(find(&s, "Proyecto N").unwrap().keys, "⌘⌥1…9");
+        assert_eq!(find(&s, "Tab siguiente").unwrap().keys, "⌃⇥  ⌘⇧]");
+        let nav = &s[6];
+        assert_eq!(nav.rows.len(), NAV_KEYS.len());
+        assert_eq!(nav.rows[0].keys, "j");
+        assert_eq!(s[7].rows.len(), HINT_KEYS.len());
+    }
+
+    #[test]
+    fn el_panel_refleja_el_keymap_del_usuario() {
+        let mut o = BTreeMap::new();
+        o.insert("cmd+shift+n".to_string(), "nav_mode".to_string());
+        o.insert("cmd+j".to_string(), "none".to_string());
+        o.insert("cmd+shift+k".to_string(), "find".to_string());
+        o.insert("cmd+k".to_string(), "none".to_string());
+        o.insert("cmd+3".to_string(), "none".to_string());
+        let s = sections(&Keymap::new(&o));
+        assert_eq!(find(&s, "Modo navegación").unwrap().keys, "⌘⇧N");
+        assert!(s.iter().any(|x| x.title == "Modo navegación ⌘⇧N"));
+        assert_eq!(find(&s, "Buscar…").unwrap().keys, "⌘F  ⌘⇧K");
+        assert!(find(&s, "Limpiar").is_none());
+        assert!(find(&s, "Tab N (9 = último)").is_none());
+        assert_eq!(find(&s, "Tab 1").unwrap().keys, "⌘1");
+        assert!(find(&s, "Tab 3").is_none());
+    }
+}

@@ -159,6 +159,8 @@ notify_bounce = true       # rebote del Dock si la ventana no está activa
 [keys]
 # "cmd+t" = "new_tab"
 # "cmd+shift+a" = "next_attention"
+# "cmd+j" = "nav_mode"         # modo navegación (teclas de vim; ? muestra los atajos)
+# "cmd+shift+/" = "shortcuts"  # panel de atajos (⌘?)
 
 # Atajos que se traducen solo cuando el pane enfocado corre ese agente.
 # Claude Code recibe Ctrl+M como Enter; aquí abre el selector de modelo (Meta+P).

@@ -91,6 +91,8 @@ impl App {
         self.press = None;
         self.link_hover = None;
         self.preedit = None;
+        self.nav = None;
+        self.shortcuts = None;
         self.settings = Some(SettingsModal { focus: 0 });
         self.needs_redraw = true;
     }

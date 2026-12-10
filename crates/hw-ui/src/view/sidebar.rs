@@ -41,6 +41,17 @@ impl App {
                 1.0 * s,
                 ca(t.accent, 0.65),
             );
+        } else if active && self.nav.is_some() {
+            l.bordered(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                7.0 * s,
+                c(t.active_bg),
+                1.5 * s,
+                ca(t.accent, 0.9),
+            );
         } else if active {
             l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.active_bg));
         } else if allow_hover && self.hovered(r) {
@@ -157,7 +168,11 @@ impl App {
                 1.5 * s,
                 c(t.accent),
             );
-            l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.0 * s, ca(col, 0.7));
+            if self.nav.is_some() {
+                l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.5 * s, ca(t.accent, 0.9));
+            } else {
+                l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.0 * s, ca(col, 0.7));
+            }
         }
         let ts = self.ts();
         let iw = ts.measure(&item.initials, FontStyle::UiSmallBold);

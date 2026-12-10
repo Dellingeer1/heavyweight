@@ -184,23 +184,25 @@ impl ApplicationHandler<UserEvent> for App {
                 is_synthetic: false,
                 ..
             } => self.key(event, el),
-            WindowEvent::Ime(ime) if self.settings.is_none() => match ime {
-                Ime::Preedit(text, _) => {
-                    self.preedit = (!text.is_empty()).then_some(text);
-                    self.needs_redraw = true;
-                }
-                Ime::Commit(text) => {
-                    self.preedit = None;
-                    if self.text_field_active() {
-                        self.text_field_insert(&text);
-                    } else if let Some(p) = self.session.focused_pane() {
-                        self.scroll_to_bottom(p);
-                        self.write_input(p, text.into_bytes());
+            WindowEvent::Ime(ime) if self.settings.is_none() && !self.keyboard_captured() => {
+                match ime {
+                    Ime::Preedit(text, _) => {
+                        self.preedit = (!text.is_empty()).then_some(text);
+                        self.needs_redraw = true;
                     }
-                    self.needs_redraw = true;
+                    Ime::Commit(text) => {
+                        self.preedit = None;
+                        if self.text_field_active() {
+                            self.text_field_insert(&text);
+                        } else if let Some(p) = self.session.focused_pane() {
+                            self.scroll_to_bottom(p);
+                            self.write_input(p, text.into_bytes());
+                        }
+                        self.needs_redraw = true;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             WindowEvent::CursorMoved { position, .. } => self.mouse_moved(position),
             WindowEvent::CursorLeft { .. } => {
                 if self.press.is_none() {

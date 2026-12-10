@@ -206,6 +206,20 @@ $H cli key escape; sleep 0.5; $H metrics 10
 ```
 PASS (mediana), abierto y cerrado: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `occluded == false`.
 
+### E1.11 Reposo con el modo navegación, hints y panel de atajos
+Ni el modo navegación (incluida una `g` pendiente) ni los hints ni el panel de atajos usan timers.
+```sh
+$H raise; $H cli key cmd+j; sleep 0.5
+for i in 1 2 3; do $H metrics 10; done
+$H cli key f; sleep 0.5
+for i in 1 2 3; do $H metrics 10; done
+$H cli key "escape ?"; sleep 0.5
+for i in 1 2 3; do $H metrics 10; done
+$H cli key "escape escape"; sleep 0.5; $H metrics 10
+```
+PASS (mediana) en los tres estados y al salir: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `occluded == false`.
+Referencia (MacBook Air M4, 1 pane, ventana al frente): modo navegación 0 fps, 0,0 % CPU, 0,1–0,2 wake-ups/s; hints 0 fps, 0,1 wake-ups/s; panel de atajos 0 fps, 0,2–0,3 wake-ups/s.
+
 ```sh
 $H stop
 ```
@@ -1047,6 +1061,39 @@ en 2) `find_open == true`, `find_query == "fila 2"`, `find_index == 1` y
 `find_current == true` y `find_spans > 0`: en `e7-7-zoom`, con la fuente más
 grande, la actual (con borde) es `fila 296` y las demás `fila 2xx` visibles
 están resaltadas sobre "fila 2". El log no tiene ERROR (`0`).
+
+### E7.8 Modo navegación, hints y panel de atajos
+Verifica `j`/`k`/`h`/`l`, `gg`/`G`, `n`/`N`, `?`, `f` + etiqueta y `Esc` con
+`cli key` y `panes` (y toma snapshots de la píldora, los hints y el panel).
+```sh
+FOC='import json,sys; p=[x for x in json.load(sys.stdin)["panes"] if x["focused"]][0]; print((p["workspace"], p["tab"], p["pane"]))'
+D=/tmp/hw-test-$USER
+$H stop; $H start; sleep 2; $H raise
+mkdir -p $D/p2/.git $D/p3/.git
+$H cli open $D/p2; $H cli open $D/p3; $H cli key cmd+t; sleep 0.5
+A1=$($H fake-agent --cycle working:60)
+$H cli key cmd+alt+1; sleep 0.5
+A2=$($H fake-agent --cycle working:60); sleep 2
+$H cli agents; $H cli panes --json | python3 -I -c "$FOC"   # ('heavyweight', 2, A2)
+
+$H cli key cmd+j; sleep 0.3; $H snapshot e7-8-nav
+$H cli key j; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # ('p2', 1, …)
+$H cli key k; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # ('heavyweight', 2, A2)
+$H cli key G; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # ('p3', 3, A1)
+$H cli key "g g"; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"  # ('heavyweight', 2, A2)
+$H cli key "G h"; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"  # ('p3', 2, …)
+$H cli key l; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # ('p3', 3, A1)
+$H cli key n; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # ('heavyweight', 2, A2)
+$H cli key N; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # ('p3', 3, A1)
+
+$H cli key "?"; sleep 0.3; $H snapshot e7-8-atajos
+$H cli key escape; sleep 0.2                                             # cierra panel y vuelve al modo
+$H cli key f; sleep 0.3; $H snapshot e7-8-hints
+$H cli key s; sleep 0.3; $H cli panes --json | python3 -I -c "$FOC"      # salta a p2 y sale del modo
+$H cli key j; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # sigue en p2 (ya salió)
+$H cli key "cmd+j escape"; sleep 0.2; $H log 300 | grep -c ERROR
+```
+PASS: cada paso enfoca el workspace, tab y pane indicados (`A1` y `A2` son los ids impresos al lanzar los agentes falsos); `e7-8-nav` muestra la píldora `NAVEGACIÓN` y el borde de acento; `e7-8-atajos` muestra el panel modal de atajos; `e7-8-hints` muestra las etiquetas sobre proyectos, agentes y tabs; tras pulsar `s` enfoca `p2` y `j` ya no cambia de proyecto porque salió a la terminal; el log no tiene ERROR (`0`).
 
 ```sh
 $H stop

@@ -295,11 +295,12 @@ impl App {
 
         // Nombre y ruta del proyecto a la derecha.
         let path = hw_core::paths::tildify(&ws.root);
+        let nav = self.nav.is_some();
         let ts = self.ts();
         let (sa, sh) = ts.ui_line(FontStyle::UiSmall);
         let pw = ts.measure(&path, FontStyle::UiSmall).min(200.0 * s);
         let px = win_w - GAP * s - 8.0 * s - pw;
-        if px > pr.right() + 12.0 * s {
+        if px > pr.right() + 12.0 * s && !nav {
             let b = ((TITLE_H * s - sh) / 2.0 + sa).round();
             l.text(
                 ts,

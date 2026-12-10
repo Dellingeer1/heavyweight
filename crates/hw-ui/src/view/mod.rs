@@ -13,8 +13,10 @@ use crate::keys::Action;
 use crate::term_view::{self, Ctx};
 
 mod find_bar;
+mod nav;
 mod overlays;
 mod settings;
+mod shortcuts;
 mod sidebar;
 mod tabs;
 mod titles;
@@ -59,6 +61,8 @@ pub enum Hit {
     SettingsToggle(usize),
     /// Botón "Abrir config.toml" del modal de configuración.
     SettingsOpenConfig,
+    ShortcutsBackdrop,
+    ShortcutsCard,
 }
 
 impl Hit {
@@ -71,6 +75,8 @@ impl Hit {
                 | Hit::FindBar
                 | Hit::SettingsBackdrop
                 | Hit::SettingsCard
+                | Hit::ShortcutsBackdrop
+                | Hit::ShortcutsCard
         )
     }
 
@@ -88,6 +94,8 @@ impl Hit {
             Hit::SettingsBackdrop => 10,
             Hit::SettingsCard => 11,
             Hit::SettingsToggle(_) | Hit::SettingsOpenConfig => 12,
+            Hit::ShortcutsBackdrop => 10,
+            Hit::ShortcutsCard => 11,
             _ => 4,
         }
     }
@@ -431,6 +439,7 @@ impl App {
         let visible = self.visible_panes();
         let focused = self.session.focused_pane();
         let multi = visible.len() > 1;
+        let nav = self.nav.is_some();
         for (pane, rect) in &visible {
             base.rounded(rect.x, rect.y, rect.w, rect.h, RADIUS * s, c(theme.term_bg));
             hits.push(HitBox {
@@ -440,7 +449,7 @@ impl App {
             });
             let is_focused = Some(*pane) == focused;
             self.draw_pane(&mut base, *pane, *rect, is_focused);
-            if multi && is_focused {
+            if (multi || nav) && is_focused {
                 base.bordered(
                     rect.x,
                     rect.y,
@@ -448,8 +457,8 @@ impl App {
                     rect.h,
                     RADIUS * s,
                     0,
-                    1.0 * s,
-                    ca(theme.accent, 0.55),
+                    if nav { 1.5 } else { 1.0 } * s,
+                    ca(theme.accent, if nav { 0.9 } else { 0.55 }),
                 );
             }
         }
@@ -496,15 +505,24 @@ impl App {
         if self.tab_edit.is_none()
             && self.find.is_none()
             && self.settings.is_none()
+            && !self.keyboard_captured()
             && let Some(text) = self.preedit.clone()
             && let Some(fp) = focused
         {
             self.draw_preedit(&mut overlay, fp, &visible, &text);
         }
+        if nav {
+            self.draw_hints(&mut overlay, &hits);
+            self.draw_nav_pill(&mut overlay);
+        }
         let mut layers = vec![base, overlay];
         if self.settings.is_some() {
             let mut modal = Layer::default();
             self.draw_settings(&mut modal, &mut hits);
+            layers.push(modal);
+        } else if self.shortcuts.is_some() {
+            let mut modal = Layer::default();
+            self.draw_shortcuts(&mut modal, &mut hits);
             layers.push(modal);
         }
         if let Some(toast) = &self.toast
@@ -512,7 +530,7 @@ impl App {
         {
             let msg = toast.msg.clone();
             let accent = toast.accent;
-            if self.settings.is_some() {
+            if self.settings.is_some() || self.shortcuts.is_some() {
                 let mut top = Layer::default();
                 self.draw_toast(&mut top, main, &msg, accent);
                 layers.push(top);

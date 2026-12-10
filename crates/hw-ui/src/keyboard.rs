@@ -99,6 +99,13 @@ impl App {
                 }
                 continue;
             }
+            if self.keyboard_captured() {
+                if let PendingInput::Chord(c) = input {
+                    let text = keys::chord_text(&c);
+                    self.captured_input(c.mods, Some(&c.key), text.as_deref(), el);
+                }
+                continue;
+            }
             match input {
                 PendingInput::Chord(c) => {
                     if self.tab_edit.is_none() && self.find.is_some() {
@@ -108,7 +115,11 @@ impl App {
                         && let Some(k) = EditKey::from_chord(&c)
                     {
                         self.text_field_key(&k);
-                    } else if let Some(a) = self.keymap.lookup(c.mods, &c.key) {
+                    } else if let Some(a) = self.keymap.lookup_with_text(
+                        c.mods,
+                        &c.key,
+                        keys::chord_text(&c).as_deref(),
+                    ) {
                         self.action(a, el);
                     }
                 }
@@ -154,6 +165,18 @@ impl App {
             }
             return;
         }
+        if self.keyboard_captured() {
+            if event.state == ElementState::Pressed {
+                let text = keys::produced_text(&event);
+                self.captured_input(
+                    keys::mods_bits(self.modifiers),
+                    keys::chord_key(&event).as_deref(),
+                    text.as_deref(),
+                    el,
+                );
+            }
+            return;
+        }
         // Con la barra de búsqueda abierta nada llega al pane.
         if self.tab_edit.is_none() && self.find.is_some() {
             if event.state == ElementState::Pressed {
@@ -174,7 +197,9 @@ impl App {
         if event.state == ElementState::Pressed {
             let mods = keys::mods_bits(self.modifiers);
             if let Some(k) = keys::chord_key(&event)
-                && let Some(a) = self.keymap.lookup(mods, &k)
+                && let Some(a) =
+                    self.keymap
+                        .lookup_with_text(mods, &k, keys::produced_text(&event).as_deref())
             {
                 self.action(a, el);
                 return;
@@ -226,6 +251,20 @@ impl App {
                 }
             }
             self.write_input(p, bytes);
+        }
+    }
+
+    fn captured_input(
+        &mut self,
+        mods: u8,
+        key: Option<&str>,
+        text: Option<&str>,
+        el: &ActiveEventLoop,
+    ) {
+        if self.shortcuts.is_some() {
+            self.shortcuts_input(mods, key, text, el);
+        } else if self.nav.is_some() {
+            self.nav_input(mods, key, text, el);
         }
     }
 

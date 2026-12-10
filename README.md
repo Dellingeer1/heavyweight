@@ -117,10 +117,13 @@ permiso es de Heavyweight y vale para todo lo que corre en sus terminales.
 | `⌘=` `⌘-` `⌘0` | Tamaño de fuente |
 | `⌘,` | Configuración (interruptores) |
 | `⌘⇧R` | Recargar `config.toml` |
+| `⌘J` | Entrar o salir del modo navegación |
+| `⌘?` | Abrir o cerrar el panel de atajos |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
-Todos los atajos se pueden cambiar en `[keys]` del config. El menú nativo se
-genera desde ese keymap.
+Todos los atajos se pueden cambiar en `[keys]` del config (incluidos `nav_mode`
+para `⌘J` y `shortcuts` para `⌘?`); las teclas dentro del modo navegación son
+fijas. El menú nativo y el panel de atajos se generan desde ese keymap.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -201,6 +204,63 @@ el destino. Con `⌘` sobre uno, un tooltip muestra el destino real, y `⌘click
 solo abre enlaces `http`, `https` y `mailto`: los `file://` o de otras apps no
 se abren.
 
+### Modo navegación
+
+Las teclas sueltas pertenecen al shell y a los agentes, así que para moverte
+sin modificadores Heavyweight ofrece un modo aparte.
+
+- **Entrar**: `⌘J` (`nav_mode` en `[keys]`) o desde el menú **Ir → Modo
+  navegación** (cierra la barra de búsqueda si estaba abierta).
+- **Indicador**: aparece una píldora en la barra de título (`NAVEGACIÓN`, o
+  `HINTS` cuando hay etiquetas) y un borde de acento más marcado en el pane
+  enfocado y en el proyecto activo del panel lateral.
+- **Salir**: `Esc`, `i`, `↩`, volver a pulsar `⌘J` o hacer clic en cualquier
+  parte de la ventana. También devuelven a la terminal las acciones que abren
+  o piden texto (`t`, `s`, `v`, `/` dentro del modo, o `⌘T`, `⌘N`, `⌘D`, `⌘⇧D`,
+  `⌘⇧E`, `⌘F`, `⌘G`, `⌘⇧G`, `⌘V`, `⌘,` y abrir `config.toml`).
+- **Teclas**: cualquier tecla sin función se descarta (nunca llega al pane), y
+  los atajos del keymap con `⌘` o `⌃` siguen funcionando. La primera `g` de `gg`
+  queda pendiente sin tiempo límite (otra tecla la cancela y se ejecuta). Con
+  teclados no US como el español, `?`, `G`, `H`… se reconocen por el carácter
+  que producen.
+
+| Tecla | Acción |
+|---|---|
+| `j` / `k` | Proyecto siguiente / anterior |
+| `h` / `l` | Tab anterior / siguiente |
+| `H` / `J` / `K` / `L` | Foco al split de la izquierda / abajo / arriba / derecha |
+| `gg` / `G` | Primer / último proyecto |
+| `1…9` | Proyecto N |
+| `n` / `N` | Agente siguiente / anterior |
+| `a` | Agente que necesita atención |
+| `f` | Hints para saltar |
+| `b` | Mostrar/ocultar panel lateral |
+| `z` | Zoom del pane |
+| `t` | Nueva terminal (sale del modo) |
+| `s` / `v` | Dividir hacia abajo / a la derecha (sale del modo) |
+| `/` | Buscar en el scrollback (sale del modo) |
+| `?` | Atajos de teclado |
+| `Esc` / `i` / `↩` | Volver a la terminal |
+
+#### Hints (`f`)
+
+En el modo navegación, `f` etiqueta los proyectos, los agentes, los tabs
+visibles y los panes del tab activo (cuando hay más de uno visible) con letras
+del alfabeto `asdfghjklqweruiop` (una letra hasta 17 objetivos; una o dos letras
+sin prefijos ambiguos si hay más). Escribir la etiqueta enfoca ese objetivo y
+vuelve a la terminal; `⌫` borra la última letra escrita y `Esc` cancela los
+hints y vuelve al modo navegación.
+
+#### Panel de atajos (`⌘?`)
+
+Se abre con `⌘?` (`shortcuts` en `[keys]`), con `?` dentro del modo navegación
+o desde **Ayuda → Atajos de teclado**. Muestra los atajos activos de `[keys]`
+en `config.toml` junto con las tablas fijas del modo navegación y los hints. Se
+desplaza con `j`/`↓`, `k`/`↑`, `AvPág`/`Espacio`, `RePág` o la rueda del
+mouse, y se cierra con `Esc`, `?`, `q`, `⌘?` o haciendo clic fuera de la
+tarjeta. Al cerrarlo, el teclado vuelve al modo navegación si estaba activo al
+abrir el panel, o a la terminal en caso contrario.
+
 ## Configuración
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
@@ -260,7 +320,7 @@ hw new-tab --cwd ~/Proyectos/x --command claude
 hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw snapshot /tmp/hw.png                   # depuración: PNG de la ventana
-hw key "cmd+t cmd+d"                      # automatización: atajos (o, con un campo abierto —renombre de tab o búsqueda—, enter/escape/backspace; alt+cmd+r alterna regex en la búsqueda)
+hw key "cmd+t cmd+d"                      # automatización: atajos (con un campo abierto, enter/escape/backspace y alt+cmd+r; en modo navegación o panel de atajos las teclas van al modo/panel, p. ej. hw key "cmd+j j G")
 hw type "API"                             # pruebas: escribe en el campo de texto abierto; sin campo no hace nada
 hw stats [--reset]                        # contadores internos (frames, reactor, atlas, latencia de entrada)
 ```

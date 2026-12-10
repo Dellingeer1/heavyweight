@@ -18,6 +18,23 @@ use crate::keys::Action;
 use crate::mouse::Press;
 use crate::{App, macos};
 
+fn exits_nav(a: Action) -> bool {
+    matches!(
+        a,
+        Action::NewTab
+            | Action::NewProject
+            | Action::SplitRight
+            | Action::SplitDown
+            | Action::RenameTab
+            | Action::Find
+            | Action::FindNext
+            | Action::FindPrev
+            | Action::Paste
+            | Action::Settings
+            | Action::OpenConfig
+    )
+}
+
 impl App {
     pub(crate) fn new_cwd(&self) -> PathBuf {
         let root = self
@@ -104,6 +121,12 @@ impl App {
         // Con un campo de texto activo, ⌘C, ⌘V y ⌘A son del campo; las demás
         // acciones (salvo volver a renombrar) confirman el renombre. La barra
         // de búsqueda sigue abierta: se cierra sola si cambia el pane enfocado.
+        if self.shortcuts.is_some() && !matches!(a, Action::Shortcuts | Action::Quit) {
+            self.close_shortcuts();
+        }
+        if self.nav.is_some() && exits_nav(a) {
+            self.exit_nav();
+        }
         if self.text_field_action(a) {
             return;
         }
@@ -286,6 +309,14 @@ impl App {
                     pu.handle.term.lock().scroll_display(s);
                     pu.dirty = true;
                     self.needs_redraw = true;
+                }
+            }
+            Action::NavMode => self.toggle_nav(),
+            Action::Shortcuts => {
+                if self.shortcuts.is_some() {
+                    self.close_shortcuts();
+                } else {
+                    self.open_shortcuts();
                 }
             }
             Action::Quit => self.quit(el),

@@ -50,6 +50,8 @@ pub enum Action {
     ScrollPageDown,
     ScrollTop,
     ScrollBottom,
+    NavMode,
+    Shortcuts,
     Quit,
 }
 
@@ -103,6 +105,8 @@ impl Action {
             "scroll_page_down" => Self::ScrollPageDown,
             "scroll_top" => Self::ScrollTop,
             "scroll_bottom" => Self::ScrollBottom,
+            "nav_mode" => Self::NavMode,
+            "shortcuts" => Self::Shortcuts,
             "quit" => Self::Quit,
             _ => return None,
         })
@@ -148,6 +152,8 @@ impl Action {
             Self::ScrollPageDown => "Bajar una página".into(),
             Self::ScrollTop => "Ir al inicio".into(),
             Self::ScrollBottom => "Ir al final".into(),
+            Self::NavMode => "Modo navegación".into(),
+            Self::Shortcuts => "Atajos de teclado".into(),
             Self::Quit => "Salir de Heavyweight".into(),
         }
     }
@@ -188,7 +194,14 @@ impl Chord {
                 k => key = Some(normalize_key(k)),
             }
         }
-        key.map(|key| Self { mods, key })
+        let key = key?;
+        if key == "?" {
+            return Some(Self {
+                mods: mods | MOD_SHIFT,
+                key: "/".into(),
+            });
+        }
+        Some(Self { mods, key })
     }
 
     /// Formato que entiende `muda` para el acelerador del menú.
@@ -223,6 +236,7 @@ impl Chord {
             "-" => "Minus",
             "," => "Comma",
             "." => "Period",
+            "/" => "Slash",
             k if k.len() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) => {
                 s.push_str(&k.to_ascii_uppercase());
                 return Some(s);
@@ -234,6 +248,7 @@ impl Chord {
     }
 
     pub fn to_symbols(&self) -> String {
+        let question = self.key == "/" && self.mods & MOD_SHIFT != 0;
         let mut s = String::new();
         if self.mods & MOD_CMD != 0 {
             s.push('⌘');
@@ -244,8 +259,12 @@ impl Chord {
         if self.mods & MOD_ALT != 0 {
             s.push('⌥');
         }
-        if self.mods & MOD_SHIFT != 0 {
+        if self.mods & MOD_SHIFT != 0 && !question {
             s.push('⇧');
+        }
+        if question {
+            s.push('?');
+            return s;
         }
         let k = match self.key.as_str() {
             "left" => "←",
@@ -330,6 +349,42 @@ pub fn chord_key(event: &KeyEvent) -> Option<String> {
     })
 }
 
+pub fn produced_text(event: &KeyEvent) -> Option<String> {
+    match &event.logical_key {
+        Key::Character(s) if !s.is_empty() => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+pub fn chord_text(chord: &Chord) -> Option<String> {
+    let mut chars = chord.key.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    if chord.mods & MOD_SHIFT == 0 {
+        return Some(c.to_string());
+    }
+    Some(match c {
+        '/' => "?".into(),
+        c if c.is_ascii_alphabetic() => c.to_ascii_uppercase().to_string(),
+        c => c.to_string(),
+    })
+}
+
+fn chord_by_text(mods: u8, text: &str) -> Chord {
+    if text == "?" {
+        return Chord {
+            mods: mods | MOD_SHIFT,
+            key: "/".into(),
+        };
+    }
+    Chord {
+        mods: mods & !MOD_SHIFT,
+        key: text.to_lowercase(),
+    }
+}
+
 pub struct Keymap {
     pub map: BTreeMap<Chord, Action>,
 }
@@ -384,6 +439,8 @@ impl Keymap {
         bind("shift+pagedown", Action::ScrollPageDown);
         bind("cmd+home", Action::ScrollTop);
         bind("cmd+end", Action::ScrollBottom);
+        bind("cmd+j", Action::NavMode);
+        bind("cmd+shift+/", Action::Shortcuts);
         bind("cmd+q", Action::Quit);
         for (chord, action) in overrides {
             let Some(c) = Chord::parse(chord) else {
@@ -408,6 +465,22 @@ impl Keymap {
                 key: key.to_string(),
             })
             .copied()
+    }
+
+    pub fn lookup_with_text(&self, mods: u8, key: &str, text: Option<&str>) -> Option<Action> {
+        self.lookup(mods, key).or_else(|| {
+            let text = text.filter(|t| t.to_lowercase() != key.to_lowercase())?;
+            let alt = chord_by_text(mods, text);
+            self.map.get(&alt).copied()
+        })
+    }
+
+    pub fn chords_for(&self, action: Action) -> Vec<&Chord> {
+        self.map
+            .iter()
+            .filter(|(_, a)| **a == action)
+            .map(|(c, _)| c)
+            .collect()
     }
 
     /// Primer atajo asignado a una acción (para mostrarlo en el menú).
@@ -954,5 +1027,53 @@ mod tests {
             "Cmd+Comma"
         );
         assert_eq!(k.chord_for(Action::OpenConfig), None);
+    }
+
+    #[test]
+    fn acciones_nuevas_y_sus_atajos() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("nav_mode"), Some(Action::NavMode));
+        assert_eq!(Action::parse("shortcuts"), Some(Action::Shortcuts));
+        assert_eq!(Action::NavMode.label(), "Modo navegación");
+        assert_eq!(Action::Shortcuts.label(), "Atajos de teclado");
+        assert_eq!(k.lookup(MOD_CMD, "j"), Some(Action::NavMode));
+        assert_eq!(k.lookup(MOD_CMD | MOD_SHIFT, "/"), Some(Action::Shortcuts));
+        let q = k.chord_for(Action::Shortcuts).unwrap();
+        assert_eq!(q.to_symbols(), "⌘?");
+        assert_eq!(q.to_muda().unwrap(), "Cmd+Shift+Slash");
+        assert!(
+            <muda::accelerator::Accelerator as std::str::FromStr>::from_str("Cmd+Shift+Slash")
+                .is_ok()
+        );
+        assert_eq!(Chord::parse("cmd+?"), Some(q.clone()));
+        assert_eq!(Chord::parse("cmd+/").unwrap().to_symbols(), "⌘/");
+    }
+
+    #[test]
+    fn atajo_por_caracter_producido() {
+        let k = Keymap::new(&BTreeMap::new());
+        let cmd_shift = MOD_CMD | MOD_SHIFT;
+        assert_eq!(
+            k.lookup_with_text(cmd_shift, "'", Some("?")),
+            Some(Action::Shortcuts)
+        );
+        assert_eq!(
+            k.lookup_with_text(cmd_shift, "/", Some("?")),
+            Some(Action::Shortcuts)
+        );
+        assert_eq!(k.lookup_with_text(cmd_shift, "7", Some("/")), None);
+        assert_eq!(k.lookup_with_text(cmd_shift, "k", Some("K")), None);
+        assert_eq!(k.lookup_with_text(cmd_shift, "t", Some("T")), None);
+        assert_eq!(k.lookup_with_text(cmd_shift, "q", Some("Q")), None);
+        assert_eq!(
+            k.lookup_with_text(cmd_shift, "g", Some("G")),
+            Some(Action::FindPrev)
+        );
+        assert_eq!(k.lookup_with_text(MOD_CMD, "'", Some("'")), None);
+        assert_eq!(
+            k.lookup_with_text(MOD_CMD, "t", Some("t")),
+            Some(Action::NewTab)
+        );
+        assert_eq!(k.lookup_with_text(MOD_CMD, "t", None), Some(Action::NewTab));
     }
 }

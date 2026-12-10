@@ -455,6 +455,17 @@ impl App {
             }
             return;
         }
+        if self.shortcuts.is_some() {
+            if state == ElementState::Pressed
+                && !matches!(self.hit_at(x, y), Some(Hit::ShortcutsCard))
+            {
+                self.close_shortcuts();
+            }
+            return;
+        }
+        if state == ElementState::Pressed {
+            self.exit_nav();
+        }
         if state == ElementState::Released {
             match self.press.take() {
                 Some(Press::MouseReport { pane }) => {
@@ -659,7 +670,9 @@ impl App {
                 Hit::SettingsBackdrop
                 | Hit::SettingsCard
                 | Hit::SettingsToggle(_)
-                | Hit::SettingsOpenConfig,
+                | Hit::SettingsOpenConfig
+                | Hit::ShortcutsBackdrop
+                | Hit::ShortcutsCard,
             )
             | None => {}
         }
@@ -733,6 +746,14 @@ impl App {
     }
 
     pub(crate) fn wheel(&mut self, delta: MouseScrollDelta) {
+        if self.shortcuts.is_some() {
+            let pt = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * crate::shortcuts::SCROLL_STEP_PT,
+                MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale,
+            };
+            self.scroll_shortcuts(pt);
+            return;
+        }
         // La rueda sobre la barra de búsqueda desplaza su pane.
         let p = match self.hit_at(self.mouse.0, self.mouse.1) {
             Some(Hit::Pane(p)) => p,

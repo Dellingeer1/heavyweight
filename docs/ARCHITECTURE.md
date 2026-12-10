@@ -38,11 +38,27 @@ un tema:
 - `panes`: lanzar shells, escribir la entrada, procesar la salida del reactor
   y los cambios de estado de los agentes.
 - `actions`, `keyboard`, `mouse`, `tab_edit`: entrada del usuario. `keys`
-  codifica las teclas para el PTY y `links` decide qué enlaces se abren.
-  `line_edit` es el editor de una línea de los campos de texto (el renombre de
-  un tab y la barra de búsqueda): con un campo abierto, el teclado, ⌘C/⌘V/⌘A y
-  el IME van al campo y nunca al pane. `hw key` y `hw type` encolan su entrada
-  (`PendingInput`) y se enrutan igual que el teclado tras atender el socket.
+  codifica las teclas para el PTY (y resuelve atajos con `lookup_with_text`, que
+  respalda la tecla física con el carácter producido para teclados no US) y
+  `links` decide qué enlaces se abren. `line_edit` es el editor de una línea de
+  los campos de texto (el renombre de un tab y la barra de búsqueda): con un
+  campo abierto, el teclado, ⌘C/⌘V/⌘A y el IME van al campo y nunca al pane.
+  `App::key` enruta el teclado en este orden: modal de configuración
+  (`settings`) → teclado capturado (`shortcuts`, luego `nav`) → barra de
+  búsqueda (`find`) → campo de texto (`tab_edit`) → `keymap` (con respaldo por
+  carácter producido) → `agent_keys` → pane. `hw key` y `hw type` encolan su
+  entrada (`PendingInput`) y siguen el mismo orden tras atender el socket, salvo
+  que nunca llegan a `agent_keys` ni al pane.
+- `nav` (`nav.rs`): modo navegación (⌘J) y hints (`f`). No usa timers (ni para
+  `pending_g` en `gg` ni para hints); las teclas sueltas sin función se
+  descartan y el clic del mouse sale del modo. Al pulsar `f`, `start_hints`
+  reconstruye la escena una vez (`build_scene`) para tomar los objetivos
+  (`hint_targets`: proyectos, agentes, tabs y panes si hay más de uno visible)
+  desde los hitboxes (`hits`).
+- `shortcuts` (`shortcuts.rs`): panel modal de atajos (⌘?, `?` en el modo o
+  menú Ayuda). Genera sus secciones dinámicamente desde el `Keymap` efectivo y
+  las tablas fijas `NAV_KEYS` y `HINT_KEYS`; al cerrarse conserva el estado de
+  `nav` si estaba activo.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (estado del modal ⌘,, tabla de los 7 interruptores, guardado
@@ -51,14 +67,17 @@ un tema:
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `view/`: la escena (barra de tabs, panel lateral, panes, pantalla de proyecto
-  vacío cuando el activo tiene 0 tabs, barra de búsqueda, `view/settings` para el
-  modal de configuración y overlays) y las heurísticas de títulos. `term_view`
-  arma las filas de un pane con caché.
+  vacío cuando el activo tiene 0 tabs, barra de búsqueda, `view/nav` para la
+  píldora del modo e insignias de hints, `view/settings` y `view/shortcuts`
+  para los modales, y overlays) y las heurísticas de títulos. `term_view` arma
+  las filas de un pane con caché.
 - Lógica pura con tests, sin ventana: `close_guard` (confirmación al
   cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`,
-  `view/titles`, `view::find_bar::{bar_rect, covered_cells}`, `find`, las
-  reglas de `find_bar` (`should_close`, `status_text`, `step_index`) y
-  `settings` (`step_focus` y la tabla de interruptores `TOGGLES`).
+  `view/titles`, `view/find_bar::{bar_rect, covered_cells}`, `find`, las
+  reglas de `find_bar` (`should_close`, `status_text`, `step_index`),
+  `settings` (`step_focus` y la tabla de interruptores `TOGGLES`), `nav`
+  (`nav_step`, `nav_token`, `hint_labels`, `Hints`, `adjacent`), `shortcuts`
+  (`sections`) y `view/shortcuts` (`columns_for`, `distribute`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
 `App::open_folders` actualiza antes los directorios reales de los panes vivos
@@ -166,13 +185,13 @@ trayendo la ventana al frente (`raise_window`).
   de emitir el caché del pane: quedan sobre el fondo de las celdas y bajo el
   texto (en cada capa los rects van antes que los glifos), y nunca reconstruyen
   filas.
-- El modal de configuración (`⌘,`) se dibuja en una `Layer` propia —y solo
-  mientras está abierto— después de `base` y `overlay`, sin timers ni
-  animación. Hace falta una capa aparte porque dentro de cada capa el
-  `Renderer` dibuja todos los rects antes que todos los glifos: en la misma
+- El modal de configuración (`⌘,`) y el panel de atajos (`⌘?`) se dibujan en una
+  `Layer` propia —y solo mientras están abiertos— después de `base` y `overlay`,
+  sin timers ni animación. Hace falta una capa aparte porque dentro de cada capa
+  el `Renderer` dibuja todos los rects antes que todos los glifos: en la misma
   capa, el texto del fondo o de `overlay` quedaría sobre el fondo y la tarjeta
-  del modal (por lo mismo, si hay un toast activo mientras está abierto, va en
-  otra capa encima).
+  del modal (por lo mismo, si hay un toast activo mientras alguno está
+  abierto, va en otra capa encima).
 
 ## Búsqueda
 
