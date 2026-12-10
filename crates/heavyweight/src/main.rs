@@ -730,35 +730,81 @@ const OWN_EXES: [&str; 4] = ["heavyweight", "hw", "vord", "gerterm"];
 /// tiene espacios) es uno de [`OWN_EXES`] y le sigue ` hook `. Se mira el
 /// nombre del ejecutable y no una subcadena, para no quitar hooks ajenos
 /// que contengan "hw" o "vord" en otra parte.
-fn is_own_hook(cmd: &str) -> bool {
+fn shell_quote_exe(exe: &str) -> String {
+    if !exe.is_empty()
+        && exe
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-'))
+    {
+        exe.to_string()
+    } else {
+        format!("'{}'", exe.replace('\'', "'\\''"))
+    }
+}
+
+fn parse_first_token(cmd: &str) -> Option<(String, &str)> {
     let cmd = cmd.trim_start();
-    let (exe, rest) = match cmd.chars().next() {
-        Some(q @ ('"' | '\'')) => match cmd[1..].find(q) {
-            Some(end) => (&cmd[1..=end], &cmd[end + 2..]),
-            None => return false,
-        },
-        _ => cmd.split_at(cmd.find(char::is_whitespace).unwrap_or(cmd.len())),
+    match cmd.as_bytes().first()? {
+        b'"' => {
+            let end = cmd[1..].find('"')?;
+            Some((cmd[1..=end].to_string(), &cmd[end + 2..]))
+        }
+        b'\'' => {
+            let mut out = String::new();
+            let mut rest = cmd;
+            while let Some(after_open) = rest.strip_prefix('\'') {
+                let close = after_open.find('\'')?;
+                out.push_str(&after_open[..close]);
+                rest = &after_open[close + 1..];
+                if let Some(after_escaped) = rest.strip_prefix("\\'") {
+                    out.push('\'');
+                    rest = after_escaped;
+                } else {
+                    break;
+                }
+            }
+            Some((out, rest))
+        }
+        _ => {
+            let end = cmd.find(char::is_whitespace).unwrap_or(cmd.len());
+            Some((cmd[..end].to_string(), &cmd[end..]))
+        }
+    }
+}
+
+fn is_own_hook(cmd: &str) -> bool {
+    let Some((exe, rest)) = parse_first_token(cmd) else {
+        return false;
     };
-    let name = exe.rsplit('/').next().unwrap_or(exe);
+    let name = exe.rsplit('/').next().unwrap_or(&exe);
     OWN_EXES.contains(&name) && rest.starts_with(" hook ")
+}
+
+fn read_json_or_empty(path: &Path) -> Result<serde_json::Value, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
+        Err(e) => return Err(format!("no se pudo leer {}: {e}", path.display())),
+    };
+    serde_json::from_str(&text).map_err(|e| format!("{} no es JSON válido: {e}", path.display()))
+}
+
+fn write_json_atomic(path: &Path, root: &serde_json::Value) -> Result<(), String> {
+    if path.exists() {
+        let _ = std::fs::copy(path, path.with_extension("json.heavyweight-backup"));
+    }
+    let out = serde_json::to_string_pretty(root).map_err(|e| e.to_string())?;
+    hw_core::config::write_atomic(path, &(out + "\n"))
+        .map_err(|e| format!("no se pudo escribir {}: {e}", path.display()))
 }
 
 fn claude_hooks(install: bool) -> Result<PathBuf, String> {
     let path = paths::home().join(".claude").join("settings.json");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
-    let mut root: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} no es JSON válido: {e}", path.display()))?;
+    let mut root = read_json_or_empty(&path)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     apply_claude_hooks(&mut root, &exe, install)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    if path.exists() {
-        let _ = std::fs::copy(&path, path.with_extension("json.heavyweight-backup"));
-    }
-    let out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    std::fs::write(&path, out + "\n").map_err(|e| e.to_string())?;
+    write_json_atomic(&path, &root)?;
     Ok(path)
 }
 
@@ -799,11 +845,7 @@ fn apply_claude_hooks(
 
     if install {
         let exe = exe.display().to_string();
-        let quoted = if exe.contains(' ') {
-            format!("\"{exe}\"")
-        } else {
-            exe
-        };
+        let quoted = shell_quote_exe(&exe);
         let entries = [
             ("SessionStart", None, "start"),
             ("UserPromptSubmit", None, "prompt"),
@@ -836,20 +878,11 @@ fn agy_hooks(install: bool) -> Result<PathBuf, String> {
         .join(".gemini")
         .join("config")
         .join("hooks.json");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
-    let mut root: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} no es JSON válido: {e}", path.display()))?;
+    let mut root = read_json_or_empty(&path)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     apply_agy_hooks(&mut root, &exe, install)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    if path.exists() {
-        let _ = std::fs::copy(&path, path.with_extension("json.heavyweight-backup"));
-    }
-    let out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    std::fs::write(&path, out + "\n").map_err(|e| e.to_string())?;
+    write_json_atomic(&path, &root)?;
     Ok(path)
 }
 
@@ -863,11 +896,7 @@ fn apply_agy_hooks(root: &mut serde_json::Value, exe: &Path, install: bool) -> R
     obj.remove("heavyweight");
     if install {
         let exe = exe.display().to_string();
-        let quoted = if exe.contains(' ') {
-            format!("\"{exe}\"")
-        } else {
-            exe
-        };
+        let quoted = shell_quote_exe(&exe);
         let cmd = |ev: &str| {
             json!({
                 "type": "command",
@@ -1092,12 +1121,44 @@ mod tests {
     }
 
     #[test]
+    fn shell_quote_exe_special_chars() {
+        assert_eq!(
+            shell_quote_exe("/Applications/Heavyweight.app/Contents/MacOS/heavyweight"),
+            "/Applications/Heavyweight.app/Contents/MacOS/heavyweight"
+        );
+        assert_eq!(
+            shell_quote_exe("/Users/a b/bin/heavyweight"),
+            "'/Users/a b/bin/heavyweight'"
+        );
+        assert_eq!(
+            shell_quote_exe("/Users/o'hara/bin/heavyweight"),
+            "'/Users/o'\\''hara/bin/heavyweight'"
+        );
+        assert_eq!(
+            shell_quote_exe("/Users/$USER/bin/heavyweight"),
+            "'/Users/$USER/bin/heavyweight'"
+        );
+        assert_eq!(
+            shell_quote_exe("/Users/a\"b/bin/heavyweight"),
+            "'/Users/a\"b/bin/heavyweight'"
+        );
+        assert_eq!(
+            shell_quote_exe("/Users/a;b/bin/heavyweight"),
+            "'/Users/a;b/bin/heavyweight'"
+        );
+    }
+
+    #[test]
     fn own_hook_detection() {
         for cmd in [
             "/Applications/Vord.app/Contents/MacOS/vord hook stop",
             "/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook prompt",
             "\"/Users/a b/bin/hw\" hook post-tool",
             "'/Users/a b/bin/vord' hook end",
+            "'/Users/o'\\''hara/bin/heavyweight' hook stop",
+            "'/Users/$USER/bin/heavyweight' hook prompt",
+            "'/Users/a\"b/bin/hw' hook post-tool",
+            "'/Users/a;b/bin/heavyweight' hook start",
             "/usr/local/bin/gerterm hook notification",
             "hw hook stop",
             "  vord hook working --agent antigravity --json",
@@ -1112,11 +1173,69 @@ mod tests {
             "python3 ~/hooks/hw.py hook stop",
             "notify --app vord hook stop",
             "\"/Users/a b/bin/hw hook stop",
+            "'/Users/o'\\''hara/bin/hw hook stop",
             "/bin/hw stats",
             "/bin/hw",
         ] {
             assert!(!is_own_hook(cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn hooks_with_special_exe_paths_roundtrip() {
+        for raw in [
+            "/Users/a b/bin/heavyweight",
+            "/Users/o'hara/bin/heavyweight",
+            "/Users/$USER/bin/heavyweight",
+            "/Users/a\"b/bin/heavyweight",
+            "/Users/a;b/bin/heavyweight",
+        ] {
+            let exe = Path::new(raw);
+            let expected_prefix = format!("{} hook ", shell_quote_exe(raw));
+
+            let mut claude = serde_json::json!({"model": "opus"});
+            apply_claude_hooks(&mut claude, exe, true).unwrap();
+            let stop_cmd = claude["hooks"]["Stop"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap();
+            assert!(stop_cmd.starts_with(&expected_prefix), "{stop_cmd}");
+            assert!(is_own_hook(stop_cmd), "{stop_cmd}");
+            apply_claude_hooks(&mut claude, exe, false).unwrap();
+            assert!(claude.get("hooks").is_none());
+            assert_eq!(claude["model"], "opus");
+
+            let mut agy = serde_json::json!({"otro": {}});
+            apply_agy_hooks(&mut agy, exe, true).unwrap();
+            let agy_cmd = agy["heavyweight"]["Stop"][0]["command"].as_str().unwrap();
+            assert!(agy_cmd.starts_with(&expected_prefix), "{agy_cmd}");
+            assert!(is_own_hook(agy_cmd), "{agy_cmd}");
+            apply_agy_hooks(&mut agy, exe, false).unwrap();
+            assert!(agy.get("heavyweight").is_none());
+            assert!(agy.get("otro").is_some());
+        }
+    }
+
+    #[test]
+    fn read_json_or_empty_handles_missing_invalid_and_dir() {
+        let dir = std::env::temp_dir().join(format!("hw-hooks-json-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing = dir.join("missing.json");
+        assert_eq!(read_json_or_empty(&missing).unwrap(), serde_json::json!({}));
+
+        let invalid = dir.join("invalid.json");
+        std::fs::write(&invalid, "{ roto").unwrap();
+        assert!(read_json_or_empty(&invalid).is_err());
+
+        assert!(read_json_or_empty(&dir).is_err());
+
+        let target = dir.join("nested/settings.json");
+        let value = serde_json::json!({"model": "opus"});
+        write_json_atomic(&target, &value).unwrap();
+        assert_eq!(read_json_or_empty(&target).unwrap(), value);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -8,10 +8,11 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
@@ -308,6 +309,8 @@ impl Reactor {
             panes: FxHashMap::default(),
             clients: FxHashMap::default(),
             next_client: 1,
+            uid: current_uid(),
+            client_limit_warn: WarnThrottle::new(CLIENT_LIMIT_WARN_INTERVAL),
             listener,
             socket: socket.to_path_buf(),
             registry,
@@ -427,12 +430,148 @@ impl Reactor {
     }
 }
 
-fn bind_socket(path: &Path) -> Option<UnixListener> {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+static UMASK_LOCK: Mutex<()> = Mutex::new(());
+
+struct UmaskGuard {
+    prev: libc::mode_t,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl UmaskGuard {
+    fn enter(mask: libc::mode_t) -> Self {
+        let lock = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = unsafe { libc::umask(mask) };
+        Self { prev, _lock: lock }
     }
-    if path.exists() {
-        // Otra instancia viva conserva su socket.
+}
+
+impl Drop for UmaskGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::umask(self.prev);
+        }
+    }
+}
+
+struct WarnThrottle {
+    interval: Duration,
+    last: Option<Instant>,
+    suppressed: u64,
+}
+
+impl WarnThrottle {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: None,
+            suppressed: 0,
+        }
+    }
+
+    fn record(&mut self, now: Instant) -> Option<u64> {
+        match self.last {
+            Some(prev) if now.saturating_duration_since(prev) < self.interval => {
+                self.suppressed += 1;
+                None
+            }
+            _ => {
+                self.last = Some(now);
+                let suppressed = std::mem::take(&mut self.suppressed);
+                Some(suppressed)
+            }
+        }
+    }
+}
+
+fn current_uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut euid: libc::uid_t = 0;
+    let mut egid: libc::gid_t = 0;
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) };
+    if rc == 0 {
+        Ok(euid)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn uid_matches(peer: u32, expected: u32) -> bool {
+    peer == expected
+}
+
+fn dir_owner_ok(uid: u32, mode: u32, expected_uid: u32) -> bool {
+    uid_matches(uid, expected_uid) || (uid == 0 && mode & 0o1000 != 0)
+}
+
+fn can_accept_client(active_clients: usize, max_clients: usize) -> bool {
+    active_clients < max_clients
+}
+
+fn ensure_socket_dir(dir: &Path, expected_uid: u32) -> io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match std::fs::metadata(dir) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "la ruta del directorio de socket no es un directorio",
+                ));
+            }
+            if !dir_owner_ok(meta.uid(), meta.mode(), expected_uid) {
+                return Err(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    format!(
+                        "el directorio pertenece al UID {} y no al proceso ({expected_uid})",
+                        meta.uid()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            let meta = std::fs::metadata(dir)?;
+            if !meta.is_dir() {
+                return Err(io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "la ruta del directorio de socket no es un directorio",
+                ));
+            }
+            if !uid_matches(meta.uid(), expected_uid) {
+                return Err(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    format!(
+                        "el directorio pertenece al UID {} y no al proceso ({expected_uid})",
+                        meta.uid()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn bind_socket(path: &Path) -> Option<UnixListener> {
+    if let Some(dir) = path.parent()
+        && let Err(e) = ensure_socket_dir(dir, current_uid())
+    {
+        log::error!(
+            "no se puede usar el directorio del socket {}: {e}",
+            dir.display()
+        );
+        return None;
+    }
+    if std::fs::symlink_metadata(path).is_ok() {
         if UnixStream::connect(path).is_ok() {
             log::warn!(
                 "ya hay una instancia de Heavyweight usando {}; IPC desactivado",
@@ -440,13 +579,30 @@ fn bind_socket(path: &Path) -> Option<UnixListener> {
             );
             return None;
         }
-        let _ = std::fs::remove_file(path);
+        if let Err(e) = std::fs::remove_file(path) {
+            log::error!(
+                "no se pudo eliminar el socket anterior {}: {e}",
+                path.display()
+            );
+            return None;
+        }
     }
-    match UnixListener::bind(path) {
+    let bound = {
+        let _umask = UmaskGuard::enter(0o077);
+        UnixListener::bind(path)
+    };
+    match bound {
         Ok(l) => {
+            if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+                log::error!(
+                    "no se pudieron fijar permisos 0600 en el socket {}: {e}",
+                    path.display()
+                );
+                drop(l);
+                let _ = std::fs::remove_file(path);
+                return None;
+            }
             let _ = l.set_nonblocking(true);
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
             Some(l)
         }
         Err(e) => {
@@ -542,6 +698,8 @@ const MAX_CLIENT_OUT: usize = 4 * 1024 * 1024;
 
 /// Una línea sin salto más larga que esto corta al cliente.
 const MAX_CLIENT_LINE: usize = 1 << 20;
+const MAX_CLIENTS: usize = 64;
+const CLIENT_LIMIT_WARN_INTERVAL: Duration = Duration::from_secs(10);
 
 struct Inner {
     poller: Arc<Poller>,
@@ -549,6 +707,8 @@ struct Inner {
     panes: FxHashMap<PaneId, RPane>,
     clients: FxHashMap<u64, Client>,
     next_client: u64,
+    uid: u32,
+    client_limit_warn: WarnThrottle,
     listener: Option<UnixListener>,
     socket: PathBuf,
     registry: Registry,
@@ -1104,6 +1264,36 @@ impl Inner {
         loop {
             match l.accept() {
                 Ok((stream, _)) => {
+                    if !can_accept_client(self.clients.len(), MAX_CLIENTS) {
+                        if let Some(suppressed) = self.client_limit_warn.record(Instant::now()) {
+                            if suppressed == 0 {
+                                log::warn!(
+                                    "límite de clientes IPC alcanzado ({MAX_CLIENTS}); conexión rechazada"
+                                );
+                            } else {
+                                log::warn!(
+                                    "límite de clientes IPC alcanzado ({MAX_CLIENTS}); conexión rechazada ({suppressed} adicionales omitidos)"
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    match peer_uid(&stream) {
+                        Ok(uid) if uid_matches(uid, self.uid) => {}
+                        Ok(uid) => {
+                            log::warn!(
+                                "conexión IPC rechazada: UID del cliente ({uid}) distinto del proceso ({})",
+                                self.uid
+                            );
+                            continue;
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "conexión IPC rechazada: no se pudo obtener UID del cliente: {e}"
+                            );
+                            continue;
+                        }
+                    }
                     let _ = stream.set_nonblocking(true);
                     let id = self.next_client;
                     self.next_client += 1;
@@ -2047,5 +2237,143 @@ mod tests {
 
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uid_matches_checks_exact_owner() {
+        assert!(uid_matches(501, 501));
+        assert!(!uid_matches(502, 501));
+        assert!(!uid_matches(0, 501));
+    }
+
+    #[test]
+    fn can_accept_client_enforces_limit() {
+        assert!(can_accept_client(0, MAX_CLIENTS));
+        assert!(can_accept_client(MAX_CLIENTS - 1, MAX_CLIENTS));
+        assert!(!can_accept_client(MAX_CLIENTS, MAX_CLIENTS));
+        assert!(!can_accept_client(MAX_CLIENTS + 5, MAX_CLIENTS));
+    }
+
+    #[test]
+    fn warn_throttle_rate_limits_and_counts_suppressed() {
+        let interval = Duration::from_secs(10);
+        let mut throttle = WarnThrottle::new(interval);
+        let t0 = Instant::now();
+        assert_eq!(throttle.record(t0), Some(0));
+        assert_eq!(throttle.record(t0 + Duration::from_secs(1)), None);
+        assert_eq!(throttle.record(t0 + Duration::from_secs(9)), None);
+        assert_eq!(throttle.record(t0 + Duration::from_secs(10)), Some(2));
+        assert_eq!(throttle.record(t0 + Duration::from_secs(20)), Some(0));
+    }
+
+    #[test]
+    fn dir_owner_ok_checks_owner_and_root_sticky() {
+        assert!(dir_owner_ok(501, 0o700, 501));
+        assert!(dir_owner_ok(501, 0o755, 501));
+        assert!(dir_owner_ok(0, 0o1777, 501));
+        assert!(!dir_owner_ok(0, 0o777, 501));
+        assert!(!dir_owner_ok(0, 0o755, 501));
+        assert!(!dir_owner_ok(502, 0o1777, 501));
+    }
+
+    #[test]
+    fn ensure_socket_dir_creates_0700_and_checks_owner() {
+        let base = std::env::temp_dir().join(format!("hw-sockdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let my_uid = current_uid();
+
+        let created = base.join("nuevo");
+        ensure_socket_dir(&created, my_uid).unwrap();
+        let created_mode = std::fs::metadata(&created).unwrap().permissions().mode() & 0o777;
+        assert_eq!(created_mode, 0o700);
+
+        let existing = base.join("existente");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_socket_dir(&existing, my_uid).unwrap();
+        let existing_mode = std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777;
+        assert_eq!(existing_mode, 0o755);
+
+        let err = ensure_socket_dir(&existing, my_uid.wrapping_add(1)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ipc_socket_permissions_and_client_limit() {
+        let base = std::env::temp_dir().join(format!("hw-reactor-h1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sock_dir = base.join("priv");
+        let sock = sock_dir.join("h1.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+
+        let dir_mode = std::fs::metadata(&sock_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let sock_mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(sock_mode, 0o600);
+
+        let mut clients = Vec::with_capacity(MAX_CLIENTS);
+        for _ in 0..MAX_CLIENTS {
+            let mut s = UnixStream::connect(&sock).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            s.write_all(b"{\"cmd\":\"ping\"}\n").unwrap();
+            let mut buf = [0u8; 64];
+            let n = s.read(&mut buf).unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains("\"ok\":true"));
+            clients.push(s);
+        }
+
+        let mut extra = UnixStream::connect(&sock).unwrap();
+        extra
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let _ = extra.write_all(b"{\"cmd\":\"ping\"}\n");
+        let mut buf = [0u8; 64];
+        let rejected = match extra.read(&mut buf) {
+            Ok(0) => true,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof
+                ) =>
+            {
+                true
+            }
+            _ => false,
+        };
+        assert!(rejected);
+
+        clients.pop();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut reconnected = false;
+        while Instant::now() < deadline && !reconnected {
+            if let Ok(mut s) = UnixStream::connect(&sock) {
+                s.set_read_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                if s.write_all(b"{\"cmd\":\"ping\"}\n").is_ok() {
+                    let mut b = [0u8; 64];
+                    if let Ok(n) = s.read(&mut b)
+                        && String::from_utf8_lossy(&b[..n]).contains("\"ok\":true")
+                    {
+                        reconnected = true;
+                    }
+                }
+            }
+            if !reconnected {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(reconnected);
+
+        drop(clients);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

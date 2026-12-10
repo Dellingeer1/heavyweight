@@ -293,6 +293,17 @@ ni comandos), el nombre del agente o la carpeta del pane.
   ellas `open_project`, que valida que la ruta sea carpeta, aplica
   `open_folders` y trae la ventana al frente; ningún hook la usa, y una app
   anterior responde "petición inválida").
+- Endurecimiento del socket (`hw-term/src/reactor.rs`):
+  - `ensure_socket_dir` y `dir_owner_ok` crean el directorio del socket con
+    `0700` si falta, o exigen que pertenezca al UID efectivo del proceso o a
+    `root` con sticky bit (`0o1000`).
+  - `bind_socket` usa `UmaskGuard` (`umask(0o077)` bajo `UMASK_LOCK`) al llamar
+    a `UnixListener::bind` y fija explícitamente `0600` sobre el socket.
+  - Al aceptar cada conexión, `peer_uid` (`getpeereid`) comprueba que el UID
+    efectivo del cliente coincida con el del proceso; si no, la rechaza.
+  - Tope de `MAX_CLIENTS` (64) conexiones simultáneas y avisos en log
+    limitados por `WarnThrottle` (`CLIENT_LIMIT_WARN_INTERVAL`, 10 s), que
+    reporta cuántos intentos adicionales se omitieron.
 - Las respuestas nunca bloquean: cada cliente tiene un buffer de salida y el
   socket se escribe solo cuando acepta datos. Un cliente que cierra su
   escritura (`SHUT_WR`) sigue registrado hasta recibir sus respuestas.

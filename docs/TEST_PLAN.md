@@ -961,6 +961,15 @@ PASS:
 - `""` imprime `uso: hw open CARPETA` y sale con código `2`.
 - `no-existe` y `archivo` imprimen `hw: no es una carpeta: …`, salen con código `1` y no cambian los panes.
 
+### E6.10 Permisos y endurecimiento del socket
+```sh
+$H start; sleep 2
+ls -l /tmp/hw-test-$USER/gt.sock
+$H cli panes
+$H stop
+```
+PASS: `ls -l` muestra permisos `srw-------` (`0600`) pertenecientes al usuario actual y `$H cli panes` responde normalmente.
+
 ### E7.1 `exit` cierra el pane; el proyecto queda sin terminales
 ```sh
 P=$($H first-pane); $H run $P 'exit'; sleep 1; $H cli panes; $H snapshot e7-vacio
