@@ -141,7 +141,7 @@ Medir `panes_spawned` (el recorrido por los tabs los lanza a todos).
 PASS: mismos umbrales que E1.1 y `threads` igual a E1.1 (±1). La cantidad de hilos no debe crecer con los panes.
 
 ### E1.3 Reposo con la ventana tapada o sin foco
-Sin `raise` (y sin interactuar con la ventana de prueba). Si queda al frente, se mide igual y se reporta.
+El arnés no tiene comando para quitar el foco ni tapar la ventana (`start` la deja al frente). Para probar sin foco o tapada hay que cambiar manualmente a otra ventana; en corrida automática sin `raise` se mide igual (si quedó al frente, la parte sin foco se omite) y se reportan `occluded` y `window_focused`.
 ```sh
 for i in 1 2 3; do $H metrics 10; done
 ```
@@ -500,9 +500,9 @@ PASS: arranca con una sesión nueva, existe `session.json.bad` y no crashea.
 
 ### E4.5 Config inválida y recarga
 ```sh
-$H stop; mkdir -p /tmp/hw-test-$USER-input   # `start` borra el directorio de prueba
-printf 'font_size = "grande"\n' > /tmp/hw-test-$USER-input/c.toml
-$H start --config /tmp/hw-test-$USER-input/c.toml; $H cli ping; $H log 50 | grep -i config
+$H stop; mkdir -p test-results/input
+printf 'font_size = "grande"\n' > test-results/input/c.toml
+$H start --config test-results/input/c.toml; $H cli ping; $H log 50 | grep -i config
 printf 'font_size = 18.0\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/hw-test-$USER/cfg/heavyweight/config.toml
 $H cli stats | grep cell_h; $H cli key cmd+shift+r; sleep 1; $H cli stats | grep cell_h
 ```
@@ -537,10 +537,10 @@ $H stop
 ### E4.8 Migración desde Vord 1.0
 `start --seed-legacy CARPETA` copia CARPETA a `cfg/vord` y no crea
 `cfg/heavyweight`: la app debe copiar la config de Vord al arrancar. La carpeta
-de origen vive en `-input` porque `start` borra el directorio de prueba.
+de origen vive en `test-results/input` porque `start` borra el directorio de prueba.
 ```sh
 LBL='import json,sys; print([p.get("tab_label") for p in json.load(sys.stdin)["panes"]])'
-T=/tmp/hw-test-$USER; S=$T-input/legacy
+T=/tmp/hw-test-$USER; S=test-results/input/legacy
 $H start; $H cli rename-tab --pane $($H first-pane) "Legado"; sleep 3; $H stop
 rm -rf $S; mkdir -p $S/agents
 cp $T/cfg/heavyweight/config.toml $T/cfg/heavyweight/session.json $S/
@@ -794,8 +794,8 @@ $H stop
 ### E6.1 a E6.5 Robustez del socket
 ```sh
 $H start; sleep 2
-mkdir -p /tmp/hw-test-$USER-input   # `start` borra /tmp/hw-test-$USER: el script va aparte
-cat > /tmp/hw-test-$USER-input/e6.py <<'PY'
+mkdir -p test-results/input   # `start` borra /tmp/hw-test-$USER: el script va aparte
+cat > test-results/input/e6.py <<'PY'
 import socket, os, sys, time, threading
 path = f"/tmp/hw-test-{os.environ['USER']}/gt.sock"
 def req(data, read=True, timeout=2.0):
@@ -846,15 +846,15 @@ while data.count(b"\n") < 2000:
     data += ch; time.sleep(0.0005)
 print("E6.4b respuestas completas:", data.count(b"\n"), "de 2000"); s2.close()
 PY
-python3 -I /tmp/hw-test-$USER-input/e6.py all
+python3 -I test-results/input/e6.py all
 $H metrics 3
 # E6.4a, memoria: 5 rondas en una instancia limpia
 $H stop; $H start; sleep 3; $H metrics 3          # M0
-for i in 1 2 3 4 5; do python3 -I /tmp/hw-test-$USER-input/e6.py 4a; $H metrics 3; done
+for i in 1 2 3 4 5; do python3 -I test-results/input/e6.py 4a; $H metrics 3; done
 sleep 30; $H metrics 3                             # M1
 # E6.5 aislado, en otra instancia limpia para no heredar la memoria de E6.4
 $H stop; $H start; sleep 3; $H metrics 3          # F0
-python3 -I /tmp/hw-test-$USER-input/e6.py 5
+python3 -I test-results/input/e6.py 5
 sleep 2; $H metrics 3                              # F1
 $H stop
 ```
@@ -927,10 +927,11 @@ se unen con espacios); el archivo del `cat` queda con 0 bytes (ni ⌘V, ni
 Durante la 1.1 cada pane exporta ambas familias de variables. Así, los hooks
 ya instalados, que llaman al binario de `Vord.app` (1.0, que solo lee
 `VORD_*`), siguen reportando a Heavyweight por el mismo IPC. El binario 1.0 se
-compila desde el tag una sola vez (~2 min) en el directorio `-input`, y se
+compila desde el tag una sola vez (~2 min) en `test-results/input`, y se
 ejecuta con `env -i` y el socket de prueba: nunca contra la instancia real.
 ```sh
-IN=/tmp/hw-test-$USER-input; V1=$IN/v1/target/release/vord; T=/tmp/hw-test-$USER
+export PATH="$HOME/.cargo/bin:$PATH"
+IN=test-results/input; V1=$IN/v1/target/release/vord; T=/tmp/hw-test-$USER
 [ -x $V1 ] || { rm -rf $IN/v1; mkdir -p $IN/v1; git archive v1.0.0 | tar -x -C $IN/v1
                 (cd $IN/v1 && cargo build --release -p vord); }
 $H stop; $H start; P=$($H first-pane)
@@ -989,7 +990,7 @@ PASS: `ls -l` muestra permisos `srw-------` (`0600`) pertenecientes al usuario a
 P=$($H first-pane); $H run $P 'exit'; sleep 1; $H cli panes; $H snapshot e7-vacio
 $H cli key cmd+t; sleep 1; $H cli panes
 ```
-PASS: sin panes la app no crashea; en `e7-vacio` el proyecto sigue en el panel lateral sin terminales (atenuado, sin contador) y el área principal muestra la pantalla del proyecto vacío (con su nombre, su ruta y `⌘T  nueva terminal`, no la de "Heavyweight" sin proyectos); `cmd+t` abre un pane en la raíz de **ese** mismo proyecto (`heavyweight`), sin crear uno nuevo.
+PASS: sin panes la app no crashea; en `e7-vacio` el proyecto sigue en el panel lateral sin terminales (sin contador; si es el único proyecto, al estar seleccionado no se distingue atenuado) y el área principal muestra la pantalla del proyecto vacío (con su nombre, su ruta y `⌘T  nueva terminal`, no la de "Heavyweight" sin proyectos); `cmd+t` abre un pane en la raíz de **ese** mismo proyecto (`heavyweight`), sin crear uno nuevo.
 
 ### E7.2 Proceso que ignora SIGHUP
 Un pane nuevo recién lanza su proceso cuando se ve: la ventana tiene que estar
@@ -1016,10 +1017,11 @@ PASS: no queda `sleep 777` vivo.
 
 ### E7.4 Shell configurado (sin `login`)
 ```sh
-$H stop; mkdir -p /tmp/hw-test-$USER-input     # `start` borra el directorio de prueba
-printf 'shell = "/bin/bash"\nnotify_sound = false\nnotify_bounce = false\nconfirm_quit = false\n' > /tmp/hw-test-$USER-input/bash.toml
-$H start --config /tmp/hw-test-$USER-input/bash.toml; sleep 2; $H raise
-ps -A -o pid=,ppid=,command= | awk -v p=$($H pid) '$2==p'
+$H stop; mkdir -p test-results/input
+printf 'shell = "/bin/bash"\nnotify_sound = false\nnotify_bounce = false\nconfirm_quit = false\n' > test-results/input/bash.toml
+$H start --config test-results/input/bash.toml; sleep 2; $H raise
+P_PID=$($H status | sed -E 's/.*PID ([0-9]+).*/\1/')
+ps -A -o pid=,ppid=,command= | awk -v p="$P_PID" '$2==p'
 P=$($H first-pane); $H run $P 'echo "shell-ok $BASH_VERSION"'; sleep 0.5; $H snapshot e7-bash
 $H run $P 'exit'; sleep 1; $H cli panes; $H metrics 3
 ```
@@ -1041,12 +1043,13 @@ PASS: imprime `True`, `True` y `False`; a los 4 s no queda el proceso del agente
 
 ### E7.6 Confirmación al salir
 ```sh
-$H stop; printf 'confirm_quit = true\nnotify_sound = false\nnotify_bounce = false\n' > /tmp/hw-test-$USER-input/quit.toml
+$H stop; mkdir -p test-results/input
+printf 'confirm_quit = true\nnotify_sound = false\nnotify_bounce = false\n' > test-results/input/quit.toml
 # a) sin agentes ni procesos en primer plano: sale sin preguntar
-$H start --config /tmp/hw-test-$USER-input/quit.toml; sleep 2
+$H start --config test-results/input/quit.toml; sleep 2
 $H cli key cmd+q; sleep 2; $H status
 # b) con un proceso en primer plano: muestra un diálogo y la app sigue abierta
-$H start --config /tmp/hw-test-$USER-input/quit.toml; sleep 2; $H raise
+$H start --config test-results/input/quit.toml; sleep 2; $H raise
 P=$($H first-pane); $H run $P 'sleep 300'; sleep 1
 $H cli key cmd+q; sleep 2; $H status
 $H stop                         # el diálogo sigue abierto: stop termina con SIGTERM
