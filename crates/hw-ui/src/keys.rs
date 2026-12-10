@@ -120,8 +120,8 @@ impl Action {
             Self::Close => "Cerrar terminal".into(),
             Self::SplitRight => "Dividir a la derecha".into(),
             Self::SplitDown => "Dividir hacia abajo".into(),
-            Self::FocusLeft => "Foco a la izquierda".into(),
-            Self::FocusRight => "Foco a la derecha".into(),
+            Self::FocusLeft => "Foco a la izquierda o tab anterior".into(),
+            Self::FocusRight => "Foco a la derecha o tab siguiente".into(),
             Self::FocusUp => "Foco arriba".into(),
             Self::FocusDown => "Foco abajo".into(),
             Self::Tab(n) => format!("Tab {n}"),
@@ -1075,5 +1075,23 @@ mod tests {
             Some(Action::NewTab)
         );
         assert_eq!(k.lookup_with_text(MOD_CMD, "t", None), Some(Action::NewTab));
+    }
+
+    #[test]
+    fn foco_etiquetas_y_atajos() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(
+            Action::FocusLeft.label(),
+            "Foco a la izquierda o tab anterior"
+        );
+        assert_eq!(
+            Action::FocusRight.label(),
+            "Foco a la derecha o tab siguiente"
+        );
+        assert_eq!(k.lookup(MOD_CMD | MOD_ALT, "left"), Some(Action::FocusLeft));
+        assert_eq!(
+            k.lookup(MOD_CMD | MOD_ALT, "right"),
+            Some(Action::FocusRight)
+        );
     }
 }

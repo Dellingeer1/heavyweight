@@ -52,7 +52,7 @@ pub(crate) const NAV_KEYS: &[NavBinding] = &[
     NavBinding {
         keys: &["H"],
         display: "H",
-        label: "Foco al split de la izquierda",
+        label: "Foco a la izquierda o tab anterior",
         cmd: NavCmd::Run(Action::FocusLeft),
     },
     NavBinding {
@@ -70,7 +70,7 @@ pub(crate) const NAV_KEYS: &[NavBinding] = &[
     NavBinding {
         keys: &["L"],
         display: "L",
-        label: "Foco al split de la derecha",
+        label: "Foco a la derecha o tab siguiente",
         cmd: NavCmd::Run(Action::FocusRight),
     },
     NavBinding {

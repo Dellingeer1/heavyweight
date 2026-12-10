@@ -9,7 +9,7 @@ use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use hw_core::config::{Config, NewTabCwd};
-use hw_core::{AgentState, AgentStatus, Direction, PaneId, SplitDir, paths};
+use hw_core::{AgentState, AgentStatus, Direction, PaneId, Rect, Session, SplitDir, paths};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::close_guard::{CloseCheck, PendingClose};
@@ -17,6 +17,48 @@ use crate::find::Dir;
 use crate::keys::Action;
 use crate::mouse::Press;
 use crate::{App, macos};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusTarget {
+    Pane(PaneId),
+    Tab(isize),
+    None,
+}
+
+fn focus_target(dir: Direction, neighbor: Option<PaneId>) -> FocusTarget {
+    if let Some(pane) = neighbor {
+        return FocusTarget::Pane(pane);
+    }
+    match dir {
+        Direction::Left => FocusTarget::Tab(-1),
+        Direction::Right => FocusTarget::Tab(1),
+        Direction::Up | Direction::Down => FocusTarget::None,
+    }
+}
+
+fn cycle_tab_in_session(session: &mut Session, delta: isize) -> bool {
+    let prev = session.active_workspace().map(|w| w.active_tab);
+    session.cycle_tab(delta);
+    session.active_workspace().map(|w| w.active_tab) != prev
+}
+
+fn step_focus(session: &mut Session, dir: Direction, area: Rect) -> bool {
+    let neighbor = session
+        .active_tab()
+        .and_then(|tab| tab.tree.neighbor(tab.focused, dir, area));
+    match focus_target(dir, neighbor) {
+        FocusTarget::Pane(pane) => {
+            if let Some(tab) = session.active_tab_mut() {
+                tab.focused = pane;
+                tab.zoomed = false;
+                return true;
+            }
+            false
+        }
+        FocusTarget::Tab(delta) => cycle_tab_in_session(session, delta),
+        FocusTarget::None => false,
+    }
+}
 
 fn exits_nav(a: Action) -> bool {
     matches!(
@@ -170,11 +212,7 @@ impl App {
                     _ => Direction::Down,
                 };
                 let area = self.main_rect();
-                if let Some(tab) = self.session.active_tab_mut()
-                    && let Some(n) = tab.tree.neighbor(tab.focused, d, area)
-                {
-                    tab.focused = n;
-                    tab.zoomed = false;
+                if step_focus(&mut self.session, d, area) {
                     self.after_layout_change();
                 }
             }
@@ -192,9 +230,10 @@ impl App {
                 }
             }
             Action::PrevTab | Action::NextTab => {
-                self.session
-                    .cycle_tab(if a == Action::NextTab { 1 } else { -1 });
-                self.after_layout_change();
+                let delta = if a == Action::NextTab { 1 } else { -1 };
+                if cycle_tab_in_session(&mut self.session, delta) {
+                    self.after_layout_change();
+                }
             }
             Action::Project(n) => {
                 let i = n as usize - 1;
@@ -444,5 +483,112 @@ impl App {
                 self.needs_redraw = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_target_con_y_sin_vecino() {
+        let vecino = PaneId(42);
+        for dir in [
+            Direction::Left,
+            Direction::Right,
+            Direction::Up,
+            Direction::Down,
+        ] {
+            assert_eq!(focus_target(dir, Some(vecino)), FocusTarget::Pane(vecino));
+        }
+        assert_eq!(focus_target(Direction::Left, None), FocusTarget::Tab(-1));
+        assert_eq!(focus_target(Direction::Right, None), FocusTarget::Tab(1));
+        assert_eq!(focus_target(Direction::Up, None), FocusTarget::None);
+        assert_eq!(focus_target(Direction::Down, None), FocusTarget::None);
+    }
+
+    #[test]
+    fn foco_en_sesion_un_tab_y_un_pane_no_cambia_nada() {
+        let mut session = Session::new();
+        let p0 = session.add_workspace(PathBuf::from("/tmp"));
+        let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+        for dir in [
+            Direction::Left,
+            Direction::Right,
+            Direction::Up,
+            Direction::Down,
+        ] {
+            assert!(!step_focus(&mut session, dir, area));
+            assert_eq!(session.active_workspace().unwrap().active_tab, 0);
+            assert_eq!(session.focused_pane(), Some(p0));
+        }
+    }
+
+    #[test]
+    fn foco_en_sesion_recorre_splits_y_pasa_al_tab_vecino() {
+        let mut session = Session::new();
+        let p0 = session.add_workspace(PathBuf::from("/tmp"));
+        let p1_izq = session.add_tab(PathBuf::from("/tmp")).unwrap();
+        let p1_der = session
+            .split_focused(SplitDir::Horizontal, PathBuf::from("/tmp"))
+            .unwrap();
+        let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+        assert_eq!(session.active_workspace().unwrap().active_tab, 1);
+        assert_eq!(session.focused_pane(), Some(p1_der));
+
+        assert!(!step_focus(&mut session, Direction::Up, area));
+        assert!(!step_focus(&mut session, Direction::Down, area));
+        assert_eq!(session.focused_pane(), Some(p1_der));
+
+        assert!(step_focus(&mut session, Direction::Left, area));
+        assert_eq!(session.active_workspace().unwrap().active_tab, 1);
+        assert_eq!(session.focused_pane(), Some(p1_izq));
+
+        assert!(step_focus(&mut session, Direction::Left, area));
+        assert_eq!(session.active_workspace().unwrap().active_tab, 0);
+        assert_eq!(session.focused_pane(), Some(p0));
+
+        assert!(step_focus(&mut session, Direction::Left, area));
+        assert_eq!(session.active_workspace().unwrap().active_tab, 1);
+        assert_eq!(session.focused_pane(), Some(p1_izq));
+
+        assert!(step_focus(&mut session, Direction::Right, area));
+        assert_eq!(session.active_workspace().unwrap().active_tab, 1);
+        assert_eq!(session.focused_pane(), Some(p1_der));
+
+        assert!(step_focus(&mut session, Direction::Right, area));
+        assert_eq!(session.active_workspace().unwrap().active_tab, 0);
+        assert_eq!(session.focused_pane(), Some(p0));
+
+        assert!(step_focus(&mut session, Direction::Right, area));
+        assert_eq!(session.active_workspace().unwrap().active_tab, 1);
+        assert_eq!(session.focused_pane(), Some(p1_der));
+    }
+
+    #[test]
+    fn foco_en_sesion_con_zoom_mantiene_vecino_y_respaldo() {
+        let mut session = Session::new();
+        let p0 = session.add_workspace(PathBuf::from("/tmp"));
+        let p1_izq = session.add_tab(PathBuf::from("/tmp")).unwrap();
+        let p1_der = session
+            .split_focused(SplitDir::Horizontal, PathBuf::from("/tmp"))
+            .unwrap();
+        session.active_tab_mut().unwrap().zoomed = true;
+        let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+        assert!(step_focus(&mut session, Direction::Left, area));
+        assert_eq!(session.active_workspace().unwrap().active_tab, 1);
+        assert_eq!(session.focused_pane(), Some(p1_izq));
+        assert!(!session.active_tab().unwrap().zoomed);
+
+        session.active_tab_mut().unwrap().zoomed = true;
+        assert!(step_focus(&mut session, Direction::Left, area));
+        assert_eq!(session.active_workspace().unwrap().active_tab, 0);
+        assert_eq!(session.focused_pane(), Some(p0));
+        assert!(session.active_workspace().unwrap().tabs[1].zoomed);
+        assert_eq!(session.focused_pane(), Some(p0));
+        assert_ne!(p0, p1_der);
     }
 }

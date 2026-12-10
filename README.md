@@ -104,7 +104,7 @@ permiso es de Heavyweight y vale para todo lo que corre en sus terminales.
 | `⌘T` / `⌘W` | Nueva terminal (en el cwd del pane activo) / cerrar |
 | `⌘⇧E`, doble clic en la pestaña | Renombrar el tab (`↩` confirma, `Esc` cancela) |
 | `⌘D` / `⌘⇧D` | Dividir a la derecha / hacia abajo |
-| `⌘⌥←↑→↓` | Mover el foco entre splits |
+| `⌘⌥←↑→↓` | Mover el foco entre splits (`⌘⌥←→` sin split hacia ese lado cambia al tab anterior/siguiente) |
 | `⌘1…9`, `⌘⇧[ ]`, `⌃Tab` | Ir a un tab |
 | `⌘⌥1…9`, `⌘⇧↑↓` | Ir a un proyecto |
 | `⌘B` | Expandir o minimizar el panel lateral |
@@ -228,7 +228,8 @@ sin modificadores Heavyweight ofrece un modo aparte.
 |---|---|
 | `j` / `k` | Proyecto siguiente / anterior |
 | `h` / `l` | Tab anterior / siguiente |
-| `H` / `J` / `K` / `L` | Foco al split de la izquierda / abajo / arriba / derecha |
+| `H` / `L` | Foco al split de la izquierda / derecha (sin split hacia ese lado, tab anterior / siguiente) |
+| `J` / `K` | Foco al split de abajo / arriba |
 | `gg` / `G` | Primer / último proyecto |
 | `1…9` | Proyecto N |
 | `n` / `N` | Agente siguiente / anterior |
