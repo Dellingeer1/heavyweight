@@ -435,3 +435,14 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
   hw-qa para ejecutar los bloques A y B de docs/TEST_PLAN.md"*.
   Escribe el reporte en `test-results/REPORT.md`. La arquitectura está en
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Contribuir
+
+Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para ver los requisitos, las
+comprobaciones antes de abrir un PR y las metas de eficiencia. Para reportar
+vulnerabilidades en privado, sigue [SECURITY.md](SECURITY.md).
+
+## Licencia
+
+Heavyweight se distribuye bajo la licencia MIT (ver [LICENSE](LICENSE)).
+`vendor/alacritty_terminal` conserva su licencia Apache-2.0.
