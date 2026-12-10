@@ -332,6 +332,8 @@ impl App {
                 macos::open_path(&path);
             }
             Action::ReloadConfig => self.reload_config(),
+            Action::CheckUpdates => self.check_updates_manual(),
+            Action::InstallUpdate => self.request_install_update(),
             Action::ScrollPageUp
             | Action::ScrollPageDown
             | Action::ScrollTop

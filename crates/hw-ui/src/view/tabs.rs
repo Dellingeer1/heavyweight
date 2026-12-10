@@ -8,6 +8,7 @@ use super::overlays::slice_around_cursor;
 use super::titles::{agent_chat_title, clean_title};
 use super::{GAP, Hit, HitBox, TITLE_H, c, ca, status_color};
 use crate::App;
+use crate::update::update_indicator;
 
 impl App {
     pub(super) fn draw_tabs(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>, x0: f32, win_w: f32) {
@@ -293,24 +294,95 @@ impl App {
             tooltip: Some("Nueva terminal (⌘T)".into()),
         });
 
-        // Nombre y ruta del proyecto a la derecha.
-        let path = hw_core::paths::tildify(&ws.root);
         let nav = self.nav.is_some();
-        let ts = self.ts();
-        let (sa, sh) = ts.ui_line(FontStyle::UiSmall);
-        let pw = ts.measure(&path, FontStyle::UiSmall).min(200.0 * s);
-        let px = win_w - GAP * s - 8.0 * s - pw;
-        if px > pr.right() + 12.0 * s && !nav {
-            let b = ((TITLE_H * s - sh) / 2.0 + sa).round();
-            l.text(
-                ts,
-                &path,
-                px,
-                b,
-                FontStyle::UiSmall,
-                c(t.text_dim),
-                200.0 * s,
-            );
+        if !nav {
+            if let Some(ind) = update_indicator(self.update_status.as_ref()) {
+                let style = if ind.accent {
+                    FontStyle::UiSmallBold
+                } else {
+                    FontStyle::UiSmall
+                };
+                let (sa, sh, text_w) = {
+                    let ts = self.ts();
+                    let (sa, sh) = ts.ui_line(style);
+                    let w = ts.measure(&ind.text, style).min(200.0 * s);
+                    (sa, sh, w)
+                };
+                let pad_x = 10.0 * s;
+                let bw = (text_w + 2.0 * pad_x).round();
+                let bh = (sh + 8.0 * s).round();
+                let bx = (win_w - GAP * s - 4.0 * s - bw).round();
+                let by = ((TITLE_H * s - bh) / 2.0).round();
+                if bx > pr.right() + 12.0 * s {
+                    let rect = Rect::new(bx, by, bw, bh);
+                    let hovered = ind.action.is_some() && self.hovered(rect);
+                    let (bg, border, fg) = if ind.accent {
+                        (
+                            ca(t.accent, if hovered { 0.24 } else { 0.14 }),
+                            ca(t.accent, if hovered { 0.85 } else { 0.55 }),
+                            c(t.accent),
+                        )
+                    } else {
+                        (
+                            if hovered {
+                                c(t.hover_bg)
+                            } else {
+                                ca(t.active_bg, 0.7)
+                            },
+                            ca(t.text_dim, if hovered { 0.45 } else { 0.25 }),
+                            if hovered {
+                                c(t.text_bright)
+                            } else {
+                                c(t.text_dim)
+                            },
+                        )
+                    };
+                    l.bordered(
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h,
+                        rect.h / 2.0,
+                        bg,
+                        1.0 * s,
+                        border,
+                    );
+                    let baseline = (rect.y + (rect.h - sh) / 2.0 + sa).round();
+                    let ts = self.ts();
+                    l.text(
+                        ts,
+                        &ind.text,
+                        rect.x + pad_x,
+                        baseline,
+                        style,
+                        fg,
+                        200.0 * s,
+                    );
+                    hits.push(HitBox {
+                        rect,
+                        hit: Hit::UpdateIndicator,
+                        tooltip: Some(ind.tooltip),
+                    });
+                }
+            } else {
+                let path = hw_core::paths::tildify(&ws.root);
+                let ts = self.ts();
+                let (sa, sh) = ts.ui_line(FontStyle::UiSmall);
+                let pw = ts.measure(&path, FontStyle::UiSmall).min(200.0 * s);
+                let px = win_w - GAP * s - 8.0 * s - pw;
+                if px > pr.right() + 12.0 * s {
+                    let b = ((TITLE_H * s - sh) / 2.0 + sa).round();
+                    l.text(
+                        ts,
+                        &path,
+                        px,
+                        b,
+                        FontStyle::UiSmall,
+                        c(t.text_dim),
+                        200.0 * s,
+                    );
+                }
+            }
         }
     }
 

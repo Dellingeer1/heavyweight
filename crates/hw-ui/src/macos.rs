@@ -80,8 +80,13 @@ pub fn open_url(url: &str) {
     }
 }
 
-/// Muestra un sheet nativo de confirmación al salir. Llama a `on_done(true)` si
-/// el usuario confirma que quiere salir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateDialogChoice {
+    Install,
+    Cancel,
+    OpenNotes,
+}
+
 pub fn confirm_quit(ns_view: NonNull<c_void>, on_done: impl Fn(bool) + 'static) {
     show_sheet(
         ns_view,
@@ -89,12 +94,42 @@ pub fn confirm_quit(ns_view: NonNull<c_void>, on_done: impl Fn(bool) + 'static) 
         "¿Salir de Heavyweight?",
         "Hay procesos ejecutándose. Si sales ahora se cerrarán.",
         &["Salir", "Cancelar"],
-        on_done,
+        Some(1),
+        move |idx| on_done(idx.is_none_or(|i| i == 0)),
     );
 }
 
-/// Avisa que Heavyweight se cerrará por un error interno. Llama a `on_done` al
-/// cerrar el aviso.
+pub fn confirm_install_update(
+    ns_view: NonNull<c_void>,
+    version: &str,
+    has_notes: bool,
+    on_done: impl Fn(UpdateDialogChoice) + 'static,
+) {
+    let title = format!("¿Instalar Heavyweight {version}?");
+    let text = "Se descarga de GitHub y se usará la próxima vez que abras Heavyweight. Tus terminales siguen abiertas.";
+    let buttons: &[&str] = if has_notes {
+        &["Instalar", "Cancelar", "Ver novedades"]
+    } else {
+        &["Instalar", "Cancelar"]
+    };
+    show_sheet(
+        ns_view,
+        NSAlertStyle::Informational,
+        &title,
+        text,
+        buttons,
+        Some(1),
+        move |idx| {
+            let choice = match idx {
+                Some(0) => UpdateDialogChoice::Install,
+                Some(2) if has_notes => UpdateDialogChoice::OpenNotes,
+                _ => UpdateDialogChoice::Cancel,
+            };
+            on_done(choice);
+        },
+    );
+}
+
 pub fn fatal_alert(ns_view: NonNull<c_void>, on_done: impl Fn() + 'static) {
     show_sheet(
         ns_view,
@@ -104,29 +139,27 @@ pub fn fatal_alert(ns_view: NonNull<c_void>, on_done: impl Fn() + 'static) {
          Los procesos de las terminales se cerrarán. El detalle está en \
          ~/.config/heavyweight/heavyweight.log.",
         &["Cerrar"],
+        None,
         move |_| on_done(),
     );
 }
 
-/// Sheet de `NSAlert` sobre la ventana de `ns_view`. `on_done(true)` si se eligió
-/// el primer botón; el último, si hay más de uno, también responde a `Esc`. Sin
-/// ventana llama a `on_done(true)` de inmediato.
 fn show_sheet(
     ns_view: NonNull<c_void>,
     style: NSAlertStyle,
     title: &str,
     text: &str,
     buttons: &[&str],
-    on_done: impl Fn(bool) + 'static,
+    cancel_index: Option<usize>,
+    on_done: impl Fn(Option<usize>) + 'static,
 ) {
     let Some(mtm) = MainThreadMarker::new() else {
-        on_done(true);
+        on_done(None);
         return;
     };
-    // SAFETY: `ns_view` proviene de `RawWindowHandle::AppKit` de la ventana viva.
     let view: &NSView = unsafe { &*(ns_view.as_ptr().cast()) };
     let Some(window) = view.window() else {
-        on_done(true);
+        on_done(None);
         return;
     };
     let app = NSApplication::sharedApplication(mtm);
@@ -139,15 +172,19 @@ fn show_sheet(
     alert.setInformativeText(&NSString::from_str(text));
     for (i, b) in buttons.iter().enumerate() {
         let button = alert.addButtonWithTitle(&NSString::from_str(b));
-        if i > 0 && i == buttons.len() - 1 {
+        if cancel_index == Some(i) {
             button.setKeyEquivalent(&NSString::from_str("\x1b"));
         }
     }
 
+    let buttons_len = buttons.len();
     let keep = alert.clone();
     let block = RcBlock::new(move |resp: NSModalResponse| {
         let _ = &keep;
-        on_done(resp == NSAlertFirstButtonReturn);
+        let idx = usize::try_from(resp - NSAlertFirstButtonReturn)
+            .ok()
+            .filter(|&i| i < buttons_len);
+        on_done(idx);
     });
     alert.beginSheetModalForWindow_completionHandler(&window, Some(&block));
 }

@@ -41,6 +41,8 @@ pub fn build(keymap: &Keymap) -> AppMenu {
     );
     let _ = app.append_items(&[
         &about,
+        &a(Action::CheckUpdates),
+        &a(Action::InstallUpdate),
         &PredefinedMenuItem::separator(),
         &a(Action::Settings),
         &a(Action::OpenConfig),

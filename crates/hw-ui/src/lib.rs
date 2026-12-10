@@ -25,6 +25,7 @@ mod shortcuts;
 mod stats;
 mod tab_edit;
 mod term_view;
+mod update;
 mod view;
 
 use std::path::PathBuf;
@@ -65,6 +66,7 @@ pub enum UserEvent {
     Reactor,
     Menu(muda::MenuId),
     QuitConfirm(bool),
+    UpdateInstallConfirm(macos::UpdateDialogChoice),
     /// El usuario cerró el aviso de que el reactor se detuvo.
     FatalAck,
     /// Las pantallas se apagaron (`true`) o se encendieron (`false`).
@@ -113,6 +115,15 @@ pub struct Toast {
     pub accent: Option<hw_core::theme::Color>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateStatus {
+    pub state: String,
+    pub current: String,
+    pub latest: Option<String>,
+    pub notes_url: Option<String>,
+    pub message: Option<String>,
+}
+
 pub struct App {
     pub config: Config,
     pub theme: Theme,
@@ -146,6 +157,8 @@ pub struct App {
     close_guard: CloseGuard,
     event_proxy: EventLoopProxy<UserEvent>,
     confirming_quit: bool,
+    confirming_update: bool,
+    pending_restart_app: Option<PathBuf>,
     save_at: Option<Instant>,
     needs_redraw: bool,
     pub preedit: Option<String>,
@@ -173,6 +186,11 @@ pub struct App {
     project_refresh_at: Option<Instant>,
     stats: UiStats,
     input_probe: Option<InputProbe>,
+    pub update_status: Option<UpdateStatus>,
+    update_install_prev: Option<UpdateStatus>,
+    update_check: Option<update::UpdateCheck>,
+    last_auto_update_attempt: Option<std::time::SystemTime>,
+    notified_update_version: Option<String>,
 }
 
 /// Punto de entrada de la UI.
@@ -260,6 +278,8 @@ pub fn run(
         close_guard: CloseGuard::default(),
         event_proxy,
         confirming_quit: false,
+        confirming_update: false,
+        pending_restart_app: None,
         save_at: None,
         needs_redraw: true,
         preedit: None,
@@ -282,6 +302,11 @@ pub fn run(
         project_refresh_at: None,
         stats: UiStats::default(),
         input_probe: None,
+        update_status: None,
+        update_install_prev: None,
+        update_check: None,
+        last_auto_update_attempt: None,
+        notified_update_version: None,
         config,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())

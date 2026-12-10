@@ -63,6 +63,7 @@ pub enum Hit {
     SettingsOpenConfig,
     ShortcutsBackdrop,
     ShortcutsCard,
+    UpdateIndicator,
 }
 
 impl Hit {

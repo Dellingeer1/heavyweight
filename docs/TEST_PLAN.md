@@ -220,6 +220,20 @@ $H cli key "escape escape"; sleep 0.5; $H metrics 10
 PASS (mediana) en los tres estados y al salir: `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `occluded == false`.
 Referencia (MacBook Air M4, 1 pane, ventana al frente): modo navegación 0 fps, 0,0 % CPU, 0,1–0,2 wake-ups/s; hints 0 fps, 0,1 wake-ups/s; panel de atajos 0 fps, 0,2–0,3 wake-ups/s.
 
+### E1.12 Reposo con aviso de actualización visible
+El indicador de actualización disponible en la barra de título no usa timers ni animaciones.
+```sh
+$H stop; mkdir -p test-results/input
+cat > test-results/input/e1-12-feed.json <<'JSON'
+{"tag_name":"v99.0.0","html_url":"https://example.invalid/v99.0.0","assets":[{"name":"Heavyweight-99.0.0-macos-arm64.zip","browser_download_url":"https://example.invalid/Heavyweight-99.0.0-macos-arm64.zip","size":1024}]}
+JSON
+HEAVYWEIGHT_UPDATE_FEED="file://$PWD/test-results/input/e1-12-feed.json" $H start
+sleep 2; $H raise; sleep 2
+for i in 1 2 3; do $H metrics 10; done
+```
+PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`.
+Referencia: 0 frames, 0,0 % CPU, 0,2 wake-ups/s, 0 zombis.
+
 ```sh
 $H stop
 ```
@@ -1103,6 +1117,13 @@ $H cli key j; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # sigue
 $H cli key "cmd+j escape"; sleep 0.2; $H log 300 | grep -c ERROR
 ```
 PASS: cada paso enfoca el workspace, tab y pane indicados (`A1` y `A2` son los ids impresos al lanzar los agentes falsos); `e7-8-nav` muestra la píldora `NAVEGACIÓN` y el borde de acento; `e7-8-atajos` muestra el panel modal de atajos; `e7-8-hints` muestra las etiquetas sobre proyectos, agentes y tabs; tras pulsar `s` enfoca `p2` y `j` ya no cambia de proyecto porque salió a la terminal; el log no tiene ERROR (`0`).
+
+### E7.9 Actualizador de punta a punta
+**No la ejecuta QA** (el script llama a `scripts/bundle.sh` y firma con el llavero, prohibido en §0): la corre quien integra el cambio antes de instalar. Corre los 7 casos de `hw update` en una carpeta temporal aislada (requiere el certificado de firma en el llavero, por defecto `Dellingeer` o `SIGN_IDENTITY`).
+```sh
+./scripts/test-update.sh
+```
+PASS: `Resumen: 7 PASS, 0 FAIL` y código de salida `0`.
 
 ```sh
 $H stop

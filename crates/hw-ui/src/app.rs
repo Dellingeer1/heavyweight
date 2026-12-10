@@ -17,6 +17,7 @@ use winit::platform::macos::WindowAttributesExtMacOS;
 use winit::window::{Window, WindowId};
 
 use crate::mouse::Press;
+use crate::update::AutoCheckTrigger;
 use crate::{App, Toast, UserEvent, macos, menu, option_as_alt};
 
 impl ApplicationHandler<UserEvent> for App {
@@ -75,6 +76,8 @@ impl ApplicationHandler<UserEvent> for App {
             self.open_folders(paths);
         }
         log::info!("ventana lista en {:?}", self.startup.elapsed());
+        self.sync_pending_restart_on_startup();
+        self.maybe_auto_check_updates(AutoCheckTrigger::Startup);
         window.request_redraw();
     }
 
@@ -100,7 +103,12 @@ impl ApplicationHandler<UserEvent> for App {
                 self.modifiers = ModifiersState::empty();
                 if confirmed {
                     self.force_quit(el);
+                } else {
+                    self.pending_restart_app = None;
                 }
+            }
+            UserEvent::UpdateInstallConfirm(choice) => {
+                self.handle_update_install_choice(choice);
             }
             UserEvent::FatalAck => el.exit(),
             UserEvent::ScreensAsleep(asleep) => {
@@ -151,6 +159,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if f {
                     self.check_config_changed();
                     self.mark_seen_visible();
+                    self.maybe_auto_check_updates(AutoCheckTrigger::Focus);
                 } else {
                     // Al irse a otra app con ⌘ apretado puede no llegar el
                     // ModifiersChanged que lo suelta.
@@ -510,7 +519,7 @@ impl App {
     }
 
     pub(crate) fn quit(&mut self, el: &ActiveEventLoop) {
-        if self.confirming_quit {
+        if self.confirming_quit || self.confirming_update {
             return;
         }
         if self.config.confirm_quit
@@ -534,6 +543,11 @@ impl App {
         self.save_session();
         self.reactor.shutdown();
         macos::set_badge(None);
+        if let Some(app_bundle) = self.pending_restart_app.take()
+            && let Err(e) = crate::update::spawn_restart_helper(std::process::id(), &app_bundle)
+        {
+            log::warn!("reinicio automático: {e}");
+        }
         el.exit();
     }
 

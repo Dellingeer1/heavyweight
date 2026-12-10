@@ -1,6 +1,8 @@
 //! Binario de Heavyweight: sin argumentos abre la app; con subcomandos actúa como
 //! CLI del socket IPC (lo usan los hooks de los agentes).
 
+mod update;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -29,6 +31,8 @@ USO:
   hw hook EVENTO [--agent A] [--json]
                                     Para hooks de agentes (lee JSON de stdin)
   hw integration install|uninstall claude|agy
+  hw update [--check] [--json] [--notify]
+                                    Comprueba si hay una versión nueva
   hw stats [--reset]             (diagnóstico) contadores en JSON; --reset pone
                                     en cero los máximos después de mostrarlos
   hw snapshot ARCHIVO.png        (depuración) PNG de la ventana
@@ -166,6 +170,7 @@ fn main() {
             args.get(2..).unwrap_or(&[]),
         ),
         Some("integration") => integration(&args[1..]),
+        Some("update") => update::run(&args[1..]),
         Some(path) if !path.starts_with('-') => {
             let p = PathBuf::from(path);
             let p = std::fs::canonicalize(&p).unwrap_or(p);
@@ -440,7 +445,7 @@ fn missing_pane() -> i32 {
     2
 }
 
-fn request(req: &Request, timeout: Duration) -> Result<Response, String> {
+pub(crate) fn request(req: &Request, timeout: Duration) -> Result<Response, String> {
     let sock = paths::socket_path();
     let mut s = UnixStream::connect(&sock)
         .map_err(|e| format!("Heavyweight no está corriendo ({}): {e}", sock.display()))?;

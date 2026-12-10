@@ -66,6 +66,11 @@ un tema:
   el modal abierto ninguna tecla llega al pane).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
+- `update`: búsqueda e instalación de actualizaciones en segundo plano por
+  doble fork (`/bin/sh`), verificación al arrancar y al foco, `UpdateCheck` con
+  vencimiento de 2 min, reintento automático cada 1 h, diálogo de confirmación
+  (`UserEvent::UpdateInstallConfirm`), indicador en la barra de título y
+  ayudante de reinicio (ver **Actualizaciones**).
 - `view/`: la escena (barra de tabs, panel lateral, panes, pantalla de proyecto
   vacío cuando el activo tiene 0 tabs, barra de búsqueda, `view/nav` para la
   píldora del modo e insignias de hints, `view/settings` y `view/shortcuts`
@@ -367,6 +372,63 @@ log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o
 su guardado de sesión. Sockets, logs, `*.tmp` y `*.bad` no se copian. Si el
 socket de Vord acepta conexiones, se registra un WARN y la app muestra un
 toast: la sesión copiada es una foto de ese momento.
+
+## Actualizaciones
+
+- **Proceso separado y herramientas del sistema**: para no meter crates de red ni
+  hilos propios en la app, la consulta del feed y la instalación corren en el
+  subcomando `hw update [--check] [--json] [--notify]`
+  (`crates/heavyweight/src/update.rs`), apoyado en herramientas del sistema:
+  `/usr/bin/curl` (`-fsSL --max-time 30`), `/usr/bin/ditto -x -k`,
+  `/usr/bin/plutil` y `/usr/bin/codesign`. La lógica pura (`Version`,
+  `Release`, `evaluate`, `asset_name`, `should_auto_check`, `app_bundle_of`,
+  `UpdateState`) vive en `crates/hw-core/src/update.rs`. El feed por defecto es
+  el último release de GitHub (`Dellingeer1/heavyweight`) y puede sustituirse
+  con `HEAVYWEIGHT_UPDATE_FEED`.
+- **Comunicación por IPC y doble fork sin zombis**: `hw-ui/src/update.rs`
+  (`spawn_detached_update`) lanza `hw update` mediante un doble fork con
+  `/bin/sh -c '"$1" update ... </dev/null >/dev/null 2>&1 &' sh <exe>`: el
+  shell termina de inmediato y `App` recoge su estado con `.status()`, dejando
+  al hijo huérfano sin crear hilos ni zombis. Con `--notify`, `hw update` envía
+  `Request::UpdateStatus` por el socket IPC; `hw-ui/src/ipc.rs` lo entrega a
+  `App::handle_update_status`, que actualiza el aviso en la barra de título
+  (`view/tabs.rs`) y muestra un toast cuando corresponde.
+- **Disparo sin timers**: se revisa al terminar de crear la ventana (`resumed`,
+  `AutoCheckTrigger::Startup`) y al recuperar el foco (`WindowEvent::Focused(true)`,
+  `AutoCheckTrigger::Focus`). En foco, `should_launch_auto_check` exige
+  `config.check_updates = true`, ninguna operación en curso (`is_update_locked`),
+  al menos `AUTO_CHECK_RETRY_INTERVAL` (1 h) desde el último intento en memoria
+  y `AUTO_CHECK_INTERVAL` (24 h) desde `last_check_unix` en `update.json`. Las
+  búsquedas en curso (`UpdateCheck`) vencen a los `UPDATE_CHECK_TIMEOUT` (2 min)
+  si el subproceso muere antes de responder.
+- **Validación y reemplazo con vuelta atrás**: solo se actualiza un paquete
+  `.app` (`app_bundle_of`, o `HEAVYWEIGHT_UPDATE_TARGET` en pruebas). Antes de
+  descargar, comprueba permiso de escritura junto al destino
+  (`ensure_writable_dir`) y toma un bloqueo exclusivo `update.lock` con el PID
+  (`UpdateLock`, que limpia bloqueos huérfanos si `/bin/kill -0` falla).
+  Descarga y extrae en un directorio temporal en el mismo volumen
+  (`.Heavyweight-update-<pid>`), verifica que haya un único `.app`, que
+  coincidan `CFBundleIdentifier` y `CFBundleShortVersionString`
+  (`validate_bundle`), y que el requisito designado de la app instalada
+  (`codesign -d -r-`) se cumpla en la nueva (`codesign --verify --strict --deep`).
+  `replace_app` renombra la app actual a `old.app` y mueve la nueva al destino;
+  si el segundo `rename` falla, revierte `old.app` al destino. Tras reemplazar,
+  ejecuta `/System/Library/CoreServices/pbs -update`.
+- **Confirmación y reinicio**: pulsar el indicador `available` abre un diálogo
+  nativo que responde con `UserEvent::UpdateInstallConfirm` (`hw-ui/src/lib.rs`).
+  Con el estado `installed` (o al arrancar si `sync_pending_restart_on_startup`
+  detecta `pending_restart_version > current`), pulsar el indicador lanza
+  `spawn_restart_helper` al salir (`force_quit`): un segundo doble fork con
+  `/bin/sh` espera con `kill -0` a que termine el PID actual y abre el `.app`
+  con `/usr/bin/open`.
+- **Estado en disco**: `~/.config/heavyweight/update.json` (`paths::update_file()`)
+  guarda atómicamente `last_check_unix`, `latest_available` y
+  `pending_restart_version`.
+- **Publicación**: `scripts/release.sh` exige `main` limpio y alineado con
+  `origin/main`, tag `vX.Y.Z` libre y notas en `docs/releases/X.Y.Z.md`;
+  compila y firma con `scripts/bundle.sh`, valida firma no ad-hoc, versión y
+  arquitectura `arm64`, empaqueta `Heavyweight-X.Y.Z-macos-arm64.zip` y publica
+  el release con `gh release create`.
 
 ## Escala
 

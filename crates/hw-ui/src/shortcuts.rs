@@ -95,6 +95,8 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
             Item::One(Action::Settings),
             Item::One(Action::OpenConfig),
             Item::One(Action::ReloadConfig),
+            Item::One(Action::CheckUpdates),
+            Item::One(Action::InstallUpdate),
             Item::One(Action::Quit),
         ],
     ),
@@ -291,10 +293,12 @@ mod tests {
         o.insert("cmd+shift+k".to_string(), "find".to_string());
         o.insert("cmd+k".to_string(), "none".to_string());
         o.insert("cmd+3".to_string(), "none".to_string());
+        o.insert("cmd+shift+u".to_string(), "check_updates".to_string());
         let s = sections(&Keymap::new(&o));
         assert_eq!(find(&s, "Modo navegación").unwrap().keys, "⌘⇧N");
         assert!(s.iter().any(|x| x.title == "Modo navegación ⌘⇧N"));
         assert_eq!(find(&s, "Buscar…").unwrap().keys, "⌘F  ⌘⇧K");
+        assert_eq!(find(&s, "Buscar actualizaciones…").unwrap().keys, "⌘⇧U");
         assert!(find(&s, "Limpiar").is_none());
         assert!(find(&s, "Tab N (9 = último)").is_none());
         assert_eq!(find(&s, "Tab 1").unwrap().keys, "⌘1");

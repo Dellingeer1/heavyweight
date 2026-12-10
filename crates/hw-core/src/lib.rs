@@ -12,6 +12,7 @@ pub mod paths;
 pub mod persist;
 pub mod resume;
 pub mod theme;
+pub mod update;
 
 pub use agent::{AgentState, AgentStatus};
 pub use layout::{Direction, PaneTree, Rect, SplitDir};

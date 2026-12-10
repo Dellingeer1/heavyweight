@@ -46,6 +46,8 @@ pub enum Action {
     Settings,
     OpenConfig,
     ReloadConfig,
+    CheckUpdates,
+    InstallUpdate,
     ScrollPageUp,
     ScrollPageDown,
     ScrollTop,
@@ -101,6 +103,8 @@ impl Action {
             "settings" => Self::Settings,
             "open_config" => Self::OpenConfig,
             "reload_config" => Self::ReloadConfig,
+            "check_updates" => Self::CheckUpdates,
+            "install_update" => Self::InstallUpdate,
             "scroll_page_up" => Self::ScrollPageUp,
             "scroll_page_down" => Self::ScrollPageDown,
             "scroll_top" => Self::ScrollTop,
@@ -148,6 +152,8 @@ impl Action {
             Self::Settings => "Configuración…".into(),
             Self::OpenConfig => "Abrir config.toml".into(),
             Self::ReloadConfig => "Recargar configuración".into(),
+            Self::CheckUpdates => "Buscar actualizaciones…".into(),
+            Self::InstallUpdate => "Instalar actualización…".into(),
             Self::ScrollPageUp => "Subir una página".into(),
             Self::ScrollPageDown => "Bajar una página".into(),
             Self::ScrollTop => "Ir al inicio".into(),
@@ -1021,12 +1027,15 @@ mod tests {
         assert_eq!(Action::parse("settings"), Some(Action::Settings));
         assert_eq!(Action::Settings.label(), "Configuración…");
         assert_eq!(Action::OpenConfig.label(), "Abrir config.toml");
+        assert_eq!(Action::parse("check_updates"), Some(Action::CheckUpdates));
+        assert_eq!(Action::CheckUpdates.label(), "Buscar actualizaciones…");
         assert_eq!(k.lookup(MOD_CMD, ","), Some(Action::Settings));
         assert_eq!(
             k.chord_for(Action::Settings).unwrap().to_muda().unwrap(),
             "Cmd+Comma"
         );
         assert_eq!(k.chord_for(Action::OpenConfig), None);
+        assert_eq!(k.chord_for(Action::CheckUpdates), None);
     }
 
     #[test]

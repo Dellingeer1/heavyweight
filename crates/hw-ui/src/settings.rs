@@ -23,7 +23,7 @@ pub(crate) struct Toggle {
     pub set: fn(&mut Config, bool),
 }
 
-pub(crate) const TOGGLES: [Toggle; 7] = [
+pub(crate) const TOGGLES: [Toggle; 8] = [
     Toggle {
         key: "resume_agents",
         label: "Reanudar chats de Claude",
@@ -72,6 +72,13 @@ pub(crate) const TOGGLES: [Toggle; 7] = [
         help: "Panel lateral y spinner de los agentes",
         get: |c| c.animations,
         set: |c, v| c.animations = v,
+    },
+    Toggle {
+        key: "check_updates",
+        label: "Buscar actualizaciones",
+        help: "Al abrir y una vez al día, en GitHub",
+        get: |c| c.check_updates,
+        set: |c, v| c.check_updates = v,
     },
 ];
 
@@ -188,10 +195,10 @@ mod tests {
     #[test]
     fn step_focus_da_la_vuelta_en_ambos_extremos() {
         assert_eq!(step_focus(0, 1), 1);
-        assert_eq!(step_focus(6, 1), 7);
-        assert_eq!(step_focus(7, 1), 0);
-        assert_eq!(step_focus(0, -1), 7);
-        assert_eq!(step_focus(7, -1), 6);
+        assert_eq!(step_focus(7, 1), 8);
+        assert_eq!(step_focus(8, 1), 0);
+        assert_eq!(step_focus(0, -1), 8);
+        assert_eq!(step_focus(8, -1), 7);
         assert_eq!(step_focus(1, -1), 0);
     }
 

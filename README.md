@@ -27,6 +27,19 @@ las iniciales de cada proyecto y un punto con el estado de sus agentes, y un
 
 ## Instalar
 
+### Descarga directa (usuarios)
+
+Requisitos: Mac con Apple Silicon (arm64) y macOS 14 o superior.
+
+1. Descarga `Heavyweight-X.Y.Z-macos-arm64.zip` desde la página de
+   [Releases de GitHub](https://github.com/Dellingeer1/heavyweight/releases).
+2. Descomprime el archivo y mueve `Heavyweight.app` a `/Applications`.
+3. La primera vez que la abras, macOS puede bloquearla porque se firma con un
+   certificado propio y no con un Developer ID de Apple: permítela en
+   **Configuración del Sistema → Privacidad y seguridad** (*Abrir igualmente*).
+
+### Desde el código (desarrolladores)
+
 ```sh
 ./scripts/bundle.sh --install     # compila y copia Heavyweight.app a /Applications
 ```
@@ -96,6 +109,34 @@ permiso es de Heavyweight y vale para todo lo que corre en sus terminales.
   `tccutil reset Microphone io.github.dellingeer1.heavyweight`.
 - Después de instalar una versión con este cambio, reinicia Heavyweight para
   que los programas puedan pedir el permiso.
+
+## Actualizaciones
+
+Heavyweight comprueba automáticamente si hay una versión nueva en los releases
+públicos de GitHub (`Dellingeer1/heavyweight`) al abrir la app y cuando pasan
+24 h (al volver a la ventana). Si la comprobación falla, no vuelve a reintentarla
+más de una vez por hora.
+
+- **Barra de título**: cuando hay una versión nueva muestra `Actualización X`
+  (clic para abrir el diálogo); durante la descarga pasa a `Instalando X…`; y al
+  terminar muestra `Reiniciar para usar X`.
+- **Diálogo de instalación**: ofrece **Instalar**, **Cancelar** y, si el release
+  incluye notas, **Ver novedades**. La descarga e instalación ocurren en disco
+  con la app abierta (las terminales siguen funcionando) y la nueva versión se
+  usa al reiniciar. Hacer clic en `Reiniciar para usar X` pide confirmación si
+  hay agentes o procesos en primer plano (según `confirm_quit`).
+- **Menú**: **Heavyweight → Buscar actualizaciones…** e **Instalar
+  actualización…** (sin atajo por defecto; configurables en `[keys]` como
+  `check_updates` e `install_update`).
+- **Verificación y permisos**: antes de reemplazar el paquete, Heavyweight
+  comprueba el identificador (`CFBundleIdentifier`), la versión
+  (`CFBundleShortVersionString`) y la firma (`codesign` respecto a la app
+  instalada); si algo falla, la app actual queda intacta. Si macOS impide
+  reemplazarla, habilita Heavyweight en **Configuración del Sistema → Privacidad
+  y seguridad → Gestión de apps**.
+- **Desactivar o usar desde la terminal**: pon `check_updates = false` en
+  `config.toml` o usa el interruptor **Buscar actualizaciones** en `⌘,`. Desde
+  la terminal puedes usar `hw update --check` y `hw update`.
 
 ## Atajos
 
@@ -265,9 +306,9 @@ abrir el panel, o a la terminal en caso contrario.
 ## Configuración
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
-"Configuración…") con 7 interruptores (`resume_agents`, `confirm_quit`,
-`confirm_close_working`, `copy_on_select`, `notify_sound`, `notify_bounce` y
-`animations`) y el botón "Abrir config.toml". Cada cambio se aplica al momento y
+"Configuración…") con 8 interruptores (`resume_agents`, `confirm_quit`,
+`confirm_close_working`, `copy_on_select`, `notify_sound`, `notify_bounce`,
+`animations` y `check_updates`) y el botón "Abrir config.toml". Cada cambio se aplica al momento y
 escribe `~/.config/heavyweight/config.toml` de forma atómica conservando el
 resto del archivo y sus comentarios.
 
@@ -291,6 +332,7 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   corta cualquier tarea en curso (al reanudar se ve la conversación) y no
   conserva los flags con que se lanzó Claude ni restaura otros procesos.
 - `animations = true`, `notify_sound = true`, `notify_bounce = true`.
+- `check_updates = true`: buscar actualizaciones al abrir y una vez al día.
 
 - `[agent_keys.<agente>]`: atajos que se traducen solo cuando el pane enfocado
   corre ese agente. Por defecto, en Claude, `ctrl+m` → `alt+p` (selector de
@@ -324,6 +366,8 @@ hw snapshot /tmp/hw.png                   # depuración: PNG de la ventana
 hw key "cmd+t cmd+d"                      # automatización: atajos (con un campo abierto, enter/escape/backspace y alt+cmd+r; en modo navegación o panel de atajos las teclas van al modo/panel, p. ej. hw key "cmd+j j G")
 hw type "API"                             # pruebas: escribe en el campo de texto abierto; sin campo no hace nada
 hw stats [--reset]                        # contadores internos (frames, reactor, atlas, latencia de entrada)
+hw update --check                         # comprueba si hay una versión nueva en GitHub
+hw update                                 # descarga e instala la actualización disponible
 ```
 
 Heavyweight reconoce al agente aunque corra detrás de un wrapper (`node` con flags,

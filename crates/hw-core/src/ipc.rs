@@ -100,6 +100,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_false")]
         cmd_held: bool,
     },
+    UpdateStatus {
+        state: String,
+        current: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     Ping,
 }
 
@@ -328,6 +338,26 @@ mod tests {
                     path: "/tmp/a.png".into(),
                 },
                 r#"{"cmd":"snapshot","path":"/tmp/a.png"}"#,
+            ),
+            (
+                Request::UpdateStatus {
+                    state: "available".into(),
+                    current: "1.1.0".into(),
+                    latest: Some("1.2.0".into()),
+                    notes_url: Some("https://example.invalid/v1.2.0".into()),
+                    message: Some("Actualización disponible".into()),
+                },
+                r#"{"cmd":"update_status","state":"available","current":"1.1.0","latest":"1.2.0","notes_url":"https://example.invalid/v1.2.0","message":"Actualización disponible"}"#,
+            ),
+            (
+                Request::UpdateStatus {
+                    state: "up_to_date".into(),
+                    current: "1.1.0".into(),
+                    latest: None,
+                    notes_url: None,
+                    message: None,
+                },
+                r#"{"cmd":"update_status","state":"up_to_date","current":"1.1.0"}"#,
             ),
         ];
         for (req, json) in cases {

@@ -7,7 +7,7 @@ use hw_core::ipc::{AgentEntry, PaneEntry, Request, Response};
 
 use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
-use crate::{App, keys, png};
+use crate::{App, UpdateStatus, keys, png};
 
 fn ipc_chord(token: &str) -> Option<keys::Chord> {
     let mut chars = token.chars();
@@ -190,6 +190,22 @@ impl App {
                 self.mouse = (x * self.scale, y * self.scale);
                 self.link_hover_with(cmd_held);
                 self.needs_redraw = true;
+                Response::ok()
+            }
+            Request::UpdateStatus {
+                state,
+                current,
+                latest,
+                notes_url,
+                message,
+            } => {
+                self.handle_update_status(UpdateStatus {
+                    state,
+                    current,
+                    latest,
+                    notes_url,
+                    message,
+                });
                 Response::ok()
             }
             _ => Response::error("no soportado"),

@@ -558,6 +558,7 @@ impl App {
                 }
             }
             Some(Hit::ToggleSidebar) => self.toggle_sidebar(),
+            Some(Hit::UpdateIndicator) => self.click_update_indicator(el),
             Some(Hit::NewProject) => self.new_project(),
             Some(Hit::NewTab) => self.new_tab(),
             Some(Hit::Workspace(i)) => {

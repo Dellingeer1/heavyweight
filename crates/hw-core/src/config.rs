@@ -56,6 +56,7 @@ pub struct Config {
     pub notify_sound: bool,
     /// Rebote del ícono en el Dock cuando un agente en segundo plano necesita atención.
     pub notify_bounce: bool,
+    pub check_updates: bool,
     pub colors: ColorOverrides,
     /// Atajos: `"cmd+t" = "new_tab"`. Se mezclan con los por defecto.
     pub keys: BTreeMap<String, String>,
@@ -94,6 +95,7 @@ impl Default for Config {
             copy_on_select: true,
             notify_sound: true,
             notify_bounce: true,
+            check_updates: true,
             colors: ColorOverrides::default(),
             keys: BTreeMap::new(),
             agent_keys: default_agent_keys(),
@@ -150,6 +152,7 @@ resume_agents = false      # al abrir, reanuda los chats de Claude Code (requier
 copy_on_select = true      # copiar automáticamente al soltar una selección con el mouse
 notify_sound = true
 notify_bounce = true       # rebote del Dock si la ventana no está activa
+check_updates = true       # buscar actualizaciones al abrir y una vez al día
 
 [colors]
 # background = "#282c34"
@@ -309,6 +312,7 @@ mod tests {
         assert!(c.copy_on_select);
         assert!(c.confirm_quit);
         assert!(!c.resume_agents);
+        assert!(c.check_updates);
     }
 
     #[test]
@@ -334,7 +338,7 @@ mod tests {
     #[test]
     fn set_bool_cambia_cada_booleano_del_template_sin_tocar_el_resto() {
         type BoolGetter = fn(&Config) -> bool;
-        let casos: [(&str, BoolGetter); 7] = [
+        let casos: [(&str, BoolGetter); 8] = [
             ("resume_agents", |c| c.resume_agents),
             ("confirm_quit", |c| c.confirm_quit),
             ("confirm_close_working", |c| c.confirm_close_working),
@@ -342,6 +346,7 @@ mod tests {
             ("notify_sound", |c| c.notify_sound),
             ("notify_bounce", |c| c.notify_bounce),
             ("animations", |c| c.animations),
+            ("check_updates", |c| c.check_updates),
         ];
         let orig_lines: Vec<&str> = Config::TEMPLATE.lines().collect();
         for (key, get) in casos {
