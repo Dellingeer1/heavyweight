@@ -1,17 +1,25 @@
 //! Barra de título: tabs del proyecto activo y sus nombres.
 
 use hw_core::agent::display_name;
-use hw_core::{AgentStatus, Rect, WorkspaceView};
+use hw_core::{AgentStatus, Rect, Session, WorkspaceView};
 use hw_render::{FontStyle, Layer};
 
 use super::overlays::slice_around_cursor;
 use super::titles::{agent_chat_title, clean_title};
 use super::{GAP, Hit, HitBox, TITLE_H, c, ca, status_color};
 use crate::App;
+use crate::actions::viewing_unlaunched_task;
 use crate::keys::{Action, Keymap};
 use crate::update::update_indicator;
 
 const BACK_TO_LIST_LABEL: &str = "← Tareas";
+
+pub(crate) fn show_new_tab_button(session: &Session) -> bool {
+    session
+        .active_workspace()
+        .is_some_and(|ws| ws.view != WorkspaceView::List)
+        && !viewing_unlaunched_task(session)
+}
 
 pub(crate) fn back_to_list_tooltip(keymap: &Keymap) -> String {
     match keymap.chord_for(Action::TaskList) {
@@ -92,6 +100,8 @@ impl App {
 
             let current_tabs = ws.current_tabs();
             let active_idx = ws.current_active_index();
+            let show_new_tab = show_new_tab_button(&self.session);
+            let plus_w = if show_new_tab { pill_h } else { 0.0 };
 
             if let WorkspaceView::Task(task_id) = ws.view
                 && let Some(title) = ws
@@ -101,7 +111,7 @@ impl App {
                     .map(|task| task.title.as_str())
                     .filter(|title| !title.is_empty())
             {
-                let avail_after_back = (max_right - x - pill_h - 16.0 * s).max(0.0);
+                let avail_after_back = (max_right - x - plus_w - 16.0 * s).max(0.0);
                 let title_cap = if current_tabs.is_empty() {
                     220.0 * s
                 } else {
@@ -131,14 +141,16 @@ impl App {
                 }
             }
 
-            l.rect(
-                x,
-                y + 6.0 * s,
-                (1.0 * s).max(1.0),
-                pill_h - 12.0 * s,
-                c(t.border),
-            );
-            x += 8.0 * s;
+            if !current_tabs.is_empty() || show_new_tab {
+                l.rect(
+                    x,
+                    y + 6.0 * s,
+                    (1.0 * s).max(1.0),
+                    pill_h - 12.0 * s,
+                    c(t.border),
+                );
+                x += 8.0 * s;
+            }
 
             struct TabItem {
                 label: String,
@@ -190,7 +202,8 @@ impl App {
                 });
             }
 
-            let avail_tabs_w = (max_right - x - pill_h - 6.0 * s).max(120.0 * s);
+            let new_tab_reserve = if show_new_tab { pill_h + 6.0 * s } else { 0.0 };
+            let avail_tabs_w = (max_right - x - new_tab_reserve).max(120.0 * s);
             let max_label_w = if total_natural_w > avail_tabs_w && !items.is_empty() {
                 ((avail_tabs_w - total_fixed_w) / items.len() as f32)
                     .clamp(56.0 * s, base_max_label_w)
@@ -382,25 +395,29 @@ impl App {
                 }
                 x += pw + 4.0 * s;
             }
-            let pr = Rect::new(x + 2.0 * s, y, pill_h, pill_h);
-            if self.hovered(pr) {
-                l.rounded(pr.x, pr.y, pr.w, pr.h, 7.0 * s, c(t.hover_bg));
-            }
-            self.draw_plus(
-                l,
-                pr,
+            if show_new_tab {
+                let pr = Rect::new(x + 2.0 * s, y, pill_h, pill_h);
                 if self.hovered(pr) {
-                    c(t.text_bright)
-                } else {
-                    c(t.text_dim)
-                },
-            );
-            hits.push(HitBox {
-                rect: pr,
-                hit: Hit::NewTab,
-                tooltip: Some("Nueva terminal (⌘T)".into()),
-            });
-            pr.right()
+                    l.rounded(pr.x, pr.y, pr.w, pr.h, 7.0 * s, c(t.hover_bg));
+                }
+                self.draw_plus(
+                    l,
+                    pr,
+                    if self.hovered(pr) {
+                        c(t.text_bright)
+                    } else {
+                        c(t.text_dim)
+                    },
+                );
+                hits.push(HitBox {
+                    rect: pr,
+                    hit: Hit::NewTab,
+                    tooltip: Some("Nueva terminal (⌘T)".into()),
+                });
+                pr.right()
+            } else {
+                x
+            }
         };
 
         let nav = self.nav.is_some();
@@ -532,8 +549,11 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
-    use super::back_to_list_tooltip;
+    use hw_core::{Session, WorkspaceView};
+
+    use super::{back_to_list_tooltip, show_new_tab_button};
     use crate::keys::Keymap;
 
     #[test]
@@ -551,5 +571,27 @@ mod tests {
         unbound.insert("cmd+l".into(), "none".into());
         let unbound_km = Keymap::new(&unbound);
         assert_eq!(back_to_list_tooltip(&unbound_km), "Lista de tareas");
+    }
+
+    #[test]
+    fn boton_nueva_terminal_se_oculta_en_tarea_pendiente_y_en_lista() {
+        let mut session = Session::new();
+        assert!(!show_new_tab_button(&session));
+
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session
+            .add_task("pendiente".into(), String::new(), 1)
+            .unwrap();
+
+        assert!(show_new_tab_button(&session));
+
+        session.set_view(WorkspaceView::List);
+        assert!(!show_new_tab_button(&session));
+
+        session.set_view(WorkspaceView::Task(tid));
+        assert!(!show_new_tab_button(&session));
+
+        session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
+        assert!(show_new_tab_button(&session));
     }
 }
