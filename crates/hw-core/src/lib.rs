@@ -23,6 +23,6 @@ pub use model::{
     project_root,
 };
 pub use task::{
-    PrInfo, ProjectTasks, Task, TaskId, TaskStatus, TasksStore, WorkspaceView, list_rank,
-    sort_for_list,
+    PrInfo, ProjectTasks, Task, TaskId, TaskOutcome, TaskStatus, TasksStore, WorkspaceView,
+    list_rank, sort_finished, sort_for_list,
 };

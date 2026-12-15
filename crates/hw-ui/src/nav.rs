@@ -3,6 +3,7 @@ use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
 use crate::keys::{self, Action};
+use crate::task_close::REPEAT_CLICK;
 use crate::view::{Hit, HitBox};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,7 +271,7 @@ pub(crate) fn nav_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Opti
 
 pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
     let mut targets = Vec::new();
-    for want in 0..8 {
+    for want in 0..10 {
         for h in hits {
             let ok = matches!(
                 (&h.hit, want),
@@ -281,10 +282,15 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     | (Hit::TaskNew, 4)
                     | (Hit::TaskPrincipal, 5)
                     | (
-                        Hit::TaskLaunch { .. } | Hit::TaskRelaunch(_) | Hit::TaskOpenAgent(_),
+                        Hit::TaskLaunch { .. }
+                            | Hit::TaskRelaunch(_)
+                            | Hit::TaskOpenAgent(_)
+                            | Hit::TaskOpenPr(_),
                         6,
                     )
                     | (Hit::BackToList, 7)
+                    | (Hit::TaskFinish(_), 8)
+                    | (Hit::TaskListMode, 9)
             );
             if ok && !targets.contains(&h.hit) {
                 targets.push(h.hit.clone());
@@ -533,6 +539,9 @@ impl App {
             Hit::TaskOpenAgent(id) => {
                 self.open_task_agent(id);
             }
+            Hit::TaskFinish(id) => self.request_finish_task(id, REPEAT_CLICK),
+            Hit::TaskOpenPr(id) => self.open_task_pr(id),
+            Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::BackToList => self.toggle_task_list(),
             _ => {}
         }

@@ -68,6 +68,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &PredefinedMenuItem::separator(),
         &a(Action::Close),
         &a(Action::CloseProject),
+        &a(Action::FinishTask),
     ]);
 
     let edit = Submenu::new("Editar", true);

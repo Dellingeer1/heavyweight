@@ -21,6 +21,13 @@ pub enum TaskStatus {
     Closed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Done,
+    Discarded,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrInfo {
     pub number: u64,
@@ -64,6 +71,10 @@ pub struct Task {
     pub created: u64,
     #[serde(default)]
     pub prompt_sent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TaskOutcome>,
 }
 
 impl Task {
@@ -83,7 +94,17 @@ impl Task {
             pr: None,
             created,
             prompt_sent: false,
+            finished: None,
+            outcome: None,
         }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.status == TaskStatus::Closed
+    }
+
+    pub fn finished_at(&self) -> u64 {
+        self.finished.unwrap_or(self.created)
     }
 
     pub fn is_launched(&self) -> bool {
@@ -189,6 +210,12 @@ pub fn sort_for_list<'a>(
         .collect()
 }
 
+pub fn sort_finished<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> Vec<&'a Task> {
+    let mut finished: Vec<&Task> = tasks.into_iter().filter(|t| t.is_closed()).collect();
+    finished.sort_by_key(|t| std::cmp::Reverse((t.finished_at(), t.id)));
+    finished
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +261,39 @@ mod tests {
         t.use_worktree = false;
         let back: Task = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
         assert_eq!(back, t);
+    }
+
+    #[test]
+    fn las_terminadas_van_de_la_mas_reciente_a_la_mas_antigua() {
+        let finished = |id, created, finished| {
+            let mut t = make_task(id, TaskStatus::Closed, created);
+            t.finished = finished;
+            t
+        };
+        let tasks = [
+            finished(1, 10, Some(500)),
+            make_task(2, TaskStatus::Active, 999),
+            finished(3, 700, None),
+            finished(4, 20, Some(500)),
+            make_task(5, TaskStatus::Pending, 999),
+        ];
+        let ids: Vec<u64> = sort_finished(&tasks).iter().map(|t| t.id.0).collect();
+        assert_eq!(ids, vec![3, 4, 1]);
+    }
+
+    #[test]
+    fn cierre_con_fecha_y_resultado_es_opcional_al_leer() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"status":"closed","created":42}"#).unwrap();
+        assert_eq!((old.finished, old.outcome), (None, None));
+        assert_eq!(old.finished_at(), 42);
+        assert!(!serde_json::to_string(&old).unwrap().contains("outcome"));
+
+        let mut t = old;
+        t.finished = Some(99);
+        t.outcome = Some(TaskOutcome::Discarded);
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""outcome":"discarded""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
     }
 
     #[test]

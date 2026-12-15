@@ -286,7 +286,7 @@ fn fallback_measure(s: &str, scale: f32) -> f32 {
     s.chars().count() as f32 * 8.0 * scale.max(1.0)
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -380,7 +380,8 @@ impl App {
                     if let Some(task) = self.session.task_mut(id) {
                         task.use_worktree = use_worktree;
                     }
-                    self.task_list.selected = Some(id);
+                    self.task_list.set_show_finished(false);
+                    self.task_list.select(Some(id));
                     self.schedule_save();
                     if launch_now {
                         self.launch_task(id, true);

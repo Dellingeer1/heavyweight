@@ -24,6 +24,7 @@ mod task_list;
 mod task_modal;
 mod titles;
 
+pub(crate) use task_list::task_row_pitch;
 use titles::agent_chat_title;
 pub use titles::is_agent_like_title;
 
@@ -82,6 +83,9 @@ pub enum Hit {
     },
     TaskRelaunch(TaskId),
     TaskOpenAgent(TaskId),
+    TaskFinish(TaskId),
+    TaskOpenPr(TaskId),
+    TaskListMode,
     BackToList,
 }
 

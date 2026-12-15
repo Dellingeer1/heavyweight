@@ -18,6 +18,7 @@ use crate::close_guard::{CloseCheck, PendingClose};
 use crate::find::Dir;
 use crate::keys::Action;
 use crate::mouse::Press;
+use crate::task_close::{ALREADY_FINISHED, REPEAT_CLICK};
 use crate::{App, macos};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,17 +86,19 @@ fn exits_nav(a: Action) -> bool {
     )
 }
 
-pub(crate) fn viewing_unlaunched_task(session: &Session) -> bool {
-    let Some(ws) = session.active_workspace() else {
-        return false;
-    };
+pub(crate) fn viewed_task_tab_block(session: &Session) -> Option<&'static str> {
+    let ws = session.active_workspace()?;
     let WorkspaceView::Task(id) = ws.view else {
-        return false;
+        return None;
     };
-    ws.tasks
-        .iter()
-        .find(|t| t.id == id)
-        .is_some_and(|t| !t.has_workdir())
+    let task = ws.tasks.iter().find(|t| t.id == id)?;
+    if task.is_closed() {
+        Some(ALREADY_FINISHED)
+    } else if !task.has_workdir() {
+        Some("Lanza la tarea para abrir terminales")
+    } else {
+        None
+    }
 }
 
 impl App {
@@ -132,8 +135,8 @@ impl App {
     }
 
     pub(crate) fn new_tab(&mut self) {
-        if viewing_unlaunched_task(&self.session) {
-            self.toast("Lanza la tarea para abrir terminales");
+        if let Some(reason) = viewed_task_tab_block(&self.session) {
+            self.toast(reason);
             return;
         }
         if let Some(reason) = self.viewed_task_workdir_problem() {
@@ -178,7 +181,7 @@ impl App {
     }
 
     pub(crate) fn action(&mut self, a: Action, el: &ActiveEventLoop) {
-        if !matches!(a, Action::Close | Action::CloseProject) {
+        if !matches!(a, Action::Close | Action::CloseProject | Action::FinishTask) {
             self.close_guard.cancel();
         }
         self.task_list.cancel_delete();
@@ -401,6 +404,11 @@ impl App {
                 }
             }
             Action::TaskList => self.toggle_task_list(),
+            Action::FinishTask => {
+                if let Some(id) = self.viewed_task() {
+                    self.request_finish_task(id, REPEAT_CLICK);
+                }
+            }
             Action::NavMode => self.toggle_nav(),
             Action::Shortcuts => {
                 if self.shortcuts.is_some() {
@@ -692,22 +700,34 @@ mod tests {
             .add_task("pendiente".into(), String::new(), 1)
             .unwrap();
 
-        assert!(!viewing_unlaunched_task(&session));
+        assert_eq!(viewed_task_tab_block(&session), None);
 
         session.set_view(WorkspaceView::List);
-        assert!(!viewing_unlaunched_task(&session));
+        assert_eq!(viewed_task_tab_block(&session), None);
 
         session.set_view(WorkspaceView::Task(tid));
-        assert!(viewing_unlaunched_task(&session));
+        assert_eq!(
+            viewed_task_tab_block(&session),
+            Some("Lanza la tarea para abrir terminales")
+        );
 
         session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
-        assert!(!viewing_unlaunched_task(&session));
+        assert_eq!(viewed_task_tab_block(&session), None);
 
         let task = session.task_mut(tid).unwrap();
         task.worktree = None;
         task.use_worktree = false;
-        assert!(viewing_unlaunched_task(&session));
+        assert_eq!(
+            viewed_task_tab_block(&session),
+            Some("Lanza la tarea para abrir terminales")
+        );
         session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Active;
-        assert!(!viewing_unlaunched_task(&session));
+        assert_eq!(viewed_task_tab_block(&session), None);
+
+        let task = session.task_mut(tid).unwrap();
+        task.status = hw_core::TaskStatus::Closed;
+        task.use_worktree = true;
+        task.worktree = Some(PathBuf::from("/tmp/wt"));
+        assert_eq!(viewed_task_tab_block(&session), Some(ALREADY_FINISHED));
     }
 }

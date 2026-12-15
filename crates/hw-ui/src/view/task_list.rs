@@ -1,20 +1,29 @@
-use std::ops::Range;
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use hw_core::theme::{Color, Theme};
-use hw_core::{AgentStatus, Rect, Task, TaskId, TaskStatus};
+use hw_core::{AgentStatus, Rect, Task, TaskId, TaskOutcome, TaskStatus};
 use hw_render::{FontStyle, Layer};
 
 use super::{Hit, HitBox, RADIUS, c, ca};
 use crate::App;
 use crate::keys::{Action, Keymap};
 use crate::task_list::can_relaunch;
+use crate::task_modal::unix_now;
 
 const HEADER_TITLE: &str = "Tareas";
 const NEW_TASK_LABEL: &str = "+ Nueva tarea";
 const NEW_TASK_TIP: &str = "Nueva tarea (n)";
 const PRINCIPAL_LABEL: &str = "Terminales";
 const PRINCIPAL_TIP: &str = "Terminales del proyecto (p)";
+const FINISHED_TITLE: &str = "Terminadas";
+const OPEN_LABEL: &str = "Abiertas";
+const SHOW_FINISHED_TIP: &str = "Ver las terminadas (h)";
+const SHOW_OPEN_TIP: &str = "Ver las abiertas (h)";
+const EMPTY_FINISHED_TEXT: &str = "Todavía no hay tareas terminadas.";
+const FINISH_LABEL: &str = "Terminar";
+const FINISH_CONFIRM_LABEL: &str = "¿Terminar?";
+pub(super) const FINISH_TIP: &str = "Terminar la tarea, con o sin PR";
+const OPEN_PR_LABEL: &str = "Abrir PR";
+const OPEN_PR_TIP: &str = "Abrir el PR en el navegador (o)";
+const DISCARDED_LABEL: &str = "descartada";
 const EMPTY_LIST_TEXT: &str = "Sin tareas. Pulsa n para crear una.";
 const PENDING_DELETE_LABEL: &str = "⌫ otra vez para borrar";
 const LAUNCHING_LABEL: &str = "preparando…";
@@ -69,7 +78,7 @@ pub(crate) fn task_status_badge(
             TaskStatus::Active => ("en reposo", theme.idle),
             TaskStatus::WithPr => ("con PR", theme.accent),
             TaskStatus::Pending => ("pendiente", theme.text_dim),
-            TaskStatus::Closed => ("cerrada", theme.text_dim),
+            TaskStatus::Closed => ("terminada", theme.done),
         },
     }
 }
@@ -81,6 +90,32 @@ pub(crate) struct RowStatusFlags {
     pub closing: bool,
     pub missing_worktree: bool,
     pub pending_delete: bool,
+    pub discarded: bool,
+}
+
+pub(crate) fn task_row_pitch(scale: f32) -> f32 {
+    42.0 * scale
+}
+
+pub(crate) fn finish_label(armed: bool) -> &'static str {
+    if armed {
+        FINISH_CONFIRM_LABEL
+    } else {
+        FINISH_LABEL
+    }
+}
+
+fn is_discarded(task: &Task) -> bool {
+    task.outcome == Some(TaskOutcome::Discarded)
+}
+
+fn task_age(task: &Task, now: u64) -> String {
+    let since = if task.is_closed() {
+        task.finished_at()
+    } else {
+        task.created
+    };
+    format_age(since, now)
 }
 
 pub(crate) fn task_row_status(
@@ -101,7 +136,11 @@ pub(crate) fn task_row_status(
     if flags.missing_worktree {
         return (theme.blocked, MISSING_WORKTREE_LABEL, theme.blocked);
     }
-    let (base_label, dot_color) = task_status_badge(status, live, theme);
+    let (base_label, dot_color) = if flags.discarded {
+        (DISCARDED_LABEL, theme.text_dim)
+    } else {
+        task_status_badge(status, live, theme)
+    };
     if flags.pending_delete {
         (dot_color, PENDING_DELETE_LABEL, theme.blocked)
     } else {
@@ -116,6 +155,16 @@ fn task_place(task: &Task) -> Option<&str> {
         .or((!task.use_worktree).then_some(IN_PROJECT_LABEL))
 }
 
+fn detail_meta(task: &Task, now: u64) -> Option<String> {
+    let age = task.is_closed().then(|| task_age(task, now));
+    let parts: Vec<String> = task_place(task)
+        .map(str::to_string)
+        .into_iter()
+        .chain(age)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("  ·  "))
+}
+
 pub(crate) fn row_place(task: &Task) -> &str {
     if task.status == TaskStatus::Pending && task.branch.is_none() {
         return UNLAUNCHED_BRANCH;
@@ -125,15 +174,15 @@ pub(crate) fn row_place(task: &Task) -> &str {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DetailButton {
-    pub label: &'static str,
+    pub label: String,
     pub tooltip: String,
     pub hit: Hit,
 }
 
 impl DetailButton {
-    fn new(label: &'static str, tooltip: impl Into<String>, hit: Hit) -> Self {
+    fn new(label: impl Into<String>, tooltip: impl Into<String>, hit: Hit) -> Self {
         Self {
-            label,
+            label: label.into(),
             tooltip: tooltip.into(),
             hit,
         }
@@ -144,44 +193,53 @@ pub(crate) fn task_detail_buttons(
     task: &Task,
     missing_worktree: bool,
     busy: bool,
+    finish_armed: bool,
     keymap: &Keymap,
 ) -> Vec<DetailButton> {
-    if busy || task.status == TaskStatus::Closed {
+    if busy {
         return Vec::new();
     }
     let id = task.id;
+    if task.is_closed() {
+        let open_pr = DetailButton::new(OPEN_PR_LABEL, OPEN_PR_TIP, Hit::TaskOpenPr(id));
+        return task.pr.iter().map(|_| open_pr.clone()).collect();
+    }
+    let mut buttons = Vec::new();
     if can_relaunch(task, missing_worktree) {
-        return vec![DetailButton::new(
+        buttons.push(DetailButton::new(
             RELAUNCH_LABEL,
             RELAUNCH_TIP,
             Hit::TaskRelaunch(id),
-        )];
+        ));
+    } else if !missing_worktree && task.has_workdir() {
+        buttons.push(DetailButton::new(
+            OPEN_AGENT_LABEL,
+            OPEN_AGENT_TIP,
+            Hit::TaskOpenAgent(id),
+        ));
+        buttons.push(DetailButton::new(
+            NEW_TERMINAL_LABEL,
+            task_new_tab_tooltip(keymap),
+            Hit::NewTab,
+        ));
+    } else if task.worktree.is_none() && task.status == TaskStatus::Pending {
+        buttons.push(DetailButton::new(
+            LAUNCH_LABEL,
+            LAUNCH_TIP,
+            Hit::TaskLaunch { id, prompt: true },
+        ));
+        buttons.push(DetailButton::new(
+            LAUNCH_NO_PROMPT_LABEL,
+            LAUNCH_NO_PROMPT_TIP,
+            Hit::TaskLaunch { id, prompt: false },
+        ));
     }
-    if !missing_worktree && task.has_workdir() {
-        return vec![
-            DetailButton::new(OPEN_AGENT_LABEL, OPEN_AGENT_TIP, Hit::TaskOpenAgent(id)),
-            DetailButton::new(
-                NEW_TERMINAL_LABEL,
-                task_new_tab_tooltip(keymap),
-                Hit::NewTab,
-            ),
-        ];
-    }
-    if task.worktree.is_none() && task.status == TaskStatus::Pending {
-        return vec![
-            DetailButton::new(
-                LAUNCH_LABEL,
-                LAUNCH_TIP,
-                Hit::TaskLaunch { id, prompt: true },
-            ),
-            DetailButton::new(
-                LAUNCH_NO_PROMPT_LABEL,
-                LAUNCH_NO_PROMPT_TIP,
-                Hit::TaskLaunch { id, prompt: false },
-            ),
-        ];
-    }
-    Vec::new()
+    buttons.push(DetailButton::new(
+        finish_label(finish_armed),
+        format!("{FINISH_TIP} (c)"),
+        Hit::TaskFinish(id),
+    ));
+    buttons
 }
 
 pub(crate) fn flow_buttons(widths: &[f32], gap: f32, max_w: f32) -> Vec<(usize, f32)> {
@@ -199,31 +257,6 @@ pub(crate) fn flow_buttons(widths: &[f32], gap: f32, max_w: f32) -> Vec<(usize, 
             at
         })
         .collect()
-}
-
-pub(crate) fn visible_range(
-    total: usize,
-    selected: Option<usize>,
-    capacity: usize,
-) -> Range<usize> {
-    if total == 0 || capacity == 0 {
-        return 0..0;
-    }
-    if total <= capacity {
-        return 0..total;
-    }
-    let start = match selected {
-        Some(idx) => {
-            let idx = idx.min(total - 1);
-            if idx >= capacity {
-                (idx + 1 - capacity).min(total - capacity)
-            } else {
-                0
-            }
-        }
-        None => 0,
-    };
-    start..start + capacity
 }
 
 pub(crate) fn wrap_words(
@@ -301,12 +334,6 @@ fn push_word(
     }
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 struct TaskRowView {
     id: TaskId,
     title: String,
@@ -319,15 +346,46 @@ struct TaskRowView {
     selected: bool,
 }
 
+fn counted(label: &str, n: usize) -> String {
+    if n == 0 {
+        label.to_string()
+    } else {
+        format!("{label} ({n})")
+    }
+}
+
+fn list_header_buttons(show_finished: bool, open: usize, finished: usize) -> Vec<DetailButton> {
+    let (label, tip) = if show_finished {
+        (counted(OPEN_LABEL, open), SHOW_OPEN_TIP)
+    } else {
+        (counted(FINISHED_TITLE, finished), SHOW_FINISHED_TIP)
+    };
+    vec![
+        DetailButton::new(label, tip, Hit::TaskListMode),
+        DetailButton::new(NEW_TASK_LABEL, NEW_TASK_TIP, Hit::TaskNew),
+        DetailButton::new(PRINCIPAL_LABEL, PRINCIPAL_TIP, Hit::TaskPrincipal),
+    ]
+}
+
 impl App {
     pub(super) fn draw_task_list(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>, main: Rect) {
         let s = self.scale;
         let t = self.theme.clone();
         l.rounded(main.x, main.y, main.w, main.h, RADIUS * s, c(t.term_bg));
 
-        let Some(ws_name) = self.session.active_workspace().map(|w| w.name.clone()) else {
+        let show_finished = self.task_list.show_finished();
+        let Some((ws_name, open, finished)) = self.session.active_workspace().map(|w| {
+            let finished = w.tasks.iter().filter(|t| t.is_closed()).count();
+            (w.name.clone(), w.tasks.len() - finished, finished)
+        }) else {
             return;
         };
+        let header_title = if show_finished {
+            FINISHED_TITLE
+        } else {
+            HEADER_TITLE
+        };
+        let buttons = list_header_buttons(show_finished, open, finished);
 
         let selected_id = self.task_list.selected;
         let pending_delete = self.task_list.pending_delete;
@@ -353,10 +411,11 @@ impl App {
                         closing: self.is_closing(task.id),
                         missing_worktree: self.task_list.is_missing(task.id),
                         pending_delete: selected && pending_delete == Some(task.id),
+                        discarded: is_discarded(task),
                     },
                     branch,
                     pr,
-                    age: format_age(task.created, now),
+                    age: task_age(task, now),
                     selected,
                 }
             })
@@ -369,117 +428,71 @@ impl App {
         let x1 = (main.right() - pad_x).round();
         let content_w = (x1 - x0).max(1.0);
 
-        let (
-            bold_a,
-            bold_lh,
-            ui_a,
-            ui_lh,
-            small_a,
-            small_lh,
-            hdr_title_w,
-            new_btn_tw,
-            principal_btn_tw,
-        ) = {
+        let (bold_a, bold_lh, ui_a, ui_lh, small_a, small_lh, hdr_title_w, btn_text_ws) = {
             let ts = self.ts();
             let (ba, blh) = ts.ui_line(FontStyle::UiBold);
             let (ua, ulh) = ts.ui_line(FontStyle::Ui);
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
-            let htw = ts.measure(HEADER_TITLE, FontStyle::UiBold);
-            let ntw = ts.measure(NEW_TASK_LABEL, FontStyle::UiSmall);
-            let ptw = ts.measure(PRINCIPAL_LABEL, FontStyle::UiSmall);
-            (ba, blh, ua, ulh, sa, slh, htw, ntw, ptw)
+            let htw = ts.measure(header_title, FontStyle::UiBold);
+            let btws: Vec<f32> = buttons
+                .iter()
+                .map(|b| ts.measure(&b.label, FontStyle::UiSmall))
+                .collect();
+            (ba, blh, ua, ulh, sa, slh, htw, btws)
         };
 
         let btn_h = (small_lh + 10.0 * s).max(26.0 * s).round();
         let btn_pad_x = 10.0 * s;
         let btn_gap = 8.0 * s;
-        let principal_w = (principal_btn_tw + 2.0 * btn_pad_x).round();
-        let new_w = (new_btn_tw + 2.0 * btn_pad_x).round();
         let hdr_h = btn_h.max(bold_lh);
         let hdr_y = (main.y + pad_top).round();
         let btn_y = (hdr_y + (hdr_h - btn_h) / 2.0).round();
-
-        let principal_rect = Rect::new((x1 - principal_w).round(), btn_y, principal_w, btn_h);
-        let new_rect = Rect::new(
-            (principal_rect.x - btn_gap - new_w).round(),
-            btn_y,
-            new_w,
-            btn_h,
-        );
-
-        let new_hover = allow_hover && self.hovered(new_rect);
-        l.bordered(
-            new_rect.x,
-            new_rect.y,
-            new_rect.w,
-            new_rect.h,
-            6.0 * s,
-            ca(t.accent, if new_hover { 0.24 } else { 0.14 }),
-            1.0 * s,
-            ca(t.accent, if new_hover { 0.85 } else { 0.55 }),
-        );
-        hits.push(HitBox {
-            rect: new_rect,
-            hit: Hit::TaskNew,
-            tooltip: Some(NEW_TASK_TIP.into()),
-        });
-
-        let principal_hover = allow_hover && self.hovered(principal_rect);
-        l.bordered(
-            principal_rect.x,
-            principal_rect.y,
-            principal_rect.w,
-            principal_rect.h,
-            6.0 * s,
-            if principal_hover {
-                c(t.hover_bg)
-            } else {
-                c(t.active_bg)
-            },
-            1.0 * s,
-            ca(t.text_dim, if principal_hover { 0.45 } else { 0.25 }),
-        );
-        hits.push(HitBox {
-            rect: principal_rect,
-            hit: Hit::TaskPrincipal,
-            tooltip: Some(PRINCIPAL_TIP.into()),
-        });
-
         let btn_baseline = (btn_y + (btn_h - small_lh) / 2.0 + small_a).round();
-        let left_limit = (new_rect.x - 12.0 * s).max(x0);
-        {
+
+        let mut btn_right = x1;
+        for (button, text_w) in buttons.into_iter().zip(btn_text_ws).rev() {
+            let w = (text_w + 2.0 * btn_pad_x).round();
+            let rect = Rect::new((btn_right - w).round(), btn_y, w, btn_h);
+            btn_right = rect.x - btn_gap;
+            let hover = allow_hover && self.hovered(rect);
+            let (bg, border, fg) = if button.hit == Hit::TaskNew {
+                (
+                    ca(t.accent, if hover { 0.24 } else { 0.14 }),
+                    ca(t.accent, if hover { 0.85 } else { 0.55 }),
+                    c(if hover { t.text_bright } else { t.accent }),
+                )
+            } else {
+                (
+                    c(if hover { t.hover_bg } else { t.active_bg }),
+                    ca(t.text_dim, if hover { 0.45 } else { 0.25 }),
+                    c(if hover { t.text_bright } else { t.text }),
+                )
+            };
+            l.bordered(rect.x, rect.y, rect.w, rect.h, 6.0 * s, bg, 1.0 * s, border);
             let ts = self.ts();
             l.text(
                 ts,
-                NEW_TASK_LABEL,
-                new_rect.x + btn_pad_x,
+                &button.label,
+                rect.x + btn_pad_x,
                 btn_baseline,
                 FontStyle::UiSmall,
-                if new_hover {
-                    c(t.text_bright)
-                } else {
-                    c(t.accent)
-                },
-                new_btn_tw + 2.0,
+                fg,
+                text_w + 2.0,
             );
-            l.text(
-                ts,
-                PRINCIPAL_LABEL,
-                principal_rect.x + btn_pad_x,
-                btn_baseline,
-                FontStyle::UiSmall,
-                if principal_hover {
-                    c(t.text_bright)
-                } else {
-                    c(t.text)
-                },
-                principal_btn_tw + 2.0,
-            );
+            hits.push(HitBox {
+                rect,
+                hit: button.hit,
+                tooltip: Some(button.tooltip),
+            });
+        }
+        let left_limit = (btn_right + btn_gap - 12.0 * s).max(x0);
+        {
+            let ts = self.ts();
             let title_avail = (left_limit - x0).max(0.0);
             if title_avail > 0.0 {
                 l.text(
                     ts,
-                    HEADER_TITLE,
+                    header_title,
                     x0,
                     (hdr_y + (hdr_h - bold_lh) / 2.0 + bold_a).round(),
                     FontStyle::UiBold,
@@ -508,13 +521,18 @@ impl App {
 
         let avail_h = (main.bottom() - pad_bottom - list_y).max(0.0);
         if rows.is_empty() {
+            let empty_text = if show_finished {
+                EMPTY_FINISHED_TEXT
+            } else {
+                EMPTY_LIST_TEXT
+            };
             let ts = self.ts();
-            let ew = ts.measure(EMPTY_LIST_TEXT, FontStyle::Ui).min(content_w);
+            let ew = ts.measure(empty_text, FontStyle::Ui).min(content_w);
             let ex = main.x + (main.w - ew) / 2.0;
             let ey = (list_y + (avail_h - ui_lh).max(0.0) / 2.0 + ui_a).round();
             l.text(
                 ts,
-                EMPTY_LIST_TEXT,
+                empty_text,
                 ex,
                 ey,
                 FontStyle::Ui,
@@ -524,8 +542,8 @@ impl App {
             return;
         }
 
-        let row_h = (ui_lh + 18.0 * s).max(38.0 * s).round();
         let row_gap = 4.0 * s;
+        let row_h = (ui_lh + 18.0 * s).max(task_row_pitch(s) - row_gap).round();
         let pitch = row_h + row_gap;
         let capacity = if avail_h >= row_h {
             ((avail_h + row_gap) / pitch).floor() as usize
@@ -533,7 +551,9 @@ impl App {
             0
         };
         let selected_idx = selected_id.and_then(|sel| rows.iter().position(|r| r.id == sel));
-        let range = visible_range(rows.len(), selected_idx, capacity);
+        let range = self
+            .task_list
+            .visible_rows(rows.len(), capacity, selected_idx.map(|i| (i, i)));
 
         let meta_gap = 12.0 * s;
         let right_pad = 12.0 * s;
@@ -682,7 +702,9 @@ impl App {
         let closing = self.is_closing(id);
         let busy = launching || creating_pr || closing;
         let missing_worktree = self.task_list.is_missing(id);
-        let Some((title, description, status, live, branch, buttons)) = self
+        let finish_armed = self.finish_armed(id);
+        let now = unix_now();
+        let Some((title, description, status, live, discarded, meta, buttons)) = self
             .session
             .active_workspace()
             .and_then(|ws| ws.tasks.iter().find(|task| task.id == id))
@@ -692,8 +714,9 @@ impl App {
                     task.description.clone(),
                     task.status,
                     self.task_live_status(task),
-                    task_place(task).map(str::to_string),
-                    task_detail_buttons(task, missing_worktree, busy, &self.keymap),
+                    is_discarded(task),
+                    detail_meta(task, now),
+                    task_detail_buttons(task, missing_worktree, busy, finish_armed, &self.keymap),
                 )
             })
         else {
@@ -709,6 +732,7 @@ impl App {
                 closing,
                 missing_worktree,
                 pending_delete: false,
+                discarded,
             },
             &t,
         );
@@ -725,7 +749,7 @@ impl App {
             let wrapped = wrap_words(&description, col_w, |line| ts.measure(line, FontStyle::Ui));
             let label_ws: Vec<f32> = buttons
                 .iter()
-                .map(|b| ts.measure(b.label, FontStyle::Ui))
+                .map(|b| ts.measure(&b.label, FontStyle::Ui))
                 .collect();
             (ba, blh, ua, ulh, sa, slh, wrapped, label_ws)
         };
@@ -804,19 +828,19 @@ impl App {
                 c(status_color),
                 (col_x + col_w - status_x).max(0.0),
             );
-            if let Some(branch) = &branch {
+            if let Some(meta) = &meta {
                 let sep_x = status_x + drawn_status;
-                let branch_avail = (col_x + col_w - sep_x).max(0.0);
-                if branch_avail > 12.0 * s {
-                    let branch_text = format!("  ·  {branch}");
+                let meta_avail = (col_x + col_w - sep_x).max(0.0);
+                if meta_avail > 12.0 * s {
+                    let meta_text = format!("  ·  {meta}");
                     l.text(
                         ts,
-                        &branch_text,
+                        &meta_text,
                         sep_x,
                         meta_baseline,
                         FontStyle::UiSmall,
                         c(t.text_dim),
-                        branch_avail,
+                        meta_avail,
                     );
                 }
             }
@@ -855,7 +879,14 @@ impl App {
                     btn_h,
                 );
                 let hover = allow_hover && self.hovered(rect);
-                let (bg, border, fg) = if i == 0 {
+                let finish = matches!(button.hit, Hit::TaskFinish(_));
+                let (bg, border, fg) = if finish && finish_armed {
+                    (
+                        ca(t.blocked, if hover { 0.24 } else { 0.14 }),
+                        ca(t.blocked, if hover { 0.85 } else { 0.55 }),
+                        c(t.blocked),
+                    )
+                } else if i == 0 && !finish {
                     (
                         ca(t.accent, if hover { 0.24 } else { 0.14 }),
                         ca(t.accent, if hover { 0.85 } else { 0.55 }),
@@ -874,7 +905,7 @@ impl App {
                 let ts = self.ts();
                 l.text(
                     ts,
-                    button.label,
+                    &button.label,
                     label_x,
                     (rect.y + (rect.h - ui_lh) / 2.0 + ui_a).round(),
                     FontStyle::Ui,
@@ -908,14 +939,13 @@ mod tests {
     use std::path::PathBuf;
 
     use hw_core::theme::Theme;
-    use hw_core::{AgentStatus, Task, TaskId, TaskStatus};
+    use hw_core::{AgentStatus, PrInfo, Task, TaskId, TaskOutcome, TaskStatus};
 
     use super::{
         CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL,
-        MISSING_WORKTREE_LABEL, NEW_TASK_LABEL, NEW_TASK_TIP, PENDING_DELETE_LABEL,
-        PRINCIPAL_LABEL, PRINCIPAL_TIP, RowStatusFlags, flow_buttons, format_age, row_place,
-        task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status, task_status_badge,
-        visible_range, wrap_words,
+        MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, RowStatusFlags, detail_meta, flow_buttons,
+        format_age, is_discarded, list_header_buttons, row_place, task_age, task_detail_buttons,
+        task_new_tab_tooltip, task_place, task_row_status, task_status_badge, wrap_words,
     };
     use crate::keys::Keymap;
 
@@ -1100,8 +1130,15 @@ mod tests {
         );
     }
 
-    fn labels_and_hits(buttons: Vec<DetailButton>) -> Vec<(&'static str, Hit)> {
+    fn labels_and_hits(buttons: Vec<DetailButton>) -> Vec<(String, Hit)> {
         buttons.into_iter().map(|b| (b.label, b.hit)).collect()
+    }
+
+    fn expected<const N: usize>(buttons: [(&str, Hit); N]) -> Vec<(String, Hit)> {
+        buttons
+            .into_iter()
+            .map(|(label, hit)| (label.to_string(), hit))
+            .collect()
     }
 
     fn launched_task(id: u64, status: TaskStatus) -> Task {
@@ -1117,8 +1154,8 @@ mod tests {
         let km = Keymap::new(&BTreeMap::new());
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&pending, false, false, &km)),
-            vec![
+            labels_and_hits(task_detail_buttons(&pending, false, false, false, &km)),
+            expected([
                 (
                     "Lanzar",
                     Hit::TaskLaunch {
@@ -1133,19 +1170,21 @@ mod tests {
                         prompt: false,
                     }
                 ),
-            ]
+                ("Terminar", Hit::TaskFinish(TaskId(1))),
+            ])
         );
-        assert!(task_detail_buttons(&pending, false, true, &km).is_empty());
+        assert!(task_detail_buttons(&pending, false, true, false, &km).is_empty());
 
         let active = launched_task(2, TaskStatus::Active);
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&active, false, false, &km)),
-            vec![
+            labels_and_hits(task_detail_buttons(&active, false, false, false, &km)),
+            expected([
                 ("Iniciar agente", Hit::TaskOpenAgent(TaskId(2))),
                 ("Nueva terminal", Hit::NewTab),
-            ]
+                ("Terminar", Hit::TaskFinish(TaskId(2))),
+            ])
         );
-        assert!(task_detail_buttons(&active, true, true, &km).is_empty());
+        assert!(task_detail_buttons(&active, true, true, false, &km).is_empty());
 
         for status in [TaskStatus::Active, TaskStatus::WithPr] {
             assert_eq!(
@@ -1153,13 +1192,82 @@ mod tests {
                     &launched_task(2, status),
                     true,
                     false,
+                    false,
                     &km
                 )),
-                vec![("Relanzar", Hit::TaskRelaunch(TaskId(2)))]
+                expected([
+                    ("Relanzar", Hit::TaskRelaunch(TaskId(2))),
+                    ("Terminar", Hit::TaskFinish(TaskId(2))),
+                ])
             );
         }
-        let closed = launched_task(2, TaskStatus::Closed);
-        assert!(task_detail_buttons(&closed, true, false, &km).is_empty());
+        assert_eq!(
+            task_detail_buttons(&active, false, false, true, &km)
+                .last()
+                .map(|b| b.label.as_str()),
+            Some("¿Terminar?")
+        );
+
+        let mut closed = launched_task(2, TaskStatus::Closed);
+        assert!(task_detail_buttons(&closed, true, false, false, &km).is_empty());
+        closed.pr = Some(PrInfo {
+            number: 12,
+            url: "https://example.invalid/pr/12".into(),
+        });
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(&closed, false, false, false, &km)),
+            expected([("Abrir PR", Hit::TaskOpenPr(TaskId(2)))])
+        );
+    }
+
+    #[test]
+    fn encabezado_alterna_entre_terminadas_y_abiertas() {
+        let labels = |show, open, finished| -> Vec<String> {
+            list_header_buttons(show, open, finished)
+                .into_iter()
+                .map(|b| b.label)
+                .collect()
+        };
+        assert_eq!(
+            labels(false, 4, 3),
+            ["Terminadas (3)", "+ Nueva tarea", "Terminales"]
+        );
+        assert_eq!(labels(false, 4, 0)[0], "Terminadas");
+        assert_eq!(labels(true, 4, 3)[0], "Abiertas (4)");
+    }
+
+    #[test]
+    fn fila_y_ficha_de_una_tarea_terminada() {
+        let theme = Theme::one_dark();
+        let row = |discarded| {
+            task_row_status(
+                TaskStatus::Closed,
+                None,
+                RowStatusFlags {
+                    discarded,
+                    ..Default::default()
+                },
+                &theme,
+            )
+        };
+        assert_eq!(row(false), (theme.done, "terminada", theme.done));
+        assert_eq!(row(true), (theme.text_dim, "descartada", theme.text_dim));
+
+        let mut task = launched_task(2, TaskStatus::Closed);
+        task.created = 0;
+        assert_eq!(task_age(&task, 7200), "hace 2 h");
+        task.finished = Some(3600);
+        assert_eq!(task_age(&task, 7200), "hace 1 h");
+        assert_eq!(
+            detail_meta(&task, 7200).as_deref(),
+            Some("hw/activa  ·  hace 1 h")
+        );
+        assert!(!is_discarded(&task));
+        task.outcome = Some(TaskOutcome::Discarded);
+        assert!(is_discarded(&task));
+
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        assert_eq!(detail_meta(&pending, 7200), None);
     }
 
     #[test]
@@ -1170,18 +1278,19 @@ mod tests {
         assert_eq!(row_place(&task), "sin lanzar");
         assert_eq!(task_place(&task), Some("en el proyecto"));
         assert_eq!(
-            task_detail_buttons(&task, false, false, &km)[0].label,
+            task_detail_buttons(&task, false, false, false, &km)[0].label,
             "Lanzar"
         );
 
         task.status = TaskStatus::Active;
         assert_eq!(row_place(&task), "en el proyecto");
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&task, false, false, &km)),
-            vec![
+            labels_and_hits(task_detail_buttons(&task, false, false, false, &km)),
+            expected([
                 ("Iniciar agente", Hit::TaskOpenAgent(TaskId(3))),
                 ("Nueva terminal", Hit::NewTab),
-            ]
+                ("Terminar", Hit::TaskFinish(TaskId(3))),
+            ])
         );
         assert_eq!(
             row_place(&launched_task(2, TaskStatus::Active)),
@@ -1196,14 +1305,13 @@ mod tests {
         let km = Keymap::new(&BTreeMap::new());
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         let active = launched_task(2, TaskStatus::Active);
-        let mut texts: Vec<(&str, String)> = vec![
-            (NEW_TASK_LABEL, NEW_TASK_TIP.into()),
-            (PRINCIPAL_LABEL, PRINCIPAL_TIP.into()),
-        ];
+        let mut texts: Vec<(String, String)> = Vec::new();
         for buttons in [
-            task_detail_buttons(&pending, false, false, &km),
-            task_detail_buttons(&active, false, false, &km),
-            task_detail_buttons(&active, true, false, &km),
+            list_header_buttons(false, 1, 1),
+            list_header_buttons(true, 1, 1),
+            task_detail_buttons(&pending, false, false, false, &km),
+            task_detail_buttons(&active, false, false, false, &km),
+            task_detail_buttons(&active, true, false, false, &km),
         ] {
             texts.extend(buttons.into_iter().map(|b| (b.label, b.tooltip)));
         }
@@ -1231,20 +1339,6 @@ mod tests {
             flow_buttons(&[120.0, 120.0], 10.0, 100.0),
             vec![(0, 0.0), (1, 0.0)]
         );
-    }
-
-    #[test]
-    fn rango_visible_mantiene_la_seleccionada() {
-        assert_eq!(visible_range(10, None, 4), 0..4);
-        assert_eq!(visible_range(10, Some(0), 4), 0..4);
-        assert_eq!(visible_range(10, Some(3), 4), 0..4);
-        assert_eq!(visible_range(10, Some(4), 4), 1..5);
-        assert_eq!(visible_range(10, Some(9), 4), 6..10);
-        assert_eq!(visible_range(10, Some(50), 4), 6..10);
-        assert_eq!(visible_range(2, None, 4), 0..2);
-        assert_eq!(visible_range(2, Some(1), 4), 0..2);
-        assert_eq!(visible_range(0, None, 4), 0..0);
-        assert_eq!(visible_range(5, Some(2), 0), 0..0);
     }
 
     #[test]

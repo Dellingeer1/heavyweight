@@ -62,6 +62,7 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
         "Proyectos y agentes",
         &[
             Item::One(Action::TaskList),
+            Item::One(Action::FinishTask),
             Item::One(Action::NewProject),
             Item::One(Action::CloseProject),
             Item::One(Action::NextProject),

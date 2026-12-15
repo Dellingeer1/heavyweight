@@ -1,13 +1,17 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use hw_core::{AgentStatus, PaneId, PrInfo, Task, TaskId, TaskStatus, WorkspaceView, git};
+use hw_core::{
+    AgentStatus, PaneId, PrInfo, Task, TaskId, TaskOutcome, TaskStatus, WorkspaceView, git,
+};
 use hw_term::CommandSpec;
 
 use crate::App;
+use crate::close_guard::PendingClose;
 use crate::task_launch::{StepResult, git_env};
-use crate::task_list::{neighbor_after_removal, worktree_to_check};
+use crate::task_list::{main_tab_agent_status, neighbor_after_removal, worktree_to_check};
+use crate::task_modal::unix_now;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PrStep {
@@ -44,6 +48,25 @@ pub(crate) enum CloseKind {
     Close,
     Discard,
 }
+
+impl CloseKind {
+    pub(crate) fn repeat_key(self) -> &'static str {
+        match self {
+            Self::Close => "c otra vez",
+            Self::Discard => "x otra vez",
+        }
+    }
+
+    fn outcome(self) -> TaskOutcome {
+        match self {
+            Self::Close => TaskOutcome::Done,
+            Self::Discard => TaskOutcome::Discarded,
+        }
+    }
+}
+
+pub(crate) const REPEAT_CLICK: &str = "Pulsa otra vez";
+pub(crate) const ALREADY_FINISHED: &str = "La tarea ya está terminada";
 
 fn error_detail(r: &StepResult) -> &str {
     if r.timed_out {
@@ -149,12 +172,14 @@ pub(crate) fn close_args(kind: CloseKind, worktree: &Path) -> Vec<String> {
     git::worktree_remove_args(worktree, force)
 }
 
+const DIRTY_WORKTREE: &str = "El worktree tiene cambios sin commitear: haz commit antes de terminar, o descarta la tarea con x";
+
 pub(crate) fn close_outcome(kind: CloseKind, r: &StepResult) -> Result<(), String> {
     if r.ok() || git::worktree_missing_error(&r.stderr) {
         return Ok(());
     }
     if kind == CloseKind::Close && git::worktree_dirty_error(&r.stderr) {
-        return Err("El worktree tiene cambios: descarta la tarea para quitarlo igual".to_string());
+        return Err(DIRTY_WORKTREE.to_string());
     }
     Err(format!(
         "No se pudo quitar el worktree: {}",
@@ -165,18 +190,14 @@ pub(crate) fn close_outcome(kind: CloseKind, r: &StepResult) -> Result<(), Strin
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) fn close_block_reason(task: &Task, kind: CloseKind, busy: bool) -> Option<&'static str> {
-    let launched = task.has_workdir();
-    let allowed = match kind {
-        CloseKind::Close => launched && task.is_launched(),
-        CloseKind::Discard => launched && task.status != TaskStatus::Closed,
-    };
-    if !allowed {
-        return Some(match kind {
-            CloseKind::Close => "Solo se pueden cerrar tareas lanzadas",
-            CloseKind::Discard if task.status == TaskStatus::Pending => {
-                "Usa ⌫ para borrar una tarea pendiente"
-            }
-            CloseKind::Discard => "Solo se pueden descartar tareas lanzadas",
+    if task.is_closed() {
+        return Some(ALREADY_FINISHED);
+    }
+    if kind == CloseKind::Discard && !task.has_workdir() {
+        return Some(if task.status == TaskStatus::Pending {
+            "Usa ⌫ para borrar una tarea pendiente"
+        } else {
+            "Solo se pueden descartar tareas lanzadas"
         });
     }
     if busy {
@@ -187,7 +208,7 @@ pub(crate) fn close_block_reason(task: &Task, kind: CloseKind, busy: bool) -> Op
 
 pub(crate) fn close_done_message(kind: CloseKind, title: &str) -> String {
     match kind {
-        CloseKind::Close => format!("Tarea cerrada: {title}"),
+        CloseKind::Close => format!("Tarea terminada: {title}"),
         CloseKind::Discard => format!("Tarea descartada: {title}"),
     }
 }
@@ -222,18 +243,20 @@ pub(crate) fn confirm_message(
     kind: CloseKind,
     task: &Task,
     main_agent: Option<AgentStatus>,
+    repeat: &str,
 ) -> String {
     let title = &task.title;
-    let base = match (kind, task.use_worktree) {
+    let removes_worktree = task.use_worktree && task.worktree.is_some();
+    let base = match (kind, removes_worktree) {
         (CloseKind::Close, true) => {
-            format!("c otra vez para cerrar «{title}» (quita el worktree)")
+            format!("{repeat} para terminar «{title}» (quita el worktree y conserva la rama)")
         }
-        (CloseKind::Close, false) => format!("c otra vez para cerrar «{title}»"),
+        (CloseKind::Close, false) => format!("{repeat} para terminar «{title}»"),
         (CloseKind::Discard, true) => {
-            format!("x otra vez para descartar «{title}» (quita el worktree y sus cambios)")
+            format!("{repeat} para descartar «{title}» (quita el worktree y sus cambios)")
         }
         (CloseKind::Discard, false) => {
-            format!("x otra vez para descartar «{title}» (no toca los archivos del proyecto)")
+            format!("{repeat} para descartar «{title}» (no toca los archivos del proyecto)")
         }
     };
     match main_agent {
@@ -388,6 +411,48 @@ impl App {
         !panes.is_empty()
     }
 
+    pub(crate) fn main_agent_status(&self, task: &Task) -> Option<AgentStatus> {
+        main_tab_agent_status(task, |p| {
+            self.panes
+                .get(&p)
+                .and_then(|pu| pu.agent.as_ref())
+                .map(|a| a.status())
+        })
+    }
+
+    pub(crate) fn viewed_task(&self) -> Option<TaskId> {
+        match self.session.active_workspace()?.view {
+            WorkspaceView::Task(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn finish_armed(&self, id: TaskId) -> bool {
+        self.close_guard
+            .is_armed(PendingClose::Task(id), Instant::now())
+    }
+
+    pub(crate) fn request_finish_task(&mut self, id: TaskId, repeat: &str) {
+        let busy = self.task_busy(id);
+        let Some(task) = self.session.task(id) else {
+            return;
+        };
+        if let Some(reason) = close_block_reason(task, CloseKind::Close, busy) {
+            self.toast(reason);
+            return;
+        }
+        let message = confirm_message(CloseKind::Close, task, self.main_agent_status(task), repeat);
+        if self
+            .close_guard
+            .confirm(PendingClose::Task(id), Instant::now())
+        {
+            self.toast = None;
+            self.close_task(id, CloseKind::Close);
+        } else {
+            self.toast(message);
+        }
+    }
+
     pub(crate) fn close_task(&mut self, id: TaskId, kind: CloseKind) -> bool {
         let busy = self.task_busy(id);
         let Some(task) = self.session.task(id) else {
@@ -399,7 +464,7 @@ impl App {
         let title = task.title.clone();
         let worktree = task.worktree.clone().filter(|_| task.use_worktree);
         let Some(worktree) = worktree else {
-            self.finish_close(id);
+            self.finish_close(id, kind);
             self.toast(close_done_message(kind, &title));
             return true;
         };
@@ -487,7 +552,7 @@ impl App {
                         root,
                     );
                 }
-                self.finish_close(task_id);
+                self.finish_close(task_id, kind);
                 self.toast(close_done_message(kind, &title));
             }
             Err(msg) => self.toast(msg),
@@ -495,7 +560,7 @@ impl App {
         true
     }
 
-    fn finish_close(&mut self, id: TaskId) {
+    fn finish_close(&mut self, id: TaskId, kind: CloseKind) {
         self.task_list.clear_missing(id);
         if self.task_list.selected == Some(id) {
             let ids: Vec<TaskId> = self
@@ -503,7 +568,7 @@ impl App {
                 .into_iter()
                 .map(|(t, _)| t.id)
                 .collect();
-            self.task_list.selected = neighbor_after_removal(&ids, id);
+            self.task_list.select(neighbor_after_removal(&ids, id));
         }
         self.kill_task_panes(id);
         if let Some(ws) = self
@@ -521,6 +586,8 @@ impl App {
         }
         if let Some(task) = self.session.task_mut(id) {
             task.status = TaskStatus::Closed;
+            task.finished = Some(unix_now());
+            task.outcome = Some(kind.outcome());
             task.tabs.clear();
             task.active_tab = 0;
             task.main_tab = None;
@@ -982,7 +1049,7 @@ mod tests {
         );
         assert_eq!(
             close_outcome(CloseKind::Close, &dirty),
-            Err("El worktree tiene cambios: descarta la tarea para quitarlo igual".to_string())
+            Err(DIRTY_WORKTREE.to_string())
         );
         assert_eq!(
             close_outcome(CloseKind::Discard, &dirty),
@@ -1023,60 +1090,25 @@ mod tests {
     }
 
     #[test]
-    fn close_block_reason_cerrar_solo_tareas_lanzadas() {
-        let not_launched = Some("Solo se pueden cerrar tareas lanzadas");
-        assert_eq!(
-            close_block_reason(
-                &task_with(TaskStatus::Active, true),
-                CloseKind::Close,
-                false
-            ),
-            None
-        );
-        assert_eq!(
-            close_block_reason(
-                &task_with(TaskStatus::WithPr, true),
-                CloseKind::Close,
-                false
-            ),
-            None
-        );
-        assert_eq!(
-            close_block_reason(
-                &task_with(TaskStatus::Pending, false),
-                CloseKind::Close,
-                false
-            ),
-            not_launched
-        );
-        assert_eq!(
-            close_block_reason(
-                &task_with(TaskStatus::Pending, true),
-                CloseKind::Close,
-                false
-            ),
-            not_launched
-        );
-        assert_eq!(
-            close_block_reason(
-                &task_with(TaskStatus::Active, false),
-                CloseKind::Close,
-                false
-            ),
-            not_launched
-        );
-        assert_eq!(
-            close_block_reason(
-                &task_with(TaskStatus::Closed, true),
-                CloseKind::Close,
-                false
-            ),
-            not_launched
-        );
+    fn terminar_vale_para_cualquier_tarea_abierta() {
+        for status in [TaskStatus::Pending, TaskStatus::Active, TaskStatus::WithPr] {
+            for worktree in [true, false] {
+                assert_eq!(
+                    close_block_reason(&task_with(status, worktree), CloseKind::Close, false),
+                    None
+                );
+            }
+        }
+        for kind in [CloseKind::Close, CloseKind::Discard] {
+            assert_eq!(
+                close_block_reason(&task_with(TaskStatus::Closed, true), kind, false),
+                Some(ALREADY_FINISHED)
+            );
+        }
     }
 
     #[test]
-    fn close_block_reason_descartar_con_worktree_y_no_cerrada() {
+    fn descartar_exige_una_tarea_con_carpeta_de_trabajo() {
         for status in [TaskStatus::Pending, TaskStatus::Active, TaskStatus::WithPr] {
             assert_eq!(
                 close_block_reason(&task_with(status, true), CloseKind::Discard, false),
@@ -1093,14 +1125,6 @@ mod tests {
         );
         assert_eq!(
             close_block_reason(
-                &task_with(TaskStatus::Closed, true),
-                CloseKind::Discard,
-                false
-            ),
-            Some("Solo se pueden descartar tareas lanzadas")
-        );
-        assert_eq!(
-            close_block_reason(
                 &task_with(TaskStatus::Active, false),
                 CloseKind::Discard,
                 false
@@ -1111,27 +1135,25 @@ mod tests {
 
     #[test]
     fn close_block_reason_rechaza_si_hay_otra_operacion_en_curso() {
-        let busy = Some("La tarea tiene una operación en curso");
+        for status in [TaskStatus::Pending, TaskStatus::Active, TaskStatus::WithPr] {
+            for kind in [CloseKind::Close, CloseKind::Discard] {
+                assert_eq!(
+                    close_block_reason(&task_with(status, true), kind, true),
+                    Some("La tarea tiene una operación en curso")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn terminar_una_pendiente_no_habla_del_worktree() {
+        let pending = task_with(TaskStatus::Pending, false);
         assert_eq!(
-            close_block_reason(&task_with(TaskStatus::Active, true), CloseKind::Close, true),
-            busy
+            confirm_message(CloseKind::Close, &pending, None, REPEAT_CLICK),
+            "Pulsa otra vez para terminar «Arreglar»"
         );
-        assert_eq!(
-            close_block_reason(
-                &task_with(TaskStatus::WithPr, true),
-                CloseKind::Discard,
-                true
-            ),
-            busy
-        );
-        assert_eq!(
-            close_block_reason(
-                &task_with(TaskStatus::Pending, false),
-                CloseKind::Close,
-                true
-            ),
-            Some("Solo se pueden cerrar tareas lanzadas")
-        );
+        assert_eq!(CloseKind::Close.outcome(), TaskOutcome::Done);
+        assert_eq!(CloseKind::Discard.outcome(), TaskOutcome::Discarded);
     }
 
     #[test]
@@ -1178,7 +1200,7 @@ mod tests {
     fn close_done_message_y_timeout() {
         assert_eq!(
             close_done_message(CloseKind::Close, "Arreglar login"),
-            "Tarea cerrada: Arreglar login"
+            "Tarea terminada: Arreglar login"
         );
         assert_eq!(
             close_done_message(CloseKind::Discard, "Arreglar login"),
@@ -1189,33 +1211,64 @@ mod tests {
 
     #[test]
     fn confirm_message_para_cerrar_y_descartar() {
-        let task = Task::new(TaskId(1), "Arreglar login".into(), String::new(), 10);
+        let mut task = task_with(TaskStatus::Active, true);
+        task.title = "Arreglar login".into();
         for status in [None, Some(AgentStatus::Idle), Some(AgentStatus::DoneUnseen)] {
             assert_eq!(
-                confirm_message(CloseKind::Close, &task, status),
-                "c otra vez para cerrar «Arreglar login» (quita el worktree)"
+                confirm_message(
+                    CloseKind::Close,
+                    &task,
+                    status,
+                    CloseKind::Close.repeat_key()
+                ),
+                "c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
             );
             assert_eq!(
-                confirm_message(CloseKind::Discard, &task, status),
+                confirm_message(
+                    CloseKind::Discard,
+                    &task,
+                    status,
+                    CloseKind::Discard.repeat_key()
+                ),
                 "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
             );
         }
 
         assert_eq!(
-            confirm_message(CloseKind::Close, &task, Some(AgentStatus::Working)),
-            "El agente está trabajando: c otra vez para cerrar «Arreglar login» (quita el worktree)"
+            confirm_message(
+                CloseKind::Close,
+                &task,
+                Some(AgentStatus::Working),
+                CloseKind::Close.repeat_key()
+            ),
+            "El agente está trabajando: c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
         );
         assert_eq!(
-            confirm_message(CloseKind::Discard, &task, Some(AgentStatus::Working)),
+            confirm_message(
+                CloseKind::Discard,
+                &task,
+                Some(AgentStatus::Working),
+                CloseKind::Discard.repeat_key()
+            ),
             "El agente está trabajando: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
         );
 
         assert_eq!(
-            confirm_message(CloseKind::Close, &task, Some(AgentStatus::Blocked)),
-            "El agente necesita input: c otra vez para cerrar «Arreglar login» (quita el worktree)"
+            confirm_message(
+                CloseKind::Close,
+                &task,
+                Some(AgentStatus::Blocked),
+                CloseKind::Close.repeat_key()
+            ),
+            "El agente necesita input: c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
         );
         assert_eq!(
-            confirm_message(CloseKind::Discard, &task, Some(AgentStatus::Blocked)),
+            confirm_message(
+                CloseKind::Discard,
+                &task,
+                Some(AgentStatus::Blocked),
+                CloseKind::Discard.repeat_key()
+            ),
             "El agente necesita input: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
         );
     }
@@ -1246,11 +1299,21 @@ mod tests {
         );
         let task = task_in_project(TaskStatus::Active);
         assert_eq!(
-            confirm_message(CloseKind::Close, &task, Some(AgentStatus::Working)),
-            "El agente está trabajando: c otra vez para cerrar «Arreglar»"
+            confirm_message(
+                CloseKind::Close,
+                &task,
+                Some(AgentStatus::Working),
+                CloseKind::Close.repeat_key()
+            ),
+            "El agente está trabajando: c otra vez para terminar «Arreglar»"
         );
         assert_eq!(
-            confirm_message(CloseKind::Discard, &task, None),
+            confirm_message(
+                CloseKind::Discard,
+                &task,
+                None,
+                CloseKind::Discard.repeat_key()
+            ),
             "x otra vez para descartar «Arreglar» (no toca los archivos del proyecto)"
         );
     }
