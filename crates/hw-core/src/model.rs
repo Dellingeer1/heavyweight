@@ -577,9 +577,12 @@ impl Session {
         let (tab, pane) = self.new_tab(&cwd);
         let tab_id = tab.id;
         let t = &mut self.workspaces[target.0].tasks[target.1];
+        let has_valid_main = t
+            .main_tab
+            .is_some_and(|main| t.tabs.iter().any(|existing| existing.id == main));
         t.tabs.push(tab);
         t.active_tab = t.tabs.len() - 1;
-        if t.main_tab.is_none() {
+        if !has_valid_main {
             t.main_tab = Some(tab_id);
         }
         Some(pane)
@@ -1884,5 +1887,41 @@ mod tests {
         assert_eq!(task.tabs.len(), 2);
         assert_eq!(task.active_tab, 1);
         assert_eq!(task.main_tab, Some(task.tabs[1].id));
+    }
+
+    #[test]
+    fn add_task_tab_reemplaza_main_tab_si_apunta_a_una_tab_inexistente() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/repo".into());
+        let t1 = s.add_task("primera".into(), String::new(), 10).unwrap();
+
+        s.task_mut(t1).unwrap().main_tab = Some(TabId(9999));
+        let p1 = s
+            .add_task_tab(t1, PathBuf::from("/tmp/wt/primera"))
+            .unwrap();
+        let task = s.task(t1).unwrap();
+        assert_eq!(task.tabs.len(), 1);
+        assert_eq!(task.active_tab, 0);
+        assert_eq!(task.tabs[0].focused, p1);
+        let tab1 = task.tabs[0].id;
+        assert_eq!(task.main_tab, Some(tab1));
+
+        s.task_mut(t1).unwrap().main_tab = Some(TabId(8888));
+        let _p2 = s
+            .add_task_tab(t1, PathBuf::from("/tmp/wt/primera"))
+            .unwrap();
+        let task = s.task(t1).unwrap();
+        assert_eq!(task.tabs.len(), 2);
+        assert_eq!(task.active_tab, 1);
+        let tab2 = task.tabs[1].id;
+        assert_eq!(task.main_tab, Some(tab2));
+
+        let _p3 = s
+            .add_task_tab(t1, PathBuf::from("/tmp/wt/primera"))
+            .unwrap();
+        let task = s.task(t1).unwrap();
+        assert_eq!(task.tabs.len(), 3);
+        assert_eq!(task.active_tab, 2);
+        assert_eq!(task.main_tab, Some(tab2));
     }
 }

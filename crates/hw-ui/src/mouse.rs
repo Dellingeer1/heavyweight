@@ -610,6 +610,9 @@ impl App {
             Some(Hit::TaskLaunch { id, prompt }) => {
                 self.launch_task(id, prompt);
             }
+            Some(Hit::TaskOpenAgent(id)) => {
+                self.open_task_agent(id);
+            }
             Some(Hit::BackToList) => self.toggle_task_list(),
             Some(Hit::Workspace(i)) => {
                 if let Some(ws) = self.session.workspaces.get(i) {

@@ -18,9 +18,36 @@ pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
 ];
 
 pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
-    ("l", "Lanzar la tarea con su descripción como prompt"),
-    ("a", "Abrir sin prompt"),
+    (
+        "l",
+        "Lanzar la tarea pendiente con su descripción como prompt",
+    ),
+    ("a", "Abrir el agente sin prompt"),
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskDetailAction {
+    Launch { with_prompt: bool },
+    OpenAgent,
+    Ignore,
+}
+
+pub(crate) fn decide_task_detail_action(
+    task: &Task,
+    launching: bool,
+    with_prompt: bool,
+) -> TaskDetailAction {
+    if launching || task.status == TaskStatus::Closed {
+        return TaskDetailAction::Ignore;
+    }
+    if task.status == TaskStatus::Pending && task.worktree.is_none() {
+        return TaskDetailAction::Launch { with_prompt };
+    }
+    if !with_prompt && task.worktree.is_some() {
+        return TaskDetailAction::OpenAgent;
+    }
+    TaskDetailAction::Ignore
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchAction {
@@ -202,8 +229,21 @@ impl App {
         key: Option<&str>,
         text: Option<&str>,
     ) {
-        if let Some(with_prompt) = task_detail_launch(mods, key, text) {
-            self.launch_task(id, with_prompt);
+        let Some(with_prompt) = task_detail_launch(mods, key, text) else {
+            return;
+        };
+        let launching = self.is_launching(id);
+        let Some(task) = self.session.task(id) else {
+            return;
+        };
+        match decide_task_detail_action(task, launching, with_prompt) {
+            TaskDetailAction::Launch { with_prompt } => {
+                self.launch_task(id, with_prompt);
+            }
+            TaskDetailAction::OpenAgent => {
+                self.open_task_agent(id);
+            }
+            TaskDetailAction::Ignore => {}
         }
     }
 
@@ -861,5 +901,78 @@ mod tests {
         assert_eq!(neighbor_after_removal(&ids, TaskId(3)), Some(TaskId(2)));
         assert_eq!(neighbor_after_removal(&[TaskId(1)], TaskId(1)), None);
         assert_eq!(neighbor_after_removal(&ids, TaskId(9)), None);
+    }
+
+    #[test]
+    fn accion_en_detalle_sin_tabs_segun_estado_y_tecla() {
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        let active_with_wt = launched(2, "Activa", TaskStatus::Active);
+        let with_pr = launched(3, "Con PR", TaskStatus::WithPr);
+        let closed_with_wt = launched(4, "Cerrada", TaskStatus::Closed);
+        let mut closed_without_wt =
+            Task::new(TaskId(5), "Cerrada sin wt".into(), String::new(), 10);
+        closed_without_wt.status = TaskStatus::Closed;
+        let mut active_without_wt = Task::new(TaskId(6), "Sin wt".into(), String::new(), 10);
+        active_without_wt.status = TaskStatus::Active;
+
+        assert_eq!(
+            decide_task_detail_action(&pending, false, true),
+            TaskDetailAction::Launch { with_prompt: true }
+        );
+        assert_eq!(
+            decide_task_detail_action(&pending, false, false),
+            TaskDetailAction::Launch { with_prompt: false }
+        );
+        assert_eq!(
+            decide_task_detail_action(&pending, true, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&pending, true, false),
+            TaskDetailAction::Ignore
+        );
+
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, false, false),
+            TaskDetailAction::OpenAgent
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, true, false),
+            TaskDetailAction::Ignore
+        );
+
+        assert_eq!(
+            decide_task_detail_action(&with_pr, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&with_pr, false, false),
+            TaskDetailAction::OpenAgent
+        );
+
+        assert_eq!(
+            decide_task_detail_action(&closed_with_wt, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&closed_with_wt, false, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&closed_without_wt, false, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_wt, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_wt, false, false),
+            TaskDetailAction::Ignore
+        );
     }
 }

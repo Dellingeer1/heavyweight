@@ -7,7 +7,7 @@ use hw_render::{FontStyle, Layer};
 
 use super::{Hit, HitBox, RADIUS, c, ca};
 use crate::App;
-use crate::keys::Action;
+use crate::keys::{Action, Keymap};
 
 const HEADER_TITLE: &str = "Tareas";
 const NEW_TASK_LABEL: &str = "+ Nueva tarea  n";
@@ -20,7 +20,16 @@ const CLOSING_LABEL: &str = "cerrando…";
 const UNLAUNCHED_BRANCH: &str = "sin lanzar";
 const LAUNCH_LABEL: &str = "Lanzar  l";
 const LAUNCH_NO_PROMPT_LABEL: &str = "Abrir sin prompt  a";
+const OPEN_AGENT_LABEL: &str = "Abrir agente  a";
+const NEW_TERMINAL_LABEL: &str = "Nueva terminal";
 const LAUNCHING_DETAIL_TEXT: &str = "Preparando el worktree…";
+
+pub(crate) fn task_new_tab_label(keymap: &Keymap) -> String {
+    match keymap.chord_for(Action::NewTab) {
+        Some(chord) => format!("{NEW_TERMINAL_LABEL}  {}", chord.to_symbols()),
+        None => NEW_TERMINAL_LABEL.to_string(),
+    }
+}
 
 pub(crate) fn format_age(created: u64, now: u64) -> String {
     let Some(secs) = now.checked_sub(created) else {
@@ -594,6 +603,7 @@ impl App {
         let launching = self.is_launching(id);
         let creating_pr = self.is_creating_pr(id);
         let closing = self.is_closing(id);
+        let can_open_launched = has_worktree && status != TaskStatus::Closed;
         let can_launch = !has_worktree && !launching && status == TaskStatus::Pending;
         let (status_label, status_color) = if launching {
             (LAUNCHING_LABEL, t.working)
@@ -609,36 +619,37 @@ impl App {
         let col_w = (main.w - 2.0 * pad_x).min(560.0 * s).max(1.0);
         let col_x = (main.x + (main.w - col_w) / 2.0).round();
 
-        let new_line = has_worktree.then(|| self.shortcut_line(Action::NewTab, "nueva terminal"));
-        let (
-            bold_a,
-            bold_lh,
-            ui_a,
-            ui_lh,
-            small_a,
-            small_lh,
-            desc_lines,
-            new_w,
-            launch_w,
-            no_prompt_w,
-        ) = {
+        let buttons = if can_open_launched {
+            Some((
+                OPEN_AGENT_LABEL.to_string(),
+                Hit::TaskOpenAgent(id),
+                task_new_tab_label(&self.keymap),
+                Hit::NewTab,
+            ))
+        } else if can_launch {
+            Some((
+                LAUNCH_LABEL.to_string(),
+                Hit::TaskLaunch { id, prompt: true },
+                LAUNCH_NO_PROMPT_LABEL.to_string(),
+                Hit::TaskLaunch { id, prompt: false },
+            ))
+        } else {
+            None
+        };
+        let (bold_a, bold_lh, ui_a, ui_lh, small_a, small_lh, desc_lines, primary_w, secondary_w) = {
             let ts = self.ts();
             let (ba, blh) = ts.ui_line(FontStyle::UiBold);
             let (ua, ulh) = ts.ui_line(FontStyle::Ui);
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
             let wrapped = wrap_words(&description, col_w, |line| ts.measure(line, FontStyle::Ui));
-            let nw = new_line
-                .as_deref()
-                .map_or(0.0, |text| ts.measure(text, FontStyle::Ui));
-            let (lw, npw) = if can_launch {
-                (
-                    ts.measure(LAUNCH_LABEL, FontStyle::Ui),
-                    ts.measure(LAUNCH_NO_PROMPT_LABEL, FontStyle::Ui),
-                )
-            } else {
-                (0.0, 0.0)
+            let (pw, sw) = match &buttons {
+                Some((primary, _, secondary, _)) => (
+                    ts.measure(primary, FontStyle::Ui),
+                    ts.measure(secondary, FontStyle::Ui),
+                ),
+                None => (0.0, 0.0),
             };
-            (ba, blh, ua, ulh, sa, slh, wrapped, nw, lw, npw)
+            (ba, blh, ua, ulh, sa, slh, wrapped, pw, sw)
         };
 
         let meta_gap = 8.0 * s;
@@ -648,19 +659,17 @@ impl App {
         let btn_h = (ui_lh + 10.0 * s).round();
         let btn_pad_x = 12.0 * s;
         let btn_gap = 10.0 * s;
-        let launch_btn_w = (launch_w + 2.0 * btn_pad_x).min(col_w).round();
-        let no_prompt_btn_w = (no_prompt_w + 2.0 * btn_pad_x).min(col_w).round();
-        let stacked = can_launch && launch_btn_w + btn_gap + no_prompt_btn_w > col_w;
-        let footer_h = if has_worktree {
-            btn_h
-        } else if launching {
-            ui_lh
-        } else if can_launch {
+        let primary_btn_w = (primary_w + 2.0 * btn_pad_x).min(col_w).round();
+        let secondary_btn_w = (secondary_w + 2.0 * btn_pad_x).min(col_w).round();
+        let stacked = buttons.is_some() && primary_btn_w + btn_gap + secondary_btn_w > col_w;
+        let footer_h = if buttons.is_some() {
             if stacked {
                 2.0 * btn_h + btn_gap
             } else {
                 btn_h
             }
+        } else if launching {
+            ui_lh
         } else {
             0.0
         };
@@ -759,40 +768,94 @@ impl App {
         }
 
         y += footer_gap;
-        if let Some(new_line) = new_line {
-            let btn_w = (new_w + 24.0 * s).min(col_w).round();
-            let btn = Rect::new(col_x, y.round(), btn_w, btn_h);
-            let hovered = self.settings.is_none() && self.shortcuts.is_none() && self.hovered(btn);
+        if let Some((primary_label, primary_hit, secondary_label, secondary_hit)) = buttons {
+            let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
+            let primary_rect = Rect::new(col_x, y.round(), primary_btn_w, btn_h);
+            let secondary_rect = if stacked {
+                Rect::new(
+                    col_x,
+                    (primary_rect.y + btn_h + btn_gap).round(),
+                    secondary_btn_w,
+                    btn_h,
+                )
+            } else {
+                Rect::new(
+                    (primary_rect.x + primary_btn_w + btn_gap).round(),
+                    primary_rect.y,
+                    secondary_btn_w,
+                    btn_h,
+                )
+            };
+
+            let primary_hover = allow_hover && self.hovered(primary_rect);
             l.bordered(
-                btn.x,
-                btn.y,
-                btn.w,
-                btn.h,
+                primary_rect.x,
+                primary_rect.y,
+                primary_rect.w,
+                primary_rect.h,
                 7.0 * s,
-                if hovered {
+                ca(t.accent, if primary_hover { 0.24 } else { 0.14 }),
+                1.0 * s,
+                ca(t.accent, if primary_hover { 0.85 } else { 0.55 }),
+            );
+            hits.push(HitBox {
+                rect: primary_rect,
+                hit: primary_hit,
+                tooltip: None,
+            });
+
+            let secondary_hover = allow_hover && self.hovered(secondary_rect);
+            l.bordered(
+                secondary_rect.x,
+                secondary_rect.y,
+                secondary_rect.w,
+                secondary_rect.h,
+                7.0 * s,
+                if secondary_hover {
                     c(t.hover_bg)
                 } else {
                     c(t.active_bg)
                 },
                 1.0 * s,
-                ca(t.text_dim, if hovered { 0.45 } else { 0.25 }),
+                ca(t.text_dim, if secondary_hover { 0.45 } else { 0.25 }),
             );
             hits.push(HitBox {
-                rect: btn,
-                hit: Hit::NewTab,
+                rect: secondary_rect,
+                hit: secondary_hit,
                 tooltip: None,
             });
-            let new_max = (btn.w - 16.0 * s).max(1.0);
-            let new_x = btn.x + (btn.w - new_w.min(new_max)) / 2.0;
+
+            let primary_max = (primary_rect.w - 16.0 * s).max(1.0);
+            let primary_x = primary_rect.x + (primary_rect.w - primary_w.min(primary_max)) / 2.0;
+            let secondary_max = (secondary_rect.w - 16.0 * s).max(1.0);
+            let secondary_x =
+                secondary_rect.x + (secondary_rect.w - secondary_w.min(secondary_max)) / 2.0;
             let ts = self.ts();
             l.text(
                 ts,
-                &new_line,
-                new_x,
-                (btn.y + (btn.h - ui_lh) / 2.0 + ui_a).round(),
+                &primary_label,
+                primary_x,
+                (primary_rect.y + (primary_rect.h - ui_lh) / 2.0 + ui_a).round(),
                 FontStyle::Ui,
-                c(if hovered { t.text_bright } else { t.text }),
-                new_max,
+                c(if primary_hover {
+                    t.text_bright
+                } else {
+                    t.accent
+                }),
+                primary_max,
+            );
+            l.text(
+                ts,
+                &secondary_label,
+                secondary_x,
+                (secondary_rect.y + (secondary_rect.h - ui_lh) / 2.0 + ui_a).round(),
+                FontStyle::Ui,
+                c(if secondary_hover {
+                    t.text_bright
+                } else {
+                    t.text
+                }),
+                secondary_max,
             );
         } else if launching {
             let ts = self.ts();
@@ -805,108 +868,22 @@ impl App {
                 c(t.text_dim),
                 col_w,
             );
-        } else if can_launch {
-            let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
-            let launch_rect = Rect::new(col_x, y.round(), launch_btn_w, btn_h);
-            let no_prompt_rect = if stacked {
-                Rect::new(
-                    col_x,
-                    (launch_rect.y + btn_h + btn_gap).round(),
-                    no_prompt_btn_w,
-                    btn_h,
-                )
-            } else {
-                Rect::new(
-                    (launch_rect.x + launch_btn_w + btn_gap).round(),
-                    launch_rect.y,
-                    no_prompt_btn_w,
-                    btn_h,
-                )
-            };
-
-            let launch_hover = allow_hover && self.hovered(launch_rect);
-            l.bordered(
-                launch_rect.x,
-                launch_rect.y,
-                launch_rect.w,
-                launch_rect.h,
-                7.0 * s,
-                ca(t.accent, if launch_hover { 0.24 } else { 0.14 }),
-                1.0 * s,
-                ca(t.accent, if launch_hover { 0.85 } else { 0.55 }),
-            );
-            hits.push(HitBox {
-                rect: launch_rect,
-                hit: Hit::TaskLaunch { id, prompt: true },
-                tooltip: None,
-            });
-
-            let no_prompt_hover = allow_hover && self.hovered(no_prompt_rect);
-            l.bordered(
-                no_prompt_rect.x,
-                no_prompt_rect.y,
-                no_prompt_rect.w,
-                no_prompt_rect.h,
-                7.0 * s,
-                if no_prompt_hover {
-                    c(t.hover_bg)
-                } else {
-                    c(t.active_bg)
-                },
-                1.0 * s,
-                ca(t.text_dim, if no_prompt_hover { 0.45 } else { 0.25 }),
-            );
-            hits.push(HitBox {
-                rect: no_prompt_rect,
-                hit: Hit::TaskLaunch { id, prompt: false },
-                tooltip: None,
-            });
-
-            let launch_max = (launch_rect.w - 16.0 * s).max(1.0);
-            let launch_x = launch_rect.x + (launch_rect.w - launch_w.min(launch_max)) / 2.0;
-            let no_prompt_max = (no_prompt_rect.w - 16.0 * s).max(1.0);
-            let no_prompt_x =
-                no_prompt_rect.x + (no_prompt_rect.w - no_prompt_w.min(no_prompt_max)) / 2.0;
-            let ts = self.ts();
-            l.text(
-                ts,
-                LAUNCH_LABEL,
-                launch_x,
-                (launch_rect.y + (launch_rect.h - ui_lh) / 2.0 + ui_a).round(),
-                FontStyle::Ui,
-                c(if launch_hover {
-                    t.text_bright
-                } else {
-                    t.accent
-                }),
-                launch_max,
-            );
-            l.text(
-                ts,
-                LAUNCH_NO_PROMPT_LABEL,
-                no_prompt_x,
-                (no_prompt_rect.y + (no_prompt_rect.h - ui_lh) / 2.0 + ui_a).round(),
-                FontStyle::Ui,
-                c(if no_prompt_hover {
-                    t.text_bright
-                } else {
-                    t.text
-                }),
-                no_prompt_max,
-            );
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use hw_core::theme::Theme;
     use hw_core::{AgentStatus, TaskId, TaskStatus};
 
     use super::{
         CLOSING_LABEL, CREATING_PR_LABEL, Hit, LAUNCHING_LABEL, PENDING_DELETE_LABEL, format_age,
-        task_row_status, task_status_badge, visible_range, wrap_words,
+        task_new_tab_label, task_row_status, task_status_badge, visible_range, wrap_words,
     };
+    use crate::keys::Keymap;
 
     #[test]
     fn antiguedad_cubre_todos_los_cortes_y_futuro() {
@@ -1052,7 +1029,26 @@ mod tests {
             }
             .is_button()
         );
+        assert!(Hit::TaskOpenAgent(TaskId(1)).is_button());
         assert!(Hit::BackToList.is_button());
+    }
+
+    #[test]
+    fn etiqueta_nueva_terminal_en_tarea_refleja_keymap() {
+        let default_map = Keymap::new(&BTreeMap::new());
+        assert_eq!(task_new_tab_label(&default_map), "Nueva terminal  ⌘T");
+
+        let mut custom = BTreeMap::new();
+        custom.insert("cmd+t".to_string(), "none".to_string());
+        custom.insert("cmd+shift+t".to_string(), "new_tab".to_string());
+        assert_eq!(
+            task_new_tab_label(&Keymap::new(&custom)),
+            "Nueva terminal  ⌘⇧T"
+        );
+
+        let mut unbound = BTreeMap::new();
+        unbound.insert("cmd+t".to_string(), "none".to_string());
+        assert_eq!(task_new_tab_label(&Keymap::new(&unbound)), "Nueva terminal");
     }
 
     #[test]

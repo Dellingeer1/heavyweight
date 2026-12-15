@@ -6,6 +6,7 @@ use hw_core::{PaneId, TaskId, TaskStatus, WorkspaceId, WorkspaceView, git};
 use hw_term::CommandSpec;
 
 use crate::App;
+use crate::task_close::NO_ACTIVE_WORKTREE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchStep {
@@ -288,6 +289,27 @@ impl App {
             LaunchStep::ListBranches
         };
         self.run_launch_step(id, first);
+        true
+    }
+
+    pub(crate) fn open_task_agent(&mut self, id: TaskId) -> bool {
+        let Some(worktree) = self.task_active_worktree(id) else {
+            self.toast(NO_ACTIVE_WORKTREE);
+            return false;
+        };
+        let Some(pane) = self.session.add_task_tab(id, worktree) else {
+            return false;
+        };
+        match git::agent_command(
+            &self.config.tasks.agent,
+            &self.config.tasks.agent_args,
+            None,
+        ) {
+            Some(cmd) => self.launches.set_first_command(pane, cmd),
+            None => self.toast(format!("Agente no soportado: {}", self.config.tasks.agent)),
+        }
+        self.schedule_save();
+        self.after_layout_change();
         true
     }
 

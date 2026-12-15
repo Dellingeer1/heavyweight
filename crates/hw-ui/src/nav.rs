@@ -280,7 +280,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     | (Hit::TaskRow(_), 3)
                     | (Hit::TaskNew, 4)
                     | (Hit::TaskPrincipal, 5)
-                    | (Hit::TaskLaunch { .. }, 6)
+                    | (Hit::TaskLaunch { .. } | Hit::TaskOpenAgent(_), 6)
                     | (Hit::BackToList, 7)
             );
             if ok && !targets.contains(&h.hit) {
@@ -524,6 +524,9 @@ impl App {
             Hit::TaskLaunch { id, prompt } => {
                 self.launch_task(id, prompt);
             }
+            Hit::TaskOpenAgent(id) => {
+                self.open_task_agent(id);
+            }
             Hit::BackToList => self.toggle_task_list(),
             _ => {}
         }
@@ -702,6 +705,8 @@ mod tests {
                 id: TaskId(2),
                 prompt: true,
             }),
+            hb(Hit::TaskOpenAgent(TaskId(2))),
+            hb(Hit::TaskOpenAgent(TaskId(2))),
             hb(Hit::NewTab),
             hb(Hit::Pane(PaneId(2))),
         ];
@@ -723,6 +728,7 @@ mod tests {
                     id: TaskId(2),
                     prompt: false,
                 },
+                Hit::TaskOpenAgent(TaskId(2)),
                 Hit::BackToList,
                 Hit::Pane(PaneId(1)),
                 Hit::Pane(PaneId(2)),

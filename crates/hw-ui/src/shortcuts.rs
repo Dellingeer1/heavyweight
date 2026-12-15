@@ -187,7 +187,7 @@ pub(crate) fn sections(keymap: &Keymap) -> Vec<ShortcutSection> {
             .collect(),
     });
     out.push(ShortcutSection {
-        title: "Tarea sin lanzar".to_string(),
+        title: "Tarea sin terminales".to_string(),
         rows: TASK_DETAIL_KEYS
             .iter()
             .map(|(k, l)| ShortcutRow {
@@ -309,7 +309,7 @@ mod tests {
                 "Ventana y configuración",
                 "Lista de tareas ⌘L",
                 "Nueva tarea",
-                "Tarea sin lanzar",
+                "Tarea sin terminales",
                 "Modo navegación ⌘J",
                 "Hints",
             ]
@@ -343,10 +343,10 @@ mod tests {
         assert_eq!(detail.rows[0].keys, "l");
         assert_eq!(
             detail.rows[0].label,
-            "Lanzar la tarea con su descripción como prompt"
+            "Lanzar la tarea pendiente con su descripción como prompt"
         );
         assert_eq!(detail.rows[1].keys, "a");
-        assert_eq!(detail.rows[1].label, "Abrir sin prompt");
+        assert_eq!(detail.rows[1].label, "Abrir el agente sin prompt");
         let nav = &s[9];
         assert_eq!(nav.rows.len(), NAV_KEYS.len());
         assert_eq!(nav.rows[0].keys, "j");
