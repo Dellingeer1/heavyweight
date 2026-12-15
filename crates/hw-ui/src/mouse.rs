@@ -610,6 +610,9 @@ impl App {
             Some(Hit::TaskLaunch { id, prompt }) => {
                 self.launch_task(id, prompt);
             }
+            Some(Hit::TaskRelaunch(id)) => {
+                self.relaunch_task(id);
+            }
             Some(Hit::TaskOpenAgent(id)) => {
                 self.open_task_agent(id);
             }

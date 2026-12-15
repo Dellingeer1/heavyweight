@@ -80,6 +80,7 @@ pub enum Hit {
         id: TaskId,
         prompt: bool,
     },
+    TaskRelaunch(TaskId),
     TaskOpenAgent(TaskId),
     BackToList,
 }

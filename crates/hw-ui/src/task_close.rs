@@ -7,7 +7,7 @@ use hw_term::CommandSpec;
 
 use crate::App;
 use crate::task_launch::{StepResult, git_env};
-use crate::task_list::neighbor_after_removal;
+use crate::task_list::{neighbor_after_removal, worktree_to_check};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PrStep {
@@ -293,27 +293,46 @@ impl CloseOps {
     pub(crate) fn has_command(&self, id: u64) -> bool {
         self.in_flight.contains_key(&id)
     }
+
+    pub(crate) fn is_closing(&self, id: TaskId) -> bool {
+        self.tasks.contains_key(&id)
+    }
 }
 
 impl App {
     pub(crate) fn is_closing(&self, id: TaskId) -> bool {
-        self.close_ops.tasks.contains_key(&id)
+        self.close_ops.is_closing(id)
     }
 
-    pub(crate) fn task_active_worktree(&self, id: TaskId) -> Option<PathBuf> {
+    pub(crate) fn task_active_worktree(&mut self, id: TaskId) -> Option<PathBuf> {
         let task = self.session.task(id)?;
-        active_worktree(task, self.is_closing(id), Path::is_dir)
+        let closing = self.is_closing(id);
+        let launching = self.is_launching(id);
+        let markable = worktree_to_check(task, launching || closing).is_some();
+        let wt = active_worktree(task, closing, Path::is_dir);
+        if markable {
+            if wt.is_none() {
+                self.task_list.mark_missing(id);
+            } else {
+                self.task_list.clear_missing(id);
+            }
+        }
+        wt
     }
 
-    pub(crate) fn viewing_task_without_active_worktree(&self) -> bool {
-        let Some(ws) = self.session.active_workspace() else {
+    pub(crate) fn viewing_task_without_active_worktree(&mut self) -> bool {
+        let Some(id) = self.session.active_workspace().and_then(|ws| {
+            let WorkspaceView::Task(id) = ws.view else {
+                return None;
+            };
+            ws.tasks
+                .iter()
+                .any(|t| t.id == id && t.worktree.is_some())
+                .then_some(id)
+        }) else {
             return false;
         };
-        let WorkspaceView::Task(id) = ws.view else {
-            return false;
-        };
-        ws.tasks.iter().any(|t| t.id == id && t.worktree.is_some())
-            && self.task_active_worktree(id).is_none()
+        self.task_active_worktree(id).is_none()
     }
 
     pub(crate) fn task_busy(&self, id: TaskId) -> bool {
@@ -447,6 +466,7 @@ impl App {
     }
 
     fn finish_close(&mut self, id: TaskId) {
+        self.task_list.clear_missing(id);
         if self.task_list.selected == Some(id) {
             let ids: Vec<TaskId> = self
                 .visible_tasks()
@@ -485,10 +505,11 @@ impl App {
     }
 
     pub(crate) fn create_pr(&mut self, id: TaskId) -> bool {
+        let busy = self.task_busy(id);
         let Some(task) = self.session.task(id) else {
             return false;
         };
-        if !can_start_pr(task, self.is_creating_pr(id) || self.is_closing(id)) {
+        if !can_start_pr(task, busy) {
             return false;
         }
         let (Some(worktree), Some(branch)) = (task.worktree.clone(), task.branch.clone()) else {

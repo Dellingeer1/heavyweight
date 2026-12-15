@@ -75,6 +75,7 @@ impl ApplicationHandler<UserEvent> for App {
             let paths = std::mem::take(&mut self.pending_open);
             self.open_folders(paths);
         }
+        self.prune_task_list();
         log::info!("ventana lista en {:?}", self.startup.elapsed());
         self.sync_pending_restart_on_startup();
         self.maybe_auto_check_updates(AutoCheckTrigger::Startup);

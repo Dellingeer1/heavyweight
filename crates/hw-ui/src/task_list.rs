@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::path::Path;
+
 use hw_core::{AgentStatus, PaneId, Task, TaskId, TaskStatus, WorkspaceId, WorkspaceView};
 
 use crate::task_close::{CloseKind, close_block_reason, confirm_message};
@@ -28,22 +31,44 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskDetailAction {
     Launch { with_prompt: bool },
+    Relaunch,
     OpenAgent,
     Ignore,
 }
 
+pub(crate) fn can_relaunch(task: &Task, missing_worktree: bool) -> bool {
+    missing_worktree
+        && matches!(task.status, TaskStatus::Active | TaskStatus::WithPr)
+        && task.worktree.is_some()
+        && task.branch.as_deref().is_some_and(|b| !b.is_empty())
+}
+
+pub(crate) fn worktree_to_check(task: &Task, skip: bool) -> Option<&Path> {
+    if skip || !matches!(task.status, TaskStatus::Active | TaskStatus::WithPr) {
+        return None;
+    }
+    task.worktree.as_deref()
+}
+
 pub(crate) fn decide_task_detail_action(
     task: &Task,
-    launching: bool,
+    busy: bool,
+    missing_worktree: bool,
     with_prompt: bool,
 ) -> TaskDetailAction {
-    if launching || task.status == TaskStatus::Closed {
+    if busy || task.status == TaskStatus::Closed {
         return TaskDetailAction::Ignore;
     }
     if task.status == TaskStatus::Pending && task.worktree.is_none() {
         return TaskDetailAction::Launch { with_prompt };
     }
-    if !with_prompt && task.worktree.is_some() {
+    if with_prompt {
+        if can_relaunch(task, missing_worktree) {
+            return TaskDetailAction::Relaunch;
+        }
+        return TaskDetailAction::Ignore;
+    }
+    if !missing_worktree && task.worktree.is_some() {
         return TaskDetailAction::OpenAgent;
     }
     TaskDetailAction::Ignore
@@ -52,16 +77,19 @@ pub(crate) fn decide_task_detail_action(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchAction {
     Launch,
+    Relaunch,
     AlreadyLaunched,
     Ignore,
 }
 
-pub(crate) fn decide_launch(task: &Task, launching: bool) -> LaunchAction {
-    if launching {
+pub(crate) fn decide_launch(task: &Task, busy: bool, missing_worktree: bool) -> LaunchAction {
+    if busy {
         return LaunchAction::Ignore;
     }
     if task.status == TaskStatus::Pending && task.worktree.is_none() {
         LaunchAction::Launch
+    } else if can_relaunch(task, missing_worktree) {
+        LaunchAction::Relaunch
     } else {
         LaunchAction::AlreadyLaunched
     }
@@ -118,6 +146,8 @@ pub struct TaskListState {
     pub pending_delete: Option<TaskId>,
     pub(crate) pending_close: Option<(TaskId, CloseKind)>,
     workspace: Option<WorkspaceId>,
+    in_list: bool,
+    missing_worktrees: HashSet<TaskId>,
 }
 
 impl TaskListState {
@@ -127,6 +157,42 @@ impl TaskListState {
             pending_delete: None,
             pending_close: None,
             workspace,
+            in_list: false,
+            missing_worktrees: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn is_missing(&self, id: TaskId) -> bool {
+        self.missing_worktrees.contains(&id)
+    }
+
+    pub(crate) fn mark_missing(&mut self, id: TaskId) -> bool {
+        self.missing_worktrees.insert(id)
+    }
+
+    pub(crate) fn clear_missing(&mut self, id: TaskId) -> bool {
+        self.missing_worktrees.remove(&id)
+    }
+
+    pub(crate) fn refresh_missing_worktrees<'a>(
+        &mut self,
+        tasks: impl IntoIterator<Item = &'a Task>,
+        skip: impl Fn(TaskId) -> bool,
+        mut is_dir: impl FnMut(&Path) -> bool,
+    ) {
+        for task in tasks {
+            if skip(task.id) {
+                continue;
+            }
+            let Some(path) = worktree_to_check(task, false) else {
+                self.missing_worktrees.remove(&task.id);
+                continue;
+            };
+            if is_dir(path) {
+                self.missing_worktrees.remove(&task.id);
+            } else {
+                self.missing_worktrees.insert(task.id);
+            }
         }
     }
 
@@ -188,12 +254,16 @@ impl TaskListState {
         CloseStep::Arm(confirm_message(kind, &task.title, main_agent))
     }
 
-    pub(crate) fn sync_context(&mut self, workspace: Option<WorkspaceId>, in_list: bool) {
+    pub(crate) fn sync_context(&mut self, workspace: Option<WorkspaceId>, in_list: bool) -> bool {
+        let opened =
+            in_list && workspace.is_some() && (!self.in_list || self.workspace != workspace);
         if !in_list || self.workspace != workspace {
             self.pending_delete = None;
             self.pending_close = None;
-            self.workspace = workspace;
         }
+        self.workspace = workspace;
+        self.in_list = in_list;
+        opened
     }
 }
 
@@ -232,13 +302,17 @@ impl App {
         let Some(with_prompt) = task_detail_launch(mods, key, text) else {
             return;
         };
-        let launching = self.is_launching(id);
+        let busy = self.task_busy(id);
+        let missing = self.task_list.is_missing(id);
         let Some(task) = self.session.task(id) else {
             return;
         };
-        match decide_task_detail_action(task, launching, with_prompt) {
+        match decide_task_detail_action(task, busy, missing, with_prompt) {
             TaskDetailAction::Launch { with_prompt } => {
                 self.launch_task(id, with_prompt);
+            }
+            TaskDetailAction::Relaunch => {
+                self.relaunch_task(id);
             }
             TaskDetailAction::OpenAgent => {
                 self.open_task_agent(id);
@@ -268,7 +342,17 @@ impl App {
     pub(crate) fn prune_task_list(&mut self) {
         let ws_id = self.session.active_workspace().map(|w| w.id);
         let in_list = self.in_task_list();
-        self.task_list.sync_context(ws_id, in_list);
+        if self.task_list.sync_context(ws_id, in_list)
+            && let Some(ws) = self.session.active_workspace()
+        {
+            let launches = &self.launches;
+            let close_ops = &self.close_ops;
+            self.task_list.refresh_missing_worktrees(
+                &ws.tasks,
+                |id| launches.is_launching(id) || close_ops.is_closing(id),
+                Path::is_dir,
+            );
+        }
     }
 
     pub(crate) fn toggle_task_list(&mut self) {
@@ -378,13 +462,17 @@ impl App {
         if !self.visible_tasks().iter().any(|(t, _)| t.id == id) {
             return;
         }
-        let launching = self.is_launching(id);
+        let busy = self.task_busy(id);
+        let missing = self.task_list.is_missing(id);
         let Some(task) = self.session.task(id) else {
             return;
         };
-        match decide_launch(task, launching) {
+        match decide_launch(task, busy, missing) {
             LaunchAction::Launch => {
                 self.launch_task(id, true);
+            }
+            LaunchAction::Relaunch => {
+                self.relaunch_task(id);
             }
             LaunchAction::AlreadyLaunched => {
                 self.toast("La tarea ya está lanzada");
@@ -452,13 +540,13 @@ impl App {
             }
             DeleteStep::Confirm(id) => {
                 if self.session.remove_task(id).is_some() {
+                    self.task_list.clear_missing(id);
                     self.task_list.selected = ids
                         .get(idx + 1)
                         .or_else(|| idx.checked_sub(1).and_then(|i| ids.get(i)))
                         .copied();
                     self.toast = None;
-                    self.schedule_save();
-                    self.needs_redraw = true;
+                    self.after_layout_change();
                 }
             }
         }
@@ -564,28 +652,181 @@ mod tests {
     }
 
     #[test]
-    fn lanzar_con_l_segun_estado_worktree_y_en_curso() {
+    fn sync_context_detecta_apertura_y_cambio_de_proyecto() {
+        let ws1 = WorkspaceId(1);
+        let ws2 = WorkspaceId(2);
+        let mut st = TaskListState::new(Some(ws1));
+
+        assert!(st.sync_context(Some(ws1), true));
+        assert!(!st.sync_context(Some(ws1), true));
+        assert!(!st.sync_context(Some(ws1), false));
+        assert!(!st.sync_context(Some(ws1), false));
+        assert!(st.sync_context(Some(ws1), true));
+        assert!(!st.sync_context(Some(ws1), true));
+
+        assert!(st.sync_context(Some(ws2), true));
+        assert!(!st.sync_context(Some(ws2), true));
+
+        assert!(!st.sync_context(Some(ws1), false));
+        assert!(st.sync_context(Some(ws1), true));
+
+        assert!(!st.sync_context(None, true));
+        assert!(!st.sync_context(None, false));
+    }
+
+    #[test]
+    fn seleccion_y_actualizacion_de_worktrees_faltantes() {
+        let mut active_ok = Task::new(TaskId(1), "Activa ok".into(), String::new(), 10);
+        active_ok.status = TaskStatus::Active;
+        active_ok.worktree = Some(PathBuf::from("/tmp/wt/ok"));
+
+        let mut active_missing = Task::new(TaskId(2), "Activa falta".into(), String::new(), 20);
+        active_missing.status = TaskStatus::Active;
+        active_missing.worktree = Some(PathBuf::from("/tmp/wt/missing-active"));
+
+        let mut with_pr_missing = Task::new(TaskId(3), "PR falta".into(), String::new(), 30);
+        with_pr_missing.status = TaskStatus::WithPr;
+        with_pr_missing.worktree = Some(PathBuf::from("/tmp/wt/missing-pr"));
+
+        let mut pending_with_wt = Task::new(TaskId(4), "Pendiente".into(), String::new(), 40);
+        pending_with_wt.worktree = Some(PathBuf::from("/tmp/wt/pending"));
+
+        let mut closed_with_wt = Task::new(TaskId(5), "Cerrada".into(), String::new(), 50);
+        closed_with_wt.status = TaskStatus::Closed;
+        closed_with_wt.worktree = Some(PathBuf::from("/tmp/wt/closed"));
+
+        let mut active_no_wt = Task::new(TaskId(6), "Sin ruta".into(), String::new(), 60);
+        active_no_wt.status = TaskStatus::Active;
+
+        let mut launching_missing = Task::new(TaskId(7), "Lanzando".into(), String::new(), 70);
+        launching_missing.status = TaskStatus::Active;
+        launching_missing.worktree = Some(PathBuf::from("/tmp/wt/launching"));
+
+        let mut closing_missing = Task::new(TaskId(8), "Cerrando".into(), String::new(), 80);
+        closing_missing.status = TaskStatus::WithPr;
+        closing_missing.worktree = Some(PathBuf::from("/tmp/wt/closing"));
+
+        assert_eq!(
+            worktree_to_check(&active_ok, false),
+            Some(Path::new("/tmp/wt/ok"))
+        );
+        assert_eq!(worktree_to_check(&active_ok, true), None);
+        assert_eq!(
+            worktree_to_check(&with_pr_missing, false),
+            Some(Path::new("/tmp/wt/missing-pr"))
+        );
+        assert_eq!(worktree_to_check(&pending_with_wt, false), None);
+        assert_eq!(worktree_to_check(&closed_with_wt, false), None);
+        assert_eq!(worktree_to_check(&active_no_wt, false), None);
+
+        let tasks = [
+            active_ok,
+            active_missing,
+            with_pr_missing,
+            pending_with_wt,
+            closed_with_wt,
+            active_no_wt,
+            launching_missing,
+            closing_missing,
+        ];
+
+        let mut st = TaskListState::default();
+        st.mark_missing(TaskId(1));
+        st.mark_missing(TaskId(5));
+        st.mark_missing(TaskId(7));
+        st.mark_missing(TaskId(99));
+
+        let mut checked = Vec::new();
+        st.refresh_missing_worktrees(
+            &tasks,
+            |id| matches!(id, TaskId(7) | TaskId(8)),
+            |path| {
+                checked.push(path.to_path_buf());
+                path == Path::new("/tmp/wt/ok")
+            },
+        );
+
+        assert_eq!(
+            checked,
+            vec![
+                PathBuf::from("/tmp/wt/ok"),
+                PathBuf::from("/tmp/wt/missing-active"),
+                PathBuf::from("/tmp/wt/missing-pr"),
+            ]
+        );
+        assert!(!st.is_missing(TaskId(1)));
+        assert!(st.is_missing(TaskId(2)));
+        assert!(st.is_missing(TaskId(3)));
+        assert!(!st.is_missing(TaskId(4)));
+        assert!(!st.is_missing(TaskId(5)));
+        assert!(!st.is_missing(TaskId(6)));
+        assert!(st.is_missing(TaskId(7)));
+        assert!(!st.is_missing(TaskId(8)));
+        assert!(st.is_missing(TaskId(99)));
+    }
+
+    #[test]
+    fn lanzar_con_l_segun_estado_worktree_marca_y_en_curso() {
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         let mut active = Task::new(TaskId(2), "Activa".into(), String::new(), 20);
         active.status = TaskStatus::Active;
+        active.worktree = Some(PathBuf::from("/tmp/wt/active"));
+        active.branch = Some("hw/activa".into());
         let mut with_pr = Task::new(TaskId(3), "Con PR".into(), String::new(), 30);
         with_pr.status = TaskStatus::WithPr;
+        with_pr.worktree = Some(PathBuf::from("/tmp/wt/pr"));
+        with_pr.branch = Some("hw/con-pr".into());
         let mut closed = Task::new(TaskId(4), "Cerrada".into(), String::new(), 40);
         closed.status = TaskStatus::Closed;
+        closed.worktree = Some(PathBuf::from("/tmp/wt/closed"));
+        closed.branch = Some("hw/cerrada".into());
         let mut with_wt = Task::new(TaskId(5), "Con worktree".into(), String::new(), 50);
         with_wt.worktree = Some(PathBuf::from("/tmp/wt"));
+        with_wt.branch = Some("hw/wt".into());
+        let mut active_no_branch = Task::new(TaskId(6), "Sin rama".into(), String::new(), 60);
+        active_no_branch.status = TaskStatus::Active;
+        active_no_branch.worktree = Some(PathBuf::from("/tmp/wt/no-branch"));
+        let mut active_no_wt = Task::new(TaskId(7), "Sin wt".into(), String::new(), 70);
+        active_no_wt.status = TaskStatus::Active;
+        active_no_wt.branch = Some("hw/sin-wt".into());
 
-        assert_eq!(decide_launch(&pending, false), LaunchAction::Launch);
-        assert_eq!(decide_launch(&pending, true), LaunchAction::Ignore);
-        assert_eq!(decide_launch(&active, false), LaunchAction::AlreadyLaunched);
-        assert_eq!(decide_launch(&active, true), LaunchAction::Ignore);
+        assert_eq!(decide_launch(&pending, false, false), LaunchAction::Launch);
+        assert_eq!(decide_launch(&pending, false, true), LaunchAction::Launch);
+        assert_eq!(decide_launch(&pending, true, false), LaunchAction::Ignore);
         assert_eq!(
-            decide_launch(&with_pr, false),
+            decide_launch(&active, false, false),
             LaunchAction::AlreadyLaunched
         );
-        assert_eq!(decide_launch(&closed, false), LaunchAction::AlreadyLaunched);
+        assert_eq!(decide_launch(&active, false, true), LaunchAction::Relaunch);
+        assert_eq!(decide_launch(&active, true, false), LaunchAction::Ignore);
+        assert_eq!(decide_launch(&active, true, true), LaunchAction::Ignore);
         assert_eq!(
-            decide_launch(&with_wt, false),
+            decide_launch(&with_pr, false, false),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(decide_launch(&with_pr, false, true), LaunchAction::Relaunch);
+        assert_eq!(
+            decide_launch(&closed, false, false),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&closed, false, true),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&with_wt, false, false),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&with_wt, false, true),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&active_no_branch, false, true),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&active_no_wt, false, true),
             LaunchAction::AlreadyLaunched
         );
     }
@@ -637,6 +878,7 @@ mod tests {
         let mut task = Task::new(TaskId(id), title.into(), String::new(), 10);
         task.status = status;
         task.worktree = Some(PathBuf::from("/tmp/wt"));
+        task.branch = Some("hw/tarea".into());
         task
     }
 
@@ -914,64 +1156,98 @@ mod tests {
         closed_without_wt.status = TaskStatus::Closed;
         let mut active_without_wt = Task::new(TaskId(6), "Sin wt".into(), String::new(), 10);
         active_without_wt.status = TaskStatus::Active;
+        let mut active_without_branch = launched(7, "Sin rama", TaskStatus::Active);
+        active_without_branch.branch = None;
 
         assert_eq!(
-            decide_task_detail_action(&pending, false, true),
+            decide_task_detail_action(&pending, false, false, true),
             TaskDetailAction::Launch { with_prompt: true }
         );
         assert_eq!(
-            decide_task_detail_action(&pending, false, false),
+            decide_task_detail_action(&pending, false, false, false),
             TaskDetailAction::Launch { with_prompt: false }
         );
         assert_eq!(
-            decide_task_detail_action(&pending, true, true),
+            decide_task_detail_action(&pending, true, false, true),
             TaskDetailAction::Ignore
         );
         assert_eq!(
-            decide_task_detail_action(&pending, true, false),
+            decide_task_detail_action(&pending, true, false, false),
             TaskDetailAction::Ignore
         );
 
         assert_eq!(
-            decide_task_detail_action(&active_with_wt, false, true),
+            decide_task_detail_action(&active_with_wt, false, false, true),
             TaskDetailAction::Ignore
         );
         assert_eq!(
-            decide_task_detail_action(&active_with_wt, false, false),
+            decide_task_detail_action(&active_with_wt, false, false, false),
             TaskDetailAction::OpenAgent
         );
         assert_eq!(
-            decide_task_detail_action(&active_with_wt, true, false),
+            decide_task_detail_action(&active_with_wt, true, false, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, false, true, true),
+            TaskDetailAction::Relaunch
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, false, true, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, true, true, true),
             TaskDetailAction::Ignore
         );
 
         assert_eq!(
-            decide_task_detail_action(&with_pr, false, true),
+            decide_task_detail_action(&with_pr, false, false, true),
             TaskDetailAction::Ignore
         );
         assert_eq!(
-            decide_task_detail_action(&with_pr, false, false),
+            decide_task_detail_action(&with_pr, false, false, false),
             TaskDetailAction::OpenAgent
         );
+        assert_eq!(
+            decide_task_detail_action(&with_pr, false, true, true),
+            TaskDetailAction::Relaunch
+        );
+        assert_eq!(
+            decide_task_detail_action(&with_pr, false, true, false),
+            TaskDetailAction::Ignore
+        );
 
         assert_eq!(
-            decide_task_detail_action(&closed_with_wt, false, true),
+            decide_task_detail_action(&closed_with_wt, false, false, true),
             TaskDetailAction::Ignore
         );
         assert_eq!(
-            decide_task_detail_action(&closed_with_wt, false, false),
+            decide_task_detail_action(&closed_with_wt, false, true, true),
             TaskDetailAction::Ignore
         );
         assert_eq!(
-            decide_task_detail_action(&closed_without_wt, false, false),
+            decide_task_detail_action(&closed_with_wt, false, false, false),
             TaskDetailAction::Ignore
         );
         assert_eq!(
-            decide_task_detail_action(&active_without_wt, false, true),
+            decide_task_detail_action(&closed_without_wt, false, false, false),
             TaskDetailAction::Ignore
         );
         assert_eq!(
-            decide_task_detail_action(&active_without_wt, false, false),
+            decide_task_detail_action(&active_without_wt, false, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_wt, false, true, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_wt, false, false, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_branch, false, true, true),
             TaskDetailAction::Ignore
         );
     }

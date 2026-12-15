@@ -2,12 +2,13 @@ use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hw_core::theme::{Color, Theme};
-use hw_core::{AgentStatus, Rect, TaskId, TaskStatus};
+use hw_core::{AgentStatus, Rect, Task, TaskId, TaskStatus};
 use hw_render::{FontStyle, Layer};
 
 use super::{Hit, HitBox, RADIUS, c, ca};
 use crate::App;
 use crate::keys::{Action, Keymap};
+use crate::task_list::can_relaunch;
 
 const HEADER_TITLE: &str = "Tareas";
 const NEW_TASK_LABEL: &str = "+ Nueva tarea  n";
@@ -17,8 +18,10 @@ const PENDING_DELETE_LABEL: &str = "⌫ otra vez para borrar";
 const LAUNCHING_LABEL: &str = "preparando…";
 const CREATING_PR_LABEL: &str = "creando PR…";
 const CLOSING_LABEL: &str = "cerrando…";
+const MISSING_WORKTREE_LABEL: &str = "sin worktree";
 const UNLAUNCHED_BRANCH: &str = "sin lanzar";
 const LAUNCH_LABEL: &str = "Lanzar  l";
+const RELAUNCH_LABEL: &str = "Relanzar  l";
 const LAUNCH_NO_PROMPT_LABEL: &str = "Abrir sin prompt  a";
 const OPEN_AGENT_LABEL: &str = "Abrir agente  a";
 const NEW_TERMINAL_LABEL: &str = "Nueva terminal";
@@ -64,30 +67,87 @@ pub(crate) fn task_status_badge(
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct RowStatusFlags {
+    pub launching: bool,
+    pub creating_pr: bool,
+    pub closing: bool,
+    pub missing_worktree: bool,
+    pub pending_delete: bool,
+}
+
 pub(crate) fn task_row_status(
     status: TaskStatus,
     live: Option<AgentStatus>,
-    launching: bool,
-    creating_pr: bool,
-    closing: bool,
-    pending_delete: bool,
+    flags: RowStatusFlags,
     theme: &Theme,
 ) -> (Color, &'static str, Color) {
-    if launching {
+    if flags.launching {
         return (theme.working, LAUNCHING_LABEL, theme.working);
     }
-    if creating_pr {
+    if flags.creating_pr {
         return (theme.working, CREATING_PR_LABEL, theme.working);
     }
-    if closing {
+    if flags.closing {
         return (theme.working, CLOSING_LABEL, theme.working);
     }
+    if flags.missing_worktree {
+        return (theme.blocked, MISSING_WORKTREE_LABEL, theme.blocked);
+    }
     let (base_label, dot_color) = task_status_badge(status, live, theme);
-    if pending_delete {
+    if flags.pending_delete {
         (dot_color, PENDING_DELETE_LABEL, theme.blocked)
     } else {
         (dot_color, base_label, dot_color)
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DetailButtons {
+    pub primary: (String, Hit),
+    pub secondary: Option<(String, Hit)>,
+}
+
+pub(crate) fn task_detail_buttons(
+    task: &Task,
+    missing_worktree: bool,
+    busy: bool,
+    keymap: &Keymap,
+) -> Option<DetailButtons> {
+    if busy || task.status == TaskStatus::Closed {
+        return None;
+    }
+    if can_relaunch(task, missing_worktree) {
+        return Some(DetailButtons {
+            primary: (RELAUNCH_LABEL.to_string(), Hit::TaskRelaunch(task.id)),
+            secondary: None,
+        });
+    }
+    if !missing_worktree && task.worktree.is_some() {
+        return Some(DetailButtons {
+            primary: (OPEN_AGENT_LABEL.to_string(), Hit::TaskOpenAgent(task.id)),
+            secondary: Some((task_new_tab_label(keymap), Hit::NewTab)),
+        });
+    }
+    if task.worktree.is_none() && task.status == TaskStatus::Pending {
+        return Some(DetailButtons {
+            primary: (
+                LAUNCH_LABEL.to_string(),
+                Hit::TaskLaunch {
+                    id: task.id,
+                    prompt: true,
+                },
+            ),
+            secondary: Some((
+                LAUNCH_NO_PROMPT_LABEL.to_string(),
+                Hit::TaskLaunch {
+                    id: task.id,
+                    prompt: false,
+                },
+            )),
+        });
+    }
+    None
 }
 
 pub(crate) fn visible_range(
@@ -201,14 +261,11 @@ struct TaskRowView {
     title: String,
     status: TaskStatus,
     live: Option<AgentStatus>,
-    launching: bool,
-    creating_pr: bool,
-    closing: bool,
+    flags: RowStatusFlags,
     branch: String,
     pr: Option<String>,
     age: String,
     selected: bool,
-    pending_delete: bool,
 }
 
 impl App {
@@ -244,14 +301,17 @@ impl App {
                     title: task.title.clone(),
                     status: task.status,
                     live,
-                    launching: self.is_launching(task.id),
-                    creating_pr: self.is_creating_pr(task.id),
-                    closing: self.is_closing(task.id),
+                    flags: RowStatusFlags {
+                        launching: self.is_launching(task.id),
+                        creating_pr: self.is_creating_pr(task.id),
+                        closing: self.is_closing(task.id),
+                        missing_worktree: self.task_list.is_missing(task.id),
+                        pending_delete: selected && pending_delete == Some(task.id),
+                    },
                     branch,
                     pr,
                     age: format_age(task.created, now),
                     selected,
-                    pending_delete: selected && pending_delete == Some(task.id),
                 }
             })
             .collect();
@@ -449,15 +509,8 @@ impl App {
                 tooltip: None,
             });
 
-            let (dot_color, status_label, status_color) = task_row_status(
-                row.status,
-                row.live,
-                row.launching,
-                row.creating_pr,
-                row.closing,
-                row.pending_delete,
-                &t,
-            );
+            let (dot_color, status_label, status_color) =
+                task_row_status(row.status, row.live, row.flags, &t);
 
             self.dot(
                 l,
@@ -578,7 +631,12 @@ impl App {
         let t = self.theme.clone();
         l.rounded(main.x, main.y, main.w, main.h, RADIUS * s, c(t.term_bg));
 
-        let Some((title, description, status, live, branch, has_worktree)) = self
+        let launching = self.is_launching(id);
+        let creating_pr = self.is_creating_pr(id);
+        let closing = self.is_closing(id);
+        let busy = launching || creating_pr || closing;
+        let missing_worktree = self.task_list.is_missing(id);
+        let Some((title, description, status, live, branch, buttons)) = self
             .session
             .active_workspace()
             .and_then(|ws| ws.tasks.iter().find(|task| task.id == id))
@@ -593,49 +651,30 @@ impl App {
                         .map(str::trim)
                         .filter(|b| !b.is_empty())
                         .map(str::to_string),
-                    task.worktree.is_some(),
+                    task_detail_buttons(task, missing_worktree, busy, &self.keymap),
                 )
             })
         else {
             return;
         };
 
-        let launching = self.is_launching(id);
-        let creating_pr = self.is_creating_pr(id);
-        let closing = self.is_closing(id);
-        let can_open_launched = has_worktree && status != TaskStatus::Closed;
-        let can_launch = !has_worktree && !launching && status == TaskStatus::Pending;
-        let (status_label, status_color) = if launching {
-            (LAUNCHING_LABEL, t.working)
-        } else if creating_pr {
-            (CREATING_PR_LABEL, t.working)
-        } else if closing {
-            (CLOSING_LABEL, t.working)
-        } else {
-            task_status_badge(status, live, &t)
-        };
+        let (_, status_label, status_color) = task_row_status(
+            status,
+            live,
+            RowStatusFlags {
+                launching,
+                creating_pr,
+                closing,
+                missing_worktree,
+                pending_delete: false,
+            },
+            &t,
+        );
         let pad_x = (24.0 * s).min((main.w * 0.1).max(8.0 * s));
         let pad_y = 24.0 * s;
         let col_w = (main.w - 2.0 * pad_x).min(560.0 * s).max(1.0);
         let col_x = (main.x + (main.w - col_w) / 2.0).round();
 
-        let buttons = if can_open_launched {
-            Some((
-                OPEN_AGENT_LABEL.to_string(),
-                Hit::TaskOpenAgent(id),
-                task_new_tab_label(&self.keymap),
-                Hit::NewTab,
-            ))
-        } else if can_launch {
-            Some((
-                LAUNCH_LABEL.to_string(),
-                Hit::TaskLaunch { id, prompt: true },
-                LAUNCH_NO_PROMPT_LABEL.to_string(),
-                Hit::TaskLaunch { id, prompt: false },
-            ))
-        } else {
-            None
-        };
         let (bold_a, bold_lh, ui_a, ui_lh, small_a, small_lh, desc_lines, primary_w, secondary_w) = {
             let ts = self.ts();
             let (ba, blh) = ts.ui_line(FontStyle::UiBold);
@@ -643,9 +682,11 @@ impl App {
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
             let wrapped = wrap_words(&description, col_w, |line| ts.measure(line, FontStyle::Ui));
             let (pw, sw) = match &buttons {
-                Some((primary, _, secondary, _)) => (
-                    ts.measure(primary, FontStyle::Ui),
-                    ts.measure(secondary, FontStyle::Ui),
+                Some(btns) => (
+                    ts.measure(&btns.primary.0, FontStyle::Ui),
+                    btns.secondary
+                        .as_ref()
+                        .map_or(0.0, |(label, _)| ts.measure(label, FontStyle::Ui)),
                 ),
                 None => (0.0, 0.0),
             };
@@ -661,7 +702,8 @@ impl App {
         let btn_gap = 10.0 * s;
         let primary_btn_w = (primary_w + 2.0 * btn_pad_x).min(col_w).round();
         let secondary_btn_w = (secondary_w + 2.0 * btn_pad_x).min(col_w).round();
-        let stacked = buttons.is_some() && primary_btn_w + btn_gap + secondary_btn_w > col_w;
+        let has_secondary = buttons.as_ref().is_some_and(|b| b.secondary.is_some());
+        let stacked = has_secondary && primary_btn_w + btn_gap + secondary_btn_w > col_w;
         let footer_h = if buttons.is_some() {
             if stacked {
                 2.0 * btn_h + btn_gap
@@ -768,25 +810,10 @@ impl App {
         }
 
         y += footer_gap;
-        if let Some((primary_label, primary_hit, secondary_label, secondary_hit)) = buttons {
+        if let Some(btns) = buttons {
             let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
+            let (primary_label, primary_hit) = btns.primary;
             let primary_rect = Rect::new(col_x, y.round(), primary_btn_w, btn_h);
-            let secondary_rect = if stacked {
-                Rect::new(
-                    col_x,
-                    (primary_rect.y + btn_h + btn_gap).round(),
-                    secondary_btn_w,
-                    btn_h,
-                )
-            } else {
-                Rect::new(
-                    (primary_rect.x + primary_btn_w + btn_gap).round(),
-                    primary_rect.y,
-                    secondary_btn_w,
-                    btn_h,
-                )
-            };
-
             let primary_hover = allow_hover && self.hovered(primary_rect);
             l.bordered(
                 primary_rect.x,
@@ -804,59 +831,80 @@ impl App {
                 tooltip: None,
             });
 
-            let secondary_hover = allow_hover && self.hovered(secondary_rect);
-            l.bordered(
-                secondary_rect.x,
-                secondary_rect.y,
-                secondary_rect.w,
-                secondary_rect.h,
-                7.0 * s,
-                if secondary_hover {
-                    c(t.hover_bg)
-                } else {
-                    c(t.active_bg)
-                },
-                1.0 * s,
-                ca(t.text_dim, if secondary_hover { 0.45 } else { 0.25 }),
-            );
-            hits.push(HitBox {
-                rect: secondary_rect,
-                hit: secondary_hit,
-                tooltip: None,
-            });
-
             let primary_max = (primary_rect.w - 16.0 * s).max(1.0);
             let primary_x = primary_rect.x + (primary_rect.w - primary_w.min(primary_max)) / 2.0;
-            let secondary_max = (secondary_rect.w - 16.0 * s).max(1.0);
-            let secondary_x =
-                secondary_rect.x + (secondary_rect.w - secondary_w.min(secondary_max)) / 2.0;
-            let ts = self.ts();
-            l.text(
-                ts,
-                &primary_label,
-                primary_x,
-                (primary_rect.y + (primary_rect.h - ui_lh) / 2.0 + ui_a).round(),
-                FontStyle::Ui,
-                c(if primary_hover {
-                    t.text_bright
+            {
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    &primary_label,
+                    primary_x,
+                    (primary_rect.y + (primary_rect.h - ui_lh) / 2.0 + ui_a).round(),
+                    FontStyle::Ui,
+                    c(if primary_hover {
+                        t.text_bright
+                    } else {
+                        t.accent
+                    }),
+                    primary_max,
+                );
+            }
+
+            if let Some((secondary_label, secondary_hit)) = btns.secondary {
+                let secondary_rect = if stacked {
+                    Rect::new(
+                        col_x,
+                        (primary_rect.y + btn_h + btn_gap).round(),
+                        secondary_btn_w,
+                        btn_h,
+                    )
                 } else {
-                    t.accent
-                }),
-                primary_max,
-            );
-            l.text(
-                ts,
-                &secondary_label,
-                secondary_x,
-                (secondary_rect.y + (secondary_rect.h - ui_lh) / 2.0 + ui_a).round(),
-                FontStyle::Ui,
-                c(if secondary_hover {
-                    t.text_bright
-                } else {
-                    t.text
-                }),
-                secondary_max,
-            );
+                    Rect::new(
+                        (primary_rect.x + primary_btn_w + btn_gap).round(),
+                        primary_rect.y,
+                        secondary_btn_w,
+                        btn_h,
+                    )
+                };
+                let secondary_hover = allow_hover && self.hovered(secondary_rect);
+                l.bordered(
+                    secondary_rect.x,
+                    secondary_rect.y,
+                    secondary_rect.w,
+                    secondary_rect.h,
+                    7.0 * s,
+                    if secondary_hover {
+                        c(t.hover_bg)
+                    } else {
+                        c(t.active_bg)
+                    },
+                    1.0 * s,
+                    ca(t.text_dim, if secondary_hover { 0.45 } else { 0.25 }),
+                );
+                hits.push(HitBox {
+                    rect: secondary_rect,
+                    hit: secondary_hit,
+                    tooltip: None,
+                });
+
+                let secondary_max = (secondary_rect.w - 16.0 * s).max(1.0);
+                let secondary_x =
+                    secondary_rect.x + (secondary_rect.w - secondary_w.min(secondary_max)) / 2.0;
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    &secondary_label,
+                    secondary_x,
+                    (secondary_rect.y + (secondary_rect.h - ui_lh) / 2.0 + ui_a).round(),
+                    FontStyle::Ui,
+                    c(if secondary_hover {
+                        t.text_bright
+                    } else {
+                        t.text
+                    }),
+                    secondary_max,
+                );
+            }
         } else if launching {
             let ts = self.ts();
             l.text(
@@ -875,13 +923,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
     use hw_core::theme::Theme;
-    use hw_core::{AgentStatus, TaskId, TaskStatus};
+    use hw_core::{AgentStatus, Task, TaskId, TaskStatus};
 
     use super::{
-        CLOSING_LABEL, CREATING_PR_LABEL, Hit, LAUNCHING_LABEL, PENDING_DELETE_LABEL, format_age,
-        task_new_tab_label, task_row_status, task_status_badge, visible_range, wrap_words,
+        CLOSING_LABEL, CREATING_PR_LABEL, DetailButtons, Hit, LAUNCH_LABEL, LAUNCH_NO_PROMPT_LABEL,
+        LAUNCHING_LABEL, MISSING_WORKTREE_LABEL, OPEN_AGENT_LABEL, PENDING_DELETE_LABEL,
+        RELAUNCH_LABEL, RowStatusFlags, format_age, task_detail_buttons, task_new_tab_label,
+        task_row_status, task_status_badge, visible_range, wrap_words,
     };
     use crate::keys::Keymap;
 
@@ -943,25 +994,50 @@ mod tests {
         );
 
         assert_eq!(
-            task_row_status(TaskStatus::Pending, None, false, false, false, true, &theme),
+            task_row_status(
+                TaskStatus::Pending,
+                None,
+                RowStatusFlags {
+                    pending_delete: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
             (theme.text_dim, PENDING_DELETE_LABEL, theme.blocked)
         );
         assert_eq!(
-            task_row_status(TaskStatus::Pending, None, true, false, false, false, &theme),
+            task_row_status(
+                TaskStatus::Pending,
+                None,
+                RowStatusFlags {
+                    launching: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
             (theme.working, LAUNCHING_LABEL, theme.working)
         );
         assert_eq!(
-            task_row_status(TaskStatus::Pending, None, true, false, false, true, &theme),
+            task_row_status(
+                TaskStatus::Pending,
+                None,
+                RowStatusFlags {
+                    launching: true,
+                    pending_delete: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
             (theme.working, LAUNCHING_LABEL, theme.working)
         );
         assert_eq!(
             task_row_status(
                 TaskStatus::Active,
                 Some(AgentStatus::Idle),
-                false,
-                true,
-                false,
-                false,
+                RowStatusFlags {
+                    creating_pr: true,
+                    ..Default::default()
+                },
                 &theme
             ),
             (theme.working, CREATING_PR_LABEL, theme.working)
@@ -970,30 +1046,133 @@ mod tests {
             task_row_status(
                 TaskStatus::WithPr,
                 Some(AgentStatus::Blocked),
-                false,
-                false,
-                true,
-                true,
+                RowStatusFlags {
+                    closing: true,
+                    pending_delete: true,
+                    ..Default::default()
+                },
                 &theme
             ),
             (theme.working, CLOSING_LABEL, theme.working)
         );
         assert_eq!(
-            task_row_status(TaskStatus::Active, None, false, true, true, false, &theme),
+            task_row_status(
+                TaskStatus::Active,
+                None,
+                RowStatusFlags {
+                    creating_pr: true,
+                    closing: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
             (theme.working, CREATING_PR_LABEL, theme.working)
         );
         assert_eq!(
             task_row_status(
                 TaskStatus::Active,
                 Some(AgentStatus::Working),
-                false,
-                false,
-                false,
-                false,
+                RowStatusFlags {
+                    missing_worktree: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.blocked, MISSING_WORKTREE_LABEL, theme.blocked)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                RowStatusFlags {
+                    launching: true,
+                    missing_worktree: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.working, LAUNCHING_LABEL, theme.working)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::WithPr,
+                None,
+                RowStatusFlags {
+                    closing: true,
+                    missing_worktree: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.working, CLOSING_LABEL, theme.working)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                RowStatusFlags::default(),
                 &theme
             ),
             (theme.working, "trabajando", theme.working)
         );
+    }
+
+    #[test]
+    fn botones_de_detalle_para_pendiente_lanzada_y_sin_worktree() {
+        let km = Keymap::new(&BTreeMap::new());
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        assert_eq!(
+            task_detail_buttons(&pending, false, false, &km),
+            Some(DetailButtons {
+                primary: (
+                    LAUNCH_LABEL.to_string(),
+                    Hit::TaskLaunch {
+                        id: TaskId(1),
+                        prompt: true,
+                    }
+                ),
+                secondary: Some((
+                    LAUNCH_NO_PROMPT_LABEL.to_string(),
+                    Hit::TaskLaunch {
+                        id: TaskId(1),
+                        prompt: false,
+                    }
+                )),
+            })
+        );
+        assert_eq!(task_detail_buttons(&pending, false, true, &km), None);
+
+        let mut active = Task::new(TaskId(2), "Activa".into(), String::new(), 20);
+        active.status = TaskStatus::Active;
+        active.worktree = Some(PathBuf::from("/tmp/wt/activa"));
+        active.branch = Some("hw/activa".into());
+        assert_eq!(
+            task_detail_buttons(&active, false, false, &km),
+            Some(DetailButtons {
+                primary: (OPEN_AGENT_LABEL.to_string(), Hit::TaskOpenAgent(TaskId(2))),
+                secondary: Some(("Nueva terminal  ⌘T".to_string(), Hit::NewTab)),
+            })
+        );
+        assert_eq!(
+            task_detail_buttons(&active, true, false, &km),
+            Some(DetailButtons {
+                primary: (RELAUNCH_LABEL.to_string(), Hit::TaskRelaunch(TaskId(2))),
+                secondary: None,
+            })
+        );
+        assert_eq!(task_detail_buttons(&active, true, true, &km), None);
+
+        active.status = TaskStatus::WithPr;
+        assert_eq!(
+            task_detail_buttons(&active, true, false, &km),
+            Some(DetailButtons {
+                primary: (RELAUNCH_LABEL.to_string(), Hit::TaskRelaunch(TaskId(2))),
+                secondary: None,
+            })
+        );
+
+        active.status = TaskStatus::Closed;
+        assert_eq!(task_detail_buttons(&active, true, false, &km), None);
     }
 
     #[test]
@@ -1029,6 +1208,7 @@ mod tests {
             }
             .is_button()
         );
+        assert!(Hit::TaskRelaunch(TaskId(1)).is_button());
         assert!(Hit::TaskOpenAgent(TaskId(1)).is_button());
         assert!(Hit::BackToList.is_button());
     }
