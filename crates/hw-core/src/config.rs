@@ -216,8 +216,8 @@ check_updates = true       # buscar actualizaciones al abrir y una vez al día
 agent = "claude"
 agent_args = "--model opus"
 worktrees_dir = "~/heavyweight-worktrees"  # ~ se expande al directorio personal
-base = "origin/main"                       # rama base para crear el worktree
-remote = "origin"
+base = "origin/main"                       # rama base del worktree; el fetch usa su remoto
+remote = "origin"                          # remoto para el push del PR y para detectar GitHub
 "##;
 }
 
