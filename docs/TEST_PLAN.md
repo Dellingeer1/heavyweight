@@ -1752,8 +1752,13 @@ proceso de Python que lanza la propia prueba, en el puerto 9419) termina solo.
 python3 -I -c 'import socket,time
 s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", 9419)); s.listen(8)
-c=[s.accept()[0] for _ in range(3)]
-time.sleep(150)' &
+c=[]; end=time.time()+150
+while True:
+    rem=end-time.time()
+    if rem<=0: break
+    s.settimeout(rem)
+    try: c.append(s.accept()[0])
+    except socket.timeout: break' &
 git -C $D/fx/proj remote set-url origin git://127.0.0.1:9419/proj.git
 $H cli key cmd+l; sleep 0.5
 $H cli key n; $H cli type "Remoto colgado"; $H cli key enter; sleep 0.5
@@ -1842,10 +1847,10 @@ $H log 500 | tail -n +$((N0 + 1)) | grep "aviso:" || true
 $H cli panes --json | python3 -I -c 'import json,sys; print([p for p in json.load(sys.stdin)["panes"] if p.get("task")=="Sin tabs"])'
 $H cli key a; sleep 1                                       # abre tab en el worktree y avisa
 $H log 50 | grep "aviso: Agente no soportado: ninguno"
-$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p["task"]) for p in json.load(sys.stdin)["panes"]])'
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p.get("task")) for p in json.load(sys.stdin)["panes"]])'
 $H cli key cmd+w; sleep 0.5
 $H cli key cmd+t; sleep 1                                   # abre terminal en el worktree
-$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p["task"]) for p in json.load(sys.stdin)["panes"]])'
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p.get("task")) for p in json.load(sys.stdin)["panes"]])'
 ```
 PASS: `j10-sin-tabs` muestra los botones «Abrir agente  a» y «Nueva terminal  ⌘T»
 y `$H metrics 10` da `frames == 0`; `l` no agrega ningún `aviso:` al log ni abre
@@ -1869,7 +1874,7 @@ $H metrics 10                                               # reposo con la list
 $H cli key l; sleep 4                                       # recrea worktree en la misma ruta y rama, y abre terminal
 git -C $D/fx/proj worktree list                             # $D/wt/proj/faltante con [hw/faltante]
 git -C $D/fx/proj branch --list 'hw/*'                      # sin ramas nuevas
-$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p["task"]) for p in json.load(sys.stdin)["panes"]])'
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p.get("task")) for p in json.load(sys.stdin)["panes"]])'
 $H cli key cmd+l; sleep 0.5; $H snapshot j11-recreado       # deja de decir «sin worktree»
 # Caso de error: worktree y rama borrados del repo antes de relanzar.
 $H cli key n; $H cli type "Sin rama"; $H cli key enter; sleep 0.5
@@ -1930,7 +1935,7 @@ $H snapshot j13-agente-panel                                # la fila de AGENTES
 $H cli key p; sleep 0.5                                     # va a las terminales del proyecto
 $H cli focus --pane $P; sleep 0.5                           # equivale al clic en la fila de AGENTES
 $H snapshot j13-focus-tarea                                 # vista en la tarea: barra con «← Tareas» y «Agente activo»
-$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["focused"], p["task"]) for p in json.load(sys.stdin)["panes"]])'
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["focused"], p.get("task")) for p in json.load(sys.stdin)["panes"]])'
 $H stop
 ```
 PASS: `j13-agente-panel` muestra el título «Agente activo» en la fila de AGENTES;
