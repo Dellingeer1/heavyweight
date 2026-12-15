@@ -97,6 +97,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
 
     let go = Submenu::new("Ir", true);
     let _ = go.append_items(&[
+        &a(Action::TaskList),
         &a(Action::NavMode),
         &PredefinedMenuItem::separator(),
         &a(Action::NextAttention),

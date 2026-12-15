@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use hw_core::PaneId;
 use hw_core::ipc::{AgentEntry, PaneEntry, Request, Response};
 
+use crate::actions::viewing_unlaunched_task;
 use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::{App, UpdateStatus, keys, png};
@@ -46,13 +47,14 @@ impl App {
                 let focused = self.session.focused_pane();
                 let visible = self.visible_panes();
                 for w in &self.session.workspaces {
-                    for (ti, t) in w.tabs.iter().enumerate() {
+                    for (task, ti, t) in w.all_tabs_with_context() {
                         let tab_label = Some(self.tab_label_for(t, Some(&w.name)));
                         for p in t.tree.leaves() {
                             let pu = self.panes.get(&p);
                             panes.push(PaneEntry {
                                 pane: p.0,
                                 workspace: w.name.clone(),
+                                task: task.map(|tk| tk.title.clone()),
                                 tab: ti + 1,
                                 cwd: pu
                                     .and_then(|pu| pu.handle.cwd())
@@ -85,6 +87,10 @@ impl App {
                 }
             }
             Request::NewTab { cwd, command } => {
+                if viewing_unlaunched_task(&self.session) {
+                    self.toast("Lanza la tarea para abrir terminales");
+                    return Response::error("Lanza la tarea para abrir terminales");
+                }
                 let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| self.new_cwd());
                 let Some(pane) = self.session.add_tab(cwd.clone()) else {
                     return Response::error("sin proyecto");
@@ -106,30 +112,19 @@ impl App {
                 }
             }
             Request::RenameTab { pane, name } => {
-                let target = match pane {
-                    Some(id) => self
-                        .session
-                        .locate(PaneId(id))
-                        .map(|l| (l.workspace, l.tab)),
-                    None => self
-                        .session
-                        .active_workspace()
-                        .map(|w| (self.session.active, w.active_tab)),
-                };
-                let Some((ws_idx, tab_idx)) = target else {
-                    return Response::error("tab inexistente");
-                };
                 let next = name
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(|s| s.chars().take(MAX_TAB_NAME_CHARS).collect::<String>());
-                if let Some(tab) = self
-                    .session
-                    .workspaces
-                    .get_mut(ws_idx)
-                    .and_then(|w| w.tabs.get_mut(tab_idx))
-                {
+                let tab = match pane {
+                    Some(id) => self
+                        .session
+                        .locate(PaneId(id))
+                        .and_then(|loc| self.session.tab_at_mut(loc)),
+                    None => self.session.active_tab_mut(),
+                };
+                if let Some(tab) = tab {
                     tab.name = next;
                     self.schedule_save();
                     self.needs_redraw = true;

@@ -29,6 +29,44 @@ pub enum NewTabCwd {
     Project,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TasksConfig {
+    pub agent: String,
+    pub agent_args: String,
+    pub worktrees_dir: String,
+    pub base: String,
+    pub remote: String,
+}
+
+impl Default for TasksConfig {
+    fn default() -> Self {
+        Self {
+            agent: "claude".into(),
+            agent_args: "--model opus".into(),
+            worktrees_dir: "~/heavyweight-worktrees".into(),
+            base: "origin/main".into(),
+            remote: "origin".into(),
+        }
+    }
+}
+
+fn expand_tilde(path: &str, home: &Path) -> PathBuf {
+    if path == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+impl TasksConfig {
+    pub fn worktrees_dir_path(&self) -> PathBuf {
+        expand_tilde(&self.worktrees_dir, &crate::paths::home())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -63,6 +101,7 @@ pub struct Config {
     /// Atajos que Heavyweight traduce solo cuando el pane enfocado corre ese
     /// agente: `[agent_keys.claude] "ctrl+m" = "alt+p"`. `"none"` desactiva.
     pub agent_keys: BTreeMap<String, BTreeMap<String, String>>,
+    pub tasks: TasksConfig,
 }
 
 /// Traducciones por defecto para agentes conocidos.
@@ -99,6 +138,7 @@ impl Default for Config {
             colors: ColorOverrides::default(),
             keys: BTreeMap::new(),
             agent_keys: default_agent_keys(),
+            tasks: TasksConfig::default(),
         }
     }
 }
@@ -162,6 +202,7 @@ check_updates = true       # buscar actualizaciones al abrir y una vez al día
 [keys]
 # "cmd+t" = "new_tab"
 # "cmd+shift+a" = "next_attention"
+# "cmd+l" = "task_list"        # lista de tareas del proyecto
 # "cmd+j" = "nav_mode"         # modo navegación (teclas de vim; ? muestra los atajos)
 # "cmd+shift+/" = "shortcuts"  # panel de atajos (⌘?)
 
@@ -169,6 +210,14 @@ check_updates = true       # buscar actualizaciones al abrir y una vez al día
 # Claude Code recibe Ctrl+M como Enter; aquí abre el selector de modelo (Meta+P).
 [agent_keys.claude]
 "ctrl+m" = "alt+p"
+
+# Tareas con git worktree y agente.
+[tasks]
+agent = "claude"
+agent_args = "--model opus"
+worktrees_dir = "~/heavyweight-worktrees"  # ~ se expande al directorio personal
+base = "origin/main"                       # rama base para crear el worktree
+remote = "origin"
 "##;
 }
 
@@ -307,12 +356,61 @@ mod tests {
     #[test]
     fn template_parses() {
         let c = Config::parse(Config::TEMPLATE).unwrap();
+        assert_eq!(c, Config::default());
         assert_eq!(c.option_as_alt, OptionAsAlt::None);
         assert_eq!(c.scrollback, 5000);
         assert!(c.copy_on_select);
         assert!(c.confirm_quit);
         assert!(!c.resume_agents);
         assert!(c.check_updates);
+        assert_eq!(c.tasks.agent, "claude");
+        assert_eq!(c.tasks.agent_args, "--model opus");
+        assert_eq!(c.tasks.worktrees_dir, "~/heavyweight-worktrees");
+        assert_eq!(c.tasks.base, "origin/main");
+        assert_eq!(c.tasks.remote, "origin");
+    }
+
+    #[test]
+    fn tasks_config_defaults_y_expansion_de_tilde() {
+        let vacia = Config::parse("").unwrap();
+        assert_eq!(vacia.tasks, TasksConfig::default());
+
+        let parcial =
+            Config::parse("[tasks]\nbase = \"origin/develop\"\nremote = \"upstream\"").unwrap();
+        assert_eq!(parcial.tasks.agent, "claude");
+        assert_eq!(parcial.tasks.agent_args, "--model opus");
+        assert_eq!(parcial.tasks.worktrees_dir, "~/heavyweight-worktrees");
+        assert_eq!(parcial.tasks.base, "origin/develop");
+        assert_eq!(parcial.tasks.remote, "upstream");
+
+        let home = Path::new("/Users/tester");
+        assert_eq!(
+            expand_tilde("~/heavyweight-worktrees", home),
+            PathBuf::from("/Users/tester/heavyweight-worktrees")
+        );
+        assert_eq!(expand_tilde("~", home), PathBuf::from("/Users/tester"));
+        assert_eq!(
+            expand_tilde("/tmp/worktrees", home),
+            PathBuf::from("/tmp/worktrees")
+        );
+        assert_eq!(
+            expand_tilde("~otro/worktrees", home),
+            PathBuf::from("~otro/worktrees")
+        );
+
+        let default_tasks = TasksConfig::default();
+        assert_eq!(
+            default_tasks.worktrees_dir_path(),
+            crate::paths::home().join("heavyweight-worktrees")
+        );
+        let absoluto = TasksConfig {
+            worktrees_dir: "/tmp/mis-worktrees".into(),
+            ..TasksConfig::default()
+        };
+        assert_eq!(
+            absoluto.worktrees_dir_path(),
+            PathBuf::from("/tmp/mis-worktrees")
+        );
     }
 
     #[test]

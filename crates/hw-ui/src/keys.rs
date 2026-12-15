@@ -52,6 +52,7 @@ pub enum Action {
     ScrollPageDown,
     ScrollTop,
     ScrollBottom,
+    TaskList,
     NavMode,
     Shortcuts,
     Quit,
@@ -109,6 +110,7 @@ impl Action {
             "scroll_page_down" => Self::ScrollPageDown,
             "scroll_top" => Self::ScrollTop,
             "scroll_bottom" => Self::ScrollBottom,
+            "task_list" => Self::TaskList,
             "nav_mode" => Self::NavMode,
             "shortcuts" => Self::Shortcuts,
             "quit" => Self::Quit,
@@ -158,6 +160,7 @@ impl Action {
             Self::ScrollPageDown => "Bajar una página".into(),
             Self::ScrollTop => "Ir al inicio".into(),
             Self::ScrollBottom => "Ir al final".into(),
+            Self::TaskList => "Lista de tareas".into(),
             Self::NavMode => "Modo navegación".into(),
             Self::Shortcuts => "Atajos de teclado".into(),
             Self::Quit => "Salir de Heavyweight".into(),
@@ -445,6 +448,7 @@ impl Keymap {
         bind("shift+pagedown", Action::ScrollPageDown);
         bind("cmd+home", Action::ScrollTop);
         bind("cmd+end", Action::ScrollBottom);
+        bind("cmd+l", Action::TaskList);
         bind("cmd+j", Action::NavMode);
         bind("cmd+shift+/", Action::Shortcuts);
         bind("cmd+q", Action::Quit);
@@ -1102,5 +1106,16 @@ mod tests {
             k.lookup(MOD_CMD | MOD_ALT, "right"),
             Some(Action::FocusRight)
         );
+    }
+
+    #[test]
+    fn task_list_accion_y_atajo() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("task_list"), Some(Action::TaskList));
+        assert_eq!(Action::TaskList.label(), "Lista de tareas");
+        assert_eq!(k.lookup(MOD_CMD, "l"), Some(Action::TaskList));
+        let ch = k.chord_for(Action::TaskList).unwrap();
+        assert_eq!(ch.to_symbols(), "⌘L");
+        assert_eq!(ch.to_muda().unwrap(), "Cmd+L");
     }
 }

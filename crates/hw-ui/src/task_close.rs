@@ -1,0 +1,1241 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use hw_core::{PaneId, PrInfo, Task, TaskId, TaskStatus, WorkspaceView, git};
+use hw_term::CommandSpec;
+
+use crate::App;
+use crate::task_launch::{StepResult, git_env};
+use crate::task_list::neighbor_after_removal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrStep {
+    Status,
+    Ahead,
+    Push,
+    RemoteUrl,
+    GhCreate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PrDone {
+    Created { number: u64, url: String },
+    OpenCompare(String),
+    PushedOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PrNext {
+    Run(PrStep),
+    Done(PrDone),
+    Fail(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PrContext {
+    pub base: String,
+    pub branch: String,
+    pub remote_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseKind {
+    Close,
+    Discard,
+}
+
+fn error_detail(r: &StepResult) -> &str {
+    if r.timed_out {
+        return "tiempo agotado";
+    }
+    r.stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("error desconocido")
+}
+
+pub(crate) fn pr_next(step: PrStep, r: &StepResult, ctx: &PrContext) -> PrNext {
+    match step {
+        PrStep::Status => {
+            if !r.ok() {
+                PrNext::Fail("No se pudo leer el estado del worktree".to_string())
+            } else if git::has_changes(&r.stdout) {
+                PrNext::Fail(
+                    "Hay cambios sin commitear: pide al agente que los commitee".to_string(),
+                )
+            } else {
+                PrNext::Run(PrStep::Ahead)
+            }
+        }
+        PrStep::Ahead => {
+            if r.ok() && git::parse_count(&r.stdout).is_some_and(|n| n > 0) {
+                PrNext::Run(PrStep::Push)
+            } else {
+                PrNext::Fail(format!(
+                    "La rama no tiene commits nuevos respecto de {}",
+                    ctx.base
+                ))
+            }
+        }
+        PrStep::Push => {
+            if r.ok() {
+                PrNext::Run(PrStep::RemoteUrl)
+            } else {
+                PrNext::Fail(format!("No se pudo hacer push: {}", error_detail(r)))
+            }
+        }
+        PrStep::RemoteUrl => {
+            if r.ok() && git::github_repo(&r.stdout).is_some() {
+                PrNext::Run(PrStep::GhCreate)
+            } else {
+                PrNext::Done(PrDone::PushedOnly)
+            }
+        }
+        PrStep::GhCreate => {
+            if r.ok()
+                && let Some((number, url)) = git::parse_pr_url(&r.stdout)
+            {
+                return PrNext::Done(PrDone::Created { number, url });
+            }
+            if let Some((number, url)) = git::parse_existing_pr_url(&r.stderr) {
+                return PrNext::Done(PrDone::Created { number, url });
+            }
+            match ctx.remote_url.as_deref().and_then(git::github_repo) {
+                Some((owner, repo)) => PrNext::Done(PrDone::OpenCompare(git::compare_url(
+                    &owner,
+                    &repo,
+                    base_branch(&ctx.base),
+                    &ctx.branch,
+                ))),
+                None => PrNext::Done(PrDone::PushedOnly),
+            }
+        }
+    }
+}
+
+pub(crate) fn pr_body(description: &str) -> String {
+    let trimmed = description.trim();
+    if trimmed.is_empty() {
+        "Tarea creada con Heavyweight.".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub(crate) fn base_branch(base: &str) -> &str {
+    let trimmed = base.trim();
+    match trimmed.split_once('/') {
+        Some((remote, branch)) if !remote.is_empty() && !branch.is_empty() => branch,
+        _ => trimmed,
+    }
+}
+
+pub(crate) fn diff_command(base: &str) -> String {
+    format!("git diff {}...HEAD", git::shell_quote(base))
+}
+
+pub(crate) fn close_args(kind: CloseKind, worktree: &Path) -> Vec<String> {
+    let force = matches!(kind, CloseKind::Discard);
+    git::worktree_remove_args(worktree, force)
+}
+
+pub(crate) fn close_outcome(kind: CloseKind, r: &StepResult) -> Result<(), String> {
+    if r.ok() || git::worktree_missing_error(&r.stderr) {
+        return Ok(());
+    }
+    if kind == CloseKind::Close && git::worktree_dirty_error(&r.stderr) {
+        return Err("El worktree tiene cambios: descarta la tarea para quitarlo igual".to_string());
+    }
+    Err(format!(
+        "No se pudo quitar el worktree: {}",
+        error_detail(r)
+    ))
+}
+
+pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(crate) fn close_block_reason(task: &Task, kind: CloseKind, busy: bool) -> Option<&'static str> {
+    let launched = task.worktree.is_some();
+    let allowed = match kind {
+        CloseKind::Close => {
+            launched && matches!(task.status, TaskStatus::Active | TaskStatus::WithPr)
+        }
+        CloseKind::Discard => launched && task.status != TaskStatus::Closed,
+    };
+    if !allowed {
+        return Some(match kind {
+            CloseKind::Close => "Solo se pueden cerrar tareas lanzadas",
+            CloseKind::Discard if task.status == TaskStatus::Pending => {
+                "Usa ⌫ para borrar una tarea pendiente"
+            }
+            CloseKind::Discard => "Solo se pueden descartar tareas lanzadas",
+        });
+    }
+    if busy {
+        return Some("La tarea tiene una operación en curso");
+    }
+    None
+}
+
+pub(crate) fn close_done_message(kind: CloseKind, title: &str) -> String {
+    match kind {
+        CloseKind::Close => format!("Tarea cerrada: {title}"),
+        CloseKind::Discard => format!("Tarea descartada: {title}"),
+    }
+}
+
+pub(crate) const NO_ACTIVE_WORKTREE: &str = "La tarea no tiene un worktree activo";
+
+pub(crate) fn active_worktree(
+    task: &Task,
+    closing: bool,
+    is_dir: impl FnOnce(&Path) -> bool,
+) -> Option<PathBuf> {
+    if task.status == TaskStatus::Closed || closing {
+        return None;
+    }
+    let worktree = task.worktree.as_deref()?;
+    is_dir(worktree).then(|| worktree.to_path_buf())
+}
+
+pub(crate) fn confirm_message(kind: CloseKind, title: &str) -> String {
+    match kind {
+        CloseKind::Close => format!("c otra vez para cerrar «{title}» (quita el worktree)"),
+        CloseKind::Discard => {
+            format!("x otra vez para descartar «{title}» (quita el worktree y sus cambios)")
+        }
+    }
+}
+
+pub(crate) fn pr_step_timeout(step: PrStep) -> Duration {
+    match step {
+        PrStep::Status => Duration::from_secs(15),
+        PrStep::Ahead => Duration::from_secs(15),
+        PrStep::Push => Duration::from_secs(120),
+        PrStep::RemoteUrl => Duration::from_secs(10),
+        PrStep::GhCreate => Duration::from_secs(60),
+    }
+}
+
+pub(crate) fn pr_step_command(
+    step: PrStep,
+    base: &str,
+    remote: &str,
+    branch: &str,
+    title: &str,
+    description: &str,
+) -> (&'static str, Vec<String>) {
+    match step {
+        PrStep::Status => ("git", git::status_porcelain_args()),
+        PrStep::Ahead => ("git", git::ahead_count_args(base)),
+        PrStep::Push => ("git", git::push_args(remote, branch)),
+        PrStep::RemoteUrl => ("git", git::remote_url_args(remote)),
+        PrStep::GhCreate => (
+            "gh",
+            git::gh_pr_create_args(base_branch(base), branch, title, &pr_body(description)),
+        ),
+    }
+}
+
+pub(crate) fn can_start_pr(task: &Task, in_progress: bool) -> bool {
+    task.status == TaskStatus::Active
+        && task.worktree.is_some()
+        && task.branch.as_deref().is_some_and(|b| !b.is_empty())
+        && !in_progress
+}
+
+struct TaskPrState {
+    worktree: PathBuf,
+    branch: String,
+    base: String,
+    remote: String,
+    title: String,
+    description: String,
+    remote_url: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct PrOps {
+    in_flight: HashMap<u64, (TaskId, PrStep)>,
+    tasks: HashMap<TaskId, TaskPrState>,
+}
+
+impl PrOps {
+    pub(crate) fn has_command(&self, id: u64) -> bool {
+        self.in_flight.contains_key(&id)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseCmd {
+    Remove(CloseKind),
+    Prune,
+}
+
+#[derive(Default)]
+pub(crate) struct CloseOps {
+    in_flight: HashMap<u64, (TaskId, CloseCmd)>,
+    tasks: HashMap<TaskId, String>,
+}
+
+impl CloseOps {
+    pub(crate) fn has_command(&self, id: u64) -> bool {
+        self.in_flight.contains_key(&id)
+    }
+}
+
+impl App {
+    pub(crate) fn is_closing(&self, id: TaskId) -> bool {
+        self.close_ops.tasks.contains_key(&id)
+    }
+
+    pub(crate) fn task_active_worktree(&self, id: TaskId) -> Option<PathBuf> {
+        let task = self.session.task(id)?;
+        active_worktree(task, self.is_closing(id), Path::is_dir)
+    }
+
+    pub(crate) fn viewing_task_without_active_worktree(&self) -> bool {
+        let Some(ws) = self.session.active_workspace() else {
+            return false;
+        };
+        let WorkspaceView::Task(id) = ws.view else {
+            return false;
+        };
+        ws.tasks.iter().any(|t| t.id == id && t.worktree.is_some())
+            && self.task_active_worktree(id).is_none()
+    }
+
+    pub(crate) fn task_busy(&self, id: TaskId) -> bool {
+        self.is_closing(id) || self.is_creating_pr(id) || self.is_launching(id)
+    }
+
+    fn task_project_root(&self, id: TaskId) -> Option<PathBuf> {
+        self.session
+            .workspaces
+            .iter()
+            .find(|w| w.tasks.iter().any(|t| t.id == id))
+            .map(|w| w.root.clone())
+    }
+
+    fn task_panes(&self, id: TaskId) -> Vec<PaneId> {
+        self.session
+            .task(id)
+            .map(|task| task.tabs.iter().flat_map(|t| t.tree.leaves()).collect())
+            .unwrap_or_default()
+    }
+
+    fn kill_task_panes(&mut self, id: TaskId) -> bool {
+        let panes = self.task_panes(id);
+        for &pane in &panes {
+            self.kill_pane(pane);
+        }
+        !panes.is_empty()
+    }
+
+    pub(crate) fn close_task(&mut self, id: TaskId, kind: CloseKind) -> bool {
+        let busy = self.task_busy(id);
+        let Some(task) = self.session.task(id) else {
+            return false;
+        };
+        if close_block_reason(task, kind, busy).is_some() {
+            return false;
+        }
+        let (Some(worktree), title) = (task.worktree.clone(), task.title.clone()) else {
+            return false;
+        };
+        let Some(root) = self.task_project_root(id) else {
+            return false;
+        };
+        self.close_ops.tasks.insert(id, title);
+        if kind == CloseKind::Discard && self.kill_task_panes(id) {
+            self.update_badge();
+            self.after_layout_change();
+            self.schedule_save();
+        }
+        self.run_close_command(
+            id,
+            CloseCmd::Remove(kind),
+            close_args(kind, &worktree),
+            root,
+        );
+        self.needs_redraw = true;
+        true
+    }
+
+    fn run_close_command(
+        &mut self,
+        task_id: TaskId,
+        cmd: CloseCmd,
+        args: Vec<String>,
+        root: PathBuf,
+    ) {
+        let cmd_id = self.next_command_id();
+        self.close_ops.in_flight.insert(cmd_id, (task_id, cmd));
+        self.reactor.run_command(
+            cmd_id,
+            CommandSpec {
+                program: "git".to_string(),
+                args,
+                cwd: Some(root),
+                env: git_env(&self.launches.effective_path()),
+                timeout: Some(CLOSE_TIMEOUT),
+            },
+        );
+    }
+
+    pub(crate) fn close_command_done(
+        &mut self,
+        id: u64,
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+        timed_out: bool,
+        cancelled: bool,
+    ) -> bool {
+        let Some((task_id, cmd)) = self.close_ops.in_flight.remove(&id) else {
+            return false;
+        };
+        let result = StepResult {
+            code,
+            stdout,
+            stderr,
+            timed_out,
+            cancelled,
+        };
+        let CloseCmd::Remove(kind) = cmd else {
+            if result.ok() {
+                log::info!("git worktree prune terminado");
+            } else {
+                log::warn!("git worktree prune falló: {}", error_detail(&result));
+            }
+            return true;
+        };
+        let Some(title) = self.close_ops.tasks.remove(&task_id) else {
+            return true;
+        };
+        self.needs_redraw = true;
+        let Some(root) = self.task_project_root(task_id) else {
+            return true;
+        };
+        match close_outcome(kind, &result) {
+            Ok(()) => {
+                if !result.ok() && git::worktree_missing_error(&result.stderr) {
+                    self.run_close_command(
+                        task_id,
+                        CloseCmd::Prune,
+                        git::worktree_prune_args(),
+                        root,
+                    );
+                }
+                self.finish_close(task_id);
+                self.toast(close_done_message(kind, &title));
+            }
+            Err(msg) => self.toast(msg),
+        }
+        true
+    }
+
+    fn finish_close(&mut self, id: TaskId) {
+        if self.task_list.selected == Some(id) {
+            let ids: Vec<TaskId> = self
+                .visible_tasks()
+                .into_iter()
+                .map(|(t, _)| t.id)
+                .collect();
+            self.task_list.selected = neighbor_after_removal(&ids, id);
+        }
+        self.kill_task_panes(id);
+        if let Some(ws) = self
+            .session
+            .workspaces
+            .iter_mut()
+            .find(|w| w.tasks.iter().any(|t| t.id == id))
+        {
+            if ws.view == WorkspaceView::Task(id) {
+                ws.view = WorkspaceView::List;
+            }
+            if ws.prev_view == WorkspaceView::Task(id) {
+                ws.prev_view = WorkspaceView::Principal;
+            }
+        }
+        if let Some(task) = self.session.task_mut(id) {
+            task.status = TaskStatus::Closed;
+            task.tabs.clear();
+            task.active_tab = 0;
+            task.main_tab = None;
+        }
+        self.update_badge();
+        self.after_layout_change();
+        self.schedule_save();
+    }
+
+    pub(crate) fn is_creating_pr(&self, id: TaskId) -> bool {
+        self.pr_ops.tasks.contains_key(&id)
+    }
+
+    pub(crate) fn create_pr(&mut self, id: TaskId) -> bool {
+        let Some(task) = self.session.task(id) else {
+            return false;
+        };
+        if !can_start_pr(task, self.is_creating_pr(id) || self.is_closing(id)) {
+            return false;
+        }
+        let (Some(worktree), Some(branch)) = (task.worktree.clone(), task.branch.clone()) else {
+            return false;
+        };
+        let state = TaskPrState {
+            worktree,
+            branch,
+            base: self.config.tasks.base.clone(),
+            remote: self.config.tasks.remote.clone(),
+            title: task.title.clone(),
+            description: task.description.clone(),
+            remote_url: None,
+        };
+        self.pr_ops.tasks.insert(id, state);
+        self.toast("Creando el PR…");
+        self.run_pr_step(id, PrStep::Status);
+        true
+    }
+
+    fn run_pr_step(&mut self, task_id: TaskId, step: PrStep) {
+        if self.session.task(task_id).is_none() {
+            self.pr_ops.tasks.remove(&task_id);
+            self.needs_redraw = true;
+            return;
+        }
+        let Some((program, args, worktree)) = self.pr_ops.tasks.get(&task_id).map(|state| {
+            let (program, args) = pr_step_command(
+                step,
+                &state.base,
+                &state.remote,
+                &state.branch,
+                &state.title,
+                &state.description,
+            );
+            (program, args, state.worktree.clone())
+        }) else {
+            return;
+        };
+        let login_path = self.launches.effective_path();
+        let cmd_id = self.next_command_id();
+        self.pr_ops.in_flight.insert(cmd_id, (task_id, step));
+        self.reactor.run_command(
+            cmd_id,
+            CommandSpec {
+                program: program.to_string(),
+                args,
+                cwd: Some(worktree),
+                env: git_env(&login_path),
+                timeout: Some(pr_step_timeout(step)),
+            },
+        );
+    }
+
+    pub(crate) fn pr_command_done(
+        &mut self,
+        id: u64,
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+        timed_out: bool,
+        cancelled: bool,
+    ) -> bool {
+        let Some((task_id, step)) = self.pr_ops.in_flight.remove(&id) else {
+            return false;
+        };
+        if self.session.task(task_id).is_none() {
+            self.pr_ops.tasks.remove(&task_id);
+            self.needs_redraw = true;
+            return true;
+        }
+        let result = StepResult {
+            code,
+            stdout,
+            stderr,
+            timed_out,
+            cancelled,
+        };
+        if step == PrStep::RemoteUrl && result.ok() {
+            let trimmed = result.stdout.trim();
+            if !trimmed.is_empty()
+                && let Some(state) = self.pr_ops.tasks.get_mut(&task_id)
+            {
+                state.remote_url = Some(trimmed.to_string());
+            }
+        }
+        let Some(ctx) = self.pr_ops.tasks.get(&task_id).map(|state| PrContext {
+            base: state.base.clone(),
+            branch: state.branch.clone(),
+            remote_url: state.remote_url.clone(),
+        }) else {
+            return true;
+        };
+        match pr_next(step, &result, &ctx) {
+            PrNext::Run(next_step) => self.run_pr_step(task_id, next_step),
+            PrNext::Fail(msg) => {
+                self.pr_ops.tasks.remove(&task_id);
+                self.toast(msg);
+            }
+            PrNext::Done(done) => {
+                let Some(state) = self.pr_ops.tasks.remove(&task_id) else {
+                    return true;
+                };
+                match done {
+                    PrDone::Created { number, url } => {
+                        if let Some(task) = self.session.task_mut(task_id) {
+                            task.status = TaskStatus::WithPr;
+                            task.pr = Some(PrInfo { number, url });
+                        }
+                        self.toast(format!("PR #{number} creado"));
+                        self.schedule_save();
+                    }
+                    PrDone::OpenCompare(url) => {
+                        crate::macos::open_url(&url);
+                        self.toast("Abre la página de GitHub para crear el PR");
+                    }
+                    PrDone::PushedOnly => {
+                        self.toast(format!(
+                            "Rama {} subida; crea el PR en tu servidor",
+                            state.branch
+                        ));
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    pub(crate) fn show_task_diff(&mut self, id: TaskId) -> bool {
+        let Some(base) = self.session.task(id).map(|task| {
+            if task.base.trim().is_empty() {
+                self.config.tasks.base.clone()
+            } else {
+                task.base.clone()
+            }
+        }) else {
+            return false;
+        };
+        let Some(worktree) = self.task_active_worktree(id) else {
+            self.toast(NO_ACTIVE_WORKTREE);
+            return false;
+        };
+        let Some(pane) = self.session.add_task_tab(id, worktree) else {
+            return false;
+        };
+        self.launches.set_first_command(pane, diff_command(&base));
+        self.session.set_view(WorkspaceView::Task(id));
+        self.after_layout_change();
+        true
+    }
+
+    pub(crate) fn open_task_pr(&mut self, id: TaskId) {
+        let url = self
+            .session
+            .task(id)
+            .and_then(|task| task.pr.as_ref())
+            .map(|pr| pr.url.clone());
+        match url {
+            Some(url) => crate::macos::open_url(&url),
+            None => self.toast("La tarea no tiene PR"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok_result(stdout: &str) -> StepResult {
+        StepResult {
+            code: Some(0),
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+            timed_out: false,
+            cancelled: false,
+        }
+    }
+
+    fn failed_result(code: Option<i32>, stderr: &str) -> StepResult {
+        StepResult {
+            code,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+            timed_out: false,
+            cancelled: false,
+        }
+    }
+
+    fn sample_ctx() -> PrContext {
+        PrContext {
+            base: "origin/main".to_string(),
+            branch: "hw/arreglar-bug".to_string(),
+            remote_url: Some("git@github.com:acme/heavyweight.git".to_string()),
+        }
+    }
+
+    #[test]
+    fn pr_next_status_fallo_cambios_y_limpio() {
+        let ctx = sample_ctx();
+
+        assert_eq!(
+            pr_next(PrStep::Status, &failed_result(Some(128), "fatal"), &ctx),
+            PrNext::Fail("No se pudo leer el estado del worktree".to_string())
+        );
+        assert_eq!(
+            pr_next(PrStep::Status, &ok_result(" M src/lib.rs\n"), &ctx),
+            PrNext::Fail("Hay cambios sin commitear: pide al agente que los commitee".to_string())
+        );
+        assert_eq!(
+            pr_next(PrStep::Status, &ok_result(""), &ctx),
+            PrNext::Run(PrStep::Ahead)
+        );
+    }
+
+    #[test]
+    fn pr_next_ahead_fallo_cero_invalido_y_positivo() {
+        let ctx = sample_ctx();
+        let expected_fail =
+            PrNext::Fail("La rama no tiene commits nuevos respecto de origin/main".to_string());
+
+        assert_eq!(
+            pr_next(PrStep::Ahead, &failed_result(Some(128), "bad rev"), &ctx),
+            expected_fail
+        );
+        assert_eq!(
+            pr_next(PrStep::Ahead, &ok_result("0\n"), &ctx),
+            expected_fail
+        );
+        assert_eq!(
+            pr_next(PrStep::Ahead, &ok_result("abc\n"), &ctx),
+            expected_fail
+        );
+        assert_eq!(
+            pr_next(PrStep::Ahead, &ok_result("3\n"), &ctx),
+            PrNext::Run(PrStep::Push)
+        );
+    }
+
+    #[test]
+    fn pr_next_push_fallo_timeout_y_ok() {
+        let ctx = sample_ctx();
+
+        assert_eq!(
+            pr_next(
+                PrStep::Push,
+                &failed_result(Some(1), "\n  remote: permission denied  \nlinea 2\n"),
+                &ctx,
+            ),
+            PrNext::Fail("No se pudo hacer push: remote: permission denied".to_string())
+        );
+        assert_eq!(
+            pr_next(PrStep::Push, &failed_result(Some(1), "   \n"), &ctx),
+            PrNext::Fail("No se pudo hacer push: error desconocido".to_string())
+        );
+        assert_eq!(
+            pr_next(
+                PrStep::Push,
+                &StepResult {
+                    timed_out: true,
+                    ..ok_result("")
+                },
+                &ctx,
+            ),
+            PrNext::Fail("No se pudo hacer push: tiempo agotado".to_string())
+        );
+        assert_eq!(
+            pr_next(PrStep::Push, &ok_result(""), &ctx),
+            PrNext::Run(PrStep::RemoteUrl)
+        );
+    }
+
+    #[test]
+    fn pr_next_remote_url_github_vs_otro_o_fallo() {
+        let ctx = sample_ctx();
+
+        assert_eq!(
+            pr_next(
+                PrStep::RemoteUrl,
+                &ok_result("git@github.com:acme/heavyweight.git\n"),
+                &ctx,
+            ),
+            PrNext::Run(PrStep::GhCreate)
+        );
+        assert_eq!(
+            pr_next(
+                PrStep::RemoteUrl,
+                &ok_result("git@gitlab.com:acme/heavyweight.git\n"),
+                &ctx,
+            ),
+            PrNext::Done(PrDone::PushedOnly)
+        );
+        assert_eq!(
+            pr_next(
+                PrStep::RemoteUrl,
+                &failed_result(Some(2), "No such remote"),
+                &ctx,
+            ),
+            PrNext::Done(PrDone::PushedOnly)
+        );
+    }
+
+    #[test]
+    fn pr_next_gh_create_creado_existente_y_fallbacks_a_compare() {
+        let ctx = sample_ctx();
+        let expected_compare = PrNext::Done(PrDone::OpenCompare(
+            "https://github.com/acme/heavyweight/compare/main...hw/arreglar-bug?expand=1"
+                .to_string(),
+        ));
+
+        assert_eq!(
+            pr_next(
+                PrStep::GhCreate,
+                &ok_result("https://github.com/acme/heavyweight/pull/42\n"),
+                &ctx,
+            ),
+            PrNext::Done(PrDone::Created {
+                number: 42,
+                url: "https://github.com/acme/heavyweight/pull/42".to_string(),
+            })
+        );
+
+        let ya_existe = failed_result(
+            Some(1),
+            "a pull request for branch \"hw/arreglar-bug\" into branch \"main\" already exists:\n\
+             https://github.com/acme/heavyweight/pull/17\n",
+        );
+        assert_eq!(
+            pr_next(PrStep::GhCreate, &ya_existe, &ctx),
+            PrNext::Done(PrDone::Created {
+                number: 17,
+                url: "https://github.com/acme/heavyweight/pull/17".to_string(),
+            })
+        );
+
+        let sin_gh = failed_result(None, "");
+        assert_eq!(pr_next(PrStep::GhCreate, &sin_gh, &ctx), expected_compare);
+
+        let sin_sesion_login = failed_result(
+            Some(4),
+            "To get started with GitHub CLI, please run:  gh auth login",
+        );
+        assert_eq!(
+            pr_next(PrStep::GhCreate, &sin_sesion_login, &ctx),
+            expected_compare
+        );
+
+        let sin_sesion_not_logged =
+            failed_result(Some(4), "You are not logged into any GitHub hosts.");
+        assert_eq!(
+            pr_next(PrStep::GhCreate, &sin_sesion_not_logged, &ctx),
+            expected_compare
+        );
+
+        let otro_error = failed_result(Some(1), "HTTP 500: Internal Server Error");
+        assert_eq!(
+            pr_next(PrStep::GhCreate, &otro_error, &ctx),
+            expected_compare
+        );
+
+        let ok_sin_url = ok_result("salida inesperada sin url\n");
+        assert_eq!(
+            pr_next(PrStep::GhCreate, &ok_sin_url, &ctx),
+            expected_compare
+        );
+
+        let ctx_sin_remoto = PrContext {
+            remote_url: None,
+            ..ctx
+        };
+        assert_eq!(
+            pr_next(PrStep::GhCreate, &otro_error, &ctx_sin_remoto),
+            PrNext::Done(PrDone::PushedOnly)
+        );
+    }
+
+    #[test]
+    fn pr_body_recorta_o_usa_texto_por_defecto() {
+        assert_eq!(pr_body(""), "Tarea creada con Heavyweight.");
+        assert_eq!(pr_body("   \n\t  "), "Tarea creada con Heavyweight.");
+        assert_eq!(
+            pr_body("  Resumen del cambio\n\nDetalle  "),
+            "Resumen del cambio\n\nDetalle"
+        );
+    }
+
+    #[test]
+    fn base_branch_quita_remoto_o_devuelve_misma_rama() {
+        assert_eq!(base_branch("origin/main"), "main");
+        assert_eq!(base_branch("upstream/release/v2"), "release/v2");
+        assert_eq!(base_branch("main"), "main");
+        assert_eq!(base_branch("  origin/develop  "), "develop");
+        assert_eq!(base_branch("origin/"), "origin/");
+        assert_eq!(base_branch("/main"), "/main");
+    }
+
+    #[test]
+    fn diff_command_cita_base_incluso_con_comillas() {
+        assert_eq!(diff_command("origin/main"), "git diff 'origin/main'...HEAD");
+        assert_eq!(
+            diff_command("origin/feat's"),
+            "git diff 'origin/feat'\\''s'...HEAD"
+        );
+    }
+
+    #[test]
+    fn close_args_usa_force_solo_en_discard() {
+        let wt = Path::new("/tmp/wt/tarea");
+        assert_eq!(
+            close_args(CloseKind::Close, wt),
+            vec!["worktree", "remove", "/tmp/wt/tarea"]
+        );
+        assert_eq!(
+            close_args(CloseKind::Discard, wt),
+            vec!["worktree", "remove", "--force", "/tmp/wt/tarea"]
+        );
+    }
+
+    #[test]
+    fn close_outcome_cubre_ok_cambios_ausente_y_otros_errores() {
+        assert_eq!(close_outcome(CloseKind::Close, &ok_result("")), Ok(()));
+        assert_eq!(close_outcome(CloseKind::Discard, &ok_result("")), Ok(()));
+
+        let dirty = failed_result(
+            Some(128),
+            "fatal: '/tmp/wt' contains modified or untracked files, use --force to delete it\n",
+        );
+        assert_eq!(
+            close_outcome(CloseKind::Close, &dirty),
+            Err("El worktree tiene cambios: descarta la tarea para quitarlo igual".to_string())
+        );
+        assert_eq!(
+            close_outcome(CloseKind::Discard, &dirty),
+            Err(
+                "No se pudo quitar el worktree: fatal: '/tmp/wt' contains modified or untracked files, use --force to delete it"
+                    .to_string()
+            )
+        );
+
+        let missing = failed_result(Some(128), "fatal: '/tmp/wt' is not a working tree\n");
+        assert_eq!(close_outcome(CloseKind::Close, &missing), Ok(()));
+        assert_eq!(close_outcome(CloseKind::Discard, &missing), Ok(()));
+
+        let other = failed_result(Some(128), "\n  fatal: permission denied  \nlinea 2\n");
+        assert_eq!(
+            close_outcome(CloseKind::Close, &other),
+            Err("No se pudo quitar el worktree: fatal: permission denied".to_string())
+        );
+        assert_eq!(
+            close_outcome(
+                CloseKind::Discard,
+                &StepResult {
+                    timed_out: true,
+                    ..ok_result("")
+                },
+            ),
+            Err("No se pudo quitar el worktree: tiempo agotado".to_string())
+        );
+    }
+
+    fn task_with(status: TaskStatus, worktree: bool) -> Task {
+        let mut task = Task::new(TaskId(1), "Arreglar".into(), String::new(), 10);
+        task.status = status;
+        if worktree {
+            task.worktree = Some(PathBuf::from("/tmp/wt"));
+        }
+        task
+    }
+
+    #[test]
+    fn close_block_reason_cerrar_solo_tareas_lanzadas() {
+        let not_launched = Some("Solo se pueden cerrar tareas lanzadas");
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Active, true),
+                CloseKind::Close,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::WithPr, true),
+                CloseKind::Close,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Pending, false),
+                CloseKind::Close,
+                false
+            ),
+            not_launched
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Pending, true),
+                CloseKind::Close,
+                false
+            ),
+            not_launched
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Active, false),
+                CloseKind::Close,
+                false
+            ),
+            not_launched
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Closed, true),
+                CloseKind::Close,
+                false
+            ),
+            not_launched
+        );
+    }
+
+    #[test]
+    fn close_block_reason_descartar_con_worktree_y_no_cerrada() {
+        for status in [TaskStatus::Pending, TaskStatus::Active, TaskStatus::WithPr] {
+            assert_eq!(
+                close_block_reason(&task_with(status, true), CloseKind::Discard, false),
+                None
+            );
+        }
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Pending, false),
+                CloseKind::Discard,
+                false
+            ),
+            Some("Usa ⌫ para borrar una tarea pendiente")
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Closed, true),
+                CloseKind::Discard,
+                false
+            ),
+            Some("Solo se pueden descartar tareas lanzadas")
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Active, false),
+                CloseKind::Discard,
+                false
+            ),
+            Some("Solo se pueden descartar tareas lanzadas")
+        );
+    }
+
+    #[test]
+    fn close_block_reason_rechaza_si_hay_otra_operacion_en_curso() {
+        let busy = Some("La tarea tiene una operación en curso");
+        assert_eq!(
+            close_block_reason(&task_with(TaskStatus::Active, true), CloseKind::Close, true),
+            busy
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::WithPr, true),
+                CloseKind::Discard,
+                true
+            ),
+            busy
+        );
+        assert_eq!(
+            close_block_reason(
+                &task_with(TaskStatus::Pending, false),
+                CloseKind::Close,
+                true
+            ),
+            Some("Solo se pueden cerrar tareas lanzadas")
+        );
+    }
+
+    #[test]
+    fn active_worktree_exige_no_cerrada_no_cerrando_y_carpeta_existente() {
+        let wt = Some(PathBuf::from("/tmp/wt"));
+        let exists = |_: &Path| true;
+        let missing = |_: &Path| false;
+
+        for status in [TaskStatus::Pending, TaskStatus::Active, TaskStatus::WithPr] {
+            assert_eq!(active_worktree(&task_with(status, true), false, exists), wt);
+        }
+        assert_eq!(
+            active_worktree(&task_with(TaskStatus::Closed, true), false, exists),
+            None
+        );
+        assert_eq!(
+            active_worktree(&task_with(TaskStatus::Active, true), true, exists),
+            None
+        );
+        assert_eq!(
+            active_worktree(&task_with(TaskStatus::Active, true), false, missing),
+            None
+        );
+        assert_eq!(
+            active_worktree(&task_with(TaskStatus::Active, false), false, exists),
+            None
+        );
+        assert_eq!(
+            active_worktree(&task_with(TaskStatus::Active, true), false, |p: &Path| p
+                == Path::new("/tmp/wt")),
+            wt
+        );
+    }
+
+    #[test]
+    fn close_done_message_y_timeout() {
+        assert_eq!(
+            close_done_message(CloseKind::Close, "Arreglar login"),
+            "Tarea cerrada: Arreglar login"
+        );
+        assert_eq!(
+            close_done_message(CloseKind::Discard, "Arreglar login"),
+            "Tarea descartada: Arreglar login"
+        );
+        assert_eq!(CLOSE_TIMEOUT, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn confirm_message_para_cerrar_y_descartar() {
+        assert_eq!(
+            confirm_message(CloseKind::Close, "Arreglar login"),
+            "c otra vez para cerrar «Arreglar login» (quita el worktree)"
+        );
+        assert_eq!(
+            confirm_message(CloseKind::Discard, "Arreglar login"),
+            "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
+        );
+    }
+
+    #[test]
+    fn pr_step_command_y_timeouts_por_paso() {
+        assert_eq!(
+            pr_step_command(
+                PrStep::Status,
+                "origin/main",
+                "origin",
+                "hw/fix",
+                "Arreglar",
+                "Detalle",
+            ),
+            ("git", vec!["status".into(), "--porcelain".into()])
+        );
+        assert_eq!(
+            pr_step_command(
+                PrStep::Ahead,
+                "origin/main",
+                "origin",
+                "hw/fix",
+                "Arreglar",
+                "Detalle",
+            ),
+            (
+                "git",
+                vec![
+                    "rev-list".into(),
+                    "--count".into(),
+                    "origin/main..HEAD".into(),
+                ],
+            )
+        );
+        assert_eq!(
+            pr_step_command(
+                PrStep::Push,
+                "origin/main",
+                "upstream",
+                "hw/fix",
+                "Arreglar",
+                "Detalle",
+            ),
+            (
+                "git",
+                vec![
+                    "push".into(),
+                    "-u".into(),
+                    "upstream".into(),
+                    "hw/fix".into(),
+                ],
+            )
+        );
+        assert_eq!(
+            pr_step_command(
+                PrStep::RemoteUrl,
+                "origin/main",
+                "upstream",
+                "hw/fix",
+                "Arreglar",
+                "Detalle",
+            ),
+            (
+                "git",
+                vec!["remote".into(), "get-url".into(), "upstream".into()],
+            )
+        );
+        assert_eq!(
+            pr_step_command(
+                PrStep::GhCreate,
+                "origin/main",
+                "origin",
+                "hw/fix",
+                "Arreglar",
+                "   ",
+            ),
+            (
+                "gh",
+                vec![
+                    "pr".into(),
+                    "create".into(),
+                    "--base".into(),
+                    "main".into(),
+                    "--head".into(),
+                    "hw/fix".into(),
+                    "--title".into(),
+                    "Arreglar".into(),
+                    "--body".into(),
+                    "Tarea creada con Heavyweight.".into(),
+                ]
+            )
+        );
+
+        assert_eq!(pr_step_timeout(PrStep::Status), Duration::from_secs(15));
+        assert_eq!(pr_step_timeout(PrStep::Ahead), Duration::from_secs(15));
+        assert_eq!(pr_step_timeout(PrStep::Push), Duration::from_secs(120));
+        assert_eq!(pr_step_timeout(PrStep::RemoteUrl), Duration::from_secs(10));
+        assert_eq!(pr_step_timeout(PrStep::GhCreate), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn can_start_pr_exige_active_worktree_rama_y_sin_otro_en_curso() {
+        let mut task = Task::new(TaskId(1), "Arreglar".into(), String::new(), 10);
+        assert!(!can_start_pr(&task, false));
+
+        task.status = TaskStatus::Active;
+        assert!(!can_start_pr(&task, false));
+
+        task.worktree = Some(PathBuf::from("/tmp/wt"));
+        assert!(!can_start_pr(&task, false));
+
+        task.branch = Some(String::new());
+        assert!(!can_start_pr(&task, false));
+
+        task.branch = Some("hw/arreglar".into());
+        assert!(can_start_pr(&task, false));
+        assert!(!can_start_pr(&task, true));
+
+        task.status = TaskStatus::WithPr;
+        assert!(!can_start_pr(&task, false));
+
+        task.status = TaskStatus::Closed;
+        assert!(!can_start_pr(&task, false));
+    }
+}

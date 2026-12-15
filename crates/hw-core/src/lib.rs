@@ -5,17 +5,24 @@
 pub mod agent;
 pub mod config;
 pub mod env;
+pub mod git;
 pub mod ipc;
 pub mod layout;
 pub mod model;
 pub mod paths;
 pub mod persist;
 pub mod resume;
+pub mod task;
 pub mod theme;
 pub mod update;
 
 pub use agent::{AgentState, AgentStatus};
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
 pub use model::{
-    PaneId, PaneMeta, Session, Tab, TabId, Workspace, WorkspaceId, project_name, project_root,
+    PaneCtx, PaneId, PaneLoc, PaneMeta, Session, Tab, TabId, Workspace, WorkspaceId, project_name,
+    project_root,
+};
+pub use task::{
+    PrInfo, ProjectTasks, Task, TaskId, TaskStatus, TasksStore, WorkspaceView, list_rank,
+    sort_for_list,
 };

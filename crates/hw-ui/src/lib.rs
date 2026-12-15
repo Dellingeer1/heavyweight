@@ -24,7 +24,13 @@ mod settings;
 mod shortcuts;
 mod stats;
 mod tab_edit;
+mod task_close;
+mod task_launch;
+mod task_list;
+mod task_modal;
 mod term_view;
+#[allow(dead_code)]
+mod text_area;
 mod update;
 mod view;
 
@@ -59,6 +65,10 @@ use crate::settings::SettingsModal;
 use crate::shortcuts::ShortcutsPanel;
 use crate::stats::{InputProbe, UiStats};
 use crate::tab_edit::TabEdit;
+use crate::task_close::{CloseOps, PrOps};
+use crate::task_launch::Launches;
+use crate::task_list::TaskListState;
+use crate::task_modal::TaskModal;
 use crate::view::{Hit, HitBox};
 
 #[derive(Debug)]
@@ -169,8 +179,14 @@ pub struct App {
     find_memory: FindMemory,
     /// Modal de configuración (⌘,) abierto.
     pub(crate) settings: Option<SettingsModal>,
+    pub(crate) task_modal: Option<TaskModal>,
     pub(crate) nav: Option<NavMode>,
     pub(crate) shortcuts: Option<ShortcutsPanel>,
+    pub(crate) task_list: TaskListState,
+    pub(crate) next_cmd_id: u64,
+    pub(crate) launches: Launches,
+    pub(crate) pr_ops: PrOps,
+    pub(crate) close_ops: CloseOps,
     last_ime_area: Option<(i32, i32, i32, i32)>,
     pub started: Instant,
     last_tick: Option<Instant>,
@@ -245,6 +261,7 @@ pub fn run(
 
     let event_proxy = event_loop.create_proxy();
     let font_size_base = config.font_size;
+    let initial_ws = session.active_workspace().map(|w| w.id);
     let mut app = App {
         theme,
         palette,
@@ -287,8 +304,14 @@ pub fn run(
         find: None,
         find_memory: FindMemory::default(),
         settings: None,
+        task_modal: None,
         nav: None,
         shortcuts: None,
+        task_list: TaskListState::new(initial_ws),
+        next_cmd_id: 0,
+        launches: Launches::default(),
+        pr_ops: PrOps::default(),
+        close_ops: CloseOps::default(),
         last_ime_area: None,
         started: Instant::now(),
         last_tick: None,

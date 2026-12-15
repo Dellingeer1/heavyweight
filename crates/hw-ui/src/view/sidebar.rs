@@ -209,8 +209,8 @@ impl App {
                 idx,
                 name: w.name.clone(),
                 initials: w.initials(),
-                panes: w.tabs.iter().flat_map(|t| t.tree.leaves()).collect(),
-                ntabs: w.tabs.len(),
+                panes: w.all_tabs().flat_map(|t| t.tree.leaves()).collect(),
+                ntabs: w.all_tabs().count(),
             })
             .collect()
     }

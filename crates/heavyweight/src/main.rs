@@ -210,7 +210,10 @@ fn run_app(open: Option<PathBuf>) -> i32 {
             Config::default()
         }
     };
-    let session = persist::load(&paths::session_file()).unwrap_or_default();
+    let mut session = persist::load(&paths::session_file()).unwrap_or_default();
+    if let Some(tasks) = persist::load_tasks(&paths::tasks_file()) {
+        session.attach_tasks(tasks);
+    }
     match hw_ui::run(config, session, open, notice) {
         Ok(()) => 0,
         Err(e) => {

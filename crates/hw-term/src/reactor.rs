@@ -10,7 +10,9 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -42,15 +44,21 @@ const MAX_READ_PER_TURN: usize = 1024 * 1024;
 const AGENT_CHECK_DELAY: Duration = Duration::from_millis(250);
 /// Tiempo de gracia tras SIGHUP antes de SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(3);
+const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
 
+const KIND_SHIFT: u32 = 3;
+const KIND_MASK: usize = 0b111;
 const KIND_PTY: usize = 0;
 const KIND_PROC: usize = 1;
 const KIND_CLIENT: usize = 2;
 const KIND_SPECIAL: usize = 3;
-const KEY_LISTENER: usize = (1 << 2) | KIND_SPECIAL;
+const KIND_CMD_STDOUT: usize = 4;
+const KIND_CMD_STDERR: usize = 5;
+const KIND_CMD_PROC: usize = 6;
+const KEY_LISTENER: usize = (1 << KIND_SHIFT) | KIND_SPECIAL;
 
 fn key(id: u64, kind: usize) -> usize {
-    ((id as usize) << 2) | kind
+    ((id as usize) << KIND_SHIFT) | kind
 }
 
 pub type SharedTerm = Arc<FairMutex<Term<Listener>>>;
@@ -151,6 +159,15 @@ pub struct SpawnOptions {
     pub socket: PathBuf,
 }
 
+#[derive(Debug, Clone)]
+pub struct CommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+    pub timeout: Option<Duration>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentSession {
     pub kind: String,
@@ -196,6 +213,15 @@ pub enum ReactorEvent {
         client: u64,
         request: Request,
     },
+    CommandDone {
+        id: u64,
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+        truncated: bool,
+        timed_out: bool,
+        cancelled: bool,
+    },
     /// El reactor se detuvo por un error irrecuperable: ya no lee los PTY ni el
     /// socket. Es su último evento.
     Fatal {
@@ -232,6 +258,13 @@ pub enum Command {
     IpcReply {
         client: u64,
         response: Response,
+    },
+    RunCommand {
+        id: u64,
+        spec: Box<CommandSpec>,
+    },
+    CancelCommand {
+        id: u64,
     },
     SetPalette(Box<Palette>),
     Shutdown,
@@ -309,6 +342,8 @@ impl Reactor {
             panes: FxHashMap::default(),
             clients: FxHashMap::default(),
             next_client: 1,
+            bg_cmds: FxHashMap::default(),
+            next_cmd_slot: 1,
             uid: current_uid(),
             client_limit_warn: WarnThrottle::new(CLIENT_LIMIT_WARN_INTERVAL),
             listener,
@@ -384,6 +419,17 @@ impl Reactor {
 
     pub fn ipc_reply(&self, client: u64, response: Response) {
         self.send(Command::IpcReply { client, response });
+    }
+
+    pub fn run_command(&self, id: u64, spec: CommandSpec) {
+        self.send(Command::RunCommand {
+            id,
+            spec: Box::new(spec),
+        });
+    }
+
+    pub fn cancel_command(&self, id: u64) {
+        self.send(Command::CancelCommand { id });
     }
 
     pub fn set_palette(&self, palette: Palette) {
@@ -701,12 +747,45 @@ const MAX_CLIENT_LINE: usize = 1 << 20;
 const MAX_CLIENTS: usize = 64;
 const CLIENT_LIMIT_WARN_INTERVAL: Duration = Duration::from_secs(10);
 
+#[derive(Copy, Clone)]
+enum CmdStream {
+    Stdout,
+    Stderr,
+}
+
+struct BgCommand {
+    id: u64,
+    child: Child,
+    pid: i32,
+    stdout_pipe: Option<ChildStdout>,
+    stderr_pipe: Option<ChildStderr>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    truncated: bool,
+    timed_out: bool,
+    cancelled: bool,
+    exited: bool,
+    exit_code: Option<i32>,
+    deadline: Option<Instant>,
+}
+
+impl Drop for BgCommand {
+    fn drop(&mut self) {
+        if !self.exited {
+            kill_process_group(self.pid);
+            let _ = self.child.try_wait();
+        }
+    }
+}
+
 struct Inner {
     poller: Arc<Poller>,
     shared: Arc<Shared>,
     panes: FxHashMap<PaneId, RPane>,
     clients: FxHashMap<u64, Client>,
     next_client: u64,
+    bg_cmds: FxHashMap<u64, BgCommand>,
+    next_cmd_slot: u64,
     uid: u32,
     client_limit_warn: WarnThrottle,
     listener: Option<UnixListener>,
@@ -755,8 +834,8 @@ impl Inner {
             }
 
             for ev in events.iter() {
-                let id = (ev.key >> 2) as u64;
-                match ev.key & 3 {
+                let id = (ev.key >> KIND_SHIFT) as u64;
+                match ev.key & KIND_MASK {
                     KIND_PTY => {
                         let pane = PaneId(id);
                         if ev.readable {
@@ -778,6 +857,17 @@ impl Inner {
                             self.resume_client(id);
                         }
                     }
+                    KIND_CMD_STDOUT => {
+                        if ev.readable {
+                            self.read_cmd_pipe(id, CmdStream::Stdout);
+                        }
+                    }
+                    KIND_CMD_STDERR => {
+                        if ev.readable {
+                            self.read_cmd_pipe(id, CmdStream::Stderr);
+                        }
+                    }
+                    KIND_CMD_PROC => self.cmd_exited(id),
                     _ if ev.key == KEY_LISTENER => self.accept(),
                     _ => {}
                 }
@@ -807,6 +897,21 @@ impl Inner {
             // No esperar a los hijos: envía SIGHUP y suelta el master sin bloquear.
             p.pty.detach_on_shutdown();
         }
+        for (_, mut cmd) in self.bg_cmds.drain() {
+            if let Some(p) = cmd.stdout_pipe.take() {
+                let _ = self.poller.delete(&p);
+            }
+            if let Some(p) = cmd.stderr_pipe.take() {
+                let _ = self.poller.delete(&p);
+            }
+            if !cmd.exited {
+                kill_process_group(cmd.pid);
+                let _ = cmd.child.try_wait();
+                cmd.exited = true;
+            } else if cmd.pid > 0 {
+                unsafe { libc::kill(-cmd.pid, libc::SIGKILL) };
+            }
+        }
         if self.listener.is_some() {
             let _ = std::fs::remove_file(&self.socket);
         }
@@ -825,6 +930,9 @@ impl Inner {
         for p in self.panes.values() {
             consider(p.check_at);
             consider(p.parser.sync_timeout().sync_timeout());
+        }
+        for cmd in self.bg_cmds.values() {
+            consider(cmd.deadline);
         }
         best
     }
@@ -929,6 +1037,8 @@ impl Inner {
                 self.reply(client, &response);
                 self.resume_client(client);
             }
+            Command::RunCommand { id, spec } => self.spawn_bg_command(id, *spec),
+            Command::CancelCommand { id } => self.cancel_bg_command(id),
             Command::SetPalette(p) => self.palette = *p,
             Command::Shutdown => {}
             #[cfg(test)]
@@ -1154,6 +1264,21 @@ impl Inner {
             }
             false
         });
+        for cmd in self.bg_cmds.values_mut() {
+            if cmd.deadline.is_some_and(|t| t <= now) {
+                cmd.deadline = None;
+                if !cmd.cancelled && !cmd.timed_out {
+                    cmd.timed_out = true;
+                    if cmd.exited {
+                        if cmd.pid > 0 {
+                            unsafe { libc::kill(-cmd.pid, libc::SIGKILL) };
+                        }
+                    } else {
+                        kill_process_group(cmd.pid);
+                    }
+                }
+            }
+        }
         if !sync_done.is_empty() {
             self.shared.emit(|ob| {
                 for p in sync_done {
@@ -1563,6 +1688,309 @@ impl Inner {
     fn drop_client(&mut self, id: u64) {
         if let Some(c) = self.clients.remove(&id) {
             let _ = self.poller.delete(&c.stream);
+        }
+    }
+
+    fn spawn_bg_command(&mut self, id: u64, spec: CommandSpec) {
+        let mut proc_cmd = std::process::Command::new(&spec.program);
+        proc_cmd
+            .args(&spec.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        if let Some(cwd) = &spec.cwd {
+            proc_cmd.current_dir(cwd);
+        }
+        for (k, v) in &spec.env {
+            proc_cmd.env(k, v);
+        }
+
+        let mut child = match proc_cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                self.shared.emit(|ob| {
+                    ob.events.push(ReactorEvent::CommandDone {
+                        id,
+                        code: None,
+                        stdout: String::new(),
+                        stderr: e.to_string(),
+                        truncated: false,
+                        timed_out: false,
+                        cancelled: false,
+                    });
+                });
+                return;
+            }
+        };
+
+        let pid = child.id() as i32;
+        let slot = self.next_cmd_slot;
+        self.next_cmd_slot += 1;
+
+        let mut stdout_pipe = child.stdout.take();
+        if let Some(pipe) = &stdout_pipe {
+            let ok = set_fd_nonblocking(pipe.as_raw_fd()).is_ok()
+                && unsafe {
+                    self.poller.add_with_mode(
+                        pipe,
+                        Event::readable(key(slot, KIND_CMD_STDOUT)),
+                        PollMode::Level,
+                    )
+                }
+                .is_ok();
+            if !ok {
+                log::error!("registrar stdout de comando {id}");
+                stdout_pipe = None;
+            }
+        }
+
+        let mut stderr_pipe = child.stderr.take();
+        if let Some(pipe) = &stderr_pipe {
+            let ok = set_fd_nonblocking(pipe.as_raw_fd()).is_ok()
+                && unsafe {
+                    self.poller.add_with_mode(
+                        pipe,
+                        Event::readable(key(slot, KIND_CMD_STDERR)),
+                        PollMode::Level,
+                    )
+                }
+                .is_ok();
+            if !ok {
+                log::error!("registrar stderr de comando {id}");
+                stderr_pipe = None;
+            }
+        }
+
+        let proc_err_esrch = if let Some(nz) = std::num::NonZeroI32::new(pid) {
+            let filter = unsafe { Process::from_pid(nz, ProcessOps::Exit) };
+            match self
+                .poller
+                .add_filter(filter, key(slot, KIND_CMD_PROC), PollMode::Oneshot)
+            {
+                Ok(()) => None,
+                Err(e) => {
+                    log::debug!("vigilar salida de comando {id} (pid {pid}): {e}");
+                    Some(e.raw_os_error() == Some(libc::ESRCH))
+                }
+            }
+        } else {
+            Some(true)
+        };
+
+        let deadline = spec.timeout.map(|d| Instant::now() + d);
+        self.bg_cmds.insert(
+            slot,
+            BgCommand {
+                id,
+                child,
+                pid,
+                stdout_pipe,
+                stderr_pipe,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                truncated: false,
+                timed_out: false,
+                cancelled: false,
+                exited: false,
+                exit_code: None,
+                deadline,
+            },
+        );
+
+        if let Some(esrch) = proc_err_esrch {
+            self.reap_bg_command(slot, esrch);
+            self.drain_cmd_pipe(slot, CmdStream::Stdout);
+            self.drain_cmd_pipe(slot, CmdStream::Stderr);
+            self.maybe_finish_command(slot);
+        } else if child_already_exited(pid) {
+            self.reap_bg_command(slot, false);
+            self.drain_cmd_pipe(slot, CmdStream::Stdout);
+            self.drain_cmd_pipe(slot, CmdStream::Stderr);
+            self.maybe_finish_command(slot);
+        }
+    }
+
+    fn cancel_bg_command(&mut self, id: u64) {
+        let slots: Vec<u64> = self
+            .bg_cmds
+            .iter()
+            .filter_map(|(&slot, cmd)| (cmd.id == id).then_some(slot))
+            .collect();
+        for slot in slots {
+            if let Some(cmd) = self.bg_cmds.get_mut(&slot) {
+                if cmd.timed_out || cmd.cancelled {
+                    continue;
+                }
+                cmd.cancelled = true;
+                cmd.deadline = None;
+                if cmd.exited {
+                    if cmd.pid > 0 {
+                        unsafe { libc::kill(-cmd.pid, libc::SIGKILL) };
+                    }
+                } else {
+                    kill_process_group(cmd.pid);
+                }
+            }
+        }
+    }
+
+    fn drain_cmd_pipe(&mut self, slot: u64, stream: CmdStream) -> bool {
+        let Some(cmd) = self.bg_cmds.get_mut(&slot) else {
+            return false;
+        };
+        let mut total = 0usize;
+        let mut hit_eof = false;
+        loop {
+            let read_res = match stream {
+                CmdStream::Stdout => match cmd.stdout_pipe.as_mut() {
+                    Some(p) => p.read(&mut self.buf),
+                    None => return false,
+                },
+                CmdStream::Stderr => match cmd.stderr_pipe.as_mut() {
+                    Some(p) => p.read(&mut self.buf),
+                    None => return false,
+                },
+            };
+            match read_res {
+                Ok(0) => {
+                    hit_eof = true;
+                    break;
+                }
+                Ok(n) => {
+                    total += n;
+                    let out = match stream {
+                        CmdStream::Stdout => &mut cmd.stdout,
+                        CmdStream::Stderr => &mut cmd.stderr,
+                    };
+                    let remaining = MAX_COMMAND_OUTPUT.saturating_sub(out.len());
+                    if remaining > 0 {
+                        let take = n.min(remaining);
+                        out.extend_from_slice(&self.buf[..take]);
+                    }
+                    if n > remaining {
+                        cmd.truncated = true;
+                    }
+                    if total >= MAX_READ_PER_TURN {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    hit_eof = true;
+                    break;
+                }
+            }
+        }
+        if hit_eof {
+            match stream {
+                CmdStream::Stdout => {
+                    if let Some(p) = cmd.stdout_pipe.take() {
+                        let _ = self.poller.delete(&p);
+                    }
+                }
+                CmdStream::Stderr => {
+                    if let Some(p) = cmd.stderr_pipe.take() {
+                        let _ = self.poller.delete(&p);
+                    }
+                }
+            }
+        }
+        hit_eof
+    }
+
+    fn read_cmd_pipe(&mut self, slot: u64, stream: CmdStream) {
+        let hit_eof = self.drain_cmd_pipe(slot, stream);
+        if hit_eof {
+            if self
+                .bg_cmds
+                .get(&slot)
+                .is_some_and(|c| !c.exited && child_already_exited(c.pid))
+            {
+                self.reap_bg_command(slot, false);
+            }
+            self.maybe_finish_command(slot);
+        }
+    }
+
+    fn cmd_exited(&mut self, slot: u64) {
+        if !self.bg_cmds.contains_key(&slot) {
+            return;
+        }
+        self.reap_bg_command(slot, true);
+        self.drain_cmd_pipe(slot, CmdStream::Stdout);
+        self.drain_cmd_pipe(slot, CmdStream::Stderr);
+        self.maybe_finish_command(slot);
+    }
+
+    fn reap_bg_command(&mut self, slot: u64, wait_if_needed: bool) {
+        let Some(cmd) = self.bg_cmds.get_mut(&slot) else {
+            return;
+        };
+        if cmd.exited {
+            return;
+        }
+        match cmd.child.try_wait() {
+            Ok(Some(status)) => {
+                cmd.exited = true;
+                cmd.exit_code = status.code();
+            }
+            Ok(None) if wait_if_needed => {
+                if let Ok(status) = cmd.child.wait() {
+                    cmd.exited = true;
+                    cmd.exit_code = status.code();
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                cmd.exited = true;
+            }
+        }
+    }
+
+    fn maybe_finish_command(&mut self, slot: u64) {
+        let ready = self
+            .bg_cmds
+            .get(&slot)
+            .is_some_and(|c| c.exited && c.stdout_pipe.is_none() && c.stderr_pipe.is_none());
+        if !ready {
+            return;
+        }
+        if let Some(cmd) = self.bg_cmds.remove(&slot) {
+            let stdout = String::from_utf8_lossy(&cmd.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&cmd.stderr).into_owned();
+            self.shared.emit(|ob| {
+                ob.events.push(ReactorEvent::CommandDone {
+                    id: cmd.id,
+                    code: cmd.exit_code,
+                    stdout,
+                    stderr,
+                    truncated: cmd.truncated,
+                    timed_out: cmd.timed_out,
+                    cancelled: cmd.cancelled,
+                });
+            });
+        }
+    }
+}
+
+fn set_fd_nonblocking(fd: libc::c_int) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn kill_process_group(pid: i32) {
+    if pid > 0 {
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
         }
     }
 }
@@ -1988,6 +2416,7 @@ mod tests {
         let entry = hw_core::ipc::PaneEntry {
             pane: 1,
             workspace: "proyecto".into(),
+            task: None,
             tab: 1,
             cwd: "/Users/usuario/Proyectos/proyecto/crates/modulo".into(),
             title: "zsh — ~/Proyectos/proyecto".into(),
@@ -2375,5 +2804,328 @@ mod tests {
         drop(clients);
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    struct CmdResult {
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+        truncated: bool,
+        timed_out: bool,
+        cancelled: bool,
+    }
+
+    fn start_test_reactor(tag: &str) -> (PathBuf, Reactor, Arc<AtomicUsize>) {
+        let dir = std::env::temp_dir().join(format!("hw-reactor-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("t.sock");
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = wakes.clone();
+        let reactor = Reactor::start(
+            Box::new(move || {
+                w.fetch_add(1, Ordering::SeqCst);
+            }),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        (dir, reactor, wakes)
+    }
+
+    fn wait_command_done(reactor: &Reactor, target_id: u64, timeout: Duration) -> CmdResult {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            for ev in reactor.take().events {
+                if let ReactorEvent::CommandDone {
+                    id,
+                    code,
+                    stdout,
+                    stderr,
+                    truncated,
+                    timed_out,
+                    cancelled,
+                } = ev
+                    && id == target_id
+                {
+                    return CmdResult {
+                        code,
+                        stdout,
+                        stderr,
+                        truncated,
+                        timed_out,
+                        cancelled,
+                    };
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timeout esperando CommandDone para id {target_id}");
+    }
+
+    #[test]
+    fn bg_command_echo_stdout() {
+        let (dir, reactor, wakes) = start_test_reactor("cmd-echo");
+        reactor.run_command(
+            1,
+            CommandSpec {
+                program: "/bin/echo".into(),
+                args: vec!["hola".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: None,
+            },
+        );
+        let res = wait_command_done(&reactor, 1, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert_eq!(res.stdout, "hola\n");
+        assert!(res.stderr.is_empty());
+        assert!(!res.truncated);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        assert!(wakes.load(Ordering::SeqCst) >= 1);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_stderr_and_exit_code() {
+        let (dir, reactor, _) = start_test_reactor("cmd-stderr");
+        reactor.run_command(
+            2,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo err >&2; exit 3".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: None,
+            },
+        );
+        let res = wait_command_done(&reactor, 2, Duration::from_secs(5));
+        assert_eq!(res.code, Some(3));
+        assert!(res.stdout.is_empty());
+        assert_eq!(res.stderr, "err\n");
+        assert!(!res.truncated);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_respects_cwd() {
+        let (dir, reactor, _) = start_test_reactor("cmd-cwd");
+        let workdir = dir.join("sub");
+        std::fs::create_dir_all(&workdir).unwrap();
+        let expected = std::fs::canonicalize(&workdir).unwrap();
+        reactor.run_command(
+            3,
+            CommandSpec {
+                program: "/bin/pwd".into(),
+                args: Vec::new(),
+                cwd: Some(workdir),
+                env: Vec::new(),
+                timeout: None,
+            },
+        );
+        let res = wait_command_done(&reactor, 3, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert_eq!(PathBuf::from(res.stdout.trim()), expected);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_passes_extra_env() {
+        let (dir, reactor, _) = start_test_reactor("cmd-env");
+        reactor.run_command(
+            4,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "printf '%s' \"$HW_TEST_EXTRA_VAR\"".into()],
+                cwd: None,
+                env: vec![("HW_TEST_EXTRA_VAR".into(), "valor-ok".into())],
+                timeout: None,
+            },
+        );
+        let res = wait_command_done(&reactor, 4, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert_eq!(res.stdout, "valor-ok");
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_truncates_large_output() {
+        let (dir, reactor, _) = start_test_reactor("cmd-trunc");
+        reactor.run_command(
+            5,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "dd if=/dev/zero bs=65536 count=20 2>/dev/null".into(),
+                ],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(5)),
+            },
+        );
+        let res = wait_command_done(&reactor, 5, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert!(res.truncated);
+        assert_eq!(res.stdout.len(), MAX_COMMAND_OUTPUT);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_timeout_kills_process_group() {
+        let (dir, reactor, _) = start_test_reactor("cmd-timeout");
+        let start = Instant::now();
+        reactor.run_command(
+            6,
+            CommandSpec {
+                program: "/bin/sleep".into(),
+                args: vec!["5".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_millis(150)),
+            },
+        );
+        let res = wait_command_done(&reactor, 6, Duration::from_secs(3));
+        let elapsed = start.elapsed();
+        assert!(res.timed_out);
+        assert!(!res.cancelled);
+        assert_eq!(res.code, None);
+        assert!(elapsed < Duration::from_secs(2), "tardó {elapsed:?}");
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_cancel_kills_process_group_and_ignores_unknown() {
+        let (dir, reactor, _) = start_test_reactor("cmd-cancel");
+        reactor.cancel_command(999_999);
+        let start = Instant::now();
+        reactor.run_command(
+            7,
+            CommandSpec {
+                program: "/bin/sleep".into(),
+                args: vec!["5".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(10)),
+            },
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        reactor.cancel_command(7);
+        let res = wait_command_done(&reactor, 7, Duration::from_secs(3));
+        let elapsed = start.elapsed();
+        assert!(res.cancelled);
+        assert!(!res.timed_out);
+        assert_eq!(res.code, None);
+        assert!(elapsed < Duration::from_secs(2), "tardó {elapsed:?}");
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_nonexistent_program_emits_error() {
+        let (dir, reactor, _) = start_test_reactor("cmd-missing");
+        reactor.run_command(
+            8,
+            CommandSpec {
+                program: "/nonexistent/hw-programa-inexistente".into(),
+                args: Vec::new(),
+                cwd: None,
+                env: Vec::new(),
+                timeout: None,
+            },
+        );
+        let res = wait_command_done(&reactor, 8, Duration::from_secs(5));
+        assert_eq!(res.code, None);
+        assert!(res.stdout.is_empty());
+        assert!(!res.stderr.is_empty());
+        assert!(!res.truncated);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_reaps_child_without_zombies() {
+        let (dir, reactor, _) = start_test_reactor("cmd-reap");
+        reactor.run_command(
+            9,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo $$".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: None,
+            },
+        );
+        let res = wait_command_done(&reactor, 9, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        let pid: i32 = res.stdout.trim().parse().unwrap();
+        let mut status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        assert_eq!(rc, -1);
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_timeout_kills_grandchild_and_leaves_no_idle_timer() {
+        let (dir, reactor, _) = start_test_reactor("cmd-pgrp");
+        let pid_file = dir.join("grandchild.pid");
+        let script = format!("sleep 30 & echo $! > '{}' ; wait", pid_file.display());
+        reactor.run_command(
+            10,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_millis(200)),
+            },
+        );
+        let res = wait_command_done(&reactor, 10, Duration::from_secs(3));
+        assert!(res.timed_out);
+        assert_eq!(res.code, None);
+        if let Ok(raw) = std::fs::read_to_string(&pid_file)
+            && let Ok(gpid) = raw.trim().parse::<i32>()
+        {
+            assert_ne!(unsafe { libc::kill(gpid, 0) }, 0);
+        }
+
+        let wakeups_before = reactor
+            .stats()
+            .into_iter()
+            .find(|(k, _)| *k == "reactor_poll_wakeups")
+            .unwrap()
+            .1;
+        std::thread::sleep(Duration::from_millis(120));
+        let wakeups_after = reactor
+            .stats()
+            .into_iter()
+            .find(|(k, _)| *k == "reactor_poll_wakeups")
+            .unwrap()
+            .1;
+        assert!(
+            wakeups_after - wakeups_before < 5,
+            "wakeups inesperados en reposo: {wakeups_before} -> {wakeups_after}"
+        );
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

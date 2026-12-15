@@ -31,7 +31,7 @@ impl App {
             self.session
                 .workspaces
                 .get(e.workspace)
-                .is_some_and(|w| w.tabs.iter().any(|t| t.id == e.tab_id))
+                .is_some_and(|w| w.find_tab(e.tab_id).is_some())
         });
         if !valid {
             self.tab_edit = None;
@@ -45,7 +45,7 @@ impl App {
         let Some(ws) = self.session.workspaces.get(ws_idx) else {
             return;
         };
-        let Some(tab) = ws.tabs.get(tab_idx) else {
+        let Some(tab) = ws.current_tabs().get(tab_idx) else {
             return;
         };
         let initial = tab
@@ -54,7 +54,7 @@ impl App {
             .unwrap_or_else(|| self.tab_label_for(tab, Some(&ws.name)));
         let tab_id = tab.id;
         if let Some(ws_mut) = self.session.workspaces.get_mut(ws_idx) {
-            ws_mut.active_tab = tab_idx;
+            ws_mut.set_current_active(tab_idx);
         }
         self.tab_edit = Some(TabEdit::new(ws_idx, tab_id, &initial));
         self.preedit = None;
@@ -64,9 +64,9 @@ impl App {
     pub(crate) fn start_tab_rename_active(&mut self) {
         let ws_idx = self.session.active;
         if let Some(ws) = self.session.workspaces.get(ws_idx)
-            && ws.active_tab < ws.tabs.len()
+            && let Some(tab_idx) = ws.current_active_index()
         {
-            self.start_tab_rename(ws_idx, ws.active_tab);
+            self.start_tab_rename(ws_idx, tab_idx);
         }
     }
 
@@ -78,7 +78,7 @@ impl App {
         let trimmed = edit.line.text().trim();
         let next = (!trimmed.is_empty()).then(|| trimmed.to_string());
         if let Some(ws) = self.session.workspaces.get_mut(edit.workspace)
-            && let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == edit.tab_id)
+            && let Some(tab) = ws.find_tab_mut(edit.tab_id)
             && tab.name != next
         {
             tab.name = next;

@@ -5,11 +5,12 @@ use std::time::Instant;
 
 use hw_core::agent::display_name;
 use hw_core::theme::Color;
-use hw_core::{AgentStatus, PaneId, Rect, SplitDir};
+use hw_core::{AgentStatus, PaneId, Rect, SplitDir, TaskId, WorkspaceView};
 use hw_render::{FontStyle, Layer, Rgba, Scene};
 
 use crate::App;
 use crate::keys::Action;
+use crate::task_modal::ModalFocus;
 use crate::term_view::{self, Ctx};
 
 mod find_bar;
@@ -19,6 +20,8 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod tabs;
+mod task_list;
+mod task_modal;
 mod titles;
 
 use titles::agent_chat_title;
@@ -63,7 +66,21 @@ pub enum Hit {
     SettingsOpenConfig,
     ShortcutsBackdrop,
     ShortcutsCard,
+    TaskModalBackdrop,
+    TaskModalCard,
+    TaskModalField(ModalFocus),
+    TaskModalToggle,
+    TaskModalCreate,
+    TaskModalCancel,
     UpdateIndicator,
+    TaskRow(TaskId),
+    TaskNew,
+    TaskPrincipal,
+    TaskLaunch {
+        id: TaskId,
+        prompt: bool,
+    },
+    BackToList,
 }
 
 impl Hit {
@@ -78,6 +95,9 @@ impl Hit {
                 | Hit::SettingsCard
                 | Hit::ShortcutsBackdrop
                 | Hit::ShortcutsCard
+                | Hit::TaskModalBackdrop
+                | Hit::TaskModalCard
+                | Hit::TaskModalField(_)
         )
     }
 
@@ -92,11 +112,14 @@ impl Hit {
             Hit::Divider { .. } => 2,
             Hit::Tab(_) => 3,
             Hit::FindRegex => 5,
-            Hit::SettingsBackdrop => 10,
-            Hit::SettingsCard => 11,
-            Hit::SettingsToggle(_) | Hit::SettingsOpenConfig => 12,
-            Hit::ShortcutsBackdrop => 10,
-            Hit::ShortcutsCard => 11,
+            Hit::SettingsBackdrop | Hit::ShortcutsBackdrop | Hit::TaskModalBackdrop => 10,
+            Hit::SettingsCard | Hit::ShortcutsCard | Hit::TaskModalCard => 11,
+            Hit::SettingsToggle(_)
+            | Hit::SettingsOpenConfig
+            | Hit::TaskModalField(_)
+            | Hit::TaskModalToggle
+            | Hit::TaskModalCreate
+            | Hit::TaskModalCancel => 12,
             _ => 4,
         }
     }
@@ -355,7 +378,7 @@ impl App {
     pub fn agent_rows(&self) -> Vec<AgentRow> {
         let mut rows = Vec::new();
         for w in &self.session.workspaces {
-            for (ti, t) in w.tabs.iter().enumerate() {
+            for (_, ti, t) in w.all_tabs_with_context() {
                 for p in t.tree.leaves() {
                     if let Some(a) = self.panes.get(&p).and_then(|pu| pu.agent.as_ref()) {
                         rows.push(AgentRow {
@@ -488,12 +511,19 @@ impl App {
         }
         if self.session.workspaces.is_empty() {
             self.draw_empty(&mut base, main);
-        } else if let Some(ws) = self.session.active_workspace()
-            && ws.active_tab().is_none()
-        {
-            let name = ws.name.clone();
-            let path = hw_core::paths::tildify(&ws.root);
-            self.draw_empty_workspace(&mut base, &mut hits, main, &name, &path);
+        } else if let Some(ws) = self.session.active_workspace() {
+            match ws.view {
+                WorkspaceView::List => self.draw_task_list(&mut base, &mut hits, main),
+                WorkspaceView::Task(id) if ws.active_tab().is_none() => {
+                    self.draw_task_detail(&mut base, &mut hits, main, id);
+                }
+                WorkspaceView::Principal if ws.active_tab().is_none() => {
+                    let name = ws.name.clone();
+                    let path = hw_core::paths::tildify(&ws.root);
+                    self.draw_empty_workspace(&mut base, &mut hits, main, &name, &path);
+                }
+                _ => {}
+            }
         }
 
         // ---------------------------------------------------- overlays
@@ -504,6 +534,7 @@ impl App {
         }
         // Con un campo de texto abierto, el preedit se dibuja en el campo.
         if self.tab_edit.is_none()
+            && self.task_modal.is_none()
             && self.find.is_none()
             && self.settings.is_none()
             && !self.keyboard_captured()
@@ -521,6 +552,10 @@ impl App {
             let mut modal = Layer::default();
             self.draw_settings(&mut modal, &mut hits);
             layers.push(modal);
+        } else if self.task_modal.is_some() {
+            let mut modal = Layer::default();
+            self.draw_task_modal(&mut modal, &mut hits);
+            layers.push(modal);
         } else if self.shortcuts.is_some() {
             let mut modal = Layer::default();
             self.draw_shortcuts(&mut modal, &mut hits);
@@ -531,7 +566,7 @@ impl App {
         {
             let msg = toast.msg.clone();
             let accent = toast.accent;
-            if self.settings.is_some() || self.shortcuts.is_some() {
+            if self.settings.is_some() || self.task_modal.is_some() || self.shortcuts.is_some() {
                 let mut top = Layer::default();
                 self.draw_toast(&mut top, main, &msg, accent);
                 layers.push(top);
@@ -741,7 +776,7 @@ impl App {
         }
     }
 
-    fn shortcut_line(&self, action: Action, label: &str) -> String {
+    pub(super) fn shortcut_line(&self, action: Action, label: &str) -> String {
         match self.keymap.chord_for(action) {
             Some(c) => format!("{}  {label}", c.to_symbols()),
             None => label.to_string(),
@@ -922,6 +957,54 @@ mod tests {
         assert!(!Hit::SettingsCard.is_button());
         assert!(Hit::SettingsToggle(0).is_button());
         assert!(Hit::SettingsOpenConfig.is_button());
+    }
+
+    #[test]
+    fn hit_test_task_modal_layers_and_buttons() {
+        use crate::task_modal::ModalFocus;
+
+        let hits = vec![
+            hb(0.0, 0.0, 200.0, 140.0, Hit::Pane(PaneId(1))),
+            hb(0.0, 0.0, 200.0, 140.0, Hit::TaskModalBackdrop),
+            hb(20.0, 10.0, 160.0, 120.0, Hit::TaskModalCard),
+            hb(
+                30.0,
+                30.0,
+                140.0,
+                20.0,
+                Hit::TaskModalField(ModalFocus::Title),
+            ),
+            hb(
+                30.0,
+                55.0,
+                140.0,
+                30.0,
+                Hit::TaskModalField(ModalFocus::Description),
+            ),
+            hb(30.0, 90.0, 140.0, 16.0, Hit::TaskModalToggle),
+            hb(80.0, 110.0, 40.0, 16.0, Hit::TaskModalCancel),
+            hb(125.0, 110.0, 45.0, 16.0, Hit::TaskModalCreate),
+        ];
+        assert_eq!(hit_test(&hits, 5.0, 5.0), Some(Hit::TaskModalBackdrop));
+        assert_eq!(hit_test(&hits, 25.0, 15.0), Some(Hit::TaskModalCard));
+        assert_eq!(
+            hit_test(&hits, 50.0, 40.0),
+            Some(Hit::TaskModalField(ModalFocus::Title))
+        );
+        assert_eq!(
+            hit_test(&hits, 50.0, 70.0),
+            Some(Hit::TaskModalField(ModalFocus::Description))
+        );
+        assert_eq!(hit_test(&hits, 50.0, 95.0), Some(Hit::TaskModalToggle));
+        assert_eq!(hit_test(&hits, 90.0, 115.0), Some(Hit::TaskModalCancel));
+        assert_eq!(hit_test(&hits, 140.0, 115.0), Some(Hit::TaskModalCreate));
+        assert!(!Hit::TaskModalBackdrop.is_button());
+        assert!(!Hit::TaskModalCard.is_button());
+        assert!(!Hit::TaskModalField(ModalFocus::Title).is_button());
+        assert!(!Hit::TaskModalField(ModalFocus::Description).is_button());
+        assert!(Hit::TaskModalToggle.is_button());
+        assert!(Hit::TaskModalCancel.is_button());
+        assert!(Hit::TaskModalCreate.is_button());
     }
 
     #[test]

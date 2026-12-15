@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–I). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–J). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -112,6 +112,9 @@ dibujando, no contra el reposo.
 ---
 
 ## Bloque A: Preparación y reposo
+
+> **Tareas:** las pruebas de este bloque corren sin tareas en la sesión. La lista
+> de tareas (`⌘L`) y el modal de nueva tarea se miden en el bloque J (J1).
 
 ### E0.1 Compilación y tests
 ```sh
@@ -469,6 +472,10 @@ $H stop
 
 ## Bloque D: Arranque y sesión
 
+> **Tareas:** las pruebas de este bloque no tienen tareas. `tasks.json` se lee al
+> arrancar y se guarda con la sesión; su reinicio y un archivo ilegible están en
+> J6. La migración (E4.8) no copia `tasks.json`: Vord no tenía tareas.
+
 ### E4.1 Arranque tibio ×5
 ```sh
 for i in 1 2 3 4 5; do $H start | tee -a test-results/startup.txt; sleep 1; $H stop >/dev/null; done
@@ -707,6 +714,12 @@ PASS:
 
 ## Bloque E: Agentes
 
+> **Tareas:** el estado de una fila de la lista es el de la terminal principal de
+> la tarea, con el mismo detector. Para probarlo, crea una tarea con
+> `agent = "ninguno"` (bloque J) y, en su pestaña principal, ejecuta
+> `$H run PANE "HEAVYWEIGHT_AGENT=claude exec python3 $PWD/scripts/fake_agent.py --cycle working:5,blocked:3,idle:4"`.
+> La fila debe pasar por trabajando, necesita input y en reposo.
+
 ### E5.1 Latencia de detección
 ```sh
 $H start; sleep 2; D=/tmp/hw-test-$USER
@@ -790,6 +803,12 @@ $H stop
 ```
 
 ## Bloque F: IPC y ciclo de vida de procesos
+
+> **Tareas:** `git fetch`, `git worktree add|remove|prune`, `git push`,
+> `git rev-list`, `git status` y `gh` corren como hijos del reactor. Tras cada
+> operación, `metrics` debe dar `zombies == 0` y no debe quedar ningún proceso
+> `git` ni `gh` (`children` cuenta solo las terminales vivas). Lo prueban J3, J4,
+> J5 y J7.
 
 ### E6.1 a E6.5 Robustez del socket
 ```sh
@@ -1517,6 +1536,250 @@ $H stop
 ```
 PASS: no crashea, responde al ping y, al terminar la carga, vuelve a `cpu_pct <= 0.5`. Reportar `footprint`, `threads`, `fds`, la latencia con 100 panes en reposo y con 20 `cat` simultáneos, y `max_reactor_turn_us`.
 
+## Bloque J: Tareas
+
+Prueba la lista de tareas, el modal de nueva tarea, el lanzamiento con worktree,
+la creación del PR, el cierre y la persistencia. Las pantallas y teclas son las
+de la sección «Tareas» del README.
+
+**Seguridad de este bloque.** Ninguna prueba debe arrancar Claude Code: con la
+configuración por defecto, `l` ejecutaría `claude` de verdad. Por eso todas usan
+`agent = "ninguno"`, que deja una terminal de shell (la barra muestra
+`Agente no soportado: ninguno`). Los repos de prueba y su remoto están en
+`/tmp/hw-test-$USER`; ningún paso usa la red ni GitHub.
+
+### J0 Preparación común
+Se hace antes de J1, J3, J5, J6 y J7 (instancia limpia). J2 continúa sobre la
+instancia de J1, y J4 sobre la de J3. `start` borra `/tmp/hw-test-$USER`, así que
+la configuración va en `test-results/input/` y los repos se crean después de
+arrancar.
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER
+$H stop
+mkdir -p test-results/input
+cat > test-results/input/j-config.toml <<EOF
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+scrollback = 5000
+
+[tasks]
+agent = "ninguno"
+worktrees_dir = "$D/wt"
+EOF
+$H start --config test-results/input/j-config.toml; sleep 2; $H raise
+mkdir -p $D/fx
+git init -q -b main $D/fx/proj
+git -C $D/fx/proj -c user.name=qa -c user.email=qa@example.invalid commit -q --allow-empty -m init
+git init -q --bare $D/fx/origin.git
+git -C $D/fx/proj remote add origin $D/fx/origin.git
+git -C $D/fx/proj push -q -u origin main
+$H cli open $D/fx/proj; sleep 1
+```
+
+### J1 Reposo con la lista de tareas y el modal abiertos
+Siembra 10 tareas pendientes (sin worktree ni procesos) y mide la lista y el modal
+de nueva tarea.
+```sh
+$H cli key cmd+l; sleep 0.5
+for i in $(seq 1 10); do $H cli key n; $H cli type "Tarea $i"; $H cli key enter; sleep 0.3; done
+sleep 0.5
+for i in 1 2 3; do $H metrics 10; done                      # lista con 10 pendientes
+$H cli key n; sleep 0.5                                     # modal abierto
+for i in 1 2 3; do $H metrics 10; done
+$H cli key escape; sleep 0.5; $H metrics 10                 # al cerrarlo
+```
+PASS (mediana), en la lista y con el modal: `frames == 0`, `cpu_pct <= 0.5`,
+`idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`.
+
+### J2 Crear y borrar tareas pendientes
+La app no permite editar una tarea: se prueban la validación del título, Cancelar,
+una descripción de varias líneas y el borrado. Continúa sobre la instancia de J1
+(la lista debe estar abierta; si no, `cmd+l`).
+```sh
+$H cli key n; $H cli key enter; sleep 0.5                   # sin título: no crea y avisa
+$H cli key escape
+$H cli key n; $H cli type "Refactor de auth"; $H cli key tab
+$H cli type "primera línea"; $H cli key shift+enter; $H cli type "segunda línea"
+$H cli key tab; $H cli key space; $H cli key space          # «Lanzar ahora»: encendido y apagado
+$H cli key tab; $H cli key enter                            # Crear
+$H cli key n; $H cli type "Para cancelar"; $H cli key escape
+sleep 3                                                     # guardado con debounce de 2 s
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); t=[x for p in d["projects"] for x in p["tasks"]]; print(len(t), [(x["title"], x["status"], x["description"]) for x in t if "auth" in x["title"]], [x["title"] for x in t if "cancelar" in x["title"]])' $D/cfg/heavyweight/tasks.json
+$H cli key backspace; sleep 0.3; $H cli key backspace; sleep 3    # ⌫ ⌫ borra la seleccionada («Refactor de auth»)
+$H cli key d; sleep 0.3; $H cli key d; sleep 3              # d d borra otra (pide repetir)
+sleep 3
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len([x for p in d["projects"] for x in p["tasks"]]))' $D/cfg/heavyweight/tasks.json
+```
+PASS: tras crear «Refactor de auth» y «Para cancelar» y cancelar esta última,
+`tasks.json` tiene 11 tareas; «Refactor de auth» es `pending` con la descripción
+`primera línea\nsegunda línea` y ninguna se llama «Para cancelar». Tras ⌫⌫ y dd
+quedan 9. El primer intento con el título vacío muestra el aviso «La tarea
+necesita un título» y no crea nada (`snapshot` si hace falta verlo).
+
+### J3 Lanzar una tarea sobre el repo de prueba
+Partir de J0. `origin` es el repo bare local: el fetch funciona sin red.
+```sh
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Arreglar login"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 2; $H snapshot j3-lanzada; sleep 6      # aviso «Agente no soportado: ninguno»
+git -C $D/fx/proj worktree list                             # $D/wt/proj/arreglar-login con [hw/arreglar-login]
+git -C $D/fx/proj for-each-ref --format='%(refname:short) [%(upstream:short)]' refs/heads/hw/   # sin upstream
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p["focused"]) for p in json.load(sys.stdin)["panes"]])'
+```
+Sin red: el fetch falla y avisa, pero el lanzamiento sigue.
+```sh
+git -C $D/fx/proj remote set-url origin $D/fx/no-existe.git
+$H cli key cmd+l; sleep 0.5                                 # volver a la lista (si ya está, omitir; mirar snapshot)
+$H cli key n; $H cli type "Sin red"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 2; $H snapshot j3-sin-red; sleep 4
+$H log 200 | grep "aviso: Sin conexión"
+git -C $D/fx/proj remote set-url origin $D/fx/origin.git
+git -C $D/fx/proj worktree list
+```
+PASS: la rama es `hw/<título>` (`hw/arreglar-login`, `hw/sin-red`), creada con
+`--no-track` (sin upstream); el worktree está en `$D/wt/proj/<nombre>`; la vista
+cambia a la tarea (con `← Tareas`) porque se lanzó desde la lista; la pestaña
+principal tiene como cwd el worktree; sin red se registra en el log el aviso
+«Sin conexión: se usa la última copia de la rama base» (con `agent = "ninguno"` el
+aviso «Agente no soportado: ninguno» lo tapa en pantalla, por eso se verifica en el
+log) y `sin-red` se crea igual. Con `agent = "ninguno"` no aparece ningún proceso
+`claude`.
+
+### J4 Crear el PR con un remoto que no es GitHub
+Continúa sobre la instancia de J3. El remoto es un repo bare local: no se llama a
+`gh`, y el PR no puede crearse, así que la app sube la rama y avisa.
+```sh
+WT=$D/wt/proj/arreglar-login
+echo sucio > $WT/sucio.txt
+$H cli key cmd+l; sleep 0.5                                 # lista; seleccionar «Arreglar login» con j/k (mirar snapshot)
+$H cli key r; sleep 1; $H snapshot j4-sucio                 # «Hay cambios sin commitear…»
+git -C $D/fx/origin.git branch --list 'hw/*'                # vacío: no se subió nada
+rm $WT/sucio.txt
+echo fix > $WT/login.txt
+git -C $WT add login.txt
+git -C $WT -c user.name=qa -c user.email=qa@example.invalid commit -q -m "Arreglar login"
+$H cli key r; sleep 4; $H snapshot j4-subida                # «Rama hw/arreglar-login subida; crea el PR en tu servidor»
+$H log 200 | grep "aviso: Rama hw/arreglar-login subida"
+git -C $D/fx/origin.git branch --list 'hw/*'                # hw/arreglar-login
+$H cli key o; sleep 0.5; $H snapshot j4-sin-pr              # «La tarea no tiene PR»
+```
+Después, con «Sin red» seleccionada (sin commits nuevos): `$H cli key r` y
+`sleep 2`.
+PASS: con cambios sin commitear no se sube nada y el aviso es «Hay cambios sin
+commitear: pide al agente que los commitee»; con el commit, la rama llega al bare
+(`hw/arreglar-login`), el aviso de subida se verifica en el log (puede haber
+expirado en la captura) y la tarea sigue «activa» (no pasa a «con PR»); `o` avisa
+«La tarea no tiene PR»; la tarea sin commits nuevos avisa «La rama no tiene commits
+nuevos respecto de origin/main» y no crea `hw/sin-red` en el remoto.
+
+### J5 Cerrar, descartar y limpieza
+Partir de J0. Se lanzan tres tareas: «Cierre limpio», «Con cambios» y
+«Carpeta borrada». La fila seleccionada cambia al lanzar (las activas van antes que
+las pendientes): comprobar la selección con `snapshot` antes de cada `c` o `x`.
+```sh
+$H cli key cmd+l; sleep 0.5
+FDS0=$($H metrics 3 | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fds"])')
+for T in "Cierre limpio" "Con cambios" "Carpeta borrada"; do
+  $H cli key n; $H cli type "$T"; $H cli key enter; sleep 0.5
+  $H cli key l; sleep 8
+  $H cli key cmd+l; sleep 0.5
+done
+# A: limpia. Cierre en dos pasos: el primero avisa, el segundo cierra.
+$H cli key c; sleep 0.3; $H cli key c; sleep 3              # «Tarea cerrada: Cierre limpio»
+git -C $D/fx/proj worktree list                             # no aparece cierre-limpio
+git -C $D/fx/proj branch --list 'hw/*'                      # hw/cierre-limpio sigue
+# B: con cambios sin commitear. «c» avisa y no toca nada; «x» descarta.
+echo sucio > $D/wt/proj/con-cambios/sucio.txt
+$H cli key c; sleep 0.3; $H cli key c; sleep 2              # «El worktree tiene cambios: descarta la tarea para quitarlo igual»
+test -d $D/wt/proj/con-cambios && echo "intacto"
+$H cli key x; sleep 0.3; $H cli key x; sleep 3              # «Tarea descartada: Con cambios»
+test ! -d $D/wt/proj/con-cambios && echo "quitado"
+git -C $D/fx/proj branch --list 'hw/*'                      # hw/con-cambios sigue
+# C: carpeta borrada a mano: «c» hace prune y cierra igual.
+rm -rf $D/wt/proj/carpeta-borrada
+$H cli key c; sleep 0.3; $H cli key c; sleep 3              # «Tarea cerrada: Carpeta borrada»
+$H log 300 | grep "git worktree prune"                      # «git worktree prune terminado» solo si remove falló (git antiguo); con git reciente puede no salir
+git -C $D/fx/proj worktree list                             # no aparece carpeta-borrada
+$H metrics 5                                                # children, zombies y fds
+$H cli stats | python3 -I -c 'import json,sys; print("panes_spawned", json.load(sys.stdin)["panes_spawned"])'
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(x["title"], x["status"]) for p in d["projects"] for x in p["tasks"]])' $D/cfg/heavyweight/tasks.json
+```
+Nota: el `sleep` tras cada cierre da margen al proceso de `git`; si la fila
+seleccionada no es la esperada, parar y revisar con `snapshot`.
+
+PASS: «Cierre limpio» sale de `worktree list` y queda `closed`; dos `c` sobre
+«Con cambios» avisan y dejan el worktree intacto, y `x` lo quita; las tres ramas
+`hw/*` siguen existiendo (Heavyweight no borra ramas); «Carpeta borrada» se
+cierra igual y sale de `worktree list`, ya sea porque `git worktree remove` la
+quita directamente (git reciente) o por el `git worktree prune` que la app lanza
+cuando `remove` responde «is not a working tree» (entonces el log tiene
+`git worktree prune terminado`). `zombies == 0`, `children` no supera
+`panes_spawned` (solo quedan las terminales vivas) y `fds` vuelve a `$FDS0` ±2.
+Si `git worktree remove` falla con otro mensaje ante la carpeta borrada y la
+tarea no se cierra, es un hallazgo.
+
+### J6 Persistencia: reinicio y tasks.json ilegible
+Partir de J0 y lanzar «Persistente», que queda en su vista de tarea.
+```sh
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Persistente"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 8
+sleep 3                                                     # guardado (debounce de 2 s)
+$H stop
+$H start --keep-session --config test-results/input/j-config.toml; sleep 2; $H raise
+$H snapshot j6-reinicio                                     # vista de la tarea, con «← Tareas»
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"]) for p in json.load(sys.stdin)["panes"]])'
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(x["title"], x["status"], x["branch"]) for p in d["projects"] for x in p["tasks"]])' $D/cfg/heavyweight/tasks.json
+$H stop
+echo '{basura' > $D/cfg/heavyweight/tasks.json
+$H start --keep-session --config test-results/input/j-config.toml; sleep 2
+ls $D/cfg/heavyweight/ | grep tasks                         # tasks.json.bad
+$H cli ping
+$H snapshot j6-tasks-ilegible                               # si no es la lista, cmd+l; lista vacía: «Sin tareas. Pulsa n para crear una.»
+```
+PASS: tras el reinicio, la vista vuelve a la tarea, la pestaña principal tiene
+como cwd `$D/wt/proj/persistente` (sin procesos: se restauran el layout y el cwd) y
+`tasks.json` conserva «Persistente» como `active` con `hw/persistente`. Con
+`tasks.json` ilegible, la app arranca y responde al ping, el archivo pasa a
+`tasks.json.bad` y la lista queda sin tareas.
+
+### J7 Comandos git colgados no bloquean la UI
+Partir de J0. Un `origin` que acepta la conexión `git://` y nunca responde deja el
+`git fetch` esperando hasta su tiempo límite (60 s). El servidor de prueba (un
+proceso de Python que lanza la propia prueba, en el puerto 9419) termina solo.
+```sh
+python3 -I -c 'import socket,time
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 9419)); s.listen(8)
+c=[s.accept()[0] for _ in range(3)]
+time.sleep(150)' &
+git -C $D/fx/proj remote set-url origin git://127.0.0.1:9419/proj.git
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Remoto colgado"; $H cli key enter; sleep 0.5
+$H cli key l                                                # arranca: el fetch se queda esperando
+python3 -I - <<'PY'
+import os, socket, time
+path = f"/tmp/hw-test-{os.environ['USER']}/gt.sock"
+lat = []
+for _ in range(55):
+    t = time.time(); s = socket.socket(socket.AF_UNIX); s.connect(path)
+    s.sendall(b'{"cmd":"ping"}\n'); s.recv(100); s.close()
+    lat.append((time.time() - t) * 1000); time.sleep(1)
+lat.sort(); print("ping ms: mediana %.1f  p95 %.1f  max %.1f" % (lat[27], lat[51], lat[-1]))
+PY
+sleep 15                                                    # el fetch agotó sus 60 s
+$H log 300 | grep "aviso: Sin conexión"
+git -C $D/fx/proj worktree list                             # $D/wt/proj/remoto-colgado
+pgrep -fl "git.*9419"                                       # ningún git colgado
+$H metrics 3
+git -C $D/fx/proj remote set-url origin $D/fx/origin.git    # el servidor de prueba termina solo a los 150 s
+```
+PASS: el ping sigue respondiendo durante la espera, con p95 `<= 50 ms`; hacia los
+60 s aparece «Sin conexión: se usa la última copia de la rama base» y el worktree
+`remoto-colgado` se crea igual; no queda ningún `git` (`pgrep` vacío),
+`zombies == 0`, y `children` vuelve a contar solo las terminales vivas.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -1581,6 +1844,7 @@ ejecutar; explicar por qué) y **OBS**.
 | G | Corrección visual | ~10 min |
 | H | Soak: E10.1 / E10.2 | ~30 min / ~4 h |
 | I | Escala | ~35 min |
+| J | Tareas: lista, lanzar, PR, cerrar, persistencia y git colgado | ~30 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".

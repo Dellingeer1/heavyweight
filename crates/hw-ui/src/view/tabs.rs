@@ -1,14 +1,24 @@
 //! Barra de título: tabs del proyecto activo y sus nombres.
 
 use hw_core::agent::display_name;
-use hw_core::{AgentStatus, Rect};
+use hw_core::{AgentStatus, Rect, WorkspaceView};
 use hw_render::{FontStyle, Layer};
 
 use super::overlays::slice_around_cursor;
 use super::titles::{agent_chat_title, clean_title};
 use super::{GAP, Hit, HitBox, TITLE_H, c, ca, status_color};
 use crate::App;
+use crate::keys::{Action, Keymap};
 use crate::update::update_indicator;
+
+const BACK_TO_LIST_LABEL: &str = "← Tareas";
+
+pub(crate) fn back_to_list_tooltip(keymap: &Keymap) -> String {
+    match keymap.chord_for(Action::TaskList) {
+        Some(c) => format!("Lista de tareas ({})", c.to_symbols()),
+        None => "Lista de tareas".into(),
+    }
+}
 
 impl App {
     pub(super) fn draw_tabs(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>, x0: f32, win_w: f32) {
@@ -34,265 +44,364 @@ impl App {
         let close_w = 18.0 * s;
         let base_max_label_w = 150.0 * s;
 
-        struct TabItem {
-            label: String,
-            num: String,
-            num_w: f32,
-            natural_w: f32,
-            agent: Option<AgentStatus>,
-            agent_name: Option<String>,
-            editing: bool,
-        }
-
-        let mut items = Vec::with_capacity(ws.tabs.len());
-        let mut total_natural_w = 0.0f32;
-        let mut total_fixed_w = 0.0f32;
-        for (i, tab) in ws.tabs.iter().enumerate() {
-            let label = self.tab_label_for(tab, Some(&ws.name));
-            let num = format!("{}", i + 1);
-            let agent = self.aggregate(tab.tree.leaves().into_iter());
-            let agent_name = self
-                .panes
-                .get(&tab.focused)
-                .and_then(|pu| pu.agent.as_ref())
-                .map(|a| display_name(&a.kind));
-            let editing = edit_state.as_ref().is_some_and(|e| e.tab_id == tab.id);
-            let (num_w, natural_w) = {
-                let ts = self.ts();
-                (
-                    ts.measure(&num, FontStyle::UiSmallBold),
-                    ts.measure(&label, FontStyle::Ui),
-                )
-            };
-            let dot_w = if agent.is_some() { 14.0 * s } else { 0.0 };
-            let fixed = 12.0 * s + num_w + 8.0 * s + dot_w + close_w + 6.0 * s;
-            let lw = if editing {
-                base_max_label_w
-            } else {
-                natural_w.min(base_max_label_w)
-            };
-            total_natural_w += (fixed + lw).max(90.0 * s) + 4.0 * s;
-            total_fixed_w += fixed + 4.0 * s;
-            items.push(TabItem {
-                label,
-                num,
-                num_w,
-                natural_w,
-                agent,
-                agent_name,
-                editing,
-            });
-        }
-
-        let avail_tabs_w = (max_right - x0 - pill_h - 6.0 * s).max(120.0 * s);
-        let max_label_w = if total_natural_w > avail_tabs_w && !items.is_empty() {
-            ((avail_tabs_w - total_fixed_w) / items.len() as f32).clamp(56.0 * s, base_max_label_w)
-        } else {
-            base_max_label_w
-        };
-
-        for (i, item) in items.iter().enumerate() {
-            let active = i == ws.active_tab;
-            let dot_w = if item.agent.is_some() { 14.0 * s } else { 0.0 };
-            let label_w = if item.editing {
-                max_label_w.max(base_max_label_w)
-            } else {
-                item.natural_w.min(max_label_w)
-            };
-            let pw = (12.0 * s + item.num_w + 8.0 * s + label_w + dot_w + close_w + 6.0 * s)
-                .max(90.0 * s);
-            if x + pw > max_right && i > ws.active_tab && !item.editing {
-                break;
-            }
-            let r = Rect::new(x, y, pw, pill_h);
-            let hover = self.hovered(r);
-            if item.editing {
-                l.bordered(
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    7.0 * s,
-                    c(t.active_bg),
-                    1.0 * s,
-                    ca(t.accent, 0.85),
-                );
-            } else if active {
-                l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.active_bg));
-            } else if hover {
-                l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.hover_bg));
-            }
-            let fg = if active || item.editing {
-                c(t.text_bright)
-            } else {
-                c(t.text_dim)
-            };
-            let mut px = x + 12.0 * s;
+        let content_right = if ws.view == WorkspaceView::List {
+            let label = format!("Tareas · {}", ws.name);
+            let avail = (max_right - x0).max(0.0);
             let ts = self.ts();
-            let (sa, sh) = ts.ui_line(FontStyle::UiSmallBold);
-            let nb = (y + (pill_h - sh) / 2.0 + sa).round();
-            l.text(
-                ts,
-                &item.num,
-                px,
-                nb,
-                FontStyle::UiSmallBold,
-                c(if active || item.editing {
-                    t.accent
-                } else {
-                    t.text_dim
-                }),
-                40.0 * s,
-            );
-            px += item.num_w + 8.0 * s;
-
-            if item.editing
-                && let Some(edit) = &edit_state
-            {
-                let mut composed = edit.line.text().to_string();
-                let mut caret = edit.line.cursor().min(composed.len());
-                if let Some(pre) = &preedit {
-                    composed.insert_str(caret, pre);
-                    caret += pre.len();
-                }
-                let box_w = label_w;
-                let inner_pad = 3.0 * s;
+            let drawn = l.text(ts, &label, x0, baseline, FontStyle::Ui, c(t.text), avail);
+            x0 + drawn
+        } else {
+            let back_pad_x = 8.0 * s;
+            let back_tw = self.ts().measure(BACK_TO_LIST_LABEL, FontStyle::Ui);
+            let back_w = (back_tw + 2.0 * back_pad_x).round();
+            let back_r = Rect::new(x, y, back_w, pill_h);
+            let back_hover =
+                self.settings.is_none() && self.shortcuts.is_none() && self.hovered(back_r);
+            if back_hover {
                 l.rounded(
-                    px - inner_pad,
-                    y + 3.0 * s,
-                    box_w + 2.0 * inner_pad,
-                    pill_h - 6.0 * s,
-                    4.0 * s,
-                    c(t.term_bg),
-                );
-                let ts = self.ts();
-                let (vis, caret_x) = slice_around_cursor(ts, &composed, caret, box_w - 2.0 * s);
-                if edit.line.is_all_selected() && !vis.is_empty() && preedit.is_none() {
-                    let sw = ts.measure(vis, FontStyle::Ui).min(box_w);
-                    l.rounded(
-                        px - 1.0 * s,
-                        y + 5.0 * s,
-                        sw + 2.0 * s,
-                        pill_h - 10.0 * s,
-                        3.0 * s,
-                        ca(t.accent, 0.28),
-                    );
-                }
-                let mut pen = px;
-                for ch in vis.chars() {
-                    let Some(g) = ts.glyph(ch, FontStyle::Ui) else {
-                        continue;
-                    };
-                    if pen + g.advance > px + box_w {
-                        break;
-                    }
-                    l.glyph(&g, pen, baseline, c(t.text_bright));
-                    pen += g.advance;
-                }
-                let cx = (px + caret_x.min(box_w - 1.0 * s)).round();
-                l.rect(
-                    cx,
-                    y + 5.0 * s,
-                    (1.5 * s).max(1.0),
-                    pill_h - 10.0 * s,
-                    c(t.accent),
-                );
-                px += label_w;
-            } else {
-                let ts = self.ts();
-                let drawn_w = l.text(
-                    ts,
-                    &item.label,
-                    px,
-                    baseline,
-                    FontStyle::Ui,
-                    fg,
-                    max_label_w,
-                );
-                px += drawn_w.min(label_w);
-            }
-
-            if let Some(st) = item.agent {
-                self.dot(
-                    l,
-                    px + 8.0 * s,
-                    y + pill_h / 2.0,
+                    back_r.x,
+                    back_r.y,
+                    back_r.w,
+                    back_r.h,
                     7.0 * s,
-                    status_color(self, st),
-                    None,
+                    c(t.hover_bg),
                 );
             }
-            let cr = Rect::new(
-                r.right() - close_w - 4.0 * s,
-                y + (pill_h - close_w) / 2.0,
-                close_w,
-                close_w,
-            );
-            if (active || hover) && !item.editing {
-                let ch = self.hovered(cr);
-                if ch {
-                    l.rounded(cr.x, cr.y, cr.w, cr.h, 4.0 * s, c(t.hover_bg));
-                }
+            {
                 let ts = self.ts();
-                let xw = ts.measure("×", FontStyle::Ui);
                 l.text(
                     ts,
-                    "×",
-                    cr.x + (cr.w - xw) / 2.0,
+                    BACK_TO_LIST_LABEL,
+                    back_r.x + back_pad_x,
                     baseline,
                     FontStyle::Ui,
-                    if ch { c(t.text_bright) } else { c(t.text_dim) },
-                    cr.w,
+                    if back_hover {
+                        c(t.text_bright)
+                    } else {
+                        c(t.text_dim)
+                    },
+                    back_tw + 2.0,
                 );
             }
-            let truncated = item.natural_w > max_label_w;
-            let tooltip = if item.editing {
-                None
-            } else if let Some(agent_name) = &item.agent_name {
-                if !item.label.eq_ignore_ascii_case(agent_name) {
-                    Some(format!("{agent_name} · {}", item.label))
+            hits.push(HitBox {
+                rect: back_r,
+                hit: Hit::BackToList,
+                tooltip: Some(back_to_list_tooltip(&self.keymap)),
+            });
+            x = back_r.right() + 6.0 * s;
+
+            let current_tabs = ws.current_tabs();
+            let active_idx = ws.current_active_index();
+
+            if let WorkspaceView::Task(task_id) = ws.view
+                && let Some(title) = ws
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == task_id)
+                    .map(|task| task.title.as_str())
+                    .filter(|title| !title.is_empty())
+            {
+                let avail_after_back = (max_right - x - pill_h - 16.0 * s).max(0.0);
+                let title_cap = if current_tabs.is_empty() {
+                    220.0 * s
+                } else {
+                    (160.0 * s).min(avail_after_back * 0.35)
+                }
+                .min(avail_after_back);
+                if title_cap > 16.0 * s {
+                    l.rect(
+                        x,
+                        y + 6.0 * s,
+                        (1.0 * s).max(1.0),
+                        pill_h - 12.0 * s,
+                        c(t.border),
+                    );
+                    x += 8.0 * s;
+                    let ts = self.ts();
+                    let drawn = l.text(
+                        ts,
+                        title,
+                        x,
+                        baseline,
+                        FontStyle::Ui,
+                        c(t.text_dim),
+                        title_cap,
+                    );
+                    x += drawn.min(title_cap) + 8.0 * s;
+                }
+            }
+
+            l.rect(
+                x,
+                y + 6.0 * s,
+                (1.0 * s).max(1.0),
+                pill_h - 12.0 * s,
+                c(t.border),
+            );
+            x += 8.0 * s;
+
+            struct TabItem {
+                label: String,
+                num: String,
+                num_w: f32,
+                natural_w: f32,
+                agent: Option<AgentStatus>,
+                agent_name: Option<String>,
+                editing: bool,
+            }
+
+            let mut items = Vec::with_capacity(current_tabs.len());
+            let mut total_natural_w = 0.0f32;
+            let mut total_fixed_w = 0.0f32;
+            for (i, tab) in current_tabs.iter().enumerate() {
+                let label = self.tab_label_for(tab, Some(&ws.name));
+                let num = format!("{}", i + 1);
+                let agent = self.aggregate(tab.tree.leaves().into_iter());
+                let agent_name = self
+                    .panes
+                    .get(&tab.focused)
+                    .and_then(|pu| pu.agent.as_ref())
+                    .map(|a| display_name(&a.kind));
+                let editing = edit_state.as_ref().is_some_and(|e| e.tab_id == tab.id);
+                let (num_w, natural_w) = {
+                    let ts = self.ts();
+                    (
+                        ts.measure(&num, FontStyle::UiSmallBold),
+                        ts.measure(&label, FontStyle::Ui),
+                    )
+                };
+                let dot_w = if agent.is_some() { 14.0 * s } else { 0.0 };
+                let fixed = 12.0 * s + num_w + 8.0 * s + dot_w + close_w + 6.0 * s;
+                let lw = if editing {
+                    base_max_label_w
+                } else {
+                    natural_w.min(base_max_label_w)
+                };
+                total_natural_w += (fixed + lw).max(90.0 * s) + 4.0 * s;
+                total_fixed_w += fixed + 4.0 * s;
+                items.push(TabItem {
+                    label,
+                    num,
+                    num_w,
+                    natural_w,
+                    agent,
+                    agent_name,
+                    editing,
+                });
+            }
+
+            let avail_tabs_w = (max_right - x - pill_h - 6.0 * s).max(120.0 * s);
+            let max_label_w = if total_natural_w > avail_tabs_w && !items.is_empty() {
+                ((avail_tabs_w - total_fixed_w) / items.len() as f32)
+                    .clamp(56.0 * s, base_max_label_w)
+            } else {
+                base_max_label_w
+            };
+
+            for (i, item) in items.iter().enumerate() {
+                let active = active_idx == Some(i);
+                let dot_w = if item.agent.is_some() { 14.0 * s } else { 0.0 };
+                let label_w = if item.editing {
+                    max_label_w.max(base_max_label_w)
+                } else {
+                    item.natural_w.min(max_label_w)
+                };
+                let pw = (12.0 * s + item.num_w + 8.0 * s + label_w + dot_w + close_w + 6.0 * s)
+                    .max(90.0 * s);
+                if x + pw > max_right && active_idx.is_none_or(|a| i > a) && !item.editing {
+                    break;
+                }
+                let r = Rect::new(x, y, pw, pill_h);
+                let hover = self.hovered(r);
+                if item.editing {
+                    l.bordered(
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        7.0 * s,
+                        c(t.active_bg),
+                        1.0 * s,
+                        ca(t.accent, 0.85),
+                    );
+                } else if active {
+                    l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.active_bg));
+                } else if hover {
+                    l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.hover_bg));
+                }
+                let fg = if active || item.editing {
+                    c(t.text_bright)
+                } else {
+                    c(t.text_dim)
+                };
+                let mut px = x + 12.0 * s;
+                let ts = self.ts();
+                let (sa, sh) = ts.ui_line(FontStyle::UiSmallBold);
+                let nb = (y + (pill_h - sh) / 2.0 + sa).round();
+                l.text(
+                    ts,
+                    &item.num,
+                    px,
+                    nb,
+                    FontStyle::UiSmallBold,
+                    c(if active || item.editing {
+                        t.accent
+                    } else {
+                        t.text_dim
+                    }),
+                    40.0 * s,
+                );
+                px += item.num_w + 8.0 * s;
+
+                if item.editing
+                    && let Some(edit) = &edit_state
+                {
+                    let mut composed = edit.line.text().to_string();
+                    let mut caret = edit.line.cursor().min(composed.len());
+                    if let Some(pre) = &preedit {
+                        composed.insert_str(caret, pre);
+                        caret += pre.len();
+                    }
+                    let box_w = label_w;
+                    let inner_pad = 3.0 * s;
+                    l.rounded(
+                        px - inner_pad,
+                        y + 3.0 * s,
+                        box_w + 2.0 * inner_pad,
+                        pill_h - 6.0 * s,
+                        4.0 * s,
+                        c(t.term_bg),
+                    );
+                    let ts = self.ts();
+                    let (vis, caret_x) = slice_around_cursor(ts, &composed, caret, box_w - 2.0 * s);
+                    if edit.line.is_all_selected() && !vis.is_empty() && preedit.is_none() {
+                        let sw = ts.measure(vis, FontStyle::Ui).min(box_w);
+                        l.rounded(
+                            px - 1.0 * s,
+                            y + 5.0 * s,
+                            sw + 2.0 * s,
+                            pill_h - 10.0 * s,
+                            3.0 * s,
+                            ca(t.accent, 0.28),
+                        );
+                    }
+                    let mut pen = px;
+                    for ch in vis.chars() {
+                        let Some(g) = ts.glyph(ch, FontStyle::Ui) else {
+                            continue;
+                        };
+                        if pen + g.advance > px + box_w {
+                            break;
+                        }
+                        l.glyph(&g, pen, baseline, c(t.text_bright));
+                        pen += g.advance;
+                    }
+                    let cx = (px + caret_x.min(box_w - 1.0 * s)).round();
+                    l.rect(
+                        cx,
+                        y + 5.0 * s,
+                        (1.5 * s).max(1.0),
+                        pill_h - 10.0 * s,
+                        c(t.accent),
+                    );
+                    px += label_w;
+                } else {
+                    let ts = self.ts();
+                    let drawn_w = l.text(
+                        ts,
+                        &item.label,
+                        px,
+                        baseline,
+                        FontStyle::Ui,
+                        fg,
+                        max_label_w,
+                    );
+                    px += drawn_w.min(label_w);
+                }
+
+                if let Some(st) = item.agent {
+                    self.dot(
+                        l,
+                        px + 8.0 * s,
+                        y + pill_h / 2.0,
+                        7.0 * s,
+                        status_color(self, st),
+                        None,
+                    );
+                }
+                let cr = Rect::new(
+                    r.right() - close_w - 4.0 * s,
+                    y + (pill_h - close_w) / 2.0,
+                    close_w,
+                    close_w,
+                );
+                if (active || hover) && !item.editing {
+                    let ch = self.hovered(cr);
+                    if ch {
+                        l.rounded(cr.x, cr.y, cr.w, cr.h, 4.0 * s, c(t.hover_bg));
+                    }
+                    let ts = self.ts();
+                    let xw = ts.measure("×", FontStyle::Ui);
+                    l.text(
+                        ts,
+                        "×",
+                        cr.x + (cr.w - xw) / 2.0,
+                        baseline,
+                        FontStyle::Ui,
+                        if ch { c(t.text_bright) } else { c(t.text_dim) },
+                        cr.w,
+                    );
+                }
+                let truncated = item.natural_w > max_label_w;
+                let tooltip = if item.editing {
+                    None
+                } else if let Some(agent_name) = &item.agent_name {
+                    if !item.label.eq_ignore_ascii_case(agent_name) {
+                        Some(format!("{agent_name} · {}", item.label))
+                    } else if truncated {
+                        Some(item.label.clone())
+                    } else {
+                        None
+                    }
                 } else if truncated {
                     Some(item.label.clone())
                 } else {
                     None
-                }
-            } else if truncated {
-                Some(item.label.clone())
-            } else {
-                None
-            };
-            hits.push(HitBox {
-                rect: r,
-                hit: Hit::Tab(i),
-                tooltip,
-            });
-            if !item.editing {
+                };
                 hits.push(HitBox {
-                    rect: cr,
-                    hit: Hit::CloseTab(i),
-                    tooltip: Some("Cerrar (⌘W)".into()),
+                    rect: r,
+                    hit: Hit::Tab(i),
+                    tooltip,
                 });
+                if !item.editing {
+                    hits.push(HitBox {
+                        rect: cr,
+                        hit: Hit::CloseTab(i),
+                        tooltip: Some("Cerrar (⌘W)".into()),
+                    });
+                }
+                x += pw + 4.0 * s;
             }
-            x += pw + 4.0 * s;
-        }
-        let pr = Rect::new(x + 2.0 * s, y, pill_h, pill_h);
-        if self.hovered(pr) {
-            l.rounded(pr.x, pr.y, pr.w, pr.h, 7.0 * s, c(t.hover_bg));
-        }
-        self.draw_plus(
-            l,
-            pr,
+            let pr = Rect::new(x + 2.0 * s, y, pill_h, pill_h);
             if self.hovered(pr) {
-                c(t.text_bright)
-            } else {
-                c(t.text_dim)
-            },
-        );
-        hits.push(HitBox {
-            rect: pr,
-            hit: Hit::NewTab,
-            tooltip: Some("Nueva terminal (⌘T)".into()),
-        });
+                l.rounded(pr.x, pr.y, pr.w, pr.h, 7.0 * s, c(t.hover_bg));
+            }
+            self.draw_plus(
+                l,
+                pr,
+                if self.hovered(pr) {
+                    c(t.text_bright)
+                } else {
+                    c(t.text_dim)
+                },
+            );
+            hits.push(HitBox {
+                rect: pr,
+                hit: Hit::NewTab,
+                tooltip: Some("Nueva terminal (⌘T)".into()),
+            });
+            pr.right()
+        };
 
         let nav = self.nav.is_some();
         if !nav {
@@ -313,7 +422,7 @@ impl App {
                 let bh = (sh + 8.0 * s).round();
                 let bx = (win_w - GAP * s - 4.0 * s - bw).round();
                 let by = ((TITLE_H * s - bh) / 2.0).round();
-                if bx > pr.right() + 12.0 * s {
+                if bx > content_right + 12.0 * s {
                     let rect = Rect::new(bx, by, bw, bh);
                     let hovered = ind.action.is_some() && self.hovered(rect);
                     let (bg, border, fg) = if ind.accent {
@@ -370,7 +479,7 @@ impl App {
                 let (sa, sh) = ts.ui_line(FontStyle::UiSmall);
                 let pw = ts.measure(&path, FontStyle::UiSmall).min(200.0 * s);
                 let px = win_w - GAP * s - 8.0 * s - pw;
-                if px > pr.right() + 12.0 * s {
+                if px > content_right + 12.0 * s {
                     let b = ((TITLE_H * s - sh) / 2.0 + sa).round();
                     l.text(
                         ts,
@@ -417,5 +526,30 @@ impl App {
             .and_then(|m| m.cwd.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "terminal".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::back_to_list_tooltip;
+    use crate::keys::Keymap;
+
+    #[test]
+    fn tooltip_volver_a_tareas_refleja_atajo_efectivo() {
+        let default_km = Keymap::new(&BTreeMap::new());
+        assert_eq!(back_to_list_tooltip(&default_km), "Lista de tareas (⌘L)");
+
+        let mut custom = BTreeMap::new();
+        custom.insert("cmd+l".into(), "none".into());
+        custom.insert("cmd+shift+t".into(), "task_list".into());
+        let custom_km = Keymap::new(&custom);
+        assert_eq!(back_to_list_tooltip(&custom_km), "Lista de tareas (⌘⇧T)");
+
+        let mut unbound = BTreeMap::new();
+        unbound.insert("cmd+l".into(), "none".into());
+        let unbound_km = Keymap::new(&unbound);
+        assert_eq!(back_to_list_tooltip(&unbound_km), "Lista de tareas");
     }
 }

@@ -43,6 +43,9 @@ impl App {
         if let Err(e) = persist::save(&paths::session_file(), &self.session) {
             log::warn!("no se pudo guardar la sesión: {e}");
         }
+        if let Err(e) = persist::save_tasks(&paths::tasks_file(), &self.session.tasks_store()) {
+            log::warn!("no se pudieron guardar las tareas: {e}");
+        }
     }
 
     pub(crate) fn check_config_changed(&mut self) {

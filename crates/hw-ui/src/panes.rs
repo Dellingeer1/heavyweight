@@ -12,7 +12,31 @@ use hw_term::{ReactorEvent, SpawnOptions};
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
 use crate::{AgentUi, App, PaneUi, macos, term_view, view};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandOwner {
+    Launch,
+    Pr,
+    Close,
+    None,
+}
+
+pub(crate) fn command_owner(in_launch: bool, in_pr: bool, in_close: bool) -> CommandOwner {
+    if in_launch {
+        CommandOwner::Launch
+    } else if in_pr {
+        CommandOwner::Pr
+    } else if in_close {
+        CommandOwner::Close
+    } else {
+        CommandOwner::None
+    }
+}
+
 impl App {
+    pub(crate) fn next_command_id(&mut self) -> u64 {
+        self.next_cmd_id += 1;
+        self.next_cmd_id
+    }
     /// Lanza el proceso del pane si aún no existe (restauración perezosa) y
     /// ajusta su tamaño al rect visible.
     pub fn ensure_spawned(&mut self, pane: PaneId, content: Rect) {
@@ -33,7 +57,7 @@ impl App {
             }
             return;
         }
-        let (cwd, first_command) = if self.config.resume_agents
+        let (cwd, resume_command) = if self.config.resume_agents
             && let Some(meta) = self.session.pane_meta_mut(pane)
             && let Some(r) = meta.resume.take()
         {
@@ -54,6 +78,7 @@ impl App {
                 .unwrap_or_else(paths::home);
             (cwd, None)
         };
+        let first_command = self.launches.take_first_command(pane, resume_command);
         self.spawn_pane(pane, cwd, None, first_command, size);
     }
 
@@ -147,24 +172,24 @@ impl App {
                 ReactorEvent::Exited { pane, .. } => self.pane_exited(pane),
                 ReactorEvent::Title { pane, title } => {
                     let loc = self.session.locate(pane);
-                    let before = loc.map(|l| {
+                    let before = loc.and_then(|l| {
                         let ws = &self.session.workspaces[l.workspace];
-                        let tab = &ws.tabs[l.tab];
-                        (
+                        let tab = self.session.tab_at(l)?;
+                        Some((
                             self.tab_label_for(tab, Some(&ws.name)),
                             self.agent_title_for(pane, tab, Some(&ws.name)),
-                        )
+                        ))
                     });
                     if let Some(pu) = self.panes.get_mut(&pane) {
                         pu.title = title;
                     }
-                    let after = loc.map(|l| {
+                    let after = loc.and_then(|l| {
                         let ws = &self.session.workspaces[l.workspace];
-                        let tab = &ws.tabs[l.tab];
-                        (
+                        let tab = self.session.tab_at(l)?;
+                        Some((
                             self.tab_label_for(tab, Some(&ws.name)),
                             self.agent_title_for(pane, tab, Some(&ws.name)),
-                        )
+                        ))
                     });
                     // Solo redibujar si cambió la etiqueta visible (evita redraws por
                     // spinners OSC de agentes en tabs ocultos o sin cambio de texto).
@@ -193,6 +218,39 @@ impl App {
                 ReactorEvent::Ipc { client, request } => {
                     let resp = self.ipc(request);
                     self.reactor.ipc_reply(client, resp);
+                }
+                ReactorEvent::CommandDone {
+                    id,
+                    code,
+                    stdout,
+                    stderr,
+                    truncated,
+                    timed_out,
+                    cancelled,
+                } => {
+                    log::debug!(
+                        "comando {id} terminado: code={code:?} truncated={truncated} timed_out={timed_out} cancelled={cancelled}"
+                    );
+                    match command_owner(
+                        self.launches.has_command(id),
+                        self.pr_ops.has_command(id),
+                        self.close_ops.has_command(id),
+                    ) {
+                        CommandOwner::Launch => {
+                            let _ = self.launch_command_done(
+                                id, code, stdout, stderr, timed_out, cancelled,
+                            );
+                        }
+                        CommandOwner::Pr => {
+                            let _ = self
+                                .pr_command_done(id, code, stdout, stderr, timed_out, cancelled);
+                        }
+                        CommandOwner::Close => {
+                            let _ = self
+                                .close_command_done(id, code, stdout, stderr, timed_out, cancelled);
+                        }
+                        CommandOwner::None => {}
+                    }
                 }
                 ReactorEvent::Fatal { error } => self.reactor_error = Some(error),
             }
@@ -348,9 +406,25 @@ impl App {
     pub(crate) fn after_layout_change(&mut self) {
         self.prune_tab_edit();
         self.prune_find();
+        self.prune_task_list();
         self.refresh_projects();
         self.mark_seen_visible();
         self.invalidate_all();
         self.schedule_save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_owner_prioriza_launch_luego_pr_y_luego_cierre() {
+        assert_eq!(command_owner(true, false, false), CommandOwner::Launch);
+        assert_eq!(command_owner(true, true, true), CommandOwner::Launch);
+        assert_eq!(command_owner(false, true, false), CommandOwner::Pr);
+        assert_eq!(command_owner(false, true, true), CommandOwner::Pr);
+        assert_eq!(command_owner(false, false, true), CommandOwner::Close);
+        assert_eq!(command_owner(false, false, false), CommandOwner::None);
     }
 }

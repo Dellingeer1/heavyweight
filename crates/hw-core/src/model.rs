@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{PaneTree, SplitDir};
+use crate::task::{ProjectTasks, Task, TaskId, TasksStore, WorkspaceView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -60,15 +61,121 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     #[serde(default)]
     pub active_tab: usize,
+    #[serde(skip)]
+    pub tasks: Vec<Task>,
+    #[serde(skip)]
+    pub view: WorkspaceView,
+    #[serde(skip)]
+    pub prev_view: WorkspaceView,
 }
 
 impl Workspace {
     pub fn active_tab(&self) -> Option<&Tab> {
-        self.tabs.get(self.active_tab)
+        match self.view {
+            WorkspaceView::Principal => self.tabs.get(self.active_tab),
+            WorkspaceView::Task(id) => self.tasks.iter().find(|t| t.id == id)?.active_tab(),
+            WorkspaceView::List => None,
+        }
     }
 
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
-        self.tabs.get_mut(self.active_tab)
+        match self.view {
+            WorkspaceView::Principal => self.tabs.get_mut(self.active_tab),
+            WorkspaceView::Task(id) => self.tasks.iter_mut().find(|t| t.id == id)?.active_tab_mut(),
+            WorkspaceView::List => None,
+        }
+    }
+
+    pub fn current_tabs(&self) -> &[Tab] {
+        match self.view {
+            WorkspaceView::Principal => &self.tabs,
+            WorkspaceView::Task(id) => self
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.tabs.as_slice())
+                .unwrap_or(&[]),
+            WorkspaceView::List => &[],
+        }
+    }
+
+    pub fn current_active_index(&self) -> Option<usize> {
+        match self.view {
+            WorkspaceView::Principal => {
+                (self.active_tab < self.tabs.len()).then_some(self.active_tab)
+            }
+            WorkspaceView::Task(id) => self
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| (t.active_tab < t.tabs.len()).then_some(t.active_tab)),
+            WorkspaceView::List => None,
+        }
+    }
+
+    pub fn set_current_active(&mut self, i: usize) -> bool {
+        match self.view {
+            WorkspaceView::Principal => {
+                if i < self.tabs.len() {
+                    self.active_tab = i;
+                    true
+                } else {
+                    false
+                }
+            }
+            WorkspaceView::Task(id) => {
+                let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
+                    return false;
+                };
+                if i < task.tabs.len() {
+                    task.active_tab = i;
+                    true
+                } else {
+                    false
+                }
+            }
+            WorkspaceView::List => false,
+        }
+    }
+
+    pub fn current_root(&self) -> &Path {
+        match self.view {
+            WorkspaceView::Task(id) => self
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| t.worktree.as_deref())
+                .unwrap_or(&self.root),
+            WorkspaceView::Principal | WorkspaceView::List => &self.root,
+        }
+    }
+
+    pub fn all_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs
+            .iter()
+            .chain(self.tasks.iter().flat_map(|task| task.tabs.iter()))
+    }
+
+    pub fn all_tabs_with_context(&self) -> impl Iterator<Item = (Option<&Task>, usize, &Tab)> {
+        let principal = self.tabs.iter().enumerate().map(|(i, t)| (None, i, t));
+        let tasks = self.tasks.iter().flat_map(|task| {
+            task.tabs
+                .iter()
+                .enumerate()
+                .map(move |(i, t)| (Some(task), i, t))
+        });
+        principal.chain(tasks)
+    }
+
+    pub fn find_tab(&self, id: TabId) -> Option<&Tab> {
+        self.all_tabs().find(|t| t.id == id)
+    }
+
+    pub fn find_tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs
+            .iter_mut()
+            .chain(self.tasks.iter_mut().flat_map(|task| task.tabs.iter_mut()))
+            .find(|t| t.id == id)
     }
 
     /// Iniciales para el avatar del rail minimizado ("finanzas" → "FI",
@@ -136,16 +243,25 @@ pub struct Session {
     pub sidebar_collapsed: bool,
     #[serde(default = "default_next_id")]
     pub next_id: u64,
+    #[serde(skip)]
+    pub detached_tasks: Vec<ProjectTasks>,
 }
 
 fn default_next_id() -> u64 {
     1
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneCtx {
+    Principal,
+    Task(usize),
+}
+
 /// Ubicación de un pane dentro de la sesión.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaneLoc {
     pub workspace: usize,
+    pub ctx: PaneCtx,
     pub tab: usize,
 }
 
@@ -186,14 +302,42 @@ impl Session {
         self.active_tab().map(|t| t.focused)
     }
 
+    pub fn tab_at(&self, loc: PaneLoc) -> Option<&Tab> {
+        let ws = self.workspaces.get(loc.workspace)?;
+        match loc.ctx {
+            PaneCtx::Principal => ws.tabs.get(loc.tab),
+            PaneCtx::Task(ki) => ws.tasks.get(ki)?.tabs.get(loc.tab),
+        }
+    }
+
+    pub fn tab_at_mut(&mut self, loc: PaneLoc) -> Option<&mut Tab> {
+        let ws = self.workspaces.get_mut(loc.workspace)?;
+        match loc.ctx {
+            PaneCtx::Principal => ws.tabs.get_mut(loc.tab),
+            PaneCtx::Task(ki) => ws.tasks.get_mut(ki)?.tabs.get_mut(loc.tab),
+        }
+    }
+
     pub fn locate(&self, pane: PaneId) -> Option<PaneLoc> {
         for (wi, w) in self.workspaces.iter().enumerate() {
             for (ti, t) in w.tabs.iter().enumerate() {
                 if t.tree.contains(pane) {
                     return Some(PaneLoc {
                         workspace: wi,
+                        ctx: PaneCtx::Principal,
                         tab: ti,
                     });
+                }
+            }
+            for (ki, task) in w.tasks.iter().enumerate() {
+                for (ti, t) in task.tabs.iter().enumerate() {
+                    if t.tree.contains(pane) {
+                        return Some(PaneLoc {
+                            workspace: wi,
+                            ctx: PaneCtx::Task(ki),
+                            tab: ti,
+                        });
+                    }
                 }
             }
         }
@@ -202,22 +346,18 @@ impl Session {
 
     pub fn pane_meta_mut(&mut self, pane: PaneId) -> Option<&mut PaneMeta> {
         let loc = self.locate(pane)?;
-        self.workspaces[loc.workspace].tabs[loc.tab]
-            .panes
-            .get_mut(&pane)
+        self.tab_at_mut(loc)?.panes.get_mut(&pane)
     }
 
     pub fn pane_meta(&self, pane: PaneId) -> Option<&PaneMeta> {
         let loc = self.locate(pane)?;
-        self.workspaces[loc.workspace].tabs[loc.tab]
-            .panes
-            .get(&pane)
+        self.tab_at(loc)?.panes.get(&pane)
     }
 
     pub fn all_panes(&self) -> Vec<PaneId> {
         self.workspaces
             .iter()
-            .flat_map(|w| w.tabs.iter().flat_map(|t| t.tree.leaves()))
+            .flat_map(|w| w.all_tabs().flat_map(|t| t.tree.leaves()))
             .collect()
     }
 
@@ -236,6 +376,7 @@ impl Session {
         let root = project_root(&path);
         if let Some(i) = self.workspaces.iter().position(|w| w.root == root) {
             self.active = i;
+            self.workspaces[i].view = WorkspaceView::Principal;
             if self.workspaces[i].tabs.is_empty() {
                 return self.add_tab(path);
             }
@@ -264,14 +405,32 @@ impl Session {
         let name = project_name(&root);
         let wid = WorkspaceId(self.alloc_id());
         let (tab, pane) = self.new_tab(&cwd);
+        let mut tasks = Vec::new();
+        let mut attached = false;
+        let mut remaining = Vec::with_capacity(self.detached_tasks.len());
+        for entry in self.detached_tasks.drain(..) {
+            if entry.root == root {
+                attached = true;
+                tasks.extend(entry.tasks);
+            } else {
+                remaining.push(entry);
+            }
+        }
+        self.detached_tasks = remaining;
         self.workspaces.push(Workspace {
             id: wid,
             name,
             root,
             tabs: vec![tab],
             active_tab: 0,
+            tasks,
+            view: WorkspaceView::Principal,
+            prev_view: WorkspaceView::Principal,
         });
         self.active = self.workspaces.len() - 1;
+        if attached {
+            self.sanitize();
+        }
         pane
     }
 
@@ -305,11 +464,31 @@ impl Session {
         if self.workspaces.is_empty() {
             return Some(self.add_workspace(cwd));
         }
+        let target = {
+            let ws = self.active_workspace()?;
+            match ws.view {
+                WorkspaceView::Principal | WorkspaceView::List => None,
+                WorkspaceView::Task(id) => Some(ws.tasks.iter().position(|t| t.id == id)?),
+            }
+        };
         let (tab, pane) = self.new_tab(&cwd);
         let ws = self.active_workspace_mut()?;
-        let at = (ws.active_tab + 1).min(ws.tabs.len());
-        ws.tabs.insert(at, tab);
-        ws.active_tab = at;
+        match target {
+            None => {
+                if ws.view == WorkspaceView::List {
+                    ws.view = WorkspaceView::Principal;
+                }
+                let at = (ws.active_tab + 1).min(ws.tabs.len());
+                ws.tabs.insert(at, tab);
+                ws.active_tab = at;
+            }
+            Some(ki) => {
+                let task = &mut ws.tasks[ki];
+                let at = (task.active_tab + 1).min(task.tabs.len());
+                task.tabs.insert(at, tab);
+                task.active_tab = at;
+            }
+        }
         Some(pane)
     }
 
@@ -342,7 +521,18 @@ impl Session {
             return false;
         };
         let ws = &mut self.workspaces[loc.workspace];
-        let tab = &mut ws.tabs[loc.tab];
+        let (tabs, active_tab, main_tab) = match loc.ctx {
+            PaneCtx::Principal => (&mut ws.tabs, &mut ws.active_tab, None),
+            PaneCtx::Task(ki) => {
+                let task = &mut ws.tasks[ki];
+                (
+                    &mut task.tabs,
+                    &mut task.active_tab,
+                    Some(&mut task.main_tab),
+                )
+            }
+        };
+        let tab = &mut tabs[loc.tab];
         tab.panes.remove(&pane);
         let tree = std::mem::replace(&mut tab.tree, PaneTree::Leaf(PaneId(0)));
         match tree.remove(pane) {
@@ -354,22 +544,158 @@ impl Session {
                 tab.zoomed = false;
             }
             None => {
-                ws.tabs.remove(loc.tab);
-                if ws.active_tab >= ws.tabs.len() {
-                    ws.active_tab = ws.tabs.len().saturating_sub(1);
-                } else if ws.active_tab > loc.tab {
-                    ws.active_tab -= 1;
+                let removed_id = tabs.remove(loc.tab).id;
+                if *active_tab >= tabs.len() {
+                    *active_tab = tabs.len().saturating_sub(1);
+                } else if *active_tab > loc.tab {
+                    *active_tab -= 1;
+                }
+                if let Some(main) = main_tab
+                    && *main == Some(removed_id)
+                {
+                    *main = None;
                 }
             }
         }
         true
     }
 
+    pub fn add_task(&mut self, title: String, description: String, created: u64) -> Option<TaskId> {
+        self.active_workspace()?;
+        let id = TaskId(self.alloc_id());
+        let task = Task::new(id, title, description, created);
+        self.active_workspace_mut()?.tasks.push(task);
+        Some(id)
+    }
+
+    pub fn add_task_tab(&mut self, task: TaskId, cwd: PathBuf) -> Option<PaneId> {
+        let target = self
+            .workspaces
+            .iter()
+            .enumerate()
+            .find_map(|(wi, w)| w.tasks.iter().position(|t| t.id == task).map(|ki| (wi, ki)))?;
+        let (tab, pane) = self.new_tab(&cwd);
+        let tab_id = tab.id;
+        let t = &mut self.workspaces[target.0].tasks[target.1];
+        t.tabs.push(tab);
+        t.active_tab = t.tabs.len() - 1;
+        if t.main_tab.is_none() {
+            t.main_tab = Some(tab_id);
+        }
+        Some(pane)
+    }
+
+    pub fn remove_task(&mut self, id: TaskId) -> Option<Task> {
+        for w in &mut self.workspaces {
+            if let Some(idx) = w.tasks.iter().position(|t| t.id == id) {
+                let task = w.tasks.remove(idx);
+                if w.view == WorkspaceView::Task(id) {
+                    w.view = WorkspaceView::List;
+                }
+                return Some(task);
+            }
+        }
+        None
+    }
+
+    pub fn task(&self, id: TaskId) -> Option<&Task> {
+        self.workspaces
+            .iter()
+            .flat_map(|w| &w.tasks)
+            .find(|t| t.id == id)
+    }
+
+    pub fn task_mut(&mut self, id: TaskId) -> Option<&mut Task> {
+        self.workspaces
+            .iter_mut()
+            .flat_map(|w| &mut w.tasks)
+            .find(|t| t.id == id)
+    }
+
+    pub fn set_view(&mut self, view: WorkspaceView) {
+        let Some(ws) = self.active_workspace_mut() else {
+            return;
+        };
+        if let WorkspaceView::Task(id) = view
+            && !ws.tasks.iter().any(|t| t.id == id)
+        {
+            return;
+        }
+        ws.view = view;
+    }
+
+    pub fn toggle_task_list(&mut self) -> bool {
+        let Some(ws) = self.active_workspace_mut() else {
+            return false;
+        };
+        if ws.view != WorkspaceView::List {
+            ws.prev_view = ws.view;
+            ws.view = WorkspaceView::List;
+        } else {
+            ws.view = match ws.prev_view {
+                WorkspaceView::Task(id) if ws.tasks.iter().any(|t| t.id == id) => {
+                    WorkspaceView::Task(id)
+                }
+                _ => WorkspaceView::Principal,
+            };
+        }
+        true
+    }
+
+    pub fn tasks_store(&self) -> TasksStore {
+        let mut projects: Vec<ProjectTasks> = self
+            .workspaces
+            .iter()
+            .filter(|w| !w.tasks.is_empty() || w.view != WorkspaceView::Principal)
+            .map(|w| ProjectTasks {
+                workspace: w.id,
+                root: w.root.clone(),
+                view: w.view,
+                tasks: w.tasks.clone(),
+            })
+            .collect();
+        projects.extend(self.detached_tasks.iter().cloned());
+        TasksStore {
+            version: TasksStore::VERSION,
+            projects,
+        }
+    }
+
+    pub fn attach_tasks(&mut self, store: TasksStore) {
+        let mut matched = vec![false; self.workspaces.len()];
+        for entry in store.projects {
+            let target = self
+                .workspaces
+                .iter()
+                .position(|w| w.id == entry.workspace)
+                .or_else(|| self.workspaces.iter().position(|w| w.root == entry.root));
+            if let Some(idx) = target {
+                let ws = &mut self.workspaces[idx];
+                if !matched[idx] {
+                    ws.view = entry.view;
+                    matched[idx] = true;
+                }
+                ws.tasks.extend(entry.tasks);
+            } else {
+                self.detached_tasks.push(entry);
+            }
+        }
+        self.sanitize();
+    }
+
     pub fn remove_workspace(&mut self, id: WorkspaceId) -> bool {
         let Some(idx) = self.workspaces.iter().position(|w| w.id == id) else {
             return false;
         };
-        self.workspaces.remove(idx);
+        let ws = self.workspaces.remove(idx);
+        if !ws.tasks.is_empty() {
+            self.detached_tasks.push(ProjectTasks {
+                workspace: ws.id,
+                root: ws.root,
+                view: ws.view,
+                tasks: ws.tasks,
+            });
+        }
         if self.active >= self.workspaces.len() {
             self.active = self.workspaces.len().saturating_sub(1);
         } else if self.active > idx {
@@ -385,8 +711,20 @@ impl Session {
         };
         self.active = loc.workspace;
         let ws = &mut self.workspaces[loc.workspace];
-        ws.active_tab = loc.tab;
-        let tab = &mut ws.tabs[loc.tab];
+        let tab = match loc.ctx {
+            PaneCtx::Principal => {
+                ws.view = WorkspaceView::Principal;
+                ws.active_tab = loc.tab;
+                &mut ws.tabs[loc.tab]
+            }
+            PaneCtx::Task(ki) => {
+                let tid = ws.tasks[ki].id;
+                ws.view = WorkspaceView::Task(tid);
+                let task = &mut ws.tasks[ki];
+                task.active_tab = loc.tab;
+                &mut task.tabs[loc.tab]
+            }
+        };
         if tab.zoomed && tab.focused != pane {
             tab.zoomed = false;
         }
@@ -421,11 +759,22 @@ impl Session {
     }
 
     pub fn cycle_tab(&mut self, delta: isize) {
-        if let Some(ws) = self.active_workspace_mut() {
-            let n = ws.tabs.len() as isize;
-            if n > 0 {
-                ws.active_tab = ((ws.active_tab as isize + delta).rem_euclid(n)) as usize;
+        let Some(ws) = self.active_workspace_mut() else {
+            return;
+        };
+        let (active_tab, len) = match ws.view {
+            WorkspaceView::Principal => (&mut ws.active_tab, ws.tabs.len()),
+            WorkspaceView::Task(id) => {
+                let Some(task) = ws.tasks.iter_mut().find(|t| t.id == id) else {
+                    return;
+                };
+                (&mut task.active_tab, task.tabs.len())
             }
+            WorkspaceView::List => return,
+        };
+        let n = len as isize;
+        if n > 0 {
+            *active_tab = ((*active_tab as isize + delta).rem_euclid(n)) as usize;
         }
     }
 
@@ -434,7 +783,11 @@ impl Session {
     pub fn clear_resume(&mut self) -> bool {
         let mut changed = false;
         for w in &mut self.workspaces {
-            for t in &mut w.tabs {
+            for t in w
+                .tabs
+                .iter_mut()
+                .chain(w.tasks.iter_mut().flat_map(|task| task.tabs.iter_mut()))
+            {
                 for m in t.panes.values_mut() {
                     if m.resume.take().is_some() {
                         changed = true;
@@ -456,20 +809,61 @@ impl Session {
                     t.focused = t.tree.first_leaf();
                 }
             }
+            for task in &mut w.tasks {
+                if task.active_tab >= task.tabs.len() {
+                    task.active_tab = 0;
+                }
+                for t in &mut task.tabs {
+                    if !t.tree.contains(t.focused) {
+                        t.focused = t.tree.first_leaf();
+                    }
+                }
+                if let Some(mid) = task.main_tab
+                    && !task.tabs.iter().any(|t| t.id == mid)
+                {
+                    task.main_tab = None;
+                }
+            }
+            if let WorkspaceView::Task(id) = w.view
+                && !w.tasks.iter().any(|t| t.id == id)
+            {
+                w.view = WorkspaceView::Principal;
+            }
         }
         if self.active >= self.workspaces.len() {
             self.active = 0;
         }
-        let max = self
-            .workspaces
-            .iter()
-            .flat_map(|w| {
-                std::iter::once(w.id.0).chain(w.tabs.iter().flat_map(|t| {
-                    std::iter::once(t.id.0).chain(t.tree.leaves().into_iter().map(|p| p.0))
-                }))
-            })
-            .max()
-            .unwrap_or(0);
+        let mut max = 0u64;
+        for w in &self.workspaces {
+            max = max.max(w.id.0);
+            for t in &w.tabs {
+                max = max.max(t.id.0);
+                for p in t.tree.leaves() {
+                    max = max.max(p.0);
+                }
+            }
+            for task in &w.tasks {
+                max = max.max(task.id.0);
+                for t in &task.tabs {
+                    max = max.max(t.id.0);
+                    for p in t.tree.leaves() {
+                        max = max.max(p.0);
+                    }
+                }
+            }
+        }
+        for p in &self.detached_tasks {
+            max = max.max(p.workspace.0);
+            for task in &p.tasks {
+                max = max.max(task.id.0);
+                for t in &task.tabs {
+                    max = max.max(t.id.0);
+                    for pane in t.tree.leaves() {
+                        max = max.max(pane.0);
+                    }
+                }
+            }
+        }
         self.next_id = self.next_id.max(max + 1);
         self.version = Self::VERSION;
     }
@@ -828,5 +1222,667 @@ mod tests {
 
         let serialized = serde_json::to_string(&s).unwrap();
         assert!(!serialized.contains("\"resume\""));
+    }
+
+    #[test]
+    fn session_json_omite_tasks_y_view() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/a".into());
+        let tid = s.add_task("t1".into(), "desc".into(), 100).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+        s.add_tab("/tmp/a-wt".into()).unwrap();
+
+        let serialized = serde_json::to_string(&s).unwrap();
+        assert!(!serialized.contains("\"tasks\""));
+        assert!(!serialized.contains("\"view\""));
+
+        let legacy = r#"{
+            "version": 1,
+            "workspaces": [{
+                "id": 1,
+                "name": "a",
+                "root": "/tmp/a",
+                "tabs": [{
+                    "id": 2,
+                    "tree": {"leaf": 3},
+                    "focused": 3,
+                    "panes": {
+                        "3": {"cwd": "/tmp/a"}
+                    }
+                }]
+            }]
+        }"#;
+        let loaded: Session = serde_json::from_str(legacy).unwrap();
+        assert_eq!(loaded.workspaces.len(), 1);
+        assert!(loaded.workspaces[0].tasks.is_empty());
+        assert_eq!(loaded.workspaces[0].view, WorkspaceView::Principal);
+    }
+
+    #[test]
+    fn gestion_de_tareas_y_vistas() {
+        use crate::task::TaskStatus;
+
+        let mut s = Session::new();
+        assert_eq!(s.add_task("sin-ws".into(), String::new(), 1), None);
+
+        s.add_workspace("/tmp/a".into());
+        let t1 = s.add_task("primera".into(), "detalles".into(), 10).unwrap();
+        let t2 = s.add_task("segunda".into(), String::new(), 20).unwrap();
+
+        assert_eq!(s.workspaces[0].tasks.len(), 2);
+        assert_eq!(s.workspaces[0].tasks[0].id, t1);
+        assert_eq!(s.workspaces[0].tasks[1].id, t2);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+
+        let task1 = s.task(t1).unwrap();
+        assert_eq!(task1.title, "primera");
+        assert_eq!(task1.description, "detalles");
+        assert_eq!(task1.status, TaskStatus::Pending);
+        assert!(task1.tabs.is_empty());
+        assert_eq!(task1.created, 10);
+
+        s.task_mut(t1).unwrap().title = "editada".into();
+        assert_eq!(s.task(t1).unwrap().title, "editada");
+        assert!(s.task(TaskId(999)).is_none());
+
+        s.set_view(WorkspaceView::List);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::List);
+        assert!(s.active_tab().is_none());
+        assert!(s.focused_pane().is_none());
+
+        s.set_view(WorkspaceView::Task(TaskId(999)));
+        assert_eq!(s.workspaces[0].view, WorkspaceView::List);
+
+        s.add_workspace("/tmp/b".into());
+        s.set_view(WorkspaceView::Task(t1));
+        assert_eq!(s.workspaces[1].view, WorkspaceView::Principal);
+
+        s.active = 0;
+        s.set_view(WorkspaceView::Task(t1));
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Task(t1));
+        assert!(s.active_tab().is_none());
+
+        let removed_other = s.remove_task(t2).unwrap();
+        assert_eq!(removed_other.id, t2);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Task(t1));
+
+        let removed_viewed = s.remove_task(t1).unwrap();
+        assert_eq!(removed_viewed.id, t1);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::List);
+        assert!(s.remove_task(t1).is_none());
+    }
+
+    #[test]
+    fn operaciones_de_panes_en_tareas_y_vistas() {
+        use crate::resume::ResumeInfo;
+
+        let mut s = Session::new();
+        let p_main = s.add_workspace("/tmp/a".into());
+        let tid = s.add_task("feat".into(), "desc".into(), 42).unwrap();
+
+        s.set_view(WorkspaceView::List);
+        assert!(
+            s.split_focused(SplitDir::Horizontal, "/tmp/a".into())
+                .is_none()
+        );
+        let p_from_list = s.add_tab("/tmp/a/sub".into()).unwrap();
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+        assert_eq!(s.workspaces[0].tabs.len(), 2);
+        assert_eq!(s.focused_pane(), Some(p_from_list));
+
+        s.set_view(WorkspaceView::Task(tid));
+        assert!(
+            s.split_focused(SplitDir::Horizontal, "/tmp/wt".into())
+                .is_none()
+        );
+        let tp1 = s.add_tab("/tmp/wt".into()).unwrap();
+        let main_tab_id = s.active_tab().unwrap().id;
+        s.task_mut(tid).unwrap().main_tab = Some(main_tab_id);
+
+        let tp_split = s
+            .split_focused(SplitDir::Vertical, "/tmp/wt/src".into())
+            .unwrap();
+        let tp2 = s.add_tab("/tmp/wt/other".into()).unwrap();
+
+        assert_eq!(s.task(tid).unwrap().tabs.len(), 2);
+        assert_eq!(s.task(tid).unwrap().active_tab, 1);
+        assert_eq!(s.focused_pane(), Some(tp2));
+
+        let loc_main = s.locate(p_main).unwrap();
+        assert_eq!(
+            loc_main,
+            PaneLoc {
+                workspace: 0,
+                ctx: PaneCtx::Principal,
+                tab: 0,
+            }
+        );
+        let loc_tp1 = s.locate(tp1).unwrap();
+        assert_eq!(
+            loc_tp1,
+            PaneLoc {
+                workspace: 0,
+                ctx: PaneCtx::Task(0),
+                tab: 0,
+            }
+        );
+        let loc_tp2 = s.locate(tp2).unwrap();
+        assert_eq!(
+            loc_tp2,
+            PaneLoc {
+                workspace: 0,
+                ctx: PaneCtx::Task(0),
+                tab: 1,
+            }
+        );
+
+        assert_eq!(s.tab_at(loc_tp1).unwrap().id, main_tab_id);
+        s.tab_at_mut(loc_tp2).unwrap().name = Some("extra".into());
+        assert_eq!(s.tab_at(loc_tp2).unwrap().name.as_deref(), Some("extra"));
+        assert!(
+            s.tab_at(PaneLoc {
+                workspace: 0,
+                ctx: PaneCtx::Task(9),
+                tab: 0,
+            })
+            .is_none()
+        );
+
+        assert_eq!(
+            s.pane_meta(tp_split).unwrap().cwd,
+            PathBuf::from("/tmp/wt/src")
+        );
+        s.pane_meta_mut(tp1).unwrap().name = Some("agente".into());
+        assert_eq!(s.pane_meta(tp1).unwrap().name.as_deref(), Some("agente"));
+
+        let all = s.all_panes();
+        assert_eq!(all, vec![p_main, p_from_list, tp1, tp_split, tp2]);
+
+        let resume = ResumeInfo::new(
+            "claude",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "/tmp/wt".into(),
+        )
+        .unwrap();
+        s.pane_meta_mut(tp1).unwrap().resume = Some(resume);
+        assert!(s.clear_resume());
+        assert!(s.pane_meta(tp1).unwrap().resume.is_none());
+        assert!(!s.clear_resume());
+
+        s.cycle_tab(1);
+        assert_eq!(s.task(tid).unwrap().active_tab, 0);
+        assert_eq!(s.focused_pane(), Some(tp_split));
+
+        assert!(s.focus_pane(p_main));
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+        assert_eq!(s.workspaces[0].active_tab, 0);
+        assert_eq!(s.focused_pane(), Some(p_main));
+
+        assert!(s.focus_pane(tp2));
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Task(tid));
+        assert_eq!(s.task(tid).unwrap().active_tab, 1);
+        assert_eq!(s.focused_pane(), Some(tp2));
+
+        assert!(s.remove_pane(tp_split));
+        assert_eq!(s.task(tid).unwrap().tabs.len(), 2);
+        assert_eq!(s.task(tid).unwrap().main_tab, Some(main_tab_id));
+
+        assert!(s.remove_pane(tp1));
+        assert_eq!(s.task(tid).unwrap().tabs.len(), 1);
+        assert_eq!(s.task(tid).unwrap().active_tab, 0);
+        assert_eq!(s.task(tid).unwrap().main_tab, None);
+
+        assert!(s.remove_pane(tp2));
+        assert!(s.task(tid).is_some());
+        assert!(s.task(tid).unwrap().tabs.is_empty());
+        assert_eq!(s.task(tid).unwrap().active_tab, 0);
+        assert!(s.active_tab().is_none());
+        assert!(s.focused_pane().is_none());
+    }
+
+    #[test]
+    fn open_folder_trabaja_solo_con_principal() {
+        let base = std::env::temp_dir().join(format!("hw-open-folder-task-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let sub = repo.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+
+        let mut s = Session::new();
+        let p_root = s.open_folder(repo.clone()).unwrap();
+        let tid = s.add_task("t".into(), String::new(), 1).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+        let _p_task = s.add_tab(sub.clone()).unwrap();
+
+        let p_sub = s.open_folder(sub.clone()).unwrap();
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+        assert_eq!(s.workspaces[0].tabs.len(), 2);
+        assert_eq!(s.task(tid).unwrap().tabs.len(), 1);
+        assert_eq!(s.focused_pane(), Some(p_sub));
+
+        s.set_view(WorkspaceView::List);
+        assert_eq!(s.open_folder(repo.clone()), None);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+
+        s.set_view(WorkspaceView::Task(tid));
+        assert!(s.remove_pane(p_root));
+        assert!(s.remove_pane(p_sub));
+        assert!(s.workspaces[0].tabs.is_empty());
+        let p_reopened = s.open_folder(repo.clone()).unwrap();
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+        assert_eq!(s.workspaces[0].tabs.len(), 1);
+        assert_eq!(s.focused_pane(), Some(p_reopened));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sanitize_corrige_tareas_y_ids_altos() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/a".into());
+        let tid = s.add_task("t".into(), String::new(), 1).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+        let tp = s.add_tab("/tmp/wt".into()).unwrap();
+
+        {
+            let task = s.task_mut(tid).unwrap();
+            task.id = TaskId(500);
+            task.active_tab = 7;
+            task.main_tab = Some(TabId(999));
+            task.tabs[0].id = TabId(600);
+            task.tabs[0].tree = PaneTree::leaf(PaneId(700));
+            task.tabs[0].focused = tp;
+            task.tabs[0].panes.clear();
+        }
+        s.workspaces[0].view = WorkspaceView::Task(TaskId(1234));
+        s.next_id = 1;
+
+        s.sanitize();
+
+        let ws = &s.workspaces[0];
+        assert_eq!(ws.view, WorkspaceView::Principal);
+        let task = &ws.tasks[0];
+        assert_eq!(task.active_tab, 0);
+        assert_eq!(task.main_tab, None);
+        assert_eq!(task.tabs[0].focused, PaneId(700));
+        assert!(s.next_id > 700);
+    }
+
+    #[test]
+    fn tasks_store_filtra_proyectos_y_conserva_huerfanas() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/solo-principal".into());
+        s.add_workspace("/tmp/solo-lista".into());
+        s.set_view(WorkspaceView::List);
+        s.add_workspace("/tmp/con-tarea".into());
+        let tid = s.add_task("t1".into(), "desc".into(), 10).unwrap();
+
+        let orphan = ProjectTasks {
+            workspace: WorkspaceId(900),
+            root: PathBuf::from("/tmp/borrado"),
+            view: WorkspaceView::List,
+            tasks: vec![Task::new(TaskId(901), "huerfana".into(), String::new(), 5)],
+        };
+        s.detached_tasks.push(orphan.clone());
+
+        let store = s.tasks_store();
+        assert_eq!(store.version, TasksStore::VERSION);
+        assert_eq!(store.projects.len(), 3);
+        assert_eq!(store.projects[0].root, PathBuf::from("/tmp/solo-lista"));
+        assert_eq!(store.projects[0].view, WorkspaceView::List);
+        assert!(store.projects[0].tasks.is_empty());
+        assert_eq!(store.projects[1].root, PathBuf::from("/tmp/con-tarea"));
+        assert_eq!(store.projects[1].view, WorkspaceView::Principal);
+        assert_eq!(store.projects[1].tasks.len(), 1);
+        assert_eq!(store.projects[1].tasks[0].id, tid);
+        assert_eq!(store.projects[2], orphan);
+    }
+
+    #[test]
+    fn attach_tasks_asocia_por_raiz_y_concatena_duplicados() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/proyecto".into());
+        let ws_id = s.workspaces[0].id;
+        assert_ne!(ws_id, WorkspaceId(50));
+
+        let t1 = Task::new(TaskId(51), "primera".into(), String::new(), 1);
+        let t2 = Task::new(TaskId(52), "segunda".into(), String::new(), 2);
+        let store = TasksStore {
+            version: TasksStore::VERSION,
+            projects: vec![
+                ProjectTasks {
+                    workspace: WorkspaceId(50),
+                    root: PathBuf::from("/tmp/proyecto"),
+                    view: WorkspaceView::Task(TaskId(52)),
+                    tasks: vec![t1.clone()],
+                },
+                ProjectTasks {
+                    workspace: WorkspaceId(60),
+                    root: PathBuf::from("/tmp/proyecto"),
+                    view: WorkspaceView::List,
+                    tasks: vec![t2.clone()],
+                },
+            ],
+        };
+
+        s.attach_tasks(store);
+
+        assert!(s.detached_tasks.is_empty());
+        assert_eq!(s.workspaces[0].tasks, vec![t1, t2]);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Task(TaskId(52)));
+    }
+
+    #[test]
+    fn attach_tasks_conserva_huerfanas_y_protege_next_id() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/a".into());
+        let orphan_tab = Tab {
+            id: TabId(810),
+            name: None,
+            tree: PaneTree::leaf(PaneId(820)),
+            focused: PaneId(820),
+            zoomed: false,
+            panes: BTreeMap::from([(
+                PaneId(820),
+                PaneMeta {
+                    cwd: PathBuf::from("/tmp/wt"),
+                    name: None,
+                    resume: None,
+                },
+            )]),
+        };
+        let mut orphan_task = Task::new(TaskId(805), "vieja".into(), String::new(), 99);
+        orphan_task.tabs.push(orphan_tab);
+        let orphan = ProjectTasks {
+            workspace: WorkspaceId(800),
+            root: PathBuf::from("/tmp/otro"),
+            view: WorkspaceView::Task(TaskId(805)),
+            tasks: vec![orphan_task],
+        };
+
+        s.attach_tasks(TasksStore {
+            version: TasksStore::VERSION,
+            projects: vec![orphan.clone()],
+        });
+
+        assert!(s.workspaces[0].tasks.is_empty());
+        assert_eq!(s.detached_tasks, vec![orphan.clone()]);
+        assert_eq!(s.tasks_store().projects, vec![orphan]);
+        assert!(s.next_id > 820);
+
+        let serialized = serde_json::to_string(&s).unwrap();
+        assert!(!serialized.contains("detached_tasks"));
+    }
+
+    #[test]
+    fn workspace_helpers_por_contexto() {
+        let mut s = Session::new();
+        let p0 = s.add_workspace("/tmp/repo".into());
+        let p1 = s.add_tab("/tmp/repo/sub".into()).unwrap();
+        let main_tab0 = s.workspaces[0].tabs[0].id;
+        let main_tab1 = s.workspaces[0].tabs[1].id;
+
+        let t1 = s.add_task("primera".into(), String::new(), 1).unwrap();
+        let t2 = s.add_task("segunda".into(), String::new(), 2).unwrap();
+
+        let ws = &mut s.workspaces[0];
+        assert_eq!(ws.current_tabs().len(), 2);
+        assert_eq!(ws.current_active_index(), Some(1));
+        assert_eq!(ws.current_root(), Path::new("/tmp/repo"));
+        assert!(ws.set_current_active(0));
+        assert_eq!(ws.current_active_index(), Some(0));
+        assert!(!ws.set_current_active(2));
+        assert_eq!(ws.current_active_index(), Some(0));
+
+        ws.view = WorkspaceView::List;
+        assert!(ws.current_tabs().is_empty());
+        assert_eq!(ws.current_active_index(), None);
+        assert!(!ws.set_current_active(0));
+        assert_eq!(ws.current_root(), Path::new("/tmp/repo"));
+
+        s.set_view(WorkspaceView::Task(t1));
+        assert!(s.workspaces[0].current_tabs().is_empty());
+        assert_eq!(s.workspaces[0].current_active_index(), None);
+        assert!(!s.workspaces[0].set_current_active(0));
+        assert_eq!(s.workspaces[0].current_root(), Path::new("/tmp/repo"));
+
+        s.task_mut(t1).unwrap().worktree = Some(PathBuf::from("/tmp/wt/primera"));
+        assert_eq!(s.workspaces[0].current_root(), Path::new("/tmp/wt/primera"));
+
+        let _tp0 = s.add_tab("/tmp/wt/primera".into()).unwrap();
+        let _tp1 = s.add_tab("/tmp/wt/primera/src".into()).unwrap();
+        let task_tab0 = s.task(t1).unwrap().tabs[0].id;
+        let task_tab1 = s.task(t1).unwrap().tabs[1].id;
+
+        let ws = &mut s.workspaces[0];
+        assert_eq!(ws.current_tabs().len(), 2);
+        assert_eq!(ws.current_active_index(), Some(1));
+        assert!(ws.set_current_active(0));
+        assert_eq!(ws.current_active_index(), Some(0));
+        assert!(!ws.set_current_active(2));
+        assert_eq!(ws.active_tab, 0);
+
+        s.set_view(WorkspaceView::Task(t2));
+        let _tp2 = s.add_tab("/tmp/repo".into()).unwrap();
+        let task2_tab = s.task(t2).unwrap().tabs[0].id;
+
+        let ws = &mut s.workspaces[0];
+        let all_ids: Vec<TabId> = ws.all_tabs().map(|t| t.id).collect();
+        assert_eq!(
+            all_ids,
+            vec![main_tab0, main_tab1, task_tab0, task_tab1, task2_tab]
+        );
+
+        let ctx_rows: Vec<(Option<&str>, usize, TabId)> = ws
+            .all_tabs_with_context()
+            .map(|(task, idx, tab)| (task.map(|t| t.title.as_str()), idx, tab.id))
+            .collect();
+        assert_eq!(
+            ctx_rows,
+            vec![
+                (None, 0, main_tab0),
+                (None, 1, main_tab1),
+                (Some("primera"), 0, task_tab0),
+                (Some("primera"), 1, task_tab1),
+                (Some("segunda"), 0, task2_tab),
+            ]
+        );
+
+        assert_eq!(ws.find_tab(main_tab0).unwrap().focused, p0);
+        assert_eq!(ws.find_tab(main_tab1).unwrap().focused, p1);
+        assert!(ws.find_tab(task_tab1).is_some());
+        assert!(ws.find_tab(TabId(9999)).is_none());
+
+        ws.find_tab_mut(task_tab1).unwrap().name = Some("pruebas".into());
+        assert_eq!(
+            ws.find_tab(task_tab1).unwrap().name.as_deref(),
+            Some("pruebas")
+        );
+        assert!(ws.find_tab_mut(TabId(9999)).is_none());
+
+        s.set_view(WorkspaceView::Principal);
+        assert!(s.remove_pane(p0));
+        assert!(s.remove_pane(p1));
+        assert!(s.workspaces[0].current_tabs().is_empty());
+        assert_eq!(s.workspaces[0].current_active_index(), None);
+        assert!(!s.workspaces[0].set_current_active(0));
+    }
+
+    #[test]
+    fn remove_y_add_workspace_conservan_y_recuperan_tareas() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/sin-tareas".into());
+        let id_sin = s.workspaces[0].id;
+        assert!(s.remove_workspace(id_sin));
+        assert!(s.detached_tasks.is_empty());
+
+        s.add_workspace("/tmp/proyecto".into());
+        let id_proj = s.workspaces[0].id;
+        let t1 = s.add_task("t1".into(), "desc".into(), 10).unwrap();
+        s.task_mut(t1).unwrap().worktree = Some(PathBuf::from("/tmp/wt/t1"));
+        s.set_view(WorkspaceView::Task(t1));
+        s.add_tab("/tmp/wt/t1".into()).unwrap();
+
+        assert!(s.remove_workspace(id_proj));
+        assert!(s.workspaces.is_empty());
+        assert_eq!(s.detached_tasks.len(), 1);
+        assert_eq!(s.detached_tasks[0].workspace, id_proj);
+        assert_eq!(s.detached_tasks[0].root, PathBuf::from("/tmp/proyecto"));
+        assert_eq!(s.detached_tasks[0].view, WorkspaceView::Task(t1));
+        assert_eq!(s.detached_tasks[0].tasks.len(), 1);
+
+        s.add_workspace("/tmp/otro".into());
+        assert_eq!(s.detached_tasks.len(), 1);
+        assert!(s.workspaces[0].tasks.is_empty());
+
+        let reopened_pane = s.add_workspace("/tmp/proyecto".into());
+        assert!(s.detached_tasks.is_empty());
+        assert_eq!(s.focused_pane(), Some(reopened_pane));
+        let reopened = s.active_workspace().unwrap();
+        assert_eq!(reopened.root, PathBuf::from("/tmp/proyecto"));
+        assert_eq!(reopened.view, WorkspaceView::Principal);
+        assert_eq!(reopened.tasks.len(), 1);
+        assert_eq!(reopened.tasks[0].id, t1);
+        assert_eq!(
+            reopened.tasks[0].worktree,
+            Some(PathBuf::from("/tmp/wt/t1"))
+        );
+    }
+
+    #[test]
+    fn add_workspace_concatena_detached_y_sanitiza() {
+        let mut s = Session::new();
+        let t1 = Task::new(TaskId(400), "uno".into(), String::new(), 1);
+        let t2 = Task::new(TaskId(401), "dos".into(), String::new(), 2);
+        let other = ProjectTasks {
+            workspace: WorkspaceId(410),
+            root: PathBuf::from("/tmp/ajeno"),
+            view: WorkspaceView::List,
+            tasks: vec![Task::new(TaskId(411), "otra".into(), String::new(), 3)],
+        };
+        s.detached_tasks.push(ProjectTasks {
+            workspace: WorkspaceId(300),
+            root: PathBuf::from("/tmp/multi"),
+            view: WorkspaceView::Task(TaskId(401)),
+            tasks: vec![t1.clone()],
+        });
+        s.detached_tasks.push(other.clone());
+        s.detached_tasks.push(ProjectTasks {
+            workspace: WorkspaceId(301),
+            root: PathBuf::from("/tmp/multi"),
+            view: WorkspaceView::List,
+            tasks: vec![t2.clone()],
+        });
+
+        let pane_multi = s.add_workspace("/tmp/multi".into());
+        assert_eq!(s.detached_tasks, vec![other]);
+        assert_eq!(s.focused_pane(), Some(pane_multi));
+        let ws = s.active_workspace().unwrap();
+        assert_eq!(ws.tasks, vec![t1, t2]);
+        assert_eq!(ws.view, WorkspaceView::Principal);
+        assert!(s.next_id > 411);
+
+        let mut dirty_task = Task::new(TaskId(501), "viva".into(), String::new(), 4);
+        dirty_task.active_tab = 9;
+        dirty_task.main_tab = Some(TabId(999));
+        s.detached_tasks.push(ProjectTasks {
+            workspace: WorkspaceId(500),
+            root: PathBuf::from("/tmp/vista-invalida"),
+            view: WorkspaceView::Task(TaskId(999)),
+            tasks: vec![dirty_task],
+        });
+        let pane_san = s.add_workspace("/tmp/vista-invalida".into());
+        assert_eq!(s.focused_pane(), Some(pane_san));
+        let ws_san = s.active_workspace().unwrap();
+        assert_eq!(ws_san.view, WorkspaceView::Principal);
+        assert_eq!(ws_san.tasks.len(), 1);
+        assert_eq!(ws_san.tasks[0].active_tab, 0);
+        assert_eq!(ws_san.tasks[0].main_tab, None);
+        assert!(s.next_id > 501);
+    }
+
+    #[test]
+    fn toggle_task_list_ida_y_vuelta_y_tarea_borrada() {
+        let mut s = Session::new();
+        assert!(!s.toggle_task_list());
+
+        s.add_workspace("/tmp/a".into());
+        let t1 = s.add_task("primera".into(), String::new(), 10).unwrap();
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+
+        assert!(s.toggle_task_list());
+        assert_eq!(s.workspaces[0].view, WorkspaceView::List);
+        assert_eq!(s.workspaces[0].prev_view, WorkspaceView::Principal);
+
+        assert!(s.toggle_task_list());
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+
+        s.set_view(WorkspaceView::Task(t1));
+        assert!(s.toggle_task_list());
+        assert_eq!(s.workspaces[0].view, WorkspaceView::List);
+        assert_eq!(s.workspaces[0].prev_view, WorkspaceView::Task(t1));
+
+        assert!(s.toggle_task_list());
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Task(t1));
+
+        assert!(s.toggle_task_list());
+        assert_eq!(s.workspaces[0].view, WorkspaceView::List);
+        assert!(s.remove_task(t1).is_some());
+
+        assert!(s.toggle_task_list());
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+
+        let serialized = serde_json::to_string(&s).unwrap();
+        assert!(!serialized.contains("prev_view"));
+    }
+
+    #[test]
+    fn add_task_tab_agrega_al_final_activa_y_marca_principal_una_vez() {
+        let mut s = Session::new();
+        assert_eq!(s.add_task_tab(TaskId(99), PathBuf::from("/tmp/wt")), None);
+
+        s.add_workspace("/tmp/repo".into());
+        let t1 = s.add_task("primera".into(), String::new(), 10).unwrap();
+        let next_before = s.next_id;
+        assert_eq!(s.add_task_tab(TaskId(9999), PathBuf::from("/tmp/wt")), None);
+        assert_eq!(s.next_id, next_before);
+
+        let p1 = s
+            .add_task_tab(t1, PathBuf::from("/tmp/wt/primera"))
+            .unwrap();
+        let task = s.task(t1).unwrap();
+        assert_eq!(task.tabs.len(), 1);
+        assert_eq!(task.active_tab, 0);
+        let first_tab = task.tabs[0].id;
+        assert_eq!(task.main_tab, Some(first_tab));
+        assert_eq!(
+            s.pane_meta(p1).unwrap().cwd,
+            PathBuf::from("/tmp/wt/primera")
+        );
+
+        let p2 = s
+            .add_task_tab(t1, PathBuf::from("/tmp/wt/primera/src"))
+            .unwrap();
+        let task = s.task(t1).unwrap();
+        assert_eq!(task.tabs.len(), 2);
+        assert_eq!(task.active_tab, 1);
+        assert_eq!(task.main_tab, Some(first_tab));
+        assert_eq!(task.tabs[1].focused, p2);
+        assert_eq!(
+            s.pane_meta(p2).unwrap().cwd,
+            PathBuf::from("/tmp/wt/primera/src")
+        );
+
+        assert!(s.remove_pane(p1));
+        let task = s.task(t1).unwrap();
+        assert_eq!(task.main_tab, None);
+        let _p3 = s
+            .add_task_tab(t1, PathBuf::from("/tmp/wt/primera"))
+            .unwrap();
+        let task = s.task(t1).unwrap();
+        assert_eq!(task.tabs.len(), 2);
+        assert_eq!(task.active_tab, 1);
+        assert_eq!(task.main_tab, Some(task.tabs[1].id));
     }
 }

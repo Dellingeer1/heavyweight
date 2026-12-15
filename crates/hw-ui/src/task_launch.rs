@@ -1,0 +1,880 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use hw_core::{PaneId, TaskId, TaskStatus, WorkspaceId, WorkspaceView, git};
+use hw_term::CommandSpec;
+
+use crate::App;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchStep {
+    ResolvePath,
+    Fetch,
+    ListBranches,
+    AddWorktree,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StepResult {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+    pub cancelled: bool,
+}
+
+impl StepResult {
+    pub(crate) fn ok(&self) -> bool {
+        self.code == Some(0) && !self.timed_out && !self.cancelled
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NextAction {
+    Run(LaunchStep),
+    Finish,
+    Fail(String),
+}
+
+const DEFAULT_FALLBACK_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+const EXTRA_PATH_ENTRIES: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+const OFFLINE_FETCH_TOAST: &str = "Sin conexión: se usa la última copia de la rama base";
+
+pub(crate) fn next_after(
+    step: LaunchStep,
+    result: &StepResult,
+    has_fetch: bool,
+) -> (NextAction, Option<String>) {
+    match step {
+        LaunchStep::ResolvePath => {
+            let next = if has_fetch {
+                LaunchStep::Fetch
+            } else {
+                LaunchStep::ListBranches
+            };
+            (NextAction::Run(next), None)
+        }
+        LaunchStep::Fetch => {
+            let toast = if result.ok() {
+                None
+            } else {
+                Some(OFFLINE_FETCH_TOAST.to_string())
+            };
+            (NextAction::Run(LaunchStep::ListBranches), toast)
+        }
+        LaunchStep::ListBranches => (NextAction::Run(LaunchStep::AddWorktree), None),
+        LaunchStep::AddWorktree => {
+            if result.ok() {
+                (NextAction::Finish, None)
+            } else if result.timed_out {
+                (
+                    NextAction::Fail("No se pudo crear el worktree: tiempo agotado".to_string()),
+                    None,
+                )
+            } else {
+                let detail = result
+                    .stderr
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or("error desconocido");
+                (
+                    NextAction::Fail(format!("No se pudo crear el worktree: {detail}")),
+                    None,
+                )
+            }
+        }
+    }
+}
+
+pub(crate) fn split_base(base: &str) -> Option<(String, String)> {
+    let (remote, branch) = base.trim().split_once('/')?;
+    if remote.is_empty() || branch.is_empty() {
+        return None;
+    }
+    Some((remote.to_string(), branch.to_string()))
+}
+
+pub(crate) fn fallback_path(current: Option<&str>) -> String {
+    let base = current
+        .filter(|p| !p.is_empty())
+        .unwrap_or(DEFAULT_FALLBACK_PATH);
+    let mut entries: Vec<&str> = Vec::new();
+    for entry in base.split(':').filter(|entry| !entry.is_empty()) {
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    if entries.is_empty() {
+        entries.extend(DEFAULT_FALLBACK_PATH.split(':'));
+    }
+    for extra in EXTRA_PATH_ENTRIES {
+        if !entries.contains(&extra) {
+            entries.push(extra);
+        }
+    }
+    entries.join(":")
+}
+
+pub(crate) fn login_path_from(result: &StepResult, current: Option<&str>) -> String {
+    if result.ok() {
+        let trimmed = result.stdout.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    fallback_path(current)
+}
+
+pub(crate) fn path_probe_command(
+    config_shell: &str,
+    env_shell: Option<&str>,
+) -> (String, Vec<String>) {
+    let shell = if !config_shell.trim().is_empty() {
+        config_shell.trim()
+    } else {
+        env_shell
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("/bin/zsh")
+    };
+    (
+        shell.to_string(),
+        vec![
+            "-l".to_string(),
+            "-c".to_string(),
+            "printf %s \"$PATH\"".to_string(),
+        ],
+    )
+}
+
+pub(crate) fn git_env(path: &str) -> Vec<(String, String)> {
+    vec![
+        ("PATH".to_string(), path.to_string()),
+        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+    ]
+}
+
+pub(crate) fn worktree_slug(branch: &str) -> &str {
+    branch.strip_prefix("hw/").unwrap_or(branch)
+}
+
+pub(crate) fn choose_first_command(
+    pending: Option<String>,
+    resume: Option<String>,
+) -> Option<String> {
+    pending.or(resume)
+}
+
+pub(crate) fn step_timeout(step: LaunchStep) -> Duration {
+    match step {
+        LaunchStep::ResolvePath => Duration::from_secs(10),
+        LaunchStep::Fetch => Duration::from_secs(60),
+        LaunchStep::ListBranches => Duration::from_secs(15),
+        LaunchStep::AddWorktree => Duration::from_secs(120),
+    }
+}
+
+pub(crate) fn should_open_task_view(
+    active_workspace: Option<(WorkspaceId, WorkspaceView)>,
+    task_workspace: WorkspaceId,
+    task_id: TaskId,
+) -> bool {
+    active_workspace.is_some_and(|(ws_id, view)| {
+        ws_id == task_workspace
+            && (view == WorkspaceView::List || view == WorkspaceView::Task(task_id))
+    })
+}
+
+struct TaskLaunchState {
+    with_prompt: bool,
+    branch: Option<String>,
+    worktree: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub(crate) struct Launches {
+    in_flight: HashMap<u64, (TaskId, LaunchStep)>,
+    tasks: HashMap<TaskId, TaskLaunchState>,
+    login_path: Option<String>,
+    resolving_path: bool,
+    waiting_path: Vec<TaskId>,
+    pending_first: HashMap<PaneId, String>,
+}
+
+impl Launches {
+    pub(crate) fn has_command(&self, id: u64) -> bool {
+        self.in_flight.contains_key(&id)
+    }
+
+    pub(crate) fn effective_path(&self) -> String {
+        match &self.login_path {
+            Some(path) => path.clone(),
+            None => fallback_path(std::env::var("PATH").ok().as_deref()),
+        }
+    }
+
+    pub(crate) fn set_first_command(&mut self, pane: PaneId, command: String) {
+        self.pending_first.insert(pane, command);
+    }
+
+    pub(crate) fn take_first_command(
+        &mut self,
+        pane: PaneId,
+        resume: Option<String>,
+    ) -> Option<String> {
+        choose_first_command(self.pending_first.remove(&pane), resume)
+    }
+}
+
+struct TaskWorkspaceInfo {
+    workspace_id: WorkspaceId,
+    project_root: PathBuf,
+    project_name: String,
+    title: String,
+    description: String,
+}
+
+impl App {
+    pub(crate) fn is_launching(&self, id: TaskId) -> bool {
+        self.launches.tasks.contains_key(&id)
+    }
+
+    pub(crate) fn launch_task(&mut self, id: TaskId, with_prompt: bool) -> bool {
+        let Some(task) = self.session.task(id) else {
+            return false;
+        };
+        if task.status != TaskStatus::Pending || task.worktree.is_some() || self.is_launching(id) {
+            return false;
+        }
+        self.launches.tasks.insert(
+            id,
+            TaskLaunchState {
+                with_prompt,
+                branch: None,
+                worktree: None,
+            },
+        );
+        self.needs_redraw = true;
+
+        if self.launches.login_path.is_none() {
+            self.launches.waiting_path.push(id);
+            if !self.launches.resolving_path {
+                self.launches.resolving_path = true;
+                let env_shell = std::env::var("SHELL").ok();
+                let (program, args) = path_probe_command(&self.config.shell, env_shell.as_deref());
+                let cmd_id = self.next_command_id();
+                self.launches
+                    .in_flight
+                    .insert(cmd_id, (id, LaunchStep::ResolvePath));
+                self.reactor.run_command(
+                    cmd_id,
+                    CommandSpec {
+                        program,
+                        args,
+                        cwd: None,
+                        env: Vec::new(),
+                        timeout: Some(step_timeout(LaunchStep::ResolvePath)),
+                    },
+                );
+            }
+            return true;
+        }
+
+        let first = if split_base(&self.config.tasks.base).is_some() {
+            LaunchStep::Fetch
+        } else {
+            LaunchStep::ListBranches
+        };
+        self.run_launch_step(id, first);
+        true
+    }
+
+    pub(crate) fn launch_command_done(
+        &mut self,
+        id: u64,
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+        timed_out: bool,
+        cancelled: bool,
+    ) -> bool {
+        let Some((task_id, step)) = self.launches.in_flight.remove(&id) else {
+            return false;
+        };
+        let result = StepResult {
+            code,
+            stdout,
+            stderr,
+            timed_out,
+            cancelled,
+        };
+        if step == LaunchStep::ResolvePath {
+            let current_path = std::env::var("PATH").ok();
+            self.launches.login_path = Some(login_path_from(&result, current_path.as_deref()));
+            self.launches.resolving_path = false;
+            let waiting = std::mem::take(&mut self.launches.waiting_path);
+            for waiting_id in waiting {
+                self.handle_launch_step_done(waiting_id, LaunchStep::ResolvePath, &result);
+            }
+            return true;
+        }
+        self.handle_launch_step_done(task_id, step, &result);
+        true
+    }
+
+    fn task_workspace_info(&self, id: TaskId) -> Option<TaskWorkspaceInfo> {
+        self.session.workspaces.iter().find_map(|ws| {
+            ws.tasks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|task| TaskWorkspaceInfo {
+                    workspace_id: ws.id,
+                    project_root: ws.root.clone(),
+                    project_name: ws.name.clone(),
+                    title: task.title.clone(),
+                    description: task.description.clone(),
+                })
+        })
+    }
+
+    fn reserved_branches_in_workspace(
+        &self,
+        workspace_id: WorkspaceId,
+        exclude: TaskId,
+    ) -> Vec<String> {
+        let Some(ws) = self
+            .session
+            .workspaces
+            .iter()
+            .find(|w| w.id == workspace_id)
+        else {
+            return Vec::new();
+        };
+        ws.tasks
+            .iter()
+            .filter(|t| t.id != exclude)
+            .filter_map(|t| self.launches.tasks.get(&t.id)?.branch.clone())
+            .collect()
+    }
+
+    fn run_launch_step(&mut self, task_id: TaskId, step: LaunchStep) {
+        if !self.launches.tasks.contains_key(&task_id) {
+            return;
+        }
+        let Some(info) = self.task_workspace_info(task_id) else {
+            self.launches.tasks.remove(&task_id);
+            self.needs_redraw = true;
+            return;
+        };
+        let login_path = self.launches.effective_path();
+
+        let args = match step {
+            LaunchStep::ResolvePath => return,
+            LaunchStep::Fetch => match split_base(&self.config.tasks.base) {
+                Some((remote, branch)) => git::fetch_args(&remote, &branch),
+                None => {
+                    self.run_launch_step(task_id, LaunchStep::ListBranches);
+                    return;
+                }
+            },
+            LaunchStep::ListBranches => git::branch_list_args(),
+            LaunchStep::AddWorktree => {
+                let Some(branch) = self
+                    .launches
+                    .tasks
+                    .get(&task_id)
+                    .and_then(|s| s.branch.clone())
+                else {
+                    self.launches.tasks.remove(&task_id);
+                    self.needs_redraw = true;
+                    return;
+                };
+                let worktree = git::worktree_path(
+                    &self.config.tasks.worktrees_dir_path(),
+                    &info.project_name,
+                    worktree_slug(&branch),
+                );
+                if let Some(parent) = worktree.parent()
+                    && let Err(e) = std::fs::create_dir_all(parent)
+                {
+                    self.launches.tasks.remove(&task_id);
+                    self.toast(format!("No se pudo crear la carpeta del worktree: {e}"));
+                    return;
+                }
+                if let Some(state) = self.launches.tasks.get_mut(&task_id) {
+                    state.worktree = Some(worktree.clone());
+                }
+                git::worktree_add_args(&branch, &worktree, &self.config.tasks.base)
+            }
+        };
+
+        let cmd_id = self.next_command_id();
+        self.launches.in_flight.insert(cmd_id, (task_id, step));
+        self.reactor.run_command(
+            cmd_id,
+            CommandSpec {
+                program: "git".to_string(),
+                args,
+                cwd: Some(info.project_root),
+                env: git_env(&login_path),
+                timeout: Some(step_timeout(step)),
+            },
+        );
+    }
+
+    fn handle_launch_step_done(&mut self, task_id: TaskId, step: LaunchStep, result: &StepResult) {
+        if !self.launches.tasks.contains_key(&task_id) {
+            return;
+        }
+        let Some(info) = self.task_workspace_info(task_id) else {
+            self.launches.tasks.remove(&task_id);
+            self.needs_redraw = true;
+            return;
+        };
+
+        if step == LaunchStep::ListBranches {
+            let mut existing = git::parse_branch_list(&result.stdout);
+            existing.extend(self.reserved_branches_in_workspace(info.workspace_id, task_id));
+            let branch = git::unique_branch(&git::branch_name(&info.title), &existing);
+            if let Some(state) = self.launches.tasks.get_mut(&task_id) {
+                state.branch = Some(branch);
+            }
+        }
+
+        let has_fetch = split_base(&self.config.tasks.base).is_some();
+        let (action, notice) = next_after(step, result, has_fetch);
+        if let Some(msg) = notice {
+            self.toast(msg);
+        }
+
+        match action {
+            NextAction::Run(next_step) => self.run_launch_step(task_id, next_step),
+            NextAction::Fail(msg) => {
+                self.launches.tasks.remove(&task_id);
+                self.toast(msg);
+            }
+            NextAction::Finish => {
+                let Some(state) = self.launches.tasks.remove(&task_id) else {
+                    return;
+                };
+                let (Some(branch), Some(worktree)) = (state.branch, state.worktree) else {
+                    self.needs_redraw = true;
+                    return;
+                };
+                let Some(task) = self.session.task_mut(task_id) else {
+                    self.needs_redraw = true;
+                    return;
+                };
+                task.status = TaskStatus::Active;
+                task.branch = Some(branch);
+                task.worktree = Some(worktree.clone());
+                task.base = self.config.tasks.base.clone();
+                task.prompt_sent = state.with_prompt;
+
+                let Some(pane) = self.session.add_task_tab(task_id, worktree) else {
+                    self.needs_redraw = true;
+                    return;
+                };
+                let prompt = state
+                    .with_prompt
+                    .then(|| git::task_prompt(&info.title, &info.description));
+                let unsupported_agent = match git::agent_command(
+                    &self.config.tasks.agent,
+                    &self.config.tasks.agent_args,
+                    prompt.as_deref(),
+                ) {
+                    Some(cmd) => {
+                        self.launches.pending_first.insert(pane, cmd);
+                        false
+                    }
+                    None => {
+                        self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
+                        true
+                    }
+                };
+
+                let active = self.session.active_workspace().map(|ws| (ws.id, ws.view));
+                if should_open_task_view(active, info.workspace_id, task_id) {
+                    self.session.set_view(WorkspaceView::Task(task_id));
+                } else if !unsupported_agent {
+                    self.toast(format!("Tarea lista: {}", info.title));
+                }
+
+                self.schedule_save();
+                self.after_layout_change();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok_result(stdout: &str) -> StepResult {
+        StepResult {
+            code: Some(0),
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+            timed_out: false,
+            cancelled: false,
+        }
+    }
+
+    fn failed_result(code: Option<i32>, stderr: &str) -> StepResult {
+        StepResult {
+            code,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+            timed_out: false,
+            cancelled: false,
+        }
+    }
+
+    #[test]
+    fn step_result_ok_verifica_codigo_timeout_y_cancelacion() {
+        assert!(ok_result("").ok());
+        assert!(!failed_result(Some(1), "").ok());
+        assert!(!failed_result(None, "").ok());
+        assert!(
+            !StepResult {
+                timed_out: true,
+                ..ok_result("")
+            }
+            .ok()
+        );
+        assert!(
+            !StepResult {
+                cancelled: true,
+                ..ok_result("")
+            }
+            .ok()
+        );
+    }
+
+    #[test]
+    fn next_after_resolve_path_sigue_con_o_sin_fetch_y_sin_aviso() {
+        let ok = ok_result("/usr/bin");
+        let fail = failed_result(Some(1), "boom");
+
+        assert_eq!(
+            next_after(LaunchStep::ResolvePath, &ok, true),
+            (NextAction::Run(LaunchStep::Fetch), None)
+        );
+        assert_eq!(
+            next_after(LaunchStep::ResolvePath, &ok, false),
+            (NextAction::Run(LaunchStep::ListBranches), None)
+        );
+        assert_eq!(
+            next_after(LaunchStep::ResolvePath, &fail, true),
+            (NextAction::Run(LaunchStep::Fetch), None)
+        );
+        assert_eq!(
+            next_after(LaunchStep::ResolvePath, &fail, false),
+            (NextAction::Run(LaunchStep::ListBranches), None)
+        );
+    }
+
+    #[test]
+    fn next_after_fetch_avisa_solo_cuando_falla() {
+        assert_eq!(
+            next_after(LaunchStep::Fetch, &ok_result(""), true),
+            (NextAction::Run(LaunchStep::ListBranches), None)
+        );
+        assert_eq!(
+            next_after(
+                LaunchStep::Fetch,
+                &failed_result(Some(128), "Could not resolve host"),
+                true,
+            ),
+            (
+                NextAction::Run(LaunchStep::ListBranches),
+                Some("Sin conexión: se usa la última copia de la rama base".to_string()),
+            )
+        );
+        let timeout = StepResult {
+            timed_out: true,
+            ..ok_result("")
+        };
+        assert_eq!(
+            next_after(LaunchStep::Fetch, &timeout, true),
+            (
+                NextAction::Run(LaunchStep::ListBranches),
+                Some("Sin conexión: se usa la última copia de la rama base".to_string()),
+            )
+        );
+    }
+
+    #[test]
+    fn next_after_list_branches_siempre_pasa_a_add_worktree() {
+        assert_eq!(
+            next_after(LaunchStep::ListBranches, &ok_result("main\n"), true),
+            (NextAction::Run(LaunchStep::AddWorktree), None)
+        );
+        assert_eq!(
+            next_after(
+                LaunchStep::ListBranches,
+                &failed_result(Some(128), "not a git repo"),
+                false,
+            ),
+            (NextAction::Run(LaunchStep::AddWorktree), None)
+        );
+    }
+
+    #[test]
+    fn next_after_add_worktree_termina_o_reporta_detalle() {
+        assert_eq!(
+            next_after(LaunchStep::AddWorktree, &ok_result(""), true),
+            (NextAction::Finish, None)
+        );
+
+        let timeout = StepResult {
+            code: None,
+            stdout: String::new(),
+            stderr: "algo en stderr".to_string(),
+            timed_out: true,
+            cancelled: false,
+        };
+        assert_eq!(
+            next_after(LaunchStep::AddWorktree, &timeout, true),
+            (
+                NextAction::Fail("No se pudo crear el worktree: tiempo agotado".to_string()),
+                None,
+            )
+        );
+
+        let con_stderr = failed_result(
+            Some(128),
+            "\n   \n  fatal: invalid reference: origin/main  \nsegunda linea\n",
+        );
+        assert_eq!(
+            next_after(LaunchStep::AddWorktree, &con_stderr, true),
+            (
+                NextAction::Fail(
+                    "No se pudo crear el worktree: fatal: invalid reference: origin/main"
+                        .to_string(),
+                ),
+                None,
+            )
+        );
+
+        let sin_stderr = failed_result(Some(1), "   \n\t\n");
+        assert_eq!(
+            next_after(LaunchStep::AddWorktree, &sin_stderr, true),
+            (
+                NextAction::Fail("No se pudo crear el worktree: error desconocido".to_string()),
+                None,
+            )
+        );
+    }
+
+    #[test]
+    fn split_base_divide_remoto_y_rama_y_rechaza_invalidos() {
+        assert_eq!(
+            split_base("origin/main"),
+            Some(("origin".to_string(), "main".to_string()))
+        );
+        assert_eq!(
+            split_base("upstream/release/v2"),
+            Some(("upstream".to_string(), "release/v2".to_string()))
+        );
+        assert_eq!(split_base("main"), None);
+        assert_eq!(split_base("/main"), None);
+        assert_eq!(split_base("origin/"), None);
+        assert_eq!(split_base("/"), None);
+        assert_eq!(split_base(""), None);
+    }
+
+    #[test]
+    fn fallback_path_agrega_rutas_homebrew_y_local_sin_duplicar() {
+        assert_eq!(
+            fallback_path(None),
+            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        assert_eq!(
+            fallback_path(Some("")),
+            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        assert_eq!(
+            fallback_path(Some("::")),
+            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        assert_eq!(
+            fallback_path(Some("/usr/bin:/bin")),
+            "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        assert_eq!(
+            fallback_path(Some("/opt/homebrew/bin:/usr/bin:/usr/local/bin")),
+            "/opt/homebrew/bin:/usr/bin:/usr/local/bin"
+        );
+        assert_eq!(
+            fallback_path(Some("/usr/local/bin:/usr/bin:/usr/bin")),
+            "/usr/local/bin:/usr/bin:/opt/homebrew/bin"
+        );
+    }
+
+    #[test]
+    fn login_path_from_usa_stdout_si_ok_y_no_vacio_si_no_fallback() {
+        assert_eq!(
+            login_path_from(&ok_result("  /custom/bin:/usr/bin \n"), Some("/bin")),
+            "/custom/bin:/usr/bin"
+        );
+        assert_eq!(
+            login_path_from(&ok_result("   \n"), Some("/usr/bin")),
+            "/usr/bin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        assert_eq!(
+            login_path_from(&failed_result(Some(1), "error"), Some("/usr/bin")),
+            "/usr/bin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        assert_eq!(
+            login_path_from(
+                &StepResult {
+                    timed_out: true,
+                    ..ok_result("/custom/bin")
+                },
+                None,
+            ),
+            "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+        );
+    }
+
+    #[test]
+    fn path_probe_command_elige_shell_en_orden_config_env_zsh() {
+        let expected_args = vec![
+            "-l".to_string(),
+            "-c".to_string(),
+            "printf %s \"$PATH\"".to_string(),
+        ];
+
+        assert_eq!(
+            path_probe_command("/opt/homebrew/bin/fish", Some("/bin/bash")),
+            ("/opt/homebrew/bin/fish".to_string(), expected_args.clone())
+        );
+        assert_eq!(
+            path_probe_command("", Some("/bin/bash")),
+            ("/bin/bash".to_string(), expected_args.clone())
+        );
+        assert_eq!(
+            path_probe_command("   ", Some("/bin/bash")),
+            ("/bin/bash".to_string(), expected_args.clone())
+        );
+        assert_eq!(
+            path_probe_command("", Some("")),
+            ("/bin/zsh".to_string(), expected_args.clone())
+        );
+        assert_eq!(
+            path_probe_command("", None),
+            ("/bin/zsh".to_string(), expected_args)
+        );
+    }
+
+    #[test]
+    fn git_env_incluye_path_y_desactiva_prompt() {
+        assert_eq!(
+            git_env("/opt/homebrew/bin:/usr/bin"),
+            vec![
+                ("PATH".to_string(), "/opt/homebrew/bin:/usr/bin".to_string()),
+                ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn worktree_slug_quita_solo_prefijo_hw() {
+        assert_eq!(worktree_slug("hw/arreglar-bug"), "arreglar-bug");
+        assert_eq!(worktree_slug("hw/sub/rama"), "sub/rama");
+        assert_eq!(worktree_slug("main"), "main");
+        assert_eq!(worktree_slug("otro/hw/rama"), "otro/hw/rama");
+    }
+
+    #[test]
+    fn choose_first_command_prioriza_pendiente() {
+        assert_eq!(
+            choose_first_command(Some("claude 'hola'".into()), Some("claude --resume".into())),
+            Some("claude 'hola'".into())
+        );
+        assert_eq!(
+            choose_first_command(None, Some("claude --resume".into())),
+            Some("claude --resume".into())
+        );
+        assert_eq!(
+            choose_first_command(Some("claude 'hola'".into()), None),
+            Some("claude 'hola'".into())
+        );
+        assert_eq!(choose_first_command(None, None), None);
+    }
+
+    #[test]
+    fn take_first_command_prioriza_pendiente_y_lo_consume_una_sola_vez() {
+        let mut launches = Launches::default();
+        let pane = PaneId(42);
+        launches
+            .pending_first
+            .insert(pane, "claude --model opus 'arreglar'".into());
+
+        assert_eq!(
+            launches.take_first_command(pane, Some("claude --resume uuid".into())),
+            Some("claude --model opus 'arreglar'".into())
+        );
+        assert_eq!(
+            launches.take_first_command(pane, Some("claude --resume uuid".into())),
+            Some("claude --resume uuid".into())
+        );
+        assert_eq!(launches.take_first_command(PaneId(99), None), None);
+    }
+
+    #[test]
+    fn step_timeout_asigna_plazos_por_paso() {
+        assert_eq!(
+            step_timeout(LaunchStep::ResolvePath),
+            Duration::from_secs(10)
+        );
+        assert_eq!(step_timeout(LaunchStep::Fetch), Duration::from_secs(60));
+        assert_eq!(
+            step_timeout(LaunchStep::ListBranches),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            step_timeout(LaunchStep::AddWorktree),
+            Duration::from_secs(120)
+        );
+    }
+
+    #[test]
+    fn should_open_task_view_solo_en_proyecto_activo_en_lista_o_misma_tarea() {
+        let ws = WorkspaceId(1);
+        let other_ws = WorkspaceId(2);
+        let task = TaskId(10);
+        let other_task = TaskId(11);
+
+        assert!(should_open_task_view(
+            Some((ws, WorkspaceView::List)),
+            ws,
+            task
+        ));
+        assert!(should_open_task_view(
+            Some((ws, WorkspaceView::Task(task))),
+            ws,
+            task
+        ));
+        assert!(!should_open_task_view(
+            Some((ws, WorkspaceView::Principal)),
+            ws,
+            task
+        ));
+        assert!(!should_open_task_view(
+            Some((ws, WorkspaceView::Task(other_task))),
+            ws,
+            task
+        ));
+        assert!(!should_open_task_view(
+            Some((other_ws, WorkspaceView::List)),
+            ws,
+            task
+        ));
+        assert!(!should_open_task_view(None, ws, task));
+    }
+}

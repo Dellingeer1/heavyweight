@@ -112,6 +112,10 @@ pub fn session_file() -> PathBuf {
     config_dir().join("session.json")
 }
 
+pub fn tasks_file() -> PathBuf {
+    config_dir().join("tasks.json")
+}
+
 pub fn update_file() -> PathBuf {
     config_dir().join("update.json")
 }

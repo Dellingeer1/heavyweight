@@ -1,0 +1,680 @@
+use std::cell::RefCell;
+
+use hw_core::Rect;
+use hw_core::theme::Color;
+use hw_render::{FontStyle, Layer};
+
+use super::overlays::slice_around_cursor;
+use super::{Hit, HitBox, c, ca};
+use crate::App;
+use crate::task_modal::ModalFocus;
+
+const CARD_MAX_W: f32 = 520.0;
+const CARD_MARGIN_X: f32 = 24.0;
+const CARD_MARGIN_Y: f32 = 16.0;
+const CARD_MIN_TOP: f32 = 8.0;
+const PAD: f32 = 20.0;
+const FIELD_PAD_X: f32 = 10.0;
+const FIELD_PAD_Y: f32 = 8.0;
+const TITLE_FIELD_H: f32 = 34.0;
+const DESC_MIN_ROWS: usize = 6;
+const DESC_MAX_ROWS: usize = 10;
+const LABEL_GAP: f32 = 6.0;
+const SECTION_GAP: f32 = 14.0;
+const HEADER_GAP: f32 = 16.0;
+const TOGGLE_H: f32 = 46.0;
+const TOGGLE_INNER_PAD: f32 = 8.0;
+const SW_W: f32 = 36.0;
+const SW_H: f32 = 20.0;
+const KNOB_D: f32 = 16.0;
+const KNOB_MARGIN: f32 = 2.0;
+const FOOTER_GAP_TOP: f32 = 12.0;
+const FOOTER_PAD_TOP: f32 = 12.0;
+const FOOTER_PAD_BOTTOM: f32 = 16.0;
+const BTN_H: f32 = 28.0;
+const BTN_GAP: f32 = 8.0;
+
+const CARD_BG: Color = Color::hex(0x111318);
+const BACKDROP_BG: Color = Color::hex(0x000000);
+
+const MODAL_TITLE: &str = "Nueva tarea";
+const TITLE_LABEL: &str = "Título";
+const TITLE_PLACEHOLDER: &str = "Título de la tarea";
+const DESC_LABEL: &str = "Descripción";
+const DESC_PLACEHOLDER: &str = "Descripción o prompt para el agente (opcional)";
+const LAUNCH_LABEL: &str = "Lanzar ahora";
+const LAUNCH_HELP: &str = "Crea el worktree y abre el agente con la descripción como prompt";
+const CANCEL_LABEL: &str = "Cancelar";
+const CREATE_LABEL: &str = "Crear";
+
+impl App {
+    pub(super) fn draw_task_modal(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>) {
+        let Some(modal) = self.task_modal.as_ref() else {
+            return;
+        };
+        let focus = modal.focus;
+        let launch_now = modal.launch_now;
+        let title_text = modal.title.text().to_string();
+        let title_cursor = modal.title.cursor();
+        let title_all_selected = modal.title.is_all_selected();
+        let mut desc = modal.description.clone();
+        let prev_desc_scroll = modal.description_scroll;
+
+        let s = self.scale;
+        let (win_w, win_h) = (self.size.0 as f32, self.size.1 as f32);
+        let t = self.theme.clone();
+        let project_name = self
+            .session
+            .active_workspace()
+            .map(|w| w.name.clone())
+            .unwrap_or_default();
+        let title_preedit = if focus == ModalFocus::Title {
+            self.preedit.clone()
+        } else {
+            None
+        };
+        if focus == ModalFocus::Description
+            && let Some(pre) = self.preedit.as_deref()
+        {
+            desc.insert(pre);
+        }
+
+        l.rect(0.0, 0.0, win_w, win_h, ca(BACKDROP_BG, 0.45));
+        hits.push(HitBox {
+            rect: Rect::new(0.0, 0.0, win_w, win_h),
+            hit: Hit::TaskModalBackdrop,
+            tooltip: None,
+        });
+
+        let (hdr_a, hdr_lh, ui_a, ui_lh, small_a, small_lh, esc_w, cancel_tw, create_tw) = {
+            let ts = self.ts();
+            let (ha, hlh) = ts.ui_line(FontStyle::UiBold);
+            let (ua, ulh) = ts.ui_line(FontStyle::Ui);
+            let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
+            let ew = ts.measure("esc", FontStyle::UiSmall);
+            let cw = ts.measure(CANCEL_LABEL, FontStyle::UiSmall);
+            let crw = ts.measure(CREATE_LABEL, FontStyle::UiSmallBold);
+            (ha, hlh, ua, ulh, sa, slh, ew, cw, crw)
+        };
+
+        let pad = PAD * s;
+        let field_pad_x = FIELD_PAD_X * s;
+        let field_pad_y = FIELD_PAD_Y * s;
+        let label_gap = LABEL_GAP * s;
+        let section_gap = SECTION_GAP * s;
+        let sep_h = (1.0 * s).max(1.0);
+        let project_h = if project_name.is_empty() {
+            0.0
+        } else {
+            2.0 * s + small_lh
+        };
+        let header_h = pad + hdr_lh + project_h + HEADER_GAP * s;
+        let title_h = (TITLE_FIELD_H * s).max(ui_lh + 12.0 * s).round();
+        let toggle_h = (TOGGLE_H * s).max(ui_lh + small_lh + 14.0 * s).round();
+        let btn_h = (BTN_H * s).round();
+        let footer_h =
+            FOOTER_GAP_TOP * s + sep_h + FOOTER_PAD_TOP * s + btn_h + FOOTER_PAD_BOTTOM * s;
+
+        let win_w_pt = win_w / s;
+        let card_w = (CARD_MAX_W.min(win_w_pt - 2.0 * CARD_MARGIN_X).max(1.0) * s).round();
+        let content_w = (card_w - 2.0 * pad).max(1.0);
+        let desc_inner_w = (content_w - 2.0 * field_pad_x).max(1.0);
+        let (desc_rows, desc_cursor_row, desc_cursor_x) = {
+            let ts = RefCell::new(self.ts());
+            let measure = |text: &str| ts.borrow_mut().measure(text, FontStyle::Ui);
+            let rows = desc.layout(desc_inner_w, measure);
+            let (crow, cx) = desc.cursor_position(&rows, measure);
+            (rows, crow, cx)
+        };
+        let visible_desc_rows = description_rows(desc_rows.len());
+        let desc_scroll = scroll_top(
+            desc_rows.len(),
+            visible_desc_rows,
+            desc_cursor_row,
+            prev_desc_scroll,
+        );
+        if let Some(modal) = self.task_modal.as_mut() {
+            modal.description_width = desc_inner_w;
+            modal.description_scroll = desc_scroll;
+        }
+        let desc_h = (visible_desc_rows as f32 * ui_lh + 2.0 * field_pad_y).round();
+
+        let card_h = (header_h
+            + small_lh
+            + label_gap
+            + title_h
+            + section_gap
+            + small_lh
+            + label_gap
+            + desc_h
+            + section_gap
+            + toggle_h
+            + footer_h)
+            .round();
+        let max_h = win_h - 2.0 * CARD_MARGIN_Y * s;
+        let card_x = ((win_w - card_w) / 2.0).round();
+        let card_y = if card_h <= max_h {
+            ((win_h - card_h) / 2.0).round()
+        } else {
+            (CARD_MIN_TOP * s).round()
+        };
+        let card = Rect::new(card_x, card_y, card_w, card_h);
+
+        l.bordered(
+            card.x,
+            card.y,
+            card.w,
+            card.h,
+            12.0 * s,
+            c(CARD_BG),
+            1.0 * s,
+            c(t.border),
+        );
+        hits.push(HitBox {
+            rect: card,
+            hit: Hit::TaskModalCard,
+            tooltip: None,
+        });
+
+        let hdr_y = card.y + pad;
+        let title_max_w = (content_w - esc_w - 12.0 * s).max(0.0);
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                MODAL_TITLE,
+                card.x + pad,
+                (hdr_y + hdr_a).round(),
+                FontStyle::UiBold,
+                c(t.text_bright),
+                title_max_w,
+            );
+            l.text(
+                ts,
+                "esc",
+                card.right() - pad - esc_w,
+                (hdr_y + (hdr_lh - small_lh) / 2.0 + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                esc_w + 1.0,
+            );
+            if !project_name.is_empty() {
+                l.text(
+                    ts,
+                    &project_name,
+                    card.x + pad,
+                    (hdr_y + hdr_lh + 2.0 * s + small_a).round(),
+                    FontStyle::UiSmall,
+                    c(t.text_dim),
+                    content_w,
+                );
+            }
+        }
+
+        let mut y = (card.y + header_h).round();
+
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                TITLE_LABEL,
+                card.x + pad,
+                (y + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                content_w,
+            );
+        }
+        let title_r = Rect::new(
+            card.x + pad,
+            (y + small_lh + label_gap).round(),
+            content_w,
+            title_h,
+        );
+        let title_focused = focus == ModalFocus::Title;
+        l.bordered(
+            title_r.x,
+            title_r.y,
+            title_r.w,
+            title_r.h,
+            7.0 * s,
+            c(t.term_bg),
+            1.0 * s,
+            if title_focused {
+                c(t.accent)
+            } else {
+                c(t.border)
+            },
+        );
+        {
+            let text_x = title_r.x + field_pad_x;
+            let inner_w = (title_r.w - 2.0 * field_pad_x).max(1.0);
+            let baseline = (title_r.y + (title_r.h - ui_lh) / 2.0 + ui_a).round();
+            let caret_h = (ui_lh + 2.0 * s).min(title_r.h - 10.0 * s).max(1.0);
+            let caret_y = (title_r.y + (title_r.h - caret_h) / 2.0).round();
+
+            let mut composed = title_text;
+            let mut caret = title_cursor.min(composed.len());
+            if let Some(pre) = &title_preedit {
+                composed.insert_str(caret, pre);
+                caret += pre.len();
+            }
+
+            if composed.is_empty() {
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    TITLE_PLACEHOLDER,
+                    text_x,
+                    baseline,
+                    FontStyle::Ui,
+                    c(t.text_dim),
+                    inner_w,
+                );
+                if title_focused {
+                    l.rect(
+                        text_x.round(),
+                        caret_y,
+                        (1.5 * s).max(1.0),
+                        caret_h,
+                        c(t.accent),
+                    );
+                }
+            } else if title_focused {
+                let ts = self.ts();
+                let (vis, caret_x) =
+                    slice_around_cursor(ts, &composed, caret, (inner_w - 2.0 * s).max(1.0));
+                if title_all_selected && !vis.is_empty() && title_preedit.is_none() {
+                    let sw = ts.measure(vis, FontStyle::Ui).min(inner_w);
+                    l.rounded(
+                        text_x - 1.0 * s,
+                        caret_y,
+                        sw + 2.0 * s,
+                        caret_h,
+                        3.0 * s,
+                        ca(t.accent, 0.28),
+                    );
+                }
+                let mut pen = text_x;
+                for ch in vis.chars() {
+                    let Some(g) = ts.glyph(ch, FontStyle::Ui) else {
+                        continue;
+                    };
+                    if pen + g.advance > text_x + inner_w {
+                        break;
+                    }
+                    l.glyph(&g, pen, baseline, c(t.text_bright));
+                    pen += g.advance;
+                }
+                let cx = (text_x + caret_x.min((inner_w - 1.0 * s).max(0.0))).round();
+                l.rect(cx, caret_y, (1.5 * s).max(1.0), caret_h, c(t.accent));
+            } else {
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    &composed,
+                    text_x,
+                    baseline,
+                    FontStyle::Ui,
+                    c(t.text_bright),
+                    inner_w,
+                );
+            }
+        }
+        hits.push(HitBox {
+            rect: title_r,
+            hit: Hit::TaskModalField(ModalFocus::Title),
+            tooltip: None,
+        });
+
+        y = (title_r.bottom() + section_gap).round();
+
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                DESC_LABEL,
+                card.x + pad,
+                (y + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                content_w,
+            );
+        }
+        let desc_r = Rect::new(
+            card.x + pad,
+            (y + small_lh + label_gap).round(),
+            content_w,
+            desc_h,
+        );
+        let desc_focused = focus == ModalFocus::Description;
+        l.bordered(
+            desc_r.x,
+            desc_r.y,
+            desc_r.w,
+            desc_r.h,
+            7.0 * s,
+            c(t.term_bg),
+            1.0 * s,
+            if desc_focused {
+                c(t.accent)
+            } else {
+                c(t.border)
+            },
+        );
+        {
+            let text_x = desc_r.x + field_pad_x;
+            let text_y = desc_r.y + field_pad_y;
+            let row_h = ui_lh.round().max(1.0);
+            let ts = self.ts();
+            if desc.text().is_empty() {
+                l.text(
+                    ts,
+                    DESC_PLACEHOLDER,
+                    text_x,
+                    (text_y + ui_a).round(),
+                    FontStyle::Ui,
+                    c(t.text_dim),
+                    desc_inner_w,
+                );
+            } else {
+                for (vis_idx, row) in desc_rows
+                    .iter()
+                    .skip(desc_scroll)
+                    .take(visible_desc_rows)
+                    .enumerate()
+                {
+                    let slice = row.slice(desc.text());
+                    if slice.is_empty() {
+                        continue;
+                    }
+                    let row_y = text_y + vis_idx as f32 * ui_lh;
+                    if desc_focused && desc.is_all_selected() {
+                        let sw = ts.measure(slice, FontStyle::Ui).min(desc_inner_w);
+                        l.rounded(
+                            text_x - 1.0 * s,
+                            row_y.round(),
+                            sw + 2.0 * s,
+                            row_h,
+                            3.0 * s,
+                            ca(t.accent, 0.28),
+                        );
+                    }
+                    l.text(
+                        ts,
+                        slice,
+                        text_x,
+                        (row_y + ui_a).round(),
+                        FontStyle::Ui,
+                        c(t.text_bright),
+                        desc_inner_w + 1.0,
+                    );
+                }
+            }
+            if desc_focused
+                && desc_cursor_row >= desc_scroll
+                && desc_cursor_row < desc_scroll + visible_desc_rows
+            {
+                let caret_y = (text_y + (desc_cursor_row - desc_scroll) as f32 * ui_lh).round();
+                let cx = (text_x + desc_cursor_x.min((desc_inner_w - 1.0 * s).max(0.0))).round();
+                l.rect(cx, caret_y, (1.5 * s).max(1.0), row_h, c(t.accent));
+            }
+        }
+        hits.push(HitBox {
+            rect: desc_r,
+            hit: Hit::TaskModalField(ModalFocus::Description),
+            tooltip: None,
+        });
+
+        y = (desc_r.bottom() + section_gap).round();
+
+        let toggle_inner = TOGGLE_INNER_PAD * s;
+        let row_inset = (pad - toggle_inner).max(0.0);
+        let row = Rect::new(card.x + row_inset, y, card.w - 2.0 * row_inset, toggle_h);
+        let launch_focused = focus == ModalFocus::Launch;
+        let launch_hover = self.hovered(row);
+        if launch_focused {
+            l.bordered(
+                row.x,
+                row.y,
+                row.w,
+                row.h,
+                8.0 * s,
+                c(t.hover_bg),
+                1.0 * s,
+                c(t.accent),
+            );
+        } else if launch_hover {
+            l.rounded(row.x, row.y, row.w, row.h, 8.0 * s, c(t.hover_bg));
+        }
+
+        let sw_w = SW_W * s;
+        let sw_h = SW_H * s;
+        let knob_d = KNOB_D * s;
+        let knob_m = KNOB_MARGIN * s;
+        let sw_x = (row.right() - toggle_inner - sw_w).round();
+        let sw_y = (row.y + (row.h - sw_h) / 2.0).round();
+        l.rounded(
+            sw_x,
+            sw_y,
+            sw_w,
+            sw_h,
+            10.0 * s,
+            if launch_now {
+                c(t.accent)
+            } else {
+                ca(t.text_dim, 0.4)
+            },
+        );
+        let knob_x = if launch_now {
+            sw_x + sw_w - knob_m - knob_d
+        } else {
+            sw_x + knob_m
+        };
+        l.rounded(
+            knob_x,
+            sw_y + knob_m,
+            knob_d,
+            knob_d,
+            8.0 * s,
+            c(t.text_bright),
+        );
+
+        let toggle_text_x = row.x + toggle_inner;
+        let toggle_text_max_w = (sw_x - 12.0 * s - toggle_text_x).max(0.0);
+        let text_gap = 2.0 * s;
+        let block_h = ui_lh + text_gap + small_lh;
+        let top_y = row.y + (row.h - block_h) / 2.0;
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                LAUNCH_LABEL,
+                toggle_text_x,
+                (top_y + ui_a).round(),
+                FontStyle::Ui,
+                c(t.text_bright),
+                toggle_text_max_w,
+            );
+            l.text(
+                ts,
+                LAUNCH_HELP,
+                toggle_text_x,
+                (top_y + ui_lh + text_gap + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                toggle_text_max_w,
+            );
+        }
+        hits.push(HitBox {
+            rect: row,
+            hit: Hit::TaskModalToggle,
+            tooltip: None,
+        });
+
+        let sep_y = (row.bottom() + FOOTER_GAP_TOP * s).round();
+        l.rect(
+            card.x + 1.0 * s,
+            sep_y,
+            card.w - 2.0 * s,
+            sep_h,
+            c(t.border),
+        );
+
+        let create_w = (create_tw + 28.0 * s).round();
+        let cancel_w = (cancel_tw + 24.0 * s).round();
+        let btn_y = (sep_y + sep_h + FOOTER_PAD_TOP * s).round();
+        let create_r = Rect::new(
+            (card.right() - pad - create_w).round(),
+            btn_y,
+            create_w,
+            btn_h,
+        );
+        let cancel_r = Rect::new(
+            (create_r.x - BTN_GAP * s - cancel_w).round(),
+            btn_y,
+            cancel_w,
+            btn_h,
+        );
+
+        let cancel_focused = focus == ModalFocus::Cancel;
+        let cancel_hover = self.hovered(cancel_r);
+        let cancel_fill = if cancel_hover || cancel_focused {
+            c(t.hover_bg)
+        } else {
+            0
+        };
+        let cancel_border = if cancel_focused {
+            c(t.accent)
+        } else {
+            c(t.border)
+        };
+        l.bordered(
+            cancel_r.x,
+            cancel_r.y,
+            cancel_r.w,
+            cancel_r.h,
+            6.0 * s,
+            cancel_fill,
+            1.0 * s,
+            cancel_border,
+        );
+
+        let create_focused = focus == ModalFocus::Create;
+        let create_hover = self.hovered(create_r);
+        let create_fill = ca(
+            t.accent,
+            if create_hover || create_focused {
+                0.32
+            } else {
+                0.20
+            },
+        );
+        let create_border = if create_focused {
+            c(t.accent)
+        } else {
+            ca(t.accent, 0.55)
+        };
+        l.bordered(
+            create_r.x,
+            create_r.y,
+            create_r.w,
+            create_r.h,
+            6.0 * s,
+            create_fill,
+            if create_focused { 1.5 * s } else { 1.0 * s },
+            create_border,
+        );
+
+        let btn_base = (btn_y + (btn_h - small_lh) / 2.0 + small_a).round();
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                CANCEL_LABEL,
+                cancel_r.x + (cancel_r.w - cancel_tw) / 2.0,
+                btn_base,
+                FontStyle::UiSmall,
+                c(t.text_bright),
+                cancel_r.w,
+            );
+            l.text(
+                ts,
+                CREATE_LABEL,
+                create_r.x + (create_r.w - create_tw) / 2.0,
+                btn_base,
+                FontStyle::UiSmallBold,
+                c(t.text_bright),
+                create_r.w,
+            );
+        }
+        hits.push(HitBox {
+            rect: cancel_r,
+            hit: Hit::TaskModalCancel,
+            tooltip: None,
+        });
+        hits.push(HitBox {
+            rect: create_r,
+            hit: Hit::TaskModalCreate,
+            tooltip: None,
+        });
+    }
+}
+
+fn description_rows(rows: usize) -> usize {
+    rows.clamp(DESC_MIN_ROWS, DESC_MAX_ROWS)
+}
+
+fn scroll_top(
+    total_rows: usize,
+    visible_rows: usize,
+    cursor_row: usize,
+    prev_scroll: usize,
+) -> usize {
+    if visible_rows == 0 || total_rows <= visible_rows {
+        return 0;
+    }
+    let max_scroll = total_rows - visible_rows;
+    let cursor = cursor_row.min(total_rows - 1);
+    let mut top = prev_scroll.min(max_scroll);
+    if cursor < top {
+        top = cursor;
+    } else if cursor >= top + visible_rows {
+        top = cursor + 1 - visible_rows;
+    }
+    top.min(max_scroll)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn description_rows_acota_entre_minimo_y_maximo() {
+        assert_eq!(description_rows(0), 6);
+        assert_eq!(description_rows(6), 6);
+        assert_eq!(description_rows(8), 8);
+        assert_eq!(description_rows(10), 10);
+        assert_eq!(description_rows(30), 10);
+    }
+
+    #[test]
+    fn scroll_top_lista_corta() {
+        assert_eq!(scroll_top(0, 6, 0, 0), 0);
+        assert_eq!(scroll_top(4, 6, 2, 3), 0);
+        assert_eq!(scroll_top(6, 6, 5, 2), 0);
+        assert_eq!(scroll_top(10, 10, 9, 4), 0);
+        assert_eq!(scroll_top(10, 0, 5, 2), 0);
+    }
+
+    #[test]
+    fn scroll_top_mantiene_o_ajusta_segun_cursor() {
+        assert_eq!(scroll_top(20, 10, 7, 3), 3);
+        assert_eq!(scroll_top(20, 10, 2, 5), 2);
+        assert_eq!(scroll_top(20, 10, 0, 8), 0);
+        assert_eq!(scroll_top(20, 10, 14, 2), 5);
+        assert_eq!(scroll_top(20, 10, 19, 0), 10);
+        assert_eq!(scroll_top(20, 10, 19, 10), 10);
+        assert_eq!(scroll_top(12, 10, 5, 8), 2);
+    }
+}

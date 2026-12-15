@@ -3,6 +3,8 @@ use winit::event_loop::ActiveEventLoop;
 use crate::App;
 use crate::keys::{Action, Chord, Keymap};
 use crate::nav::{HINT_KEYS, NAV_KEYS, nav_token};
+use crate::task_list::{TASK_DETAIL_KEYS, TASK_LIST_KEYS};
+use crate::task_modal::TASK_MODAL_KEYS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShortcutRow {
@@ -59,6 +61,7 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
     (
         "Proyectos y agentes",
         &[
+            Item::One(Action::TaskList),
             Item::One(Action::NewProject),
             Item::One(Action::CloseProject),
             Item::One(Action::NextProject),
@@ -159,6 +162,40 @@ pub(crate) fn sections(keymap: &Keymap) -> Vec<ShortcutSection> {
             });
         }
     }
+    let task_list_title = match keymap.chord_for(Action::TaskList) {
+        Some(c) => format!("Lista de tareas {}", c.to_symbols()),
+        None => "Lista de tareas".to_string(),
+    };
+    out.push(ShortcutSection {
+        title: task_list_title,
+        rows: TASK_LIST_KEYS
+            .iter()
+            .map(|(k, l)| ShortcutRow {
+                keys: k.to_string(),
+                label: l.to_string(),
+            })
+            .collect(),
+    });
+    out.push(ShortcutSection {
+        title: "Nueva tarea".to_string(),
+        rows: TASK_MODAL_KEYS
+            .iter()
+            .map(|(k, l)| ShortcutRow {
+                keys: k.to_string(),
+                label: l.to_string(),
+            })
+            .collect(),
+    });
+    out.push(ShortcutSection {
+        title: "Tarea sin lanzar".to_string(),
+        rows: TASK_DETAIL_KEYS
+            .iter()
+            .map(|(k, l)| ShortcutRow {
+                keys: k.to_string(),
+                label: l.to_string(),
+            })
+            .collect(),
+    });
     let nav_title = match keymap.chord_for(Action::NavMode) {
         Some(c) => format!("Modo navegación {}", c.to_symbols()),
         None => "Modo navegación".to_string(),
@@ -270,19 +307,50 @@ mod tests {
                 "Búsqueda",
                 "Texto y fuente",
                 "Ventana y configuración",
+                "Lista de tareas ⌘L",
+                "Nueva tarea",
+                "Tarea sin lanzar",
                 "Modo navegación ⌘J",
                 "Hints",
             ]
         );
         assert_eq!(find(&s, "Atajos de teclado").unwrap().keys, "⌘?");
+        assert_eq!(find(&s, "Lista de tareas").unwrap().keys, "⌘L");
         assert_eq!(find(&s, "Modo navegación").unwrap().keys, "⌘J");
         assert_eq!(find(&s, "Tab N (9 = último)").unwrap().keys, "⌘1…9");
         assert_eq!(find(&s, "Proyecto N").unwrap().keys, "⌘⌥1…9");
         assert_eq!(find(&s, "Tab siguiente").unwrap().keys, "⌃⇥  ⌘⇧]");
-        let nav = &s[6];
+        let tasks = &s[6];
+        assert_eq!(tasks.rows.len(), TASK_LIST_KEYS.len());
+        assert_eq!(tasks.rows[0].keys, TASK_LIST_KEYS[0].0);
+        assert_eq!(tasks.rows[1].keys, TASK_LIST_KEYS[1].0);
+        assert!(tasks.rows.iter().any(|r| {
+            r.keys == "l" && r.label == "Lanzar la tarea con su descripción como prompt"
+        }));
+        let modal = &s[7];
+        assert_eq!(modal.rows.len(), TASK_MODAL_KEYS.len());
+        assert_eq!(modal.rows[0].keys, "Tab  ⇧Tab");
+        assert!(modal.rows.iter().any(|r| r.keys == "⇧↩"));
+        assert!(modal.rows.iter().any(|r| r.keys == "↩"));
+        assert!(modal.rows.iter().any(|r| r.keys == "⌘↩"));
+        assert_eq!(
+            modal.rows.iter().filter(|r| r.keys == "↩  Espacio").count(),
+            2
+        );
+        assert!(modal.rows.iter().any(|r| r.keys == "Esc"));
+        let detail = &s[8];
+        assert_eq!(detail.rows.len(), TASK_DETAIL_KEYS.len());
+        assert_eq!(detail.rows[0].keys, "l");
+        assert_eq!(
+            detail.rows[0].label,
+            "Lanzar la tarea con su descripción como prompt"
+        );
+        assert_eq!(detail.rows[1].keys, "a");
+        assert_eq!(detail.rows[1].label, "Abrir sin prompt");
+        let nav = &s[9];
         assert_eq!(nav.rows.len(), NAV_KEYS.len());
         assert_eq!(nav.rows[0].keys, "j");
-        assert_eq!(s[7].rows.len(), HINT_KEYS.len());
+        assert_eq!(s[10].rows.len(), HINT_KEYS.len());
     }
 
     #[test]
@@ -290,11 +358,15 @@ mod tests {
         let mut o = BTreeMap::new();
         o.insert("cmd+shift+n".to_string(), "nav_mode".to_string());
         o.insert("cmd+j".to_string(), "none".to_string());
+        o.insert("cmd+shift+l".to_string(), "task_list".to_string());
+        o.insert("cmd+l".to_string(), "none".to_string());
         o.insert("cmd+shift+k".to_string(), "find".to_string());
         o.insert("cmd+k".to_string(), "none".to_string());
         o.insert("cmd+3".to_string(), "none".to_string());
         o.insert("cmd+shift+u".to_string(), "check_updates".to_string());
         let s = sections(&Keymap::new(&o));
+        assert_eq!(find(&s, "Lista de tareas").unwrap().keys, "⌘⇧L");
+        assert!(s.iter().any(|x| x.title == "Lista de tareas ⌘⇧L"));
         assert_eq!(find(&s, "Modo navegación").unwrap().keys, "⌘⇧N");
         assert!(s.iter().any(|x| x.title == "Modo navegación ⌘⇧N"));
         assert_eq!(find(&s, "Buscar…").unwrap().keys, "⌘F  ⌘⇧K");

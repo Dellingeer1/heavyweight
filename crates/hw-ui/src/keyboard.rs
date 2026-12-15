@@ -2,12 +2,13 @@
 //! simulada por IPC y reporte de foco.
 
 use alacritty_terminal::term::TermMode;
+use hw_core::TaskId;
 use hw_core::config::OptionAsAlt;
 use winit::event::{ElementState, KeyEvent};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::find_bar::is_regex_toggle;
-use crate::keys::{Action, Chord, EncodeOpts};
+use crate::keys::{Action, Chord, EncodeOpts, Keymap};
 use crate::line_edit::EditKey;
 use crate::{App, keys, macos};
 
@@ -29,7 +30,7 @@ impl App {
     /// la barra de búsqueda (si están los dos, manda el renombre). Mientras
     /// tanto ninguna tecla llega al pane.
     pub(crate) fn text_field_active(&self) -> bool {
-        self.tab_edit.is_some() || self.find.is_some()
+        self.task_modal.is_some() || self.tab_edit.is_some() || self.find.is_some()
     }
 
     /// Tecla de edición para el campo de texto activo.
@@ -43,7 +44,11 @@ impl App {
 
     /// Texto (IME, pegado o `vord type`) para el campo de texto activo.
     pub(crate) fn text_field_insert(&mut self, text: &str) {
-        if let Some(edit) = &mut self.tab_edit {
+        if let Some(modal) = &mut self.task_modal {
+            if modal.insert(text) {
+                self.needs_redraw = true;
+            }
+        } else if let Some(edit) = &mut self.tab_edit {
             if edit.line.insert(text) {
                 self.needs_redraw = true;
             }
@@ -57,6 +62,29 @@ impl App {
     /// Con la barra de búsqueda, ⌘C sin todo seleccionado copia la selección
     /// del pane.
     pub(crate) fn text_field_action(&mut self, a: Action) -> bool {
+        if let Some(modal) = &mut self.task_modal {
+            match a {
+                Action::SelectAll => {
+                    if modal.select_all() {
+                        self.needs_redraw = true;
+                    }
+                    return true;
+                }
+                Action::Copy => {
+                    if let Some(text) = modal.copy_text() {
+                        macos::clipboard_set(text);
+                    }
+                    return true;
+                }
+                Action::Paste => {
+                    if let Some(clip) = macos::clipboard_get() {
+                        self.text_field_insert(&clip);
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
+        }
         let line = if let Some(edit) = &mut self.tab_edit {
             &mut edit.line
         } else if let Some(bar) = &mut self.find {
@@ -99,6 +127,16 @@ impl App {
                 }
                 continue;
             }
+            if self.task_modal.is_some() {
+                match input {
+                    PendingInput::Chord(c) => {
+                        let text = keys::chord_text(&c);
+                        self.task_modal_input(c.mods, Some(&c.key), text.as_deref(), el);
+                    }
+                    PendingInput::Text(t) => self.text_field_insert(&t),
+                }
+                continue;
+            }
             if self.keyboard_captured() {
                 if let PendingInput::Chord(c) = input {
                     let text = keys::chord_text(&c);
@@ -111,16 +149,26 @@ impl App {
                     if self.tab_edit.is_none() && self.find.is_some() {
                         let edit = EditKey::from_chord(&c);
                         self.find_chord(c.mods, Some(c.key), edit, el);
-                    } else if self.text_field_active()
-                        && let Some(k) = EditKey::from_chord(&c)
-                    {
-                        self.text_field_key(&k);
-                    } else if let Some(a) = self.keymap.lookup_with_text(
-                        c.mods,
-                        &c.key,
-                        keys::chord_text(&c).as_deref(),
-                    ) {
-                        self.action(a, el);
+                    } else {
+                        match route_pending_chord(
+                            &c,
+                            &self.keymap,
+                            self.text_field_active(),
+                            self.in_task_list(),
+                            self.empty_task_view(),
+                        ) {
+                            PendingChordRoute::TextField(k) => self.text_field_key(&k),
+                            PendingChordRoute::Action(a) => self.action(a, el),
+                            PendingChordRoute::TaskList => {
+                                let text = keys::chord_text(&c);
+                                self.task_list_input(c.mods, Some(&c.key), text.as_deref());
+                            }
+                            PendingChordRoute::TaskDetail(id) => {
+                                let text = keys::chord_text(&c);
+                                self.task_detail_input(id, c.mods, Some(&c.key), text.as_deref());
+                            }
+                            PendingChordRoute::Ignore => {}
+                        }
                     }
                 }
                 PendingInput::Text(t) => self.text_field_insert(&t),
@@ -165,6 +213,17 @@ impl App {
             }
             return;
         }
+        if self.task_modal.is_some() {
+            if event.state == ElementState::Pressed {
+                self.task_modal_input(
+                    keys::mods_bits(self.modifiers),
+                    keys::chord_key(&event).as_deref(),
+                    event.text.as_deref(),
+                    el,
+                );
+            }
+            return;
+        }
         if self.keyboard_captured() {
             if event.state == ElementState::Pressed {
                 let text = keys::produced_text(&event);
@@ -204,6 +263,21 @@ impl App {
                 self.action(a, el);
                 return;
             }
+            if self.in_task_list() {
+                let text = keys::produced_text(&event);
+                self.task_list_input(mods, keys::chord_key(&event).as_deref(), text.as_deref());
+                return;
+            }
+            if let Some(id) = self.empty_task_view() {
+                let text = keys::produced_text(&event);
+                self.task_detail_input(
+                    id,
+                    mods,
+                    keys::chord_key(&event).as_deref(),
+                    text.as_deref(),
+                );
+                return;
+            }
             // Atajos traducidos según el agente del pane enfocado (p. ej. Ctrl+M en Claude).
             if let Some(k) = keys::chord_key(&event)
                 && let Some(p) = self.session.focused_pane()
@@ -218,6 +292,9 @@ impl App {
                 }
                 return;
             }
+        }
+        if self.in_task_list() || self.empty_task_view().is_some() {
+            return;
         }
         if self.preedit.is_some() {
             return;
@@ -289,5 +366,95 @@ impl App {
                 },
             );
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PendingChordRoute {
+    TextField(EditKey),
+    Action(Action),
+    TaskList,
+    TaskDetail(TaskId),
+    Ignore,
+}
+
+fn route_pending_chord(
+    chord: &Chord,
+    keymap: &Keymap,
+    text_field_active: bool,
+    in_task_list: bool,
+    empty_task_view: Option<TaskId>,
+) -> PendingChordRoute {
+    if text_field_active && let Some(k) = EditKey::from_chord(chord) {
+        return PendingChordRoute::TextField(k);
+    }
+    if let Some(a) =
+        keymap.lookup_with_text(chord.mods, &chord.key, keys::chord_text(chord).as_deref())
+    {
+        return PendingChordRoute::Action(a);
+    }
+    if text_field_active {
+        return PendingChordRoute::Ignore;
+    }
+    if in_task_list {
+        return PendingChordRoute::TaskList;
+    }
+    if let Some(id) = empty_task_view {
+        return PendingChordRoute::TaskDetail(id);
+    }
+    PendingChordRoute::Ignore
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use hw_core::TaskId;
+
+    use super::{PendingChordRoute, route_pending_chord};
+    use crate::keys::{Action, Chord, Keymap};
+    use crate::line_edit::EditKey;
+
+    #[test]
+    fn campo_activo_enruta_edicion_o_keymap_sin_caer_a_tareas() {
+        let keymap = Keymap::new(&BTreeMap::new());
+        let paste = Chord::parse("cmd+v").unwrap();
+        let copy = Chord::parse("cmd+c").unwrap();
+        let select_all = Chord::parse("cmd+a").unwrap();
+        let enter = Chord::parse("enter").unwrap();
+        let up = Chord::parse("up").unwrap();
+
+        assert_eq!(
+            route_pending_chord(&paste, &keymap, true, true, Some(TaskId(1))),
+            PendingChordRoute::Action(Action::Paste)
+        );
+        assert_eq!(
+            route_pending_chord(&copy, &keymap, true, true, Some(TaskId(1))),
+            PendingChordRoute::Action(Action::Copy)
+        );
+        assert_eq!(
+            route_pending_chord(&select_all, &keymap, true, true, Some(TaskId(1))),
+            PendingChordRoute::Action(Action::SelectAll)
+        );
+        assert_eq!(
+            route_pending_chord(&enter, &keymap, true, true, Some(TaskId(1))),
+            PendingChordRoute::TextField(EditKey::Submit { shift: false })
+        );
+        assert_eq!(
+            route_pending_chord(&up, &keymap, true, true, None),
+            PendingChordRoute::Ignore
+        );
+        assert_eq!(
+            route_pending_chord(&up, &keymap, true, false, Some(TaskId(1))),
+            PendingChordRoute::Ignore
+        );
+        assert_eq!(
+            route_pending_chord(&up, &keymap, false, true, None),
+            PendingChordRoute::TaskList
+        );
+        assert_eq!(
+            route_pending_chord(&up, &keymap, false, false, Some(TaskId(1))),
+            PendingChordRoute::TaskDetail(TaskId(1))
+        );
     }
 }

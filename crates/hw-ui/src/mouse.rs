@@ -16,6 +16,7 @@ use winit::window::CursorIcon;
 use crate::close_guard::PendingClose;
 use crate::keys::Action;
 use crate::settings::FOCUS_OPEN_CONFIG;
+use crate::task_modal::ModalFocus;
 use crate::view::Hit;
 use crate::{App, links, macos, view};
 
@@ -86,7 +87,7 @@ impl App {
     fn update_cursor(&self, hit: Option<&Hit>) {
         if let Some(w) = &self.window {
             w.set_cursor(match hit {
-                Some(Hit::Pane(_) | Hit::FindBar) => CursorIcon::Text,
+                Some(Hit::Pane(_) | Hit::FindBar | Hit::TaskModalField(_)) => CursorIcon::Text,
                 Some(Hit::Divider {
                     dir: SplitDir::Horizontal,
                     ..
@@ -455,6 +456,47 @@ impl App {
             }
             return;
         }
+        if self.task_modal.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_at(x, y) {
+                    Some(Hit::TaskModalField(focus)) => {
+                        if let Some(m) = &mut self.task_modal {
+                            if m.focus != focus {
+                                self.preedit = None;
+                                m.focus = focus;
+                            } else {
+                                match focus {
+                                    ModalFocus::Title => m.title.deselect(),
+                                    ModalFocus::Description => m.description.deselect(),
+                                    _ => {}
+                                }
+                            }
+                            self.needs_redraw = true;
+                        }
+                    }
+                    Some(Hit::TaskModalToggle) => {
+                        if let Some(m) = &mut self.task_modal {
+                            m.focus = ModalFocus::Launch;
+                            m.launch_now = !m.launch_now;
+                            self.preedit = None;
+                            self.needs_redraw = true;
+                        }
+                    }
+                    Some(Hit::TaskModalCreate) => {
+                        if let Some(m) = &mut self.task_modal {
+                            m.focus = ModalFocus::Create;
+                        }
+                        self.submit_task_modal();
+                    }
+                    Some(Hit::TaskModalCancel) => {
+                        self.cancel_task_modal();
+                    }
+                    Some(Hit::TaskModalCard) => {}
+                    _ => self.cancel_task_modal(),
+                }
+            }
+            return;
+        }
         if self.shortcuts.is_some() {
             if state == ElementState::Pressed
                 && !matches!(self.hit_at(x, y), Some(Hit::ShortcutsCard))
@@ -532,7 +574,7 @@ impl App {
                 self.session
                     .workspaces
                     .get(self.session.active)
-                    .and_then(|w| w.tabs.get(i))
+                    .and_then(|w| w.current_tabs().get(i))
                     .is_some_and(|t| self.session.active == edit.workspace && t.id == edit.tab_id)
             });
             if clicking_editing_tab {
@@ -547,6 +589,7 @@ impl App {
         if !matches!(hit, Some(Hit::CloseTab(_))) {
             self.close_guard.cancel();
         }
+        self.task_list.cancel_delete();
         match hit {
             Some(Hit::Titlebar) => {
                 if clicks == 2 {
@@ -561,6 +604,13 @@ impl App {
             Some(Hit::UpdateIndicator) => self.click_update_indicator(el),
             Some(Hit::NewProject) => self.new_project(),
             Some(Hit::NewTab) => self.new_tab(),
+            Some(Hit::TaskRow(id)) => self.open_task(id),
+            Some(Hit::TaskNew) => self.open_task_modal(),
+            Some(Hit::TaskPrincipal) => self.open_principal(),
+            Some(Hit::TaskLaunch { id, prompt }) => {
+                self.launch_task(id, prompt);
+            }
+            Some(Hit::BackToList) => self.toggle_task_list(),
             Some(Hit::Workspace(i)) => {
                 if let Some(ws) = self.session.workspaces.get(i) {
                     let id = ws.id;
@@ -591,15 +641,14 @@ impl App {
                 if clicks == 2 {
                     self.start_tab_rename(self.session.active, i);
                 } else if let Some(ws) = self.session.active_workspace_mut()
-                    && i < ws.tabs.len()
+                    && ws.set_current_active(i)
                 {
-                    ws.active_tab = i;
                     self.after_layout_change();
                 }
             }
             Some(Hit::CloseTab(i)) => {
                 if let Some(ws) = self.session.active_workspace()
-                    && let Some(tab) = ws.tabs.get(i)
+                    && let Some(tab) = ws.current_tabs().get(i)
                 {
                     let tab_id = tab.id;
                     let panes = tab.tree.leaves();
@@ -673,7 +722,13 @@ impl App {
                 | Hit::SettingsToggle(_)
                 | Hit::SettingsOpenConfig
                 | Hit::ShortcutsBackdrop
-                | Hit::ShortcutsCard,
+                | Hit::ShortcutsCard
+                | Hit::TaskModalBackdrop
+                | Hit::TaskModalCard
+                | Hit::TaskModalField(_)
+                | Hit::TaskModalToggle
+                | Hit::TaskModalCreate
+                | Hit::TaskModalCancel,
             )
             | None => {}
         }

@@ -9,6 +9,6 @@ pub mod reactor;
 
 pub use alacritty_terminal;
 pub use reactor::{
-    AgentSession, AgentSnapshot, Command, Outbox, PaneHandle, Reactor, ReactorEvent, SharedTerm,
-    SpawnOptions,
+    AgentSession, AgentSnapshot, Command, CommandSpec, Outbox, PaneHandle, Reactor, ReactorEvent,
+    SharedTerm, SpawnOptions,
 };

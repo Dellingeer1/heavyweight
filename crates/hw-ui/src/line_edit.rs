@@ -60,7 +60,7 @@ impl EditKey {
         Self::from_parts(chord.mods, Some(key), text.as_deref())
     }
 
-    fn from_parts(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<Self> {
+    pub(crate) fn from_parts(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<Self> {
         let cmd = mods & MOD_CMD != 0;
         let ctrl = mods & MOD_CTRL != 0;
         let alt = mods & MOD_ALT != 0;

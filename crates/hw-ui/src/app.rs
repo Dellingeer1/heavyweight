@@ -196,8 +196,14 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Ime(ime) if self.settings.is_none() && !self.keyboard_captured() => {
                 match ime {
                     Ime::Preedit(text, _) => {
-                        self.preedit = (!text.is_empty()).then_some(text);
-                        self.needs_redraw = true;
+                        if self
+                            .task_modal
+                            .as_ref()
+                            .is_none_or(|m| m.focus_accepts_text())
+                        {
+                            self.preedit = (!text.is_empty()).then_some(text);
+                            self.needs_redraw = true;
+                        }
                     }
                     Ime::Commit(text) => {
                         self.preedit = None;
@@ -223,7 +229,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseInput { state, button, .. } => self.mouse_input(state, button, el),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
-            WindowEvent::DroppedFile(path) if self.settings.is_none() => {
+            WindowEvent::DroppedFile(path)
+                if self.settings.is_none() && self.task_modal.is_none() =>
+            {
                 if let Some(p) = self.session.focused_pane() {
                     let s = shell_quote(&path.display().to_string());
                     self.reactor.write(p, format!("{s} ").into_bytes());
@@ -488,8 +496,10 @@ impl App {
     }
 
     pub(crate) fn toast(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        log::info!("aviso: {}", msg);
         self.toast = Some(Toast {
-            msg: msg.into(),
+            msg,
             until: Instant::now() + Duration::from_millis(2500),
             accent: None,
         });
@@ -502,8 +512,10 @@ impl App {
         accent: hw_core::theme::Color,
         duration: Duration,
     ) {
+        let msg = msg.into();
+        log::info!("aviso: {}", msg);
         self.toast = Some(Toast {
-            msg: msg.into(),
+            msg,
             until: Instant::now() + duration,
             accent: Some(accent),
         });

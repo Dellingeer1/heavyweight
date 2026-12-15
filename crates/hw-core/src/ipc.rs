@@ -130,6 +130,8 @@ pub struct AgentEntry {
 pub struct PaneEntry {
     pub pane: u64,
     pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub tab: usize,
     pub cwd: String,
     pub title: String,
@@ -390,5 +392,23 @@ mod tests {
         let s = serde_json::to_string(&stats).unwrap();
         let back: Response = serde_json::from_str(&s).unwrap();
         assert_eq!(back, stats);
+    }
+
+    #[test]
+    fn pane_entry_task_es_compatible() {
+        let old = r#"{"pane":1,"workspace":"repo","tab":1,"cwd":"/tmp/repo","title":"zsh"}"#;
+        let entry: PaneEntry = serde_json::from_str(old).unwrap();
+        assert_eq!(entry.task, None);
+        let serialized = serde_json::to_string(&entry).unwrap();
+        assert!(!serialized.contains("\"task\""));
+
+        let with_task = PaneEntry {
+            task: Some("mi tarea".into()),
+            ..entry
+        };
+        let s = serde_json::to_string(&with_task).unwrap();
+        assert!(s.contains("\"task\":\"mi tarea\""));
+        let back: PaneEntry = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, with_task);
     }
 }

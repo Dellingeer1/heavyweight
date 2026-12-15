@@ -15,7 +15,7 @@
 
 | Crate | Responsabilidad | Depende de plataforma |
 |---|---|---|
-| `hw-core` | Modelo (proyecto → tab → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
+| `hw-core` | Modelo (proyecto → tabs de la tarea principal y lista de tareas con sus propias tabs → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
 | `hw-term` | Reactor de E/S, PTY nativo (`openpty`), `Term` de alacritty_terminal, socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
 | `hw-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
 | `hw-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
@@ -41,24 +41,52 @@ un tema:
   codifica las teclas para el PTY (y resuelve atajos con `lookup_with_text`, que
   respalda la tecla física con el carácter producido para teclados no US) y
   `links` decide qué enlaces se abren. `line_edit` es el editor de una línea de
-  los campos de texto (el renombre de un tab y la barra de búsqueda): con un
-  campo abierto, el teclado, ⌘C/⌘V/⌘A y el IME van al campo y nunca al pane.
-  `App::key` enruta el teclado en este orden: modal de configuración
-  (`settings`) → teclado capturado (`shortcuts`, luego `nav`) → barra de
-  búsqueda (`find`) → campo de texto (`tab_edit`) → `keymap` (con respaldo por
-  carácter producido) → `agent_keys` → pane. `hw key` y `hw type` encolan su
-  entrada (`PendingInput`) y siguen el mismo orden tras atender el socket, salvo
-  que nunca llegan a `agent_keys` ni al pane.
+  los campos de texto (el renombre de un tab, el título del modal de nueva tarea
+  y la barra de búsqueda) y `text_area` el editor de varias líneas para la
+  descripción de una tarea: con un campo abierto, el teclado, ⌘C/⌘V/⌘A/⌘X y el
+  IME van al campo y nunca al pane. `App::key` enruta el teclado en este orden:
+  modal de configuración (`settings`) → modal de nueva tarea (`task_modal`) →
+  teclado capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) →
+  campo de texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) →
+  lista de tareas (`task_list`, cuando la vista activa es `WorkspaceView::List`)
+  → pantalla de tarea sin tabs (`empty_task_view` / `task_detail_input`, donde
+  `l` y `a` lanzan la tarea y el resto se descarta) → `agent_keys` → pane. `hw
+  key` y `hw type` encolan su entrada (`PendingInput`) y siguen el mismo orden
+  tras atender el socket, salvo que nunca llegan a `agent_keys` ni al pane.
+- `task_list` (`task_list.rs`): estado y teclado de la lista de tareas del
+  proyecto activo (`TaskListState`: selección por `TaskId`, borrado de tareas
+  pendientes y cierre o descarte de tareas lanzadas en dos pasos sin timers),
+  ordenamiento con `hw_core::sort_for_list`
+  y `view::most_urgent`, decisión de lanzamiento (`decide_launch` y
+  `task_detail_launch`) y tablas fijas `TASK_LIST_KEYS` y `TASK_DETAIL_KEYS`
+  para el panel de atajos.
+- `task_modal` (`task_modal.rs`): estado y teclado del modal de nueva tarea
+  (`TaskModal`: título con `LineEdit` de hasta 200 caracteres, descripción con
+  `TextArea` de hasta 4000 caracteres y último ancho `description_width`,
+  interruptor `launch_now` y foco circular `ModalFocus`: `Title`, `Description`,
+  `Launch`, `Create`, `Cancel`), enrutamiento exclusivo (solo pasa
+  `Action::Quit`, ⌘C/⌘V/⌘A/⌘X al campo con foco y ⌘↩ desde cualquier foco),
+  creación con lanzamiento opcional (`launch_task(id, true)`) y tabla fija
+  `TASK_MODAL_KEYS` para el panel de atajos.
+- `task_launch` (`task_launch.rs`): lanzamiento asíncrono de tareas (worktree y
+  agente) apoyado en comandos en segundo plano del reactor (ver **Lanzar una
+  tarea**).
+- `task_close` (`task_close.rs`): creación asíncrona de PRs (`PrOps`,
+  `create_pr`, `pr_command_done`), vista de cambios (`show_task_diff`), apertura
+  del PR en el navegador (`open_task_pr`) y cierre o descarte asíncrono de
+  tareas (`CloseOps`, `close_task`, `close_command_done`; ver **Crear el PR** y
+  **Cerrar o descartar**).
 - `nav` (`nav.rs`): modo navegación (⌘J) y hints (`f`). No usa timers (ni para
   `pending_g` en `gg` ni para hints); las teclas sueltas sin función se
   descartan y el clic del mouse sale del modo. Al pulsar `f`, `start_hints`
   reconstruye la escena una vez (`build_scene`) para tomar los objetivos
-  (`hint_targets`: proyectos, agentes, tabs y panes si hay más de uno visible)
-  desde los hitboxes (`hits`).
+  (`hint_targets`: proyectos, agentes, tabs, filas/botones de tareas —incluidos
+  `Hit::TaskLaunch` después de `Hit::TaskPrincipal` y `Hit::BackToList`— y
+  panes si hay más de uno visible) desde los hitboxes (`hits`).
 - `shortcuts` (`shortcuts.rs`): panel modal de atajos (⌘?, `?` en el modo o
   menú Ayuda). Genera sus secciones dinámicamente desde el `Keymap` efectivo y
-  las tablas fijas `NAV_KEYS` y `HINT_KEYS`; al cerrarse conserva el estado de
-  `nav` si estaba activo.
+  las tablas fijas `TASK_LIST_KEYS`, `TASK_MODAL_KEYS`, `TASK_DETAIL_KEYS`, `NAV_KEYS` y
+  `HINT_KEYS`; al cerrarse conserva el estado de `nav` si estaba activo.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (estado del modal ⌘,, tabla de los 7 interruptores, guardado
@@ -71,18 +99,37 @@ un tema:
   vencimiento de 2 min, reintento automático cada 1 h, diálogo de confirmación
   (`UserEvent::UpdateInstallConfirm`), indicador en la barra de título y
   ayudante de reinicio (ver **Actualizaciones**).
-- `view/`: la escena (barra de tabs, panel lateral, panes, pantalla de proyecto
-  vacío cuando el activo tiene 0 tabs, barra de búsqueda, `view/nav` para la
-  píldora del modo e insignias de hints, `view/settings` y `view/shortcuts`
-  para los modales, y overlays) y las heurísticas de títulos. `term_view` arma
-  las filas de un pane con caché.
+- `view/`: la escena (`view/tabs` para la barra de tabs: `Tareas · <proyecto>`
+  sin `+` en vista `List`, y botón `← Tareas` —`Hit::BackToList` con tooltip
+  resuelto desde `Action::TaskList`— al inicio en `Principal` y `Task`, más el
+  título recortado de la tarea en `Task`; panel lateral; panes; pantalla de
+  proyecto vacío `draw_empty_workspace` cuando `Principal` tiene 0 tabs;
+  `view/task_list` para la lista de tareas (etiqueta `"preparando…"` mientras
+  se crea el worktree, `"creando PR…"` mientras se crea el PR y `"cerrando…"`
+  mientras se cierra o descarta) y la pantalla de detalle de una tarea sin tabs
+  `draw_task_detail` (botones `Hit::TaskLaunch { id, prompt }` en tareas
+  pendientes o `"Preparando el worktree…"` mientras se lanza); barra de
+  búsqueda; `view/nav` para la píldora del modo e insignias de hints;
+  `view/settings`, `view/task_modal` y `view/shortcuts` para los modales; y overlays) y las
+  heurísticas de títulos. `term_view` arma las filas de un pane con caché.
 - Lógica pura con tests, sin ventana: `close_guard` (confirmación al
   cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`,
-  `view/titles`, `view/find_bar::{bar_rect, covered_cells}`, `find`, las
-  reglas de `find_bar` (`should_close`, `status_text`, `step_index`),
-  `settings` (`step_focus` y la tabla de interruptores `TOGGLES`), `nav`
-  (`nav_step`, `nav_token`, `hint_labels`, `Hints`, `adjacent`), `shortcuts`
-  (`sections`) y `view/shortcuts` (`columns_for`, `distribute`).
+  `view/tabs::back_to_list_tooltip`, `view/task_list::{format_age,
+  task_status_badge, task_row_status, visible_range, wrap_words}`, `view/titles`,
+  `view/find_bar::{bar_rect, covered_cells}`, `find`, las reglas de `find_bar`
+  (`should_close`, `status_text`, `step_index`), `settings` (`step_focus` y la
+  tabla de interruptores `TOGGLES`), `task_list` (`TaskListState` con
+  `request_delete` y `request_close`, `decide_launch`, `task_detail_launch`,
+  `close_kind_for`, `neighbor_after_removal`, `TASK_LIST_KEYS` y
+  `TASK_DETAIL_KEYS`), `task_close` (`pr_next`, `pr_body`, `base_branch`,
+  `diff_command`, `pr_step_command`, `pr_step_timeout`, `can_start_pr`,
+  `close_args`, `close_outcome`, `close_block_reason`, `close_done_message`,
+  `active_worktree`,
+  `confirm_message`), `panes::command_owner`,
+  `task_modal` (`TaskModal`, `ModalFocus`, `ModalOutcome` y
+  `TASK_MODAL_KEYS`), `text_area` (`TextArea`, `AreaKey`, `AreaOutcome`), `nav` (`nav_step`, `nav_token`, `hint_labels`, `Hints`,
+  `adjacent`), `shortcuts` (`sections`) y `view/shortcuts` (`columns_for`,
+  `distribute`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
 `App::open_folders` actualiza antes los directorios reales de los panes vivos
@@ -163,6 +210,145 @@ trayendo la ventana al frente (`raise_window`).
 - `PaneHandle` comparte el master con el reactor (`Arc<File>`) y un flag
   `alive`: la UI nunca consulta un fd cerrado ni un PID reutilizado.
 
+## Comandos en segundo plano
+
+- Sirve para ejecutar herramientas externas sin bloquear el hilo de la UI (por
+  ejemplo `git` y `gh` para `fetch`, `worktree add`, `push` o creación de PRs),
+  conservando los dos únicos hilos propios y costo cero en reposo.
+- Se lanza con `Reactor::run_command(id, CommandSpec)` (`Command::RunCommand`)
+  y se cancela con `Reactor::cancel_command(id)` (`Command::CancelCommand`, que
+  ignora ids desconocidos). `CommandSpec` agrupa `program`, `args`, `cwd`,
+  variables `env` extra sumadas al entorno heredado y `timeout: Option<Duration>`.
+- El hijo corre con `stdin` en `/dev/null`, `stdout` y `stderr` en pipes no
+  bloqueantes registrados en el mismo poller kqueue (`PollMode::Level`, sobre
+  un slot interno monotónico) y en su propio grupo de procesos
+  (`process_group(0)`).
+- Cada stream (`stdout` y `stderr`) acumula como máximo `MAX_COMMAND_OUTPUT`
+  (1 MiB); el excedente se sigue drenando (hasta `MAX_READ_PER_TURN` por vuelta
+  para mantener equidad con los PTY) y se descarta marcando `truncated = true`.
+- Sin hilos ni timers nuevos: `Inner::next_deadline` solo incluye el `deadline`
+  de los comandos en curso. Al vencer el plazo o al cancelar, se limpia el
+  `deadline` y se envía `SIGKILL` al grupo de procesos (`-pid`) para matar
+  también subprocesos descendientes (como `ssh` lanzado por `git`), marcando
+  `timed_out` o `cancelled`. Al recibir `Command::Shutdown` se matan los grupos
+  de todos los comandos activos.
+- El fin del proceso se vigila con `EVFILT_PROC` (`ProcessOps::Exit`, más
+  `child_already_exited` / `ESRCH` si salió antes de registrarse) y se recoge
+  con `try_wait`/`wait` para no dejar zombies. Cuando el proceso terminó y ambos
+  pipes llegaron a EOF (saliendo del poller), el reactor emite
+  `ReactorEvent::CommandDone { id, code, stdout, stderr, truncated, timed_out,
+  cancelled }` por el outbox con el mismo waker coalescido (UTF-8 con pérdida;
+  `code: None` si lo mató una señal o si falló el lanzamiento, con el error en
+  `stderr`).
+
+### Lanzar una tarea
+
+`App::launch_task` (`hw-ui/src/task_launch.rs`) prepara una tarea `Pending` sin
+worktree y sin otro lanzamiento en curso encadenando comandos en segundo plano
+en el reactor, sin timers ni hilos extra:
+
+- **Caché del `PATH` del shell de login** (`ResolvePath`, timeout 10 s): la
+  primera vez que se lanza una tarea se consulta el `PATH` con
+  `<shell> -l -c 'printf %s "$PATH"'` (tomando `config.shell`, `$SHELL` o
+  `/bin/zsh`). Si falla o sale vacío se usa el `PATH` actual (o
+  `/usr/bin:/bin:/usr/sbin:/sbin`) ampliado con `/opt/homebrew/bin` y
+  `/usr/local/bin`. El resultado queda en caché en `Launches.login_path`; si
+  se lanzan varias tareas mientras la consulta sigue en curso, comparten la
+  misma ejecución y todas avanzan al terminar.
+- **Pasos de `git` y timeouts**: todos corren con `cwd` en la raíz del proyecto
+  de la tarea y con el entorno `PATH=<login_path>` y `GIT_TERMINAL_PROMPT=0`:
+  1. `Fetch` (timeout 60 s): `git fetch <remoto> <rama>` si `tasks.base` tiene
+     forma `<remoto>/<rama>`; si no, se salta. Si falla o expira, muestra un
+     toast y sigue con la copia local.
+  2. `ListBranches` (timeout 15 s): `git branch --list --format=%(refname:short)`
+     para elegir una rama única (`hw/<slug>`, con sufijo `-2`, `-3`, … si ya
+     existe o está reservada por otro lanzamiento del mismo proyecto).
+  3. `AddWorktree` (timeout 120 s): crea la carpeta padre bajo
+     `tasks.worktrees_dir/<proyecto>/<slug>` y ejecuta `git worktree add
+     --no-track -b <rama> <ruta> <tasks.base>`. Si falla la creación de la
+     carpeta o el comando, muestra un toast y la tarea vuelve a quedar
+     `Pending`. Si la tarea o su proyecto desaparecen antes de recibir el
+     resultado, se descarta sin error.
+- **Al finalizar y primer comando pendiente**: la tarea pasa a `Active` (con
+  `branch`, `worktree`, `base` y `prompt_sent`), se agrega su tab en el
+  worktree (`Session::add_task_tab`) y se guarda en `Launches.pending_first` el
+  comando del agente (`git::agent_command`, con `task_prompt` cuando se pidió
+  enviar prompt; si el agente no está soportado se muestra un toast). Si el
+  proyecto de la tarea es el activo y está en vista `List` o `Task(id)` cambia
+  a `Task(id)`; si no, avisa con un toast `"Tarea lista: <título>"`. Cuando
+  `App::ensure_spawned` (`hw-ui/src/panes.rs`) lanza el pane por primera vez,
+  `Launches::take_first_command` (vía `choose_first_command`) consume
+  `pending_first` con prioridad sobre `resume`.
+
+### Crear el PR
+
+`App::create_pr` (`hw-ui/src/task_close.rs`) sube la rama de una tarea `Active`
+con `worktree` y `branch` (y sin otro PR en curso en `PrOps`) y crea el PR con
+comandos en segundo plano del reactor. Comparte el contador único
+`App::next_command_id()` con `task_launch` y el cierre de tareas; al llegar
+`ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`, `command_owner` elige
+primero `Launches`, luego `PrOps` y por último `CloseOps`. No arranca si la
+tarea se está cerrando.
+
+- **Entorno y configuración**: todos los pasos corren con `cwd` en el worktree
+  de la tarea, `git_env` sobre `Launches::effective_path()` (`login_path` en
+  caché o `fallback_path`), y `remote` y `base` tomados de `config.tasks`. Al
+  iniciar muestra el toast `"Creando el PR…"` y la lista marca la tarea con
+  `"creando PR…"`.
+- **Pasos y timeouts**:
+  1. `Status` (15 s): `git status --porcelain`. Heavyweight nunca commitea; si
+     hay cambios sin commitear o error, termina con toast.
+  2. `Ahead` (15 s): `git rev-list --count <base>..HEAD`. Exige al menos un
+     commit nuevo respecto de `base`.
+  3. `Push` (120 s): `git push -u <remote> <rama>`.
+  4. `RemoteUrl` (10 s): `git remote get-url <remote>`. Si no es un remoto de
+     GitHub, termina con toast indicando que la rama quedó subida (`PushedOnly`).
+  5. `GhCreate` (60 s): `gh pr create --base <base_branch> --head <rama> --title
+     <título> --body <pr_body>`. Si crea el PR o detecta uno existente, la tarea
+     pasa a `WithPr` con `PrInfo { number, url }`, guarda la sesión y avisa
+     `"PR #<n> creado"`. Si `gh` falla o falta, abre `compare_url` en GitHub con
+     `macos::open_url` dejando la tarea `Active`.
+- **Ver cambios y abrir el PR**: `App::show_task_diff` abre una tab nueva en el
+  worktree (`Session::add_task_tab`), solo si `active_worktree` lo da por
+  activo (la tarea no está `Closed` ni cerrándose y la carpeta existe; si no,
+  avisa `"La tarea no tiene un worktree activo"`, igual que ⌘T y dividir en la
+  vista de una tarea lanzada), con primer comando pendiente
+  `diff_command(base)` vía `Launches::set_first_command` y cambia a la vista de
+  la tarea. `App::open_task_pr` abre `pr.url` con `macos::open_url` o avisa
+  `"La tarea no tiene PR"`.
+
+### Cerrar o descartar
+
+En la lista de tareas, `c` cierra y `x` descarta la tarea seleccionada en dos
+pasos: la primera pulsación arma `TaskListState::pending_close` y muestra el
+toast de `confirm_message`; la segunda llama a `App::close_task(id, kind)`
+(`hw-ui/src/task_close.rs`) y cualquier otra tecla, o salir de la lista o del
+proyecto, cancela. `close_block_reason` decide qué se puede hacer: cerrar
+(`CloseKind::Close`) exige una tarea `Active` o `WithPr` con `worktree`;
+descartar (`CloseKind::Discard`) exige `worktree` y que no esté `Closed` (a una
+pendiente sin worktree se le indica usar `⌫`); y ninguna de las dos arranca si
+la tarea tiene un lanzamiento, un PR o un cierre en curso.
+
+- **Comando**: `git worktree remove <worktree>` (con `--force` al descartar),
+  con `cwd` en la raíz del proyecto de la tarea, `git_env` sobre
+  `Launches::effective_path()` y timeout 60 s (`CLOSE_TIMEOUT`). Mientras corre,
+  la tarea figura en `CloseOps` y la lista la marca con `"cerrando…"`.
+- **Orden**: al cerrar, primero corre `git` y solo si sale bien se matan los
+  panes de todas las tabs de la tarea (`kill_pane`); al descartar, primero se
+  matan los panes y luego corre `git`.
+- **Resultado** (`close_outcome`): si sale bien, la tarea pasa a `Closed` sin
+  tabs y con `main_tab = None` (sale de la lista), la selección pasa a la fila
+  vecina, la vista del proyecto vuelve a `List` si estaba en esa tarea, se
+  guarda la sesión y se avisa `"Tarea cerrada: <título>"` o `"Tarea
+  descartada: <título>"`. Si `git` falla, solo se muestra el error en un toast
+  (al cerrar con cambios sin commitear sugiere descartar). Si la falla es que
+  el worktree ya no existe (`git::worktree_missing_error`), cuenta como éxito y
+  además corre `git worktree prune` en la raíz, cuyo resultado solo va al log.
+- **Ramas**: nunca se borran; tras un squash merge la rama local se borra a mano
+  con `git branch -D`.
+- Si la tarea o su proyecto desaparecen antes de recibir el resultado, se
+  descarta sin error.
+
 ## Render
 
 - `CAMetalLayer` con `maximumDrawableCount = 2`, `framebufferOnly` y vsync.
@@ -190,7 +376,8 @@ trayendo la ventana al frente (`raise_window`).
   de emitir el caché del pane: quedan sobre el fondo de las celdas y bajo el
   texto (en cada capa los rects van antes que los glifos), y nunca reconstruyen
   filas.
-- El modal de configuración (`⌘,`) y el panel de atajos (`⌘?`) se dibujan en una
+- El modal de configuración (`⌘,`), el modal de nueva tarea (`view/task_modal`)
+  y el panel de atajos (`⌘?`) se dibujan en una
   `Layer` propia —y solo mientras están abiertos— después de `base` y `overlay`,
   sin timers ni animación. Hace falta una capa aparte porque dentro de cada capa
   el `Renderer` dibuja todos los rects antes que todos los glifos: en la misma
@@ -341,6 +528,28 @@ lo tienen), árbol de splits, ratios, cwd real de cada shell (vía
 `proc_pidinfo`), el estado del panel y, por pane, `resume` (`agent`, `session`,
 `cwd` en `PaneMeta`). Se escribe de forma atómica (tmp + rename) con un debounce
 de 2 s.
+
+Las tareas y la vista activa de cada proyecto se guardan aparte en
+`~/.config/heavyweight/tasks.json` (`paths::tasks_file()`,
+`persist::{load_tasks, save_tasks}`, también con escritura atómica tmp +
+`sync_data` + rename junto a `session.json`), porque `Workspace.tasks`,
+`Workspace.view` y `Session.detached_tasks` llevan `#[serde(skip)]`: así una
+versión anterior que lea y reescriba `session.json` no borra las tareas. Al
+arrancar (`Session::attach_tasks`), cada entrada se asocia por `WorkspaceId` o,
+si no coincide, por la raíz del proyecto (`root`); si dos entradas apuntan al
+mismo proyecto se concatenan sus tareas conservando la vista de la primera. Las
+entradas que no coinciden con ningún proyecto quedan en `detached_tasks` (cuyos
+ids también entran en `Session::sanitize` para no colisionar) y se reescriben
+sin cambios en el siguiente guardado. Si `tasks.json` no existe se ignora sin
+aviso; si está ilegible se renombra a `tasks.json.bad` con un `WARN` y se sigue
+sin tareas. Al cerrar un proyecto con tareas (`Session::remove_workspace`),
+estas se mueven a `detached_tasks` (con su id, raíz y vista), y reabrir la misma
+raíz (`Session::add_workspace`) recupera las tareas dejando la vista en
+`Principal` y vuelve a sanitizar la sesión. La
+UI opera sobre el contexto de la vista activa del proyecto (principal o tarea)
+en tabs, acciones, mouse, navegación y renombre, mientras `refresh_projects`
+(`hw-ui/src/actions.rs`) usa a propósito solo la tarea principal porque los
+worktrees viven fuera del repo y cambiarían la raíz.
 
 `Session::remove_pane` cierra el tab si queda vacío, pero mantiene el proyecto
 con `"tabs": []` (sin procesos); solo `Session::remove_workspace` (usado por

@@ -1,0 +1,259 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::AgentStatus;
+use crate::model::{Tab, TabId, WorkspaceId};
+
+pub const DEFAULT_BASE: &str = "origin/main";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TaskId(pub u64);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    #[default]
+    Pending,
+    Active,
+    WithPr,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrInfo {
+    pub number: u64,
+    pub url: String,
+}
+
+fn default_base() -> String {
+    DEFAULT_BASE.into()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub status: TaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<PathBuf>,
+    #[serde(default = "default_base")]
+    pub base: String,
+    #[serde(default)]
+    pub tabs: Vec<Tab>,
+    #[serde(default)]
+    pub active_tab: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_tab: Option<TabId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PrInfo>,
+    #[serde(default)]
+    pub created: u64,
+    #[serde(default)]
+    pub prompt_sent: bool,
+}
+
+impl Task {
+    pub fn new(id: TaskId, title: String, description: String, created: u64) -> Self {
+        Self {
+            id,
+            title,
+            description,
+            status: TaskStatus::Pending,
+            branch: None,
+            worktree: None,
+            base: default_base(),
+            tabs: Vec::new(),
+            active_tab: 0,
+            main_tab: None,
+            pr: None,
+            created,
+            prompt_sent: false,
+        }
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active_tab)
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active_tab)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceView {
+    List,
+    #[default]
+    Principal,
+    Task(TaskId),
+}
+
+fn default_tasks_version() -> u32 {
+    TasksStore::VERSION
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectTasks {
+    pub workspace: WorkspaceId,
+    pub root: PathBuf,
+    #[serde(default)]
+    pub view: WorkspaceView,
+    #[serde(default)]
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TasksStore {
+    #[serde(default = "default_tasks_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub projects: Vec<ProjectTasks>,
+}
+
+impl TasksStore {
+    pub const VERSION: u32 = 1;
+}
+
+impl Default for TasksStore {
+    fn default() -> Self {
+        Self {
+            version: Self::VERSION,
+            projects: Vec::new(),
+        }
+    }
+}
+
+pub fn list_rank(status: TaskStatus, live: Option<AgentStatus>) -> Option<u8> {
+    if status == TaskStatus::Closed {
+        return None;
+    }
+    Some(match live {
+        Some(AgentStatus::Blocked) => 0,
+        Some(AgentStatus::DoneUnseen) => 1,
+        Some(AgentStatus::Working) => 2,
+        Some(AgentStatus::Idle) | None => match status {
+            TaskStatus::Active => 3,
+            TaskStatus::WithPr => 4,
+            TaskStatus::Pending => 5,
+            TaskStatus::Closed => unreachable!(),
+        },
+    })
+}
+
+pub fn sort_for_list<'a>(
+    items: impl IntoIterator<Item = (&'a Task, Option<AgentStatus>)>,
+) -> Vec<(&'a Task, Option<AgentStatus>)> {
+    let mut ranked: Vec<(u8, u64, TaskId, &'a Task, Option<AgentStatus>)> = items
+        .into_iter()
+        .filter_map(|(task, live)| {
+            let rank = list_rank(task.status, live)?;
+            Some((rank, task.created, task.id, task, live))
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, created, id, _, _)| (*rank, *created, *id));
+    ranked
+        .into_iter()
+        .map(|(_, _, _, task, live)| (task, live))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_task(id: u64, status: TaskStatus, created: u64) -> Task {
+        let mut t = Task::new(TaskId(id), format!("t{id}"), String::new(), created);
+        t.status = status;
+        t
+    }
+
+    #[test]
+    fn list_rank_por_estado_y_agente() {
+        assert_eq!(list_rank(TaskStatus::Closed, None), None);
+        assert_eq!(
+            list_rank(TaskStatus::Closed, Some(AgentStatus::Blocked)),
+            None
+        );
+        assert_eq!(
+            list_rank(TaskStatus::Closed, Some(AgentStatus::Working)),
+            None
+        );
+        assert_eq!(
+            list_rank(TaskStatus::Pending, Some(AgentStatus::Blocked)),
+            Some(0)
+        );
+        assert_eq!(
+            list_rank(TaskStatus::WithPr, Some(AgentStatus::DoneUnseen)),
+            Some(1)
+        );
+        assert_eq!(
+            list_rank(TaskStatus::Active, Some(AgentStatus::Working)),
+            Some(2)
+        );
+        assert_eq!(
+            list_rank(TaskStatus::Active, Some(AgentStatus::Idle)),
+            Some(3)
+        );
+        assert_eq!(list_rank(TaskStatus::Active, None), Some(3));
+        assert_eq!(
+            list_rank(TaskStatus::WithPr, Some(AgentStatus::Idle)),
+            Some(4)
+        );
+        assert_eq!(list_rank(TaskStatus::WithPr, None), Some(4));
+        assert_eq!(
+            list_rank(TaskStatus::Pending, Some(AgentStatus::Idle)),
+            Some(5)
+        );
+        assert_eq!(list_rank(TaskStatus::Pending, None), Some(5));
+    }
+
+    #[test]
+    fn sort_for_list_ordena_por_rango_created_e_id_y_omite_cerradas() {
+        let t_closed = make_task(1, TaskStatus::Closed, 1);
+        let t_pending_b = make_task(20, TaskStatus::Pending, 100);
+        let t_pending_a = make_task(10, TaskStatus::Pending, 100);
+        let t_pending_old = make_task(30, TaskStatus::Pending, 50);
+        let t_with_pr = make_task(4, TaskStatus::WithPr, 10);
+        let t_active = make_task(5, TaskStatus::Active, 10);
+        let t_working = make_task(6, TaskStatus::Active, 999);
+        let t_done = make_task(7, TaskStatus::Active, 999);
+        let t_blocked = make_task(8, TaskStatus::WithPr, 999);
+
+        let ordered = sort_for_list([
+            (&t_pending_b, None),
+            (&t_closed, Some(AgentStatus::Blocked)),
+            (&t_with_pr, None),
+            (&t_working, Some(AgentStatus::Working)),
+            (&t_pending_a, None),
+            (&t_blocked, Some(AgentStatus::Blocked)),
+            (&t_active, Some(AgentStatus::Idle)),
+            (&t_done, Some(AgentStatus::DoneUnseen)),
+            (&t_pending_old, None),
+        ]);
+
+        let ids: Vec<(TaskId, Option<AgentStatus>)> =
+            ordered.into_iter().map(|(t, live)| (t.id, live)).collect();
+        assert_eq!(
+            ids,
+            vec![
+                (TaskId(8), Some(AgentStatus::Blocked)),
+                (TaskId(7), Some(AgentStatus::DoneUnseen)),
+                (TaskId(6), Some(AgentStatus::Working)),
+                (TaskId(5), Some(AgentStatus::Idle)),
+                (TaskId(4), None),
+                (TaskId(30), None),
+                (TaskId(10), None),
+                (TaskId(20), None),
+            ]
+        );
+    }
+}

@@ -9,13 +9,16 @@ use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use hw_core::config::{Config, NewTabCwd};
-use hw_core::{AgentState, AgentStatus, Direction, PaneId, Rect, Session, SplitDir, paths};
+use hw_core::{
+    AgentState, AgentStatus, Direction, PaneId, Rect, Session, SplitDir, WorkspaceView, paths,
+};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::close_guard::{CloseCheck, PendingClose};
 use crate::find::Dir;
 use crate::keys::Action;
 use crate::mouse::Press;
+use crate::task_close::NO_ACTIVE_WORKTREE;
 use crate::{App, macos};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,9 +40,14 @@ fn focus_target(dir: Direction, neighbor: Option<PaneId>) -> FocusTarget {
 }
 
 fn cycle_tab_in_session(session: &mut Session, delta: isize) -> bool {
-    let prev = session.active_workspace().map(|w| w.active_tab);
+    let prev = session
+        .active_workspace()
+        .and_then(|w| w.current_active_index());
     session.cycle_tab(delta);
-    session.active_workspace().map(|w| w.active_tab) != prev
+    session
+        .active_workspace()
+        .and_then(|w| w.current_active_index())
+        != prev
 }
 
 fn step_focus(session: &mut Session, dir: Direction, area: Rect) -> bool {
@@ -74,7 +82,21 @@ fn exits_nav(a: Action) -> bool {
             | Action::Paste
             | Action::Settings
             | Action::OpenConfig
+            | Action::TaskList
     )
+}
+
+pub(crate) fn viewing_unlaunched_task(session: &Session) -> bool {
+    let Some(ws) = session.active_workspace() else {
+        return false;
+    };
+    let WorkspaceView::Task(id) = ws.view else {
+        return false;
+    };
+    ws.tasks
+        .iter()
+        .find(|t| t.id == id)
+        .is_some_and(|t| t.worktree.is_none())
 }
 
 impl App {
@@ -82,7 +104,7 @@ impl App {
         let root = self
             .session
             .active_workspace()
-            .map(|w| w.root.clone())
+            .map(|w| w.current_root().to_path_buf())
             .unwrap_or_else(paths::home);
         match self.config.new_tab_cwd {
             NewTabCwd::Project => root,
@@ -111,6 +133,14 @@ impl App {
     }
 
     pub(crate) fn new_tab(&mut self) {
+        if viewing_unlaunched_task(&self.session) {
+            self.toast("Lanza la tarea para abrir terminales");
+            return;
+        }
+        if self.viewing_task_without_active_worktree() {
+            self.toast(NO_ACTIVE_WORKTREE);
+            return;
+        }
         let cwd = self.new_cwd();
         self.session.add_tab(cwd);
         self.after_layout_change();
@@ -124,7 +154,7 @@ impl App {
         self.after_layout_change();
     }
 
-    /// Recalcula raíz y nombre de cada proyecto según el cwd de su pane enfocado.
+    /// Recalcula raíz y nombre de cada proyecto usando solo la tarea principal (los worktrees viven fuera del repo y cambiarían la raíz).
     pub(crate) fn refresh_projects(&mut self) {
         self.project_refresh_at = None;
         let mut changed = false;
@@ -152,6 +182,7 @@ impl App {
         if !matches!(a, Action::Close | Action::CloseProject) {
             self.close_guard.cancel();
         }
+        self.task_list.cancel_delete();
         if self.settings.is_some()
             && !matches!(
                 a,
@@ -159,6 +190,21 @@ impl App {
             )
         {
             self.close_settings();
+        }
+        if self.task_modal.is_some() {
+            if a == Action::Quit {
+                self.quit(el);
+            } else if self.text_field_action(a) {
+                return;
+            } else if a == Action::Zoom
+                && self
+                    .keymap
+                    .chord_for(Action::Zoom)
+                    .is_some_and(|c| c.mods == crate::keys::MOD_CMD && c.key == "enter")
+            {
+                self.submit_task_modal();
+            }
+            return;
         }
         // Con un campo de texto activo, ⌘C, ⌘V y ⌘A son del campo; las demás
         // acciones (salvo volver a renombrar) confirman el renombre. La barra
@@ -184,9 +230,13 @@ impl App {
                 } else {
                     SplitDir::Vertical
                 };
-                let cwd = self.new_cwd();
-                if self.session.split_focused(dir, cwd).is_some() {
-                    self.after_layout_change();
+                if self.viewing_task_without_active_worktree() {
+                    self.toast(NO_ACTIVE_WORKTREE);
+                } else {
+                    let cwd = self.new_cwd();
+                    if self.session.split_focused(dir, cwd).is_some() {
+                        self.after_layout_change();
+                    }
                 }
             }
             Action::Close => {
@@ -197,7 +247,7 @@ impl App {
             Action::CloseProject => {
                 if let Some(ws) = self.session.active_workspace() {
                     let ws_id = ws.id;
-                    let panes: Vec<PaneId> = ws.tabs.iter().flat_map(|t| t.tree.leaves()).collect();
+                    let panes: Vec<PaneId> = ws.all_tabs().flat_map(|t| t.tree.leaves()).collect();
                     if self.close_panes(PendingClose::Project(ws_id), &panes, "⌘⇧W otra vez") {
                         self.session.remove_workspace(ws_id);
                         self.after_layout_change();
@@ -219,12 +269,11 @@ impl App {
             Action::Tab(n) => {
                 if let Some(ws) = self.session.active_workspace_mut() {
                     let i = if n == 9 {
-                        ws.tabs.len().saturating_sub(1)
+                        ws.current_tabs().len().saturating_sub(1)
                     } else {
                         n as usize - 1
                     };
-                    if i < ws.tabs.len() {
-                        ws.active_tab = i;
+                    if ws.set_current_active(i) {
                         self.after_layout_change();
                     }
                 }
@@ -352,6 +401,7 @@ impl App {
                     self.needs_redraw = true;
                 }
             }
+            Action::TaskList => self.toggle_task_list(),
             Action::NavMode => self.toggle_nav(),
             Action::Shortcuts => {
                 if self.shortcuts.is_some() {
@@ -364,7 +414,7 @@ impl App {
         }
     }
 
-    fn kill_pane(&mut self, p: PaneId) {
+    pub(crate) fn kill_pane(&mut self, p: PaneId) {
         self.reactor.kill(p);
         self.panes.remove(&p);
         self.session.remove_pane(p);
@@ -592,5 +642,66 @@ mod tests {
         assert!(session.active_workspace().unwrap().tabs[1].zoomed);
         assert_eq!(session.focused_pane(), Some(p0));
         assert_ne!(p0, p1_der);
+    }
+
+    #[test]
+    fn foco_y_ciclo_de_tabs_respetan_contexto_de_tarea() {
+        use hw_core::WorkspaceView;
+
+        let mut session = Session::new();
+        let _p_main = session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session.add_task("feat".into(), String::new(), 1).unwrap();
+        let area = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+        session.set_view(WorkspaceView::List);
+        assert!(!cycle_tab_in_session(&mut session, 1));
+        assert!(!step_focus(&mut session, Direction::Right, area));
+
+        session.set_view(WorkspaceView::Task(tid));
+        assert!(!cycle_tab_in_session(&mut session, 1));
+
+        let tp0 = session.add_tab(PathBuf::from("/tmp/wt")).unwrap();
+        assert!(!cycle_tab_in_session(&mut session, 1));
+
+        let tp1 = session.add_tab(PathBuf::from("/tmp/wt/sub")).unwrap();
+        assert_eq!(
+            session.active_workspace().unwrap().current_active_index(),
+            Some(1)
+        );
+        assert_eq!(session.focused_pane(), Some(tp1));
+
+        assert!(cycle_tab_in_session(&mut session, 1));
+        assert_eq!(
+            session.active_workspace().unwrap().current_active_index(),
+            Some(0)
+        );
+        assert_eq!(session.focused_pane(), Some(tp0));
+
+        assert!(step_focus(&mut session, Direction::Right, area));
+        assert_eq!(
+            session.active_workspace().unwrap().current_active_index(),
+            Some(1)
+        );
+        assert_eq!(session.focused_pane(), Some(tp1));
+    }
+
+    #[test]
+    fn detectar_tarea_sin_worktree_para_new_tab() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session
+            .add_task("pendiente".into(), String::new(), 1)
+            .unwrap();
+
+        assert!(!viewing_unlaunched_task(&session));
+
+        session.set_view(WorkspaceView::List);
+        assert!(!viewing_unlaunched_task(&session));
+
+        session.set_view(WorkspaceView::Task(tid));
+        assert!(viewing_unlaunched_task(&session));
+
+        session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
+        assert!(!viewing_unlaunched_task(&session));
     }
 }

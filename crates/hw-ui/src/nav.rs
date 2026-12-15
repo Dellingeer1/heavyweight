@@ -3,7 +3,7 @@ use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
 use crate::keys::{self, Action};
-use crate::view::Hit;
+use crate::view::{Hit, HitBox};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NavCmd {
@@ -268,6 +268,37 @@ pub(crate) fn nav_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Opti
     }
 }
 
+pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
+    let mut targets = Vec::new();
+    for want in 0..8 {
+        for h in hits {
+            let ok = matches!(
+                (&h.hit, want),
+                (Hit::Workspace(_), 0)
+                    | (Hit::Agent(_), 1)
+                    | (Hit::Tab(_), 2)
+                    | (Hit::TaskRow(_), 3)
+                    | (Hit::TaskNew, 4)
+                    | (Hit::TaskPrincipal, 5)
+                    | (Hit::TaskLaunch { .. }, 6)
+                    | (Hit::BackToList, 7)
+            );
+            if ok && !targets.contains(&h.hit) {
+                targets.push(h.hit.clone());
+            }
+        }
+    }
+    let panes: Vec<Hit> = hits
+        .iter()
+        .filter(|h| matches!(h.hit, Hit::Pane(_)))
+        .map(|h| h.hit.clone())
+        .collect();
+    if panes.len() > 1 {
+        targets.extend(panes);
+    }
+    targets
+}
+
 pub(crate) fn adjacent<T: PartialEq + Copy>(
     items: &[T],
     current: Option<T>,
@@ -400,28 +431,7 @@ impl App {
     }
 
     fn hint_targets(&self) -> Vec<Hit> {
-        let mut targets = Vec::new();
-        for want in 0..3 {
-            for h in &self.hits {
-                let ok = matches!(
-                    (&h.hit, want),
-                    (Hit::Workspace(_), 0) | (Hit::Agent(_), 1) | (Hit::Tab(_), 2)
-                );
-                if ok && !targets.contains(&h.hit) {
-                    targets.push(h.hit.clone());
-                }
-            }
-        }
-        let panes: Vec<Hit> = self
-            .hits
-            .iter()
-            .filter(|h| matches!(h.hit, Hit::Pane(_)))
-            .map(|h| h.hit.clone())
-            .collect();
-        if panes.len() > 1 {
-            targets.extend(panes);
-        }
-        targets
+        collect_hint_targets(&self.hits)
     }
 
     fn start_hints(&mut self) {
@@ -503,12 +513,18 @@ impl App {
             }
             Hit::Tab(i) => {
                 if let Some(ws) = self.session.active_workspace_mut()
-                    && i < ws.tabs.len()
+                    && ws.set_current_active(i)
                 {
-                    ws.active_tab = i;
                     self.after_layout_change();
                 }
             }
+            Hit::TaskRow(id) => self.open_task(id),
+            Hit::TaskNew => self.open_task_modal(),
+            Hit::TaskPrincipal => self.open_principal(),
+            Hit::TaskLaunch { id, prompt } => {
+                self.launch_task(id, prompt);
+            }
+            Hit::BackToList => self.toggle_task_list(),
             _ => {}
         }
         self.needs_redraw = true;
@@ -651,5 +667,69 @@ mod tests {
         assert_eq!(adjacent(&rows, Some(PaneId(9)), true), Some(PaneId(1)));
         assert_eq!(adjacent(&rows, None, false), Some(PaneId(3)));
         assert_eq!(adjacent::<PaneId>(&[], None, true), None);
+    }
+
+    #[test]
+    fn collect_hint_targets_respeta_el_orden_y_deduplica() {
+        use hw_core::{Rect, TaskId};
+
+        let hb = |hit: Hit| HitBox {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            hit,
+            tooltip: None,
+        };
+        let hits = vec![
+            hb(Hit::Titlebar),
+            hb(Hit::BackToList),
+            hb(Hit::Pane(PaneId(1))),
+            hb(Hit::TaskLaunch {
+                id: TaskId(2),
+                prompt: true,
+            }),
+            hb(Hit::TaskPrincipal),
+            hb(Hit::TaskNew),
+            hb(Hit::TaskRow(TaskId(2))),
+            hb(Hit::Tab(1)),
+            hb(Hit::Agent(PaneId(9))),
+            hb(Hit::Workspace(0)),
+            hb(Hit::TaskRow(TaskId(5))),
+            hb(Hit::TaskRow(TaskId(2))),
+            hb(Hit::TaskLaunch {
+                id: TaskId(2),
+                prompt: false,
+            }),
+            hb(Hit::TaskLaunch {
+                id: TaskId(2),
+                prompt: true,
+            }),
+            hb(Hit::NewTab),
+            hb(Hit::Pane(PaneId(2))),
+        ];
+        assert_eq!(
+            collect_hint_targets(&hits),
+            vec![
+                Hit::Workspace(0),
+                Hit::Agent(PaneId(9)),
+                Hit::Tab(1),
+                Hit::TaskRow(TaskId(2)),
+                Hit::TaskRow(TaskId(5)),
+                Hit::TaskNew,
+                Hit::TaskPrincipal,
+                Hit::TaskLaunch {
+                    id: TaskId(2),
+                    prompt: true,
+                },
+                Hit::TaskLaunch {
+                    id: TaskId(2),
+                    prompt: false,
+                },
+                Hit::BackToList,
+                Hit::Pane(PaneId(1)),
+                Hit::Pane(PaneId(2)),
+            ]
+        );
+
+        let single_pane = vec![hb(Hit::Pane(PaneId(1))), hb(Hit::TaskNew)];
+        assert_eq!(collect_hint_targets(&single_pane), vec![Hit::TaskNew]);
     }
 }
