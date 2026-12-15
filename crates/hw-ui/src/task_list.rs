@@ -38,13 +38,14 @@ pub(crate) enum TaskDetailAction {
 
 pub(crate) fn can_relaunch(task: &Task, missing_worktree: bool) -> bool {
     missing_worktree
-        && matches!(task.status, TaskStatus::Active | TaskStatus::WithPr)
+        && task.use_worktree
+        && task.is_launched()
         && task.worktree.is_some()
         && task.branch.as_deref().is_some_and(|b| !b.is_empty())
 }
 
 pub(crate) fn worktree_to_check(task: &Task, skip: bool) -> Option<&Path> {
-    if skip || !matches!(task.status, TaskStatus::Active | TaskStatus::WithPr) {
+    if skip || !task.use_worktree || !task.is_launched() {
         return None;
     }
     task.worktree.as_deref()
@@ -68,7 +69,7 @@ pub(crate) fn decide_task_detail_action(
         }
         return TaskDetailAction::Ignore;
     }
-    if !missing_worktree && task.worktree.is_some() {
+    if !missing_worktree && task.has_workdir() {
         return TaskDetailAction::OpenAgent;
     }
     TaskDetailAction::Ignore
@@ -251,7 +252,7 @@ impl TaskListState {
             return CloseStep::Confirm(task.id, kind);
         }
         self.pending_close = Some((task.id, kind));
-        CloseStep::Arm(confirm_message(kind, &task.title, main_agent))
+        CloseStep::Arm(confirm_message(kind, task, main_agent))
     }
 
     pub(crate) fn sync_context(
@@ -1182,6 +1183,35 @@ mod tests {
         assert_eq!(neighbor_after_removal(&ids, TaskId(3)), Some(TaskId(2)));
         assert_eq!(neighbor_after_removal(&[TaskId(1)], TaskId(1)), None);
         assert_eq!(neighbor_after_removal(&ids, TaskId(9)), None);
+    }
+
+    #[test]
+    fn tarea_sin_worktree_lanzada_nunca_se_marca_ni_se_relanza() {
+        let mut task = Task::new(TaskId(1), "En el proyecto".into(), String::new(), 10);
+        task.use_worktree = false;
+        assert_eq!(decide_launch(&task, false, false), LaunchAction::Launch);
+        assert_eq!(
+            decide_task_detail_action(&task, false, false, false),
+            TaskDetailAction::Launch { with_prompt: false }
+        );
+
+        for status in [TaskStatus::Active, TaskStatus::WithPr] {
+            task.status = status;
+            assert_eq!(worktree_to_check(&task, false), None);
+            assert!(!can_relaunch(&task, true));
+            assert_eq!(
+                decide_launch(&task, false, true),
+                LaunchAction::AlreadyLaunched
+            );
+            assert_eq!(
+                decide_task_detail_action(&task, false, false, false),
+                TaskDetailAction::OpenAgent
+            );
+            assert_eq!(
+                decide_task_detail_action(&task, false, false, true),
+                TaskDetailAction::Ignore
+            );
+        }
     }
 
     #[test]

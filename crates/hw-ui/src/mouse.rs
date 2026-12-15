@@ -474,10 +474,10 @@ impl App {
                             self.needs_redraw = true;
                         }
                     }
-                    Some(Hit::TaskModalToggle) => {
-                        if let Some(m) = &mut self.task_modal {
-                            m.focus = ModalFocus::Launch;
-                            m.launch_now = !m.launch_now;
+                    Some(Hit::TaskModalToggle(which)) => {
+                        if let Some(m) = &mut self.task_modal
+                            && m.toggle(which)
+                        {
                             self.preedit = None;
                             self.needs_redraw = true;
                         }
@@ -732,7 +732,7 @@ impl App {
                 | Hit::TaskModalBackdrop
                 | Hit::TaskModalCard
                 | Hit::TaskModalField(_)
-                | Hit::TaskModalToggle
+                | Hit::TaskModalToggle(_)
                 | Hit::TaskModalCreate
                 | Hit::TaskModalCancel,
             )

@@ -18,7 +18,6 @@ use crate::close_guard::{CloseCheck, PendingClose};
 use crate::find::Dir;
 use crate::keys::Action;
 use crate::mouse::Press;
-use crate::task_close::NO_ACTIVE_WORKTREE;
 use crate::{App, macos};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +95,7 @@ pub(crate) fn viewing_unlaunched_task(session: &Session) -> bool {
     ws.tasks
         .iter()
         .find(|t| t.id == id)
-        .is_some_and(|t| t.worktree.is_none())
+        .is_some_and(|t| !t.has_workdir())
 }
 
 impl App {
@@ -137,8 +136,8 @@ impl App {
             self.toast("Lanza la tarea para abrir terminales");
             return;
         }
-        if self.viewing_task_without_active_worktree() {
-            self.toast(NO_ACTIVE_WORKTREE);
+        if let Some(reason) = self.viewed_task_workdir_problem() {
+            self.toast(reason);
             return;
         }
         let cwd = self.new_cwd();
@@ -230,8 +229,8 @@ impl App {
                 } else {
                     SplitDir::Vertical
                 };
-                if self.viewing_task_without_active_worktree() {
-                    self.toast(NO_ACTIVE_WORKTREE);
+                if let Some(reason) = self.viewed_task_workdir_problem() {
+                    self.toast(reason);
                 } else {
                     let cwd = self.new_cwd();
                     if self.session.split_focused(dir, cwd).is_some() {
@@ -702,6 +701,13 @@ mod tests {
         assert!(viewing_unlaunched_task(&session));
 
         session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
+        assert!(!viewing_unlaunched_task(&session));
+
+        let task = session.task_mut(tid).unwrap();
+        task.worktree = None;
+        task.use_worktree = false;
+        assert!(viewing_unlaunched_task(&session));
+        session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Active;
         assert!(!viewing_unlaunched_task(&session));
     }
 }

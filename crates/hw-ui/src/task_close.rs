@@ -132,7 +132,15 @@ pub(crate) fn base_branch(base: &str) -> &str {
     }
 }
 
-pub(crate) fn diff_command(base: &str) -> String {
+pub(crate) fn diff_command(task: &Task, default_base: &str) -> String {
+    if !task.use_worktree {
+        return "git diff HEAD".to_string();
+    }
+    let base = if task.base.trim().is_empty() {
+        default_base
+    } else {
+        &task.base
+    };
     format!("git diff {}...HEAD", git::shell_quote(base))
 }
 
@@ -157,11 +165,9 @@ pub(crate) fn close_outcome(kind: CloseKind, r: &StepResult) -> Result<(), Strin
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) fn close_block_reason(task: &Task, kind: CloseKind, busy: bool) -> Option<&'static str> {
-    let launched = task.worktree.is_some();
+    let launched = task.has_workdir();
     let allowed = match kind {
-        CloseKind::Close => {
-            launched && matches!(task.status, TaskStatus::Active | TaskStatus::WithPr)
-        }
+        CloseKind::Close => launched && task.is_launched(),
         CloseKind::Discard => launched && task.status != TaskStatus::Closed,
     };
     if !allowed {
@@ -187,28 +193,47 @@ pub(crate) fn close_done_message(kind: CloseKind, title: &str) -> String {
 }
 
 pub(crate) const NO_ACTIVE_WORKTREE: &str = "La tarea no tiene un worktree activo";
+pub(crate) const NO_PROJECT_DIR: &str = "No existe la carpeta del proyecto";
+const PR_NEEDS_WORKTREE: &str =
+    "Sin worktree no hay rama propia: haz el push y el PR desde su terminal";
 
-pub(crate) fn active_worktree(
+pub(crate) fn no_workdir_message(task: &Task) -> &'static str {
+    if task.use_worktree {
+        NO_ACTIVE_WORKTREE
+    } else {
+        NO_PROJECT_DIR
+    }
+}
+
+pub(crate) fn active_workdir(
     task: &Task,
+    project_root: &Path,
     closing: bool,
     is_dir: impl FnOnce(&Path) -> bool,
 ) -> Option<PathBuf> {
     if task.status == TaskStatus::Closed || closing {
         return None;
     }
-    let worktree = task.worktree.as_deref()?;
-    is_dir(worktree).then(|| worktree.to_path_buf())
+    let dir = task.workdir(project_root)?;
+    is_dir(dir).then(|| dir.to_path_buf())
 }
 
 pub(crate) fn confirm_message(
     kind: CloseKind,
-    title: &str,
+    task: &Task,
     main_agent: Option<AgentStatus>,
 ) -> String {
-    let base = match kind {
-        CloseKind::Close => format!("c otra vez para cerrar «{title}» (quita el worktree)"),
-        CloseKind::Discard => {
+    let title = &task.title;
+    let base = match (kind, task.use_worktree) {
+        (CloseKind::Close, true) => {
+            format!("c otra vez para cerrar «{title}» (quita el worktree)")
+        }
+        (CloseKind::Close, false) => format!("c otra vez para cerrar «{title}»"),
+        (CloseKind::Discard, true) => {
             format!("x otra vez para descartar «{title}» (quita el worktree y sus cambios)")
+        }
+        (CloseKind::Discard, false) => {
+            format!("x otra vez para descartar «{title}» (no toca los archivos del proyecto)")
         }
     };
     match main_agent {
@@ -304,35 +329,36 @@ impl App {
         self.close_ops.is_closing(id)
     }
 
-    pub(crate) fn task_active_worktree(&mut self, id: TaskId) -> Option<PathBuf> {
-        let task = self.session.task(id)?;
+    pub(crate) fn task_active_workdir(&mut self, id: TaskId) -> Result<PathBuf, &'static str> {
+        let (Some(task), Some(root)) = (self.session.task(id), self.task_project_root(id)) else {
+            return Err(NO_ACTIVE_WORKTREE);
+        };
         let closing = self.is_closing(id);
         let launching = self.is_launching(id);
         let markable = worktree_to_check(task, launching || closing).is_some();
-        let wt = active_worktree(task, closing, Path::is_dir);
+        let dir =
+            active_workdir(task, &root, closing, Path::is_dir).ok_or(no_workdir_message(task));
         if markable {
-            if wt.is_none() {
+            if dir.is_err() {
                 self.task_list.mark_missing(id);
             } else {
                 self.task_list.clear_missing(id);
             }
         }
-        wt
+        dir
     }
 
-    pub(crate) fn viewing_task_without_active_worktree(&mut self) -> bool {
-        let Some(id) = self.session.active_workspace().and_then(|ws| {
+    pub(crate) fn viewed_task_workdir_problem(&mut self) -> Option<&'static str> {
+        let id = self.session.active_workspace().and_then(|ws| {
             let WorkspaceView::Task(id) = ws.view else {
                 return None;
             };
             ws.tasks
                 .iter()
-                .any(|t| t.id == id && t.worktree.is_some())
+                .any(|t| t.id == id && t.has_workdir())
                 .then_some(id)
-        }) else {
-            return false;
-        };
-        self.task_active_worktree(id).is_none()
+        })?;
+        self.task_active_workdir(id).err()
     }
 
     pub(crate) fn task_busy(&self, id: TaskId) -> bool {
@@ -370,8 +396,12 @@ impl App {
         if close_block_reason(task, kind, busy).is_some() {
             return false;
         }
-        let (Some(worktree), title) = (task.worktree.clone(), task.title.clone()) else {
-            return false;
+        let title = task.title.clone();
+        let worktree = task.worktree.clone().filter(|_| task.use_worktree);
+        let Some(worktree) = worktree else {
+            self.finish_close(id);
+            self.toast(close_done_message(kind, &title));
+            return true;
         };
         let Some(root) = self.task_project_root(id) else {
             return false;
@@ -510,6 +540,9 @@ impl App {
             return false;
         };
         if !can_start_pr(task, busy) {
+            if !task.use_worktree && task.is_launched() {
+                self.toast(PR_NEEDS_WORKTREE);
+            }
             return false;
         }
         let (Some(worktree), Some(branch)) = (task.worktree.clone(), task.branch.clone()) else {
@@ -639,23 +672,24 @@ impl App {
     }
 
     pub(crate) fn show_task_diff(&mut self, id: TaskId) -> bool {
-        let Some(base) = self.session.task(id).map(|task| {
-            if task.base.trim().is_empty() {
-                self.config.tasks.base.clone()
-            } else {
-                task.base.clone()
+        let Some(command) = self
+            .session
+            .task(id)
+            .map(|task| diff_command(task, &self.config.tasks.base))
+        else {
+            return false;
+        };
+        let workdir = match self.task_active_workdir(id) {
+            Ok(dir) => dir,
+            Err(reason) => {
+                self.toast(reason);
+                return false;
             }
-        }) else {
+        };
+        let Some(pane) = self.session.add_task_tab(id, workdir) else {
             return false;
         };
-        let Some(worktree) = self.task_active_worktree(id) else {
-            self.toast(NO_ACTIVE_WORKTREE);
-            return false;
-        };
-        let Some(pane) = self.session.add_task_tab(id, worktree) else {
-            return false;
-        };
-        self.launches.set_first_command(pane, diff_command(&base));
+        self.launches.set_first_command(pane, command);
         self.session.set_view(WorkspaceView::Task(id));
         self.after_layout_change();
         true
@@ -907,10 +941,20 @@ mod tests {
 
     #[test]
     fn diff_command_cita_base_incluso_con_comillas() {
-        assert_eq!(diff_command("origin/main"), "git diff 'origin/main'...HEAD");
+        let mut task = Task::new(TaskId(1), "Arreglar".into(), String::new(), 10);
         assert_eq!(
-            diff_command("origin/feat's"),
+            diff_command(&task, "origin/otra"),
+            "git diff 'origin/main'...HEAD"
+        );
+        task.base = "origin/feat's".into();
+        assert_eq!(
+            diff_command(&task, "origin/otra"),
             "git diff 'origin/feat'\\''s'...HEAD"
+        );
+        task.base = " ".into();
+        assert_eq!(
+            diff_command(&task, "origin/otra"),
+            "git diff 'origin/otra'...HEAD"
         );
     }
 
@@ -1091,33 +1135,41 @@ mod tests {
     }
 
     #[test]
-    fn active_worktree_exige_no_cerrada_no_cerrando_y_carpeta_existente() {
+    fn active_workdir_exige_no_cerrada_no_cerrando_y_carpeta_existente() {
         let wt = Some(PathBuf::from("/tmp/wt"));
+        let root = Path::new("/tmp/repo");
         let exists = |_: &Path| true;
         let missing = |_: &Path| false;
 
         for status in [TaskStatus::Pending, TaskStatus::Active, TaskStatus::WithPr] {
-            assert_eq!(active_worktree(&task_with(status, true), false, exists), wt);
+            assert_eq!(
+                active_workdir(&task_with(status, true), root, false, exists),
+                wt
+            );
         }
         assert_eq!(
-            active_worktree(&task_with(TaskStatus::Closed, true), false, exists),
+            active_workdir(&task_with(TaskStatus::Closed, true), root, false, exists),
             None
         );
         assert_eq!(
-            active_worktree(&task_with(TaskStatus::Active, true), true, exists),
+            active_workdir(&task_with(TaskStatus::Active, true), root, true, exists),
             None
         );
         assert_eq!(
-            active_worktree(&task_with(TaskStatus::Active, true), false, missing),
+            active_workdir(&task_with(TaskStatus::Active, true), root, false, missing),
             None
         );
         assert_eq!(
-            active_worktree(&task_with(TaskStatus::Active, false), false, exists),
+            active_workdir(&task_with(TaskStatus::Active, false), root, false, exists),
             None
         );
         assert_eq!(
-            active_worktree(&task_with(TaskStatus::Active, true), false, |p: &Path| p
-                == Path::new("/tmp/wt")),
+            active_workdir(
+                &task_with(TaskStatus::Active, true),
+                root,
+                false,
+                |p: &Path| p == Path::new("/tmp/wt")
+            ),
             wt
         );
     }
@@ -1137,50 +1189,93 @@ mod tests {
 
     #[test]
     fn confirm_message_para_cerrar_y_descartar() {
+        let task = Task::new(TaskId(1), "Arreglar login".into(), String::new(), 10);
         for status in [None, Some(AgentStatus::Idle), Some(AgentStatus::DoneUnseen)] {
             assert_eq!(
-                confirm_message(CloseKind::Close, "Arreglar login", status),
+                confirm_message(CloseKind::Close, &task, status),
                 "c otra vez para cerrar «Arreglar login» (quita el worktree)"
             );
             assert_eq!(
-                confirm_message(CloseKind::Discard, "Arreglar login", status),
+                confirm_message(CloseKind::Discard, &task, status),
                 "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
             );
         }
 
         assert_eq!(
-            confirm_message(
-                CloseKind::Close,
-                "Arreglar login",
-                Some(AgentStatus::Working)
-            ),
+            confirm_message(CloseKind::Close, &task, Some(AgentStatus::Working)),
             "El agente está trabajando: c otra vez para cerrar «Arreglar login» (quita el worktree)"
         );
         assert_eq!(
-            confirm_message(
-                CloseKind::Discard,
-                "Arreglar login",
-                Some(AgentStatus::Working)
-            ),
+            confirm_message(CloseKind::Discard, &task, Some(AgentStatus::Working)),
             "El agente está trabajando: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
         );
 
         assert_eq!(
-            confirm_message(
-                CloseKind::Close,
-                "Arreglar login",
-                Some(AgentStatus::Blocked)
-            ),
+            confirm_message(CloseKind::Close, &task, Some(AgentStatus::Blocked)),
             "El agente necesita input: c otra vez para cerrar «Arreglar login» (quita el worktree)"
         );
         assert_eq!(
-            confirm_message(
-                CloseKind::Discard,
-                "Arreglar login",
-                Some(AgentStatus::Blocked)
-            ),
+            confirm_message(CloseKind::Discard, &task, Some(AgentStatus::Blocked)),
             "El agente necesita input: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
         );
+    }
+
+    fn task_in_project(status: TaskStatus) -> Task {
+        let mut task = task_with(status, false);
+        task.use_worktree = false;
+        task
+    }
+
+    #[test]
+    fn tarea_sin_worktree_se_cierra_y_descarta_sin_hablar_del_worktree() {
+        for status in [TaskStatus::Active, TaskStatus::WithPr] {
+            for kind in [CloseKind::Close, CloseKind::Discard] {
+                assert_eq!(
+                    close_block_reason(&task_in_project(status), kind, false),
+                    None
+                );
+            }
+        }
+        assert!(
+            close_block_reason(
+                &task_in_project(TaskStatus::Pending),
+                CloseKind::Discard,
+                false
+            )
+            .is_some()
+        );
+        let task = task_in_project(TaskStatus::Active);
+        assert_eq!(
+            confirm_message(CloseKind::Close, &task, Some(AgentStatus::Working)),
+            "El agente está trabajando: c otra vez para cerrar «Arreglar»"
+        );
+        assert_eq!(
+            confirm_message(CloseKind::Discard, &task, None),
+            "x otra vez para descartar «Arreglar» (no toca los archivos del proyecto)"
+        );
+    }
+
+    #[test]
+    fn tarea_sin_worktree_usa_la_raiz_del_proyecto_y_no_crea_pr() {
+        let root = Path::new("/tmp/repo");
+        let task = task_in_project(TaskStatus::Active);
+        assert_eq!(
+            active_workdir(&task, root, false, |p: &Path| p == root),
+            Some(root.to_path_buf())
+        );
+        assert_eq!(active_workdir(&task, root, false, |_: &Path| false), None);
+        assert_eq!(no_workdir_message(&task), NO_PROJECT_DIR);
+        assert_eq!(
+            active_workdir(
+                &task_in_project(TaskStatus::Pending),
+                root,
+                false,
+                |_: &Path| true
+            ),
+            None
+        );
+        assert!(!can_start_pr(&task, false));
+        assert_eq!(diff_command(&task, "origin/main"), "git diff HEAD");
     }
 
     #[test]

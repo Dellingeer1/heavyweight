@@ -144,7 +144,7 @@ impl Workspace {
                 .tasks
                 .iter()
                 .find(|t| t.id == id)
-                .and_then(|t| t.worktree.as_deref())
+                .and_then(|t| t.workdir(&self.root))
                 .unwrap_or(&self.root),
             WorkspaceView::Principal | WorkspaceView::List => &self.root,
         }
@@ -1887,6 +1887,23 @@ mod tests {
         assert_eq!(task.tabs.len(), 2);
         assert_eq!(task.active_tab, 1);
         assert_eq!(task.main_tab, Some(task.tabs[1].id));
+    }
+
+    #[test]
+    fn current_root_de_una_tarea_sin_worktree_es_la_raiz_del_proyecto() {
+        let mut s = Session::new();
+        s.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = s.add_task("t".into(), String::new(), 1).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+        let root = s.workspaces[0].root.clone();
+
+        let task = s.task_mut(tid).unwrap();
+        task.status = crate::task::TaskStatus::Active;
+        task.worktree = Some(PathBuf::from("/tmp/wt/t"));
+        assert_eq!(s.workspaces[0].current_root(), Path::new("/tmp/wt/t"));
+
+        s.task_mut(tid).unwrap().use_worktree = false;
+        assert_eq!(s.workspaces[0].current_root(), root.as_path());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use hw_core::{PaneId, TaskId, TaskStatus, WorkspaceId, WorkspaceView, git};
 use hw_term::CommandSpec;
 
 use crate::App;
-use crate::task_close::NO_ACTIVE_WORKTREE;
+use crate::task_close::NO_PROJECT_DIR;
 use crate::task_list::can_relaunch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +298,9 @@ impl App {
         if task.status != TaskStatus::Pending || task.worktree.is_some() || self.is_launching(id) {
             return false;
         }
+        if !task.use_worktree {
+            return self.launch_in_project(id, with_prompt);
+        }
         self.launches.tasks.insert(
             id,
             TaskLaunchState {
@@ -315,6 +318,23 @@ impl App {
             LaunchStep::ListBranches
         };
         self.start_launch_flow(id, first);
+        true
+    }
+
+    fn launch_in_project(&mut self, id: TaskId, with_prompt: bool) -> bool {
+        let Some(info) = self.task_workspace_info(id) else {
+            return false;
+        };
+        if !info.project_root.is_dir() {
+            self.toast(NO_PROJECT_DIR);
+            return false;
+        }
+        let Some(task) = self.session.task_mut(id) else {
+            return false;
+        };
+        task.status = TaskStatus::Active;
+        let root = info.project_root.clone();
+        self.start_task_session(id, root, with_prompt, info);
         true
     }
 
@@ -346,11 +366,14 @@ impl App {
     }
 
     pub(crate) fn open_task_agent(&mut self, id: TaskId) -> bool {
-        let Some(worktree) = self.task_active_worktree(id) else {
-            self.toast(NO_ACTIVE_WORKTREE);
-            return false;
+        let workdir = match self.task_active_workdir(id) {
+            Ok(dir) => dir,
+            Err(reason) => {
+                self.toast(reason);
+                return false;
+            }
         };
-        let Some(pane) = self.session.add_task_tab(id, worktree) else {
+        let Some(pane) = self.session.add_task_tab(id, workdir) else {
             return false;
         };
         match git::agent_command(
@@ -585,15 +608,24 @@ impl App {
         task.branch = Some(branch);
         task.worktree = Some(worktree.clone());
         task.base = self.config.tasks.base.clone();
-        task.prompt_sent = state.with_prompt;
+        self.start_task_session(task_id, worktree, state.with_prompt, info);
+    }
 
-        let Some(pane) = self.session.add_task_tab(task_id, worktree) else {
+    fn start_task_session(
+        &mut self,
+        task_id: TaskId,
+        workdir: PathBuf,
+        with_prompt: bool,
+        info: TaskWorkspaceInfo,
+    ) {
+        if let Some(task) = self.session.task_mut(task_id) {
+            task.prompt_sent = with_prompt;
+        }
+        let Some(pane) = self.session.add_task_tab(task_id, workdir) else {
             self.needs_redraw = true;
             return;
         };
-        let prompt = state
-            .with_prompt
-            .then(|| git::task_prompt(&info.title, &info.description));
+        let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
         let unsupported_agent = match git::agent_command(
             &self.config.tasks.agent,
             &self.config.tasks.agent_args,

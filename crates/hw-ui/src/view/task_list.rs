@@ -20,8 +20,9 @@ const PENDING_DELETE_LABEL: &str = "⌫ otra vez para borrar";
 const LAUNCHING_LABEL: &str = "preparando…";
 const CREATING_PR_LABEL: &str = "creando PR…";
 const CLOSING_LABEL: &str = "cerrando…";
-const MISSING_WORKTREE_LABEL: &str = "sin worktree";
+const MISSING_WORKTREE_LABEL: &str = "falta el worktree";
 const UNLAUNCHED_BRANCH: &str = "sin lanzar";
+const IN_PROJECT_LABEL: &str = "en el proyecto";
 const LAUNCH_LABEL: &str = "Lanzar";
 const LAUNCH_TIP: &str = "Lanzar con la descripción como prompt (l)";
 const RELAUNCH_LABEL: &str = "Relanzar";
@@ -108,6 +109,20 @@ pub(crate) fn task_row_status(
     }
 }
 
+fn task_place(task: &Task) -> Option<&str> {
+    let branch = task.branch.as_deref().map(str::trim);
+    branch
+        .filter(|b| !b.is_empty())
+        .or((!task.use_worktree).then_some(IN_PROJECT_LABEL))
+}
+
+pub(crate) fn row_place(task: &Task) -> &str {
+    if task.status == TaskStatus::Pending && task.branch.is_none() {
+        return UNLAUNCHED_BRANCH;
+    }
+    task_place(task).unwrap_or(UNLAUNCHED_BRANCH)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DetailButton {
     pub label: &'static str,
@@ -142,7 +157,7 @@ pub(crate) fn task_detail_buttons(
             Hit::TaskRelaunch(id),
         )];
     }
-    if !missing_worktree && task.worktree.is_some() {
+    if !missing_worktree && task.has_workdir() {
         return vec![
             DetailButton::new(OPEN_AGENT_LABEL, OPEN_AGENT_TIP, Hit::TaskOpenAgent(id)),
             DetailButton::new(
@@ -325,12 +340,7 @@ impl App {
             .into_iter()
             .map(|(task, live)| {
                 let selected = selected_id == Some(task.id);
-                let branch = task
-                    .branch
-                    .as_deref()
-                    .filter(|b| !b.is_empty())
-                    .unwrap_or(UNLAUNCHED_BRANCH)
-                    .to_string();
+                let branch = row_place(task).to_string();
                 let pr = task.pr.as_ref().map(|p| format!("#{}", p.number));
                 TaskRowView {
                     id: task.id,
@@ -682,11 +692,7 @@ impl App {
                     task.description.clone(),
                     task.status,
                     self.task_live_status(task),
-                    task.branch
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|b| !b.is_empty())
-                        .map(str::to_string),
+                    task_place(task).map(str::to_string),
                     task_detail_buttons(task, missing_worktree, busy, &self.keymap),
                 )
             })
@@ -907,8 +913,8 @@ mod tests {
     use super::{
         CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL,
         MISSING_WORKTREE_LABEL, NEW_TASK_LABEL, NEW_TASK_TIP, PENDING_DELETE_LABEL,
-        PRINCIPAL_LABEL, PRINCIPAL_TIP, RowStatusFlags, flow_buttons, format_age,
-        task_detail_buttons, task_new_tab_tooltip, task_row_status, task_status_badge,
+        PRINCIPAL_LABEL, PRINCIPAL_TIP, RowStatusFlags, flow_buttons, format_age, row_place,
+        task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status, task_status_badge,
         visible_range, wrap_words,
     };
     use crate::keys::Keymap;
@@ -1154,6 +1160,35 @@ mod tests {
         }
         let closed = launched_task(2, TaskStatus::Closed);
         assert!(task_detail_buttons(&closed, true, false, &km).is_empty());
+    }
+
+    #[test]
+    fn tarea_sin_worktree_ofrece_agente_y_terminal_en_el_proyecto() {
+        let km = Keymap::new(&BTreeMap::new());
+        let mut task = Task::new(TaskId(3), "En el proyecto".into(), String::new(), 10);
+        task.use_worktree = false;
+        assert_eq!(row_place(&task), "sin lanzar");
+        assert_eq!(task_place(&task), Some("en el proyecto"));
+        assert_eq!(
+            task_detail_buttons(&task, false, false, &km)[0].label,
+            "Lanzar"
+        );
+
+        task.status = TaskStatus::Active;
+        assert_eq!(row_place(&task), "en el proyecto");
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(&task, false, false, &km)),
+            vec![
+                ("Iniciar agente", Hit::TaskOpenAgent(TaskId(3))),
+                ("Nueva terminal", Hit::NewTab),
+            ]
+        );
+        assert_eq!(
+            row_place(&launched_task(2, TaskStatus::Active)),
+            "hw/activa"
+        );
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        assert_eq!(task_place(&pending), None);
     }
 
     #[test]

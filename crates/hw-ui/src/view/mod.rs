@@ -69,7 +69,7 @@ pub enum Hit {
     TaskModalBackdrop,
     TaskModalCard,
     TaskModalField(ModalFocus),
-    TaskModalToggle,
+    TaskModalToggle(ModalFocus),
     TaskModalCreate,
     TaskModalCancel,
     UpdateIndicator,
@@ -119,7 +119,7 @@ impl Hit {
             Hit::SettingsToggle(_)
             | Hit::SettingsOpenConfig
             | Hit::TaskModalField(_)
-            | Hit::TaskModalToggle
+            | Hit::TaskModalToggle(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
             _ => 4,
@@ -1016,7 +1016,13 @@ mod tests {
                 30.0,
                 Hit::TaskModalField(ModalFocus::Description),
             ),
-            hb(30.0, 90.0, 140.0, 16.0, Hit::TaskModalToggle),
+            hb(
+                30.0,
+                90.0,
+                140.0,
+                16.0,
+                Hit::TaskModalToggle(ModalFocus::Launch),
+            ),
             hb(80.0, 110.0, 40.0, 16.0, Hit::TaskModalCancel),
             hb(125.0, 110.0, 45.0, 16.0, Hit::TaskModalCreate),
         ];
@@ -1030,14 +1036,17 @@ mod tests {
             hit_test(&hits, 50.0, 70.0),
             Some(Hit::TaskModalField(ModalFocus::Description))
         );
-        assert_eq!(hit_test(&hits, 50.0, 95.0), Some(Hit::TaskModalToggle));
+        assert_eq!(
+            hit_test(&hits, 50.0, 95.0),
+            Some(Hit::TaskModalToggle(ModalFocus::Launch))
+        );
         assert_eq!(hit_test(&hits, 90.0, 115.0), Some(Hit::TaskModalCancel));
         assert_eq!(hit_test(&hits, 140.0, 115.0), Some(Hit::TaskModalCreate));
         assert!(!Hit::TaskModalBackdrop.is_button());
         assert!(!Hit::TaskModalCard.is_button());
         assert!(!Hit::TaskModalField(ModalFocus::Title).is_button());
         assert!(!Hit::TaskModalField(ModalFocus::Description).is_button());
-        assert!(Hit::TaskModalToggle.is_button());
+        assert!(Hit::TaskModalToggle(ModalFocus::Launch).is_button());
         assert!(Hit::TaskModalCancel.is_button());
         assert!(Hit::TaskModalCreate.is_button());
     }

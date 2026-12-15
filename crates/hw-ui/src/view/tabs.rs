@@ -593,5 +593,12 @@ mod tests {
 
         session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
         assert!(show_new_tab_button(&session));
+
+        let task = session.task_mut(tid).unwrap();
+        task.worktree = None;
+        task.use_worktree = false;
+        assert!(!show_new_tab_button(&session));
+        session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Active;
+        assert!(show_new_tab_button(&session));
     }
 }
