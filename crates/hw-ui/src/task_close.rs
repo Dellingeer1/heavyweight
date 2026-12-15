@@ -372,6 +372,9 @@ impl App {
     }
 
     pub(crate) fn viewed_task_workdir_problem(&mut self) -> Option<&'static str> {
+        if self.session.dashboard {
+            return None;
+        }
         let id = self.session.active_workspace().and_then(|ws| {
             let WorkspaceView::Task(id) = ws.view else {
                 return None;
@@ -421,6 +424,9 @@ impl App {
     }
 
     pub(crate) fn viewed_task(&self) -> Option<TaskId> {
+        if self.session.dashboard {
+            return None;
+        }
         match self.session.active_workspace()?.view {
             WorkspaceView::Task(id) => Some(id),
             _ => None,
@@ -757,7 +763,7 @@ impl App {
             return false;
         };
         self.launches.set_first_command(pane, command);
-        self.session.set_view(WorkspaceView::Task(id));
+        self.session.open_task_view(id);
         self.after_layout_change();
         true
     }

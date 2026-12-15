@@ -16,9 +16,10 @@ use crate::update::update_indicator;
 const BACK_TO_LIST_LABEL: &str = "← Tareas";
 
 pub(crate) fn show_new_tab_button(session: &Session) -> bool {
-    session
-        .active_workspace()
-        .is_some_and(|ws| ws.view != WorkspaceView::List)
+    !session.dashboard
+        && session
+            .active_workspace()
+            .is_some_and(|ws| ws.view != WorkspaceView::List)
         && viewed_task_tab_block(session).is_none()
 }
 
@@ -63,8 +64,13 @@ impl App {
         let close_w = 18.0 * s;
         let base_max_label_w = 150.0 * s;
 
-        let content_right = if ws.view == WorkspaceView::List {
-            let label = format!("Tareas · {}", ws.name);
+        let dashboard = self.session.dashboard;
+        let content_right = if dashboard || ws.view == WorkspaceView::List {
+            let label = if dashboard {
+                "Todas las tareas".to_string()
+            } else {
+                format!("Tareas · {}", ws.name)
+            };
             let avail = (max_right - x0).max(0.0);
             let ts = self.ts();
             let drawn = l.text(ts, &label, x0, baseline, FontStyle::Ui, c(t.text), avail);
@@ -540,7 +546,7 @@ impl App {
                         tooltip: Some(ind.tooltip),
                     });
                 }
-            } else {
+            } else if !dashboard {
                 let path = hw_core::paths::tildify(&ws.root);
                 let ts = self.ts();
                 let (sa, sh) = ts.ui_line(FontStyle::UiSmall);
@@ -653,6 +659,19 @@ mod tests {
 
         session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Closed;
         assert!(!show_new_tab_button(&session));
+    }
+
+    #[test]
+    fn boton_nueva_terminal_se_oculta_en_vista_global() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        assert!(show_new_tab_button(&session));
+
+        assert!(session.toggle_dashboard());
+        assert!(!show_new_tab_button(&session));
+
+        assert!(session.toggle_dashboard());
+        assert!(show_new_tab_button(&session));
     }
 
     #[test]

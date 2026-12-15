@@ -9,6 +9,7 @@ use crate::task_list::can_relaunch;
 use crate::task_modal::unix_now;
 
 const HEADER_TITLE: &str = "Tareas";
+const ALL_TASKS_TITLE: &str = "Todas las tareas";
 const NEW_TASK_LABEL: &str = "+ Nueva tarea";
 const NEW_TASK_TIP: &str = "Nueva tarea (n)";
 const PRINCIPAL_LABEL: &str = "Terminales";
@@ -25,6 +26,7 @@ const OPEN_PR_LABEL: &str = "Abrir PR";
 const OPEN_PR_TIP: &str = "Abrir el PR en el navegador (o)";
 const DISCARDED_LABEL: &str = "descartada";
 const EMPTY_LIST_TEXT: &str = "Sin tareas. Pulsa n para crear una.";
+const EMPTY_DASHBOARD_TEXT: &str = "Sin tareas en ningún proyecto. Pulsa n para crear una.";
 const PENDING_DELETE_LABEL: &str = "⌫ otra vez para borrar";
 const LAUNCHING_LABEL: &str = "preparando…";
 const CREATING_PR_LABEL: &str = "creando PR…";
@@ -334,6 +336,90 @@ fn push_word(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ListRow<T> {
+    Project {
+        index: usize,
+        name: String,
+        count: usize,
+    },
+    Task(T),
+}
+
+fn build_list_rows<T>(groups: Vec<(usize, String, Vec<T>)>, dashboard: bool) -> Vec<ListRow<T>> {
+    let mut rows = Vec::new();
+    for (index, name, tasks) in groups {
+        if tasks.is_empty() {
+            continue;
+        }
+        if dashboard {
+            rows.push(ListRow::Project {
+                index,
+                name,
+                count: tasks.len(),
+            });
+        }
+        rows.extend(tasks.into_iter().map(ListRow::Task));
+    }
+    rows
+}
+
+fn reveal_range<T>(rows: &[ListRow<T>], selected: impl Fn(&T) -> bool) -> Option<(usize, usize)> {
+    let i = rows
+        .iter()
+        .position(|r| matches!(r, ListRow::Task(t) if selected(t)))?;
+    let first = if i > 0 && matches!(rows[i - 1], ListRow::Project { .. }) {
+        i - 1
+    } else {
+        i
+    };
+    Some((first, i))
+}
+
+fn dashboard_summary(
+    tasks: impl IntoIterator<Item = (TaskStatus, Option<AgentStatus>)>,
+) -> Option<String> {
+    let mut blocked = 0usize;
+    let mut done = 0usize;
+    let mut working = 0usize;
+    let mut pending = 0usize;
+    for (status, live) in tasks {
+        if status == TaskStatus::Closed {
+            continue;
+        }
+        match live {
+            Some(AgentStatus::Blocked) => blocked += 1,
+            Some(AgentStatus::DoneUnseen) => done += 1,
+            Some(AgentStatus::Working) => working += 1,
+            Some(AgentStatus::Idle) | None => {
+                if status == TaskStatus::Pending {
+                    pending += 1;
+                }
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    if blocked == 1 {
+        parts.push("1 necesita input".to_string());
+    } else if blocked > 1 {
+        parts.push(format!("{blocked} necesitan input"));
+    }
+    if done == 1 {
+        parts.push("1 lista".to_string());
+    } else if done > 1 {
+        parts.push(format!("{done} listas"));
+    }
+    if working > 0 {
+        parts.push(format!("{working} trabajando"));
+    }
+    if pending == 1 {
+        parts.push("1 pendiente".to_string());
+    } else if pending > 1 {
+        parts.push(format!("{pending} pendientes"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 struct TaskRowView {
     id: TaskId,
     title: String,
@@ -354,17 +440,29 @@ fn counted(label: &str, n: usize) -> String {
     }
 }
 
-fn list_header_buttons(show_finished: bool, open: usize, finished: usize) -> Vec<DetailButton> {
+fn list_header_buttons(
+    dashboard: bool,
+    show_finished: bool,
+    open: usize,
+    finished: usize,
+) -> Vec<DetailButton> {
     let (label, tip) = if show_finished {
         (counted(OPEN_LABEL, open), SHOW_OPEN_TIP)
     } else {
         (counted(FINISHED_TITLE, finished), SHOW_FINISHED_TIP)
     };
-    vec![
+    let mut buttons = vec![
         DetailButton::new(label, tip, Hit::TaskListMode),
         DetailButton::new(NEW_TASK_LABEL, NEW_TASK_TIP, Hit::TaskNew),
-        DetailButton::new(PRINCIPAL_LABEL, PRINCIPAL_TIP, Hit::TaskPrincipal),
-    ]
+    ];
+    if !dashboard {
+        buttons.push(DetailButton::new(
+            PRINCIPAL_LABEL,
+            PRINCIPAL_TIP,
+            Hit::TaskPrincipal,
+        ));
+    }
+    buttons
 }
 
 impl App {
@@ -373,19 +471,35 @@ impl App {
         let t = self.theme.clone();
         l.rounded(main.x, main.y, main.w, main.h, RADIUS * s, c(t.term_bg));
 
+        let dashboard = self.session.dashboard;
         let show_finished = self.task_list.show_finished();
-        let Some((ws_name, open, finished)) = self.session.active_workspace().map(|w| {
-            let finished = w.tasks.iter().filter(|t| t.is_closed()).count();
-            (w.name.clone(), w.tasks.len() - finished, finished)
-        }) else {
-            return;
+        let (ws_name, open, finished) = if dashboard {
+            let finished = self
+                .session
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.tasks)
+                .filter(|t| t.is_closed())
+                .count();
+            let total: usize = self.session.workspaces.iter().map(|w| w.tasks.len()).sum();
+            (None, total - finished, finished)
+        } else {
+            let Some((name, open, finished)) = self.session.active_workspace().map(|w| {
+                let finished = w.tasks.iter().filter(|t| t.is_closed()).count();
+                (w.name.clone(), w.tasks.len() - finished, finished)
+            }) else {
+                return;
+            };
+            (Some(name), open, finished)
         };
         let header_title = if show_finished {
             FINISHED_TITLE
+        } else if dashboard {
+            ALL_TASKS_TITLE
         } else {
             HEADER_TITLE
         };
-        let buttons = list_header_buttons(show_finished, open, finished);
+        let buttons = list_header_buttons(dashboard, show_finished, open, finished);
 
         let selected_id = self.task_list.selected;
         let pending_delete = self.task_list.pending_delete;
@@ -393,33 +507,59 @@ impl App {
             self.settings.is_none() && self.task_modal.is_none() && self.shortcuts.is_none();
         let now = unix_now();
 
-        let rows: Vec<TaskRowView> = self
-            .visible_tasks()
+        let groups: Vec<(usize, String, Vec<TaskRowView>)> = self
+            .task_groups()
             .into_iter()
-            .map(|(task, live)| {
-                let selected = selected_id == Some(task.id);
-                let branch = row_place(task).to_string();
-                let pr = task.pr.as_ref().map(|p| format!("#{}", p.number));
-                TaskRowView {
-                    id: task.id,
-                    title: task.title.clone(),
-                    status: task.status,
-                    live,
-                    flags: RowStatusFlags {
-                        launching: self.is_launching(task.id),
-                        creating_pr: self.is_creating_pr(task.id),
-                        closing: self.is_closing(task.id),
-                        missing_worktree: self.task_list.is_missing(task.id),
-                        pending_delete: selected && pending_delete == Some(task.id),
-                        discarded: is_discarded(task),
-                    },
-                    branch,
-                    pr,
-                    age: task_age(task, now),
-                    selected,
-                }
+            .map(|(ws_i, tasks)| {
+                let name = self
+                    .session
+                    .workspaces
+                    .get(ws_i)
+                    .map(|w| w.name.clone())
+                    .unwrap_or_default();
+                let task_rows = tasks
+                    .into_iter()
+                    .map(|(task, live)| {
+                        let selected = selected_id == Some(task.id);
+                        let branch = row_place(task).to_string();
+                        let pr = task.pr.as_ref().map(|p| format!("#{}", p.number));
+                        TaskRowView {
+                            id: task.id,
+                            title: task.title.clone(),
+                            status: task.status,
+                            live,
+                            flags: RowStatusFlags {
+                                launching: self.is_launching(task.id),
+                                creating_pr: self.is_creating_pr(task.id),
+                                closing: self.is_closing(task.id),
+                                missing_worktree: self.task_list.is_missing(task.id),
+                                pending_delete: selected && pending_delete == Some(task.id),
+                                discarded: is_discarded(task),
+                            },
+                            branch,
+                            pr,
+                            age: task_age(task, now),
+                            selected,
+                        }
+                    })
+                    .collect();
+                (ws_i, name, task_rows)
             })
             .collect();
+        let subtitle = if dashboard {
+            if show_finished {
+                None
+            } else {
+                dashboard_summary(
+                    groups
+                        .iter()
+                        .flat_map(|(_, _, tasks)| tasks.iter().map(|r| (r.status, r.live))),
+                )
+            }
+        } else {
+            ws_name
+        };
+        let rows = build_list_rows(groups, dashboard);
 
         let pad_x = (24.0 * s).min((main.w * 0.1).max(8.0 * s));
         let pad_top = 20.0 * s;
@@ -500,18 +640,20 @@ impl App {
                     title_avail,
                 );
             }
-            let proj_x = x0 + hdr_title_w + 10.0 * s;
-            let proj_avail = (left_limit - proj_x).max(0.0);
-            if proj_avail > 8.0 * s {
-                l.text(
-                    ts,
-                    &ws_name,
-                    proj_x,
-                    (hdr_y + (hdr_h - ui_lh) / 2.0 + ui_a).round(),
-                    FontStyle::Ui,
-                    c(t.text_dim),
-                    proj_avail,
-                );
+            if let Some(subtitle) = &subtitle {
+                let proj_x = x0 + hdr_title_w + 10.0 * s;
+                let proj_avail = (left_limit - proj_x).max(0.0);
+                if proj_avail > 8.0 * s {
+                    l.text(
+                        ts,
+                        subtitle,
+                        proj_x,
+                        (hdr_y + (hdr_h - ui_lh) / 2.0 + ui_a).round(),
+                        FontStyle::Ui,
+                        c(t.text_dim),
+                        proj_avail,
+                    );
+                }
             }
         }
 
@@ -523,6 +665,8 @@ impl App {
         if rows.is_empty() {
             let empty_text = if show_finished {
                 EMPTY_FINISHED_TEXT
+            } else if dashboard {
+                EMPTY_DASHBOARD_TEXT
             } else {
                 EMPTY_LIST_TEXT
             };
@@ -550,20 +694,66 @@ impl App {
         } else {
             0
         };
-        let selected_idx = selected_id.and_then(|sel| rows.iter().position(|r| r.id == sel));
-        let range = self
-            .task_list
-            .visible_rows(rows.len(), capacity, selected_idx.map(|i| (i, i)));
+        let reveal = selected_id.and_then(|sel| reveal_range(&rows, |r| r.id == sel));
+        let range = self.task_list.visible_rows(rows.len(), capacity, reveal);
 
         let meta_gap = 12.0 * s;
         let right_pad = 12.0 * s;
         let dot_d = 7.0 * s;
         let label_gap = 10.0 * s;
 
-        for (vis_i, row) in rows[range].iter().enumerate() {
+        for (vis_i, item) in rows[range].iter().enumerate() {
             let ry = (list_y + vis_i as f32 * pitch).round();
             let rect = Rect::new(x0, ry, content_w, row_h);
             let hover = allow_hover && self.hovered(rect);
+            let row = match item {
+                ListRow::Project { index, name, count } => {
+                    if hover {
+                        l.rounded(rect.x, rect.y, rect.w, rect.h, 7.0 * s, c(t.hover_bg));
+                    }
+                    hits.push(HitBox {
+                        rect,
+                        hit: Hit::DashboardProject(*index),
+                        tooltip: Some(format!("Ver las tareas de {name}")),
+                    });
+                    let count_text = count.to_string();
+                    let ts = self.ts();
+                    let count_w = ts.measure(&count_text, FontStyle::UiSmall);
+                    let name_x = rect.x + 12.0 * s;
+                    let max_right = rect.right() - right_pad;
+                    let avail = (max_right - name_x).max(0.0);
+                    let count_gap = 8.0 * s;
+                    let name_max_w = (avail - count_w - count_gap).max(0.0);
+                    let drawn_name_w = if name_max_w > 0.0 {
+                        l.text(
+                            ts,
+                            name,
+                            name_x,
+                            (rect.y + (rect.h - bold_lh) / 2.0 + bold_a).round(),
+                            FontStyle::UiBold,
+                            c(if hover { t.text_bright } else { t.text }),
+                            name_max_w,
+                        )
+                    } else {
+                        0.0
+                    };
+                    let count_x = name_x + drawn_name_w + count_gap;
+                    let count_avail = (max_right - count_x).max(0.0);
+                    if count_avail >= count_w.min(8.0 * s) {
+                        l.text(
+                            ts,
+                            &count_text,
+                            count_x,
+                            (rect.y + (rect.h - small_lh) / 2.0 + small_a).round(),
+                            FontStyle::UiSmall,
+                            c(t.text_dim),
+                            count_avail,
+                        );
+                    }
+                    continue;
+                }
+                ListRow::Task(row) => row,
+            };
             if row.selected {
                 l.rounded(rect.x, rect.y, rect.w, rect.h, 7.0 * s, c(t.active_bg));
             } else if hover {
@@ -942,9 +1132,10 @@ mod tests {
     use hw_core::{AgentStatus, PrInfo, Task, TaskId, TaskOutcome, TaskStatus};
 
     use super::{
-        CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL,
-        MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, RowStatusFlags, detail_meta, flow_buttons,
-        format_age, is_discarded, list_header_buttons, row_place, task_age, task_detail_buttons,
+        CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL, ListRow,
+        MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, RowStatusFlags, build_list_rows,
+        dashboard_summary, detail_meta, flow_buttons, format_age, is_discarded,
+        list_header_buttons, reveal_range, row_place, task_age, task_detail_buttons,
         task_new_tab_tooltip, task_place, task_row_status, task_status_badge, wrap_words,
     };
     use crate::keys::Keymap;
@@ -1222,18 +1413,130 @@ mod tests {
 
     #[test]
     fn encabezado_alterna_entre_terminadas_y_abiertas() {
-        let labels = |show, open, finished| -> Vec<String> {
-            list_header_buttons(show, open, finished)
+        let labels = |dashboard, show, open, finished| -> Vec<String> {
+            list_header_buttons(dashboard, show, open, finished)
                 .into_iter()
                 .map(|b| b.label)
                 .collect()
         };
         assert_eq!(
-            labels(false, 4, 3),
+            labels(false, false, 4, 3),
             ["Terminadas (3)", "+ Nueva tarea", "Terminales"]
         );
-        assert_eq!(labels(false, 4, 0)[0], "Terminadas");
-        assert_eq!(labels(true, 4, 3)[0], "Abiertas (4)");
+        assert_eq!(labels(false, false, 4, 0)[0], "Terminadas");
+        assert_eq!(labels(false, true, 4, 3)[0], "Abiertas (4)");
+
+        assert_eq!(
+            labels(true, false, 4, 3),
+            ["Terminadas (3)", "+ Nueva tarea"]
+        );
+        assert_eq!(labels(true, false, 4, 0), ["Terminadas", "+ Nueva tarea"]);
+        assert_eq!(labels(true, true, 4, 3), ["Abiertas (4)", "+ Nueva tarea"]);
+        assert_eq!(labels(true, true, 0, 3), ["Abiertas", "+ Nueva tarea"]);
+    }
+
+    #[test]
+    fn construccion_de_filas_agrupadas_y_rango_a_revelar() {
+        let groups = vec![
+            (0, "Alpha".to_string(), vec![TaskId(1), TaskId(2)]),
+            (1, "Vacio".to_string(), vec![]),
+            (2, "Beta".to_string(), vec![TaskId(3)]),
+        ];
+        let grouped = build_list_rows(groups.clone(), true);
+        assert_eq!(
+            grouped,
+            vec![
+                ListRow::Project {
+                    index: 0,
+                    name: "Alpha".to_string(),
+                    count: 2,
+                },
+                ListRow::Task(TaskId(1)),
+                ListRow::Task(TaskId(2)),
+                ListRow::Project {
+                    index: 2,
+                    name: "Beta".to_string(),
+                    count: 1,
+                },
+                ListRow::Task(TaskId(3)),
+            ]
+        );
+
+        assert_eq!(reveal_range(&grouped, |&id| id == TaskId(1)), Some((0, 1)));
+        assert_eq!(reveal_range(&grouped, |&id| id == TaskId(2)), Some((2, 2)));
+        assert_eq!(reveal_range(&grouped, |&id| id == TaskId(3)), Some((3, 4)));
+        assert_eq!(reveal_range(&grouped, |&id| id == TaskId(99)), None);
+
+        let flat = build_list_rows(groups, false);
+        assert_eq!(
+            flat,
+            vec![
+                ListRow::Task(TaskId(1)),
+                ListRow::Task(TaskId(2)),
+                ListRow::Task(TaskId(3)),
+            ]
+        );
+        assert_eq!(reveal_range(&flat, |&id| id == TaskId(1)), Some((0, 0)));
+        assert_eq!(reveal_range(&flat, |&id| id == TaskId(2)), Some((1, 1)));
+        assert_eq!(reveal_range(&flat, |&id| id == TaskId(3)), Some((2, 2)));
+    }
+
+    #[test]
+    fn resumen_global_con_singular_plural_y_partes_en_cero() {
+        assert_eq!(dashboard_summary([]), None);
+        assert_eq!(
+            dashboard_summary([
+                (TaskStatus::Active, None),
+                (TaskStatus::Active, Some(AgentStatus::Idle)),
+                (TaskStatus::WithPr, None),
+                (TaskStatus::Closed, None),
+                (TaskStatus::Closed, Some(AgentStatus::Working)),
+            ]),
+            None
+        );
+        assert_eq!(
+            dashboard_summary([
+                (TaskStatus::Pending, None),
+                (TaskStatus::Active, Some(AgentStatus::Working)),
+                (TaskStatus::Active, Some(AgentStatus::DoneUnseen)),
+                (TaskStatus::Active, Some(AgentStatus::Blocked)),
+            ])
+            .as_deref(),
+            Some("1 necesita input · 1 lista · 1 trabajando · 1 pendiente")
+        );
+        assert_eq!(
+            dashboard_summary([
+                (TaskStatus::Active, Some(AgentStatus::Blocked)),
+                (TaskStatus::WithPr, Some(AgentStatus::Blocked)),
+                (TaskStatus::Active, Some(AgentStatus::DoneUnseen)),
+                (TaskStatus::Active, Some(AgentStatus::DoneUnseen)),
+                (TaskStatus::Active, Some(AgentStatus::Working)),
+                (TaskStatus::Active, Some(AgentStatus::Working)),
+                (TaskStatus::Active, Some(AgentStatus::Working)),
+                (TaskStatus::Pending, None),
+                (TaskStatus::Pending, Some(AgentStatus::Idle)),
+                (TaskStatus::Pending, None),
+                (TaskStatus::Pending, None),
+            ])
+            .as_deref(),
+            Some("2 necesitan input · 2 listas · 3 trabajando · 4 pendientes")
+        );
+        assert_eq!(
+            dashboard_summary([
+                (TaskStatus::Pending, Some(AgentStatus::Blocked)),
+                (TaskStatus::Pending, None),
+            ])
+            .as_deref(),
+            Some("1 necesita input · 1 pendiente")
+        );
+        assert_eq!(
+            dashboard_summary([
+                (TaskStatus::Active, Some(AgentStatus::Working)),
+                (TaskStatus::Active, Some(AgentStatus::Working)),
+            ])
+            .as_deref(),
+            Some("2 trabajando")
+        );
     }
 
     #[test]
@@ -1307,8 +1610,10 @@ mod tests {
         let active = launched_task(2, TaskStatus::Active);
         let mut texts: Vec<(String, String)> = Vec::new();
         for buttons in [
-            list_header_buttons(false, 1, 1),
-            list_header_buttons(true, 1, 1),
+            list_header_buttons(false, false, 1, 1),
+            list_header_buttons(false, true, 1, 1),
+            list_header_buttons(true, false, 1, 1),
+            list_header_buttons(true, true, 1, 1),
             task_detail_buttons(&pending, false, false, false, &km),
             task_detail_buttons(&active, false, false, false, &km),
             task_detail_buttons(&active, true, false, false, &km),

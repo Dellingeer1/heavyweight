@@ -2,7 +2,9 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
-use hw_core::{AgentStatus, PaneId, Task, TaskId, TaskStatus, WorkspaceId, WorkspaceView};
+use hw_core::{
+    AgentStatus, PaneId, Session, Task, TaskId, TaskStatus, Workspace, WorkspaceId, WorkspaceView,
+};
 
 use crate::task_close::{ALREADY_FINISHED, CloseKind, close_block_reason, confirm_message};
 use crate::{App, keys, view};
@@ -158,12 +160,18 @@ pub(crate) fn main_tab_agent_status(
     view::most_urgent(tab.tree.leaves().into_iter().filter_map(pane_status))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListScope {
+    Project(WorkspaceId),
+    Dashboard,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct TaskListState {
     pub selected: Option<TaskId>,
     pub pending_delete: Option<TaskId>,
     pub(crate) pending_close: Option<(TaskId, CloseKind)>,
-    workspace: Option<WorkspaceId>,
+    scope: Option<ListScope>,
     in_list: bool,
     missing_worktrees: HashSet<TaskId>,
     show_finished: bool,
@@ -188,7 +196,7 @@ pub(crate) fn first_visible_row(
 impl TaskListState {
     pub(crate) fn new(workspace: Option<WorkspaceId>) -> Self {
         Self {
-            workspace,
+            scope: workspace.map(ListScope::Project),
             ..Self::default()
         }
     }
@@ -337,31 +345,90 @@ impl TaskListState {
 
     pub(crate) fn sync_context(
         &mut self,
-        workspace: Option<WorkspaceId>,
+        scope: Option<ListScope>,
         view: Option<WorkspaceView>,
         viewing_finished: bool,
     ) -> bool {
         let in_list = view == Some(WorkspaceView::List);
-        let workspace_changed = self.workspace != workspace;
-        let opened = in_list && workspace.is_some() && (!self.in_list || workspace_changed);
-        if !in_list || workspace_changed {
+        let scope_changed = self.scope != scope;
+        let opened = in_list && scope.is_some() && (!self.in_list || scope_changed);
+        if !in_list || scope_changed {
             self.pending_delete = None;
             self.pending_close = None;
         }
         if let Some(WorkspaceView::Task(id)) = view {
             self.selected = Some(id);
-        } else if workspace_changed {
+        } else if scope_changed && scope != Some(ListScope::Dashboard) {
             self.selected = None;
         }
         if opened {
-            self.show_finished = self.viewing_finished && !workspace_changed;
+            self.show_finished = self.viewing_finished && !scope_changed;
             self.scroll_to_top();
         }
         self.viewing_finished = viewing_finished;
-        self.workspace = workspace;
+        self.scope = scope;
         self.in_list = in_list;
         opened
     }
+}
+
+pub(crate) type VisibleTask<'a> = (&'a Task, Option<AgentStatus>);
+pub(crate) type TaskGroup<'a> = (usize, Vec<VisibleTask<'a>>);
+
+fn sorted_workspace_tasks<'a>(
+    ws: &'a Workspace,
+    show_finished: bool,
+    status: &impl Fn(&Task) -> Option<AgentStatus>,
+) -> Vec<VisibleTask<'a>> {
+    if show_finished {
+        hw_core::sort_finished(&ws.tasks)
+            .into_iter()
+            .map(|t| (t, None))
+            .collect()
+    } else {
+        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, status(t))))
+    }
+}
+
+pub(crate) fn session_task_groups(
+    session: &Session,
+    show_finished: bool,
+    status: impl Fn(&Task) -> Option<AgentStatus>,
+) -> Vec<TaskGroup<'_>> {
+    if session.dashboard {
+        session
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ws)| {
+                let tasks = sorted_workspace_tasks(ws, show_finished, &status);
+                (!tasks.is_empty()).then_some((i, tasks))
+            })
+            .collect()
+    } else {
+        let Some(ws) = session.workspaces.get(session.active) else {
+            return Vec::new();
+        };
+        let tasks = sorted_workspace_tasks(ws, show_finished, &status);
+        if tasks.is_empty() {
+            Vec::new()
+        } else {
+            vec![(session.active, tasks)]
+        }
+    }
+}
+
+pub(crate) fn open_principal_in_session(session: &mut Session, selected: Option<TaskId>) {
+    if session.dashboard
+        && let Some(id) = selected
+        && let Some(wi) = session
+            .workspaces
+            .iter()
+            .position(|w| w.tasks.iter().any(|t| t.id == id))
+    {
+        session.activate_workspace(wi);
+    }
+    session.set_view(WorkspaceView::Principal);
 }
 
 fn task_list_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<String> {
@@ -376,12 +443,17 @@ fn task_list_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<St
 
 impl App {
     pub(crate) fn in_task_list(&self) -> bool {
-        self.session
-            .active_workspace()
-            .is_some_and(|w| w.view == WorkspaceView::List)
+        self.session.dashboard
+            || self
+                .session
+                .active_workspace()
+                .is_some_and(|w| w.view == WorkspaceView::List)
     }
 
     pub(crate) fn empty_task_view(&self) -> Option<TaskId> {
+        if self.session.dashboard {
+            return None;
+        }
         let ws = self.session.active_workspace()?;
         match ws.view {
             WorkspaceView::Task(id) if ws.active_tab().is_none() => Some(id),
@@ -438,17 +510,17 @@ impl App {
         )
     }
 
-    pub(crate) fn visible_tasks(&self) -> Vec<(&Task, Option<AgentStatus>)> {
-        let Some(ws) = self.session.active_workspace() else {
-            return Vec::new();
-        };
-        if self.task_list.show_finished {
-            return hw_core::sort_finished(&ws.tasks)
-                .into_iter()
-                .map(|t| (t, None))
-                .collect();
-        }
-        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, self.task_live_status(t))))
+    pub(crate) fn task_groups(&self) -> Vec<TaskGroup<'_>> {
+        session_task_groups(&self.session, self.task_list.show_finished, |t| {
+            self.task_live_status(t)
+        })
+    }
+
+    pub(crate) fn visible_tasks(&self) -> Vec<VisibleTask<'_>> {
+        self.task_groups()
+            .into_iter()
+            .flat_map(|(_, tasks)| tasks)
+            .collect()
     }
 
     pub(crate) fn toggle_finished_tasks(&mut self) {
@@ -463,24 +535,32 @@ impl App {
     }
 
     pub(crate) fn prune_task_list(&mut self) {
-        let (ws_id, view) = match self.session.active_workspace() {
-            Some(ws) => (Some(ws.id), Some(ws.view)),
-            None => (None, None),
+        let (scope, view) = if self.session.dashboard {
+            (Some(ListScope::Dashboard), Some(WorkspaceView::List))
+        } else {
+            match self.session.active_workspace() {
+                Some(ws) => (Some(ListScope::Project(ws.id)), Some(ws.view)),
+                None => (None, None),
+            }
         };
         let viewing_finished = self
             .viewed_task()
             .and_then(|id| self.session.task(id))
             .is_some_and(Task::is_closed);
-        if self.task_list.sync_context(ws_id, view, viewing_finished)
-            && let Some(ws) = self.session.active_workspace()
-        {
+        if self.task_list.sync_context(scope, view, viewing_finished) {
             let launches = &self.launches;
             let close_ops = &self.close_ops;
-            self.task_list.refresh_missing_worktrees(
-                &ws.tasks,
-                |id| launches.is_launching(id) || close_ops.is_closing(id),
-                Path::is_dir,
-            );
+            let skip = |id| launches.is_launching(id) || close_ops.is_closing(id);
+            if self.session.dashboard {
+                self.task_list.refresh_missing_worktrees(
+                    self.session.workspaces.iter().flat_map(|w| &w.tasks),
+                    skip,
+                    Path::is_dir,
+                );
+            } else if let Some(ws) = self.session.active_workspace() {
+                self.task_list
+                    .refresh_missing_worktrees(&ws.tasks, skip, Path::is_dir);
+            }
         }
     }
 
@@ -490,16 +570,30 @@ impl App {
         }
     }
 
+    pub(crate) fn open_dashboard(&mut self) {
+        if !self.session.dashboard && self.session.toggle_dashboard() {
+            self.after_layout_change();
+        }
+    }
+
+    pub(crate) fn open_dashboard_project(&mut self, i: usize) {
+        if i < self.session.workspaces.len() {
+            self.session.activate_workspace(i);
+            self.session.set_view(WorkspaceView::List);
+            self.after_layout_change();
+        }
+    }
+
     pub(crate) fn open_task(&mut self, id: TaskId) {
-        if self.session.task(id).is_some() {
+        if self.session.open_task_view(id) {
             self.task_list.select(Some(id));
-            self.session.set_view(WorkspaceView::Task(id));
             self.after_layout_change();
         }
     }
 
     pub(crate) fn open_principal(&mut self) {
-        self.session.set_view(WorkspaceView::Principal);
+        let selected = self.selected_visible_task();
+        open_principal_in_session(&mut self.session, selected);
         self.after_layout_change();
     }
 
@@ -547,8 +641,8 @@ impl App {
             "enter" => {
                 if let Some(id) = self.task_list.selected
                     && self.visible_tasks().iter().any(|(t, _)| t.id == id)
+                    && self.session.open_task_view(id)
                 {
-                    self.session.set_view(WorkspaceView::Task(id));
                     self.after_layout_change();
                 }
             }
@@ -569,10 +663,7 @@ impl App {
                 }
             }
             "n" => self.open_task_modal(),
-            "p" => {
-                self.session.set_view(WorkspaceView::Principal);
-                self.after_layout_change();
-            }
+            "p" => self.open_principal(),
             "backspace" | "d" => self.delete_selected_task(),
             "c" | "x" => {
                 if let Some(kind) = close_kind {
@@ -583,7 +674,7 @@ impl App {
         }
     }
 
-    fn selected_visible_task(&self) -> Option<TaskId> {
+    pub(crate) fn selected_visible_task(&self) -> Option<TaskId> {
         let id = self.task_list.selected?;
         self.visible_tasks()
             .iter()
@@ -768,14 +859,26 @@ mod tests {
         let mut st = TaskListState::new(Some(ws1));
 
         st.pending_delete = Some(TaskId(7));
-        st.sync_context(Some(ws1), Some(WorkspaceView::List), false);
+        st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false,
+        );
         assert_eq!(st.pending_delete, Some(TaskId(7)));
 
-        st.sync_context(Some(ws2), Some(WorkspaceView::List), false);
+        st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::List),
+            false,
+        );
         assert_eq!(st.pending_delete, None);
 
         st.pending_delete = Some(TaskId(8));
-        st.sync_context(Some(ws2), Some(WorkspaceView::Principal), false);
+        st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::Principal),
+            false,
+        );
         assert_eq!(st.pending_delete, None);
     }
 
@@ -785,18 +888,58 @@ mod tests {
         let ws2 = WorkspaceId(2);
         let mut st = TaskListState::new(Some(ws1));
 
-        assert!(st.sync_context(Some(ws1), Some(WorkspaceView::List), false));
-        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::List), false));
-        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Principal), false));
-        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Principal), false));
-        assert!(st.sync_context(Some(ws1), Some(WorkspaceView::List), false));
-        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::List), false));
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Principal),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Principal),
+            false
+        ));
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
 
-        assert!(st.sync_context(Some(ws2), Some(WorkspaceView::List), false));
-        assert!(!st.sync_context(Some(ws2), Some(WorkspaceView::List), false));
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::List),
+            false
+        ));
 
-        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Principal), false));
-        assert!(st.sync_context(Some(ws1), Some(WorkspaceView::List), false));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Principal),
+            false
+        ));
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
 
         assert!(!st.sync_context(None, None, false));
         assert!(!st.sync_context(None, Some(WorkspaceView::List), false));
@@ -804,10 +947,11 @@ mod tests {
 
     #[test]
     fn las_terminadas_se_ven_al_volver_de_su_ficha_y_no_al_abrir_la_lista() {
-        let ws1 = Some(WorkspaceId(1));
+        let ws1 = Some(ListScope::Project(WorkspaceId(1)));
+        let ws2 = Some(ListScope::Project(WorkspaceId(2)));
         let list = Some(WorkspaceView::List);
         let task = Some(WorkspaceView::Task(TaskId(9)));
-        let mut st = TaskListState::new(ws1);
+        let mut st = TaskListState::new(Some(WorkspaceId(1)));
         st.sync_context(ws1, list, false);
         assert!(!st.show_finished());
 
@@ -825,10 +969,10 @@ mod tests {
         assert!(!st.show_finished());
 
         st.set_show_finished(true);
-        st.sync_context(Some(WorkspaceId(2)), list, false);
+        st.sync_context(ws2, list, false);
         assert!(!st.show_finished());
 
-        st.sync_context(Some(WorkspaceId(2)), task, true);
+        st.sync_context(ws2, task, true);
         st.sync_context(ws1, list, false);
         assert!(!st.show_finished());
     }
@@ -889,22 +1033,174 @@ mod tests {
         st.pending_delete = Some(TaskId(10));
         st.pending_close = Some((TaskId(10), CloseKind::Close));
 
-        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Task(TaskId(20))), false));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Task(TaskId(20))),
+            false
+        ));
         assert_eq!(st.selected, Some(TaskId(20)));
         assert_eq!(st.pending_delete, None);
         assert_eq!(st.pending_close, None);
 
-        assert!(st.sync_context(Some(ws1), Some(WorkspaceView::List), false));
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
         assert_eq!(st.selected, Some(TaskId(20)));
 
-        assert!(!st.sync_context(Some(ws2), Some(WorkspaceView::Task(TaskId(30))), false));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::Task(TaskId(30))),
+            false
+        ));
         assert_eq!(st.selected, Some(TaskId(30)));
 
-        assert!(st.sync_context(Some(ws2), Some(WorkspaceView::List), false));
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::List),
+            false
+        ));
         assert_eq!(st.selected, Some(TaskId(30)));
 
-        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Principal), false));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Principal),
+            false
+        ));
         assert_eq!(st.selected, None);
+    }
+
+    #[test]
+    fn sync_context_entre_sin_lista_proyecto_y_vista_global() {
+        let p1 = Some(ListScope::Project(WorkspaceId(1)));
+        let p2 = Some(ListScope::Project(WorkspaceId(2)));
+        let dash = Some(ListScope::Dashboard);
+        let list = Some(WorkspaceView::List);
+        let principal = Some(WorkspaceView::Principal);
+        let mut st = TaskListState::new(Some(WorkspaceId(1)));
+
+        assert!(st.sync_context(p1, list, false));
+        st.selected = Some(TaskId(10));
+        st.pending_delete = Some(TaskId(10));
+        st.pending_close = Some((TaskId(10), CloseKind::Close));
+
+        assert!(st.sync_context(dash, list, false));
+        assert_eq!(st.selected, Some(TaskId(10)));
+        assert_eq!(st.pending_delete, None);
+        assert_eq!(st.pending_close, None);
+
+        st.set_show_finished(true);
+        st.pending_delete = Some(TaskId(10));
+        assert!(!st.sync_context(dash, list, false));
+        assert_eq!(st.selected, Some(TaskId(10)));
+        assert_eq!(st.pending_delete, Some(TaskId(10)));
+        assert!(st.show_finished());
+
+        assert!(!st.sync_context(p2, Some(WorkspaceView::Task(TaskId(25))), false));
+        assert_eq!(st.selected, Some(TaskId(25)));
+        assert_eq!(st.pending_delete, None);
+
+        assert!(st.sync_context(dash, list, false));
+        assert_eq!(st.selected, Some(TaskId(25)));
+        assert!(!st.show_finished());
+
+        assert!(st.sync_context(p1, list, false));
+        assert_eq!(st.selected, None);
+
+        st.selected = Some(TaskId(11));
+        assert!(!st.sync_context(p1, principal, false));
+        assert!(st.sync_context(dash, list, false));
+        assert_eq!(st.selected, Some(TaskId(11)));
+
+        assert!(!st.sync_context(None, None, false));
+        assert_eq!(st.selected, None);
+        assert!(st.sync_context(dash, list, false));
+    }
+
+    #[test]
+    fn grupos_de_tareas_por_proyecto_y_vista_global() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/a"));
+        session.add_workspace(PathBuf::from("/tmp/b"));
+        session.add_workspace(PathBuf::from("/tmp/c"));
+
+        let t_a = session
+            .add_task_to(session.workspaces[0].id, "A".into(), String::new(), 10)
+            .unwrap();
+        let t_c_open = session
+            .add_task_to(session.workspaces[2].id, "C1".into(), String::new(), 20)
+            .unwrap();
+        let t_c_closed = session
+            .add_task_to(session.workspaces[2].id, "C2".into(), String::new(), 30)
+            .unwrap();
+        session.task_mut(t_c_closed).unwrap().status = TaskStatus::Closed;
+
+        session.activate_workspace(0);
+        let groups = session_task_groups(&session, false, |_| None);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, 0);
+        assert_eq!(
+            groups[0].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
+            vec![t_a]
+        );
+
+        session.activate_workspace(1);
+        assert!(session_task_groups(&session, false, |_| None).is_empty());
+
+        assert!(session.toggle_dashboard());
+        let groups = session_task_groups(&session, false, |_| None);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, 0);
+        assert_eq!(
+            groups[0].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
+            vec![t_a]
+        );
+        assert_eq!(groups[1].0, 2);
+        assert_eq!(
+            groups[1].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
+            vec![t_c_open]
+        );
+
+        let finished = session_task_groups(&session, true, |_| None);
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].0, 2);
+        assert_eq!(
+            finished[0].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
+            vec![t_c_closed]
+        );
+    }
+
+    #[test]
+    fn abrir_principal_en_vista_global_usa_proyecto_de_la_seleccion_o_activo() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/a"));
+        session.add_workspace(PathBuf::from("/tmp/b"));
+        let t_b = session
+            .add_task_to(session.workspaces[1].id, "B".into(), String::new(), 10)
+            .unwrap();
+        session.activate_workspace(0);
+        session.set_view(WorkspaceView::List);
+        assert!(session.toggle_dashboard());
+
+        open_principal_in_session(&mut session, Some(t_b));
+        assert!(!session.dashboard);
+        assert_eq!(session.active, 1);
+        assert_eq!(
+            session.active_workspace().unwrap().view,
+            WorkspaceView::Principal
+        );
+
+        session.activate_workspace(0);
+        session.set_view(WorkspaceView::List);
+        assert!(session.toggle_dashboard());
+        open_principal_in_session(&mut session, None);
+        assert!(!session.dashboard);
+        assert_eq!(session.active, 0);
+        assert_eq!(
+            session.active_workspace().unwrap().view,
+            WorkspaceView::Principal
+        );
     }
 
     #[test]
@@ -1374,11 +1670,12 @@ mod tests {
 
     #[test]
     fn sync_context_descarta_cierre_pendiente() {
+        let scope = Some(ListScope::Project(WorkspaceId(1)));
         let mut st = TaskListState::new(Some(WorkspaceId(1)));
         st.pending_close = Some((TaskId(4), CloseKind::Close));
-        st.sync_context(Some(WorkspaceId(1)), Some(WorkspaceView::List), false);
+        st.sync_context(scope, Some(WorkspaceView::List), false);
         assert_eq!(st.pending_close, Some((TaskId(4), CloseKind::Close)));
-        st.sync_context(Some(WorkspaceId(1)), Some(WorkspaceView::Principal), false);
+        st.sync_context(scope, Some(WorkspaceView::Principal), false);
         assert_eq!(st.pending_close, None);
     }
 

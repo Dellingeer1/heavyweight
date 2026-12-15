@@ -621,12 +621,13 @@ impl App {
             Some(Hit::TaskOpenPr(id)) => self.open_task_pr(id),
             Some(Hit::TaskListMode) => self.toggle_finished_tasks(),
             Some(Hit::BackToList) => self.toggle_task_list(),
+            Some(Hit::Dashboard) => self.open_dashboard(),
+            Some(Hit::DashboardProject(i)) => self.open_dashboard_project(i),
             Some(Hit::Workspace(i)) => {
                 if let Some(ws) = self.session.workspaces.get(i) {
                     let id = ws.id;
                     let rect = self.hit_rect_for(&Hit::Workspace(i));
-                    if self.session.active != i {
-                        self.session.active = i;
+                    if self.session.activate_workspace(i) {
                         self.after_layout_change();
                     }
                     if self.session.workspaces.len() > 1

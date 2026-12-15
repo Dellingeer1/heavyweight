@@ -52,6 +52,7 @@ pub enum Action {
     ScrollPageDown,
     ScrollTop,
     ScrollBottom,
+    Dashboard,
     TaskList,
     FinishTask,
     NavMode,
@@ -111,6 +112,7 @@ impl Action {
             "scroll_page_down" => Self::ScrollPageDown,
             "scroll_top" => Self::ScrollTop,
             "scroll_bottom" => Self::ScrollBottom,
+            "dashboard" => Self::Dashboard,
             "task_list" => Self::TaskList,
             "finish_task" => Self::FinishTask,
             "nav_mode" => Self::NavMode,
@@ -162,6 +164,7 @@ impl Action {
             Self::ScrollPageDown => "Bajar una página".into(),
             Self::ScrollTop => "Ir al inicio".into(),
             Self::ScrollBottom => "Ir al final".into(),
+            Self::Dashboard => "Todas las tareas".into(),
             Self::TaskList => "Lista de tareas".into(),
             Self::FinishTask => "Terminar tarea".into(),
             Self::NavMode => "Modo navegación".into(),
@@ -451,6 +454,7 @@ impl Keymap {
         bind("shift+pagedown", Action::ScrollPageDown);
         bind("cmd+home", Action::ScrollTop);
         bind("cmd+end", Action::ScrollBottom);
+        bind("cmd+shift+l", Action::Dashboard);
         bind("cmd+l", Action::TaskList);
         bind("cmd+j", Action::NavMode);
         bind("cmd+shift+/", Action::Shortcuts);
@@ -1120,5 +1124,16 @@ mod tests {
         let ch = k.chord_for(Action::TaskList).unwrap();
         assert_eq!(ch.to_symbols(), "⌘L");
         assert_eq!(ch.to_muda().unwrap(), "Cmd+L");
+    }
+
+    #[test]
+    fn dashboard_accion_y_atajo() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("dashboard"), Some(Action::Dashboard));
+        assert_eq!(Action::Dashboard.label(), "Todas las tareas");
+        assert_eq!(k.lookup(MOD_CMD | MOD_SHIFT, "l"), Some(Action::Dashboard));
+        let ch = k.chord_for(Action::Dashboard).unwrap();
+        assert_eq!(ch.to_symbols(), "⌘⇧L");
+        assert_eq!(ch.to_muda().unwrap(), "Cmd+Shift+L");
     }
 }

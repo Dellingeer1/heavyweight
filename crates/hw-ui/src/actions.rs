@@ -82,11 +82,15 @@ fn exits_nav(a: Action) -> bool {
             | Action::Paste
             | Action::Settings
             | Action::OpenConfig
+            | Action::Dashboard
             | Action::TaskList
     )
 }
 
 pub(crate) fn viewed_task_tab_block(session: &Session) -> Option<&'static str> {
+    if session.dashboard {
+        return None;
+    }
     let ws = session.active_workspace()?;
     let WorkspaceView::Task(id) = ws.view else {
         return None;
@@ -101,13 +105,22 @@ pub(crate) fn viewed_task_tab_block(session: &Session) -> Option<&'static str> {
     }
 }
 
+fn default_new_cwd(session: &Session) -> PathBuf {
+    session
+        .active_workspace()
+        .map(|w| {
+            if session.dashboard {
+                w.root.clone()
+            } else {
+                w.current_root().to_path_buf()
+            }
+        })
+        .unwrap_or_else(paths::home)
+}
+
 impl App {
     pub(crate) fn new_cwd(&self) -> PathBuf {
-        let root = self
-            .session
-            .active_workspace()
-            .map(|w| w.current_root().to_path_buf())
-            .unwrap_or_else(paths::home);
+        let root = default_new_cwd(&self.session);
         match self.config.new_tab_cwd {
             NewTabCwd::Project => root,
             NewTabCwd::Pane => {
@@ -225,7 +238,11 @@ impl App {
         }
         match a {
             Action::NewTab => self.new_tab(),
-            Action::RenameTab => self.start_tab_rename_active(),
+            Action::RenameTab => {
+                if !self.session.dashboard {
+                    self.start_tab_rename_active();
+                }
+            }
             Action::SplitRight | Action::SplitDown => {
                 let dir = if a == Action::SplitRight {
                     SplitDir::Horizontal
@@ -247,7 +264,9 @@ impl App {
                 }
             }
             Action::CloseProject => {
-                if let Some(ws) = self.session.active_workspace() {
+                if !self.session.dashboard
+                    && let Some(ws) = self.session.active_workspace()
+                {
                     let ws_id = ws.id;
                     let panes: Vec<PaneId> = ws.all_tabs().flat_map(|t| t.tree.leaves()).collect();
                     if self.close_panes(PendingClose::Project(ws_id), &panes, "⌘⇧W otra vez") {
@@ -269,7 +288,9 @@ impl App {
                 }
             }
             Action::Tab(n) => {
-                if let Some(ws) = self.session.active_workspace_mut() {
+                if !self.session.dashboard
+                    && let Some(ws) = self.session.active_workspace_mut()
+                {
                     let i = if n == 9 {
                         ws.current_tabs().len().saturating_sub(1)
                     } else {
@@ -288,8 +309,7 @@ impl App {
             }
             Action::Project(n) => {
                 let i = n as usize - 1;
-                if i < self.session.workspaces.len() {
-                    self.session.active = i;
+                if self.session.activate_workspace(i) {
                     self.after_layout_change();
                 }
             }
@@ -401,6 +421,11 @@ impl App {
                     pu.handle.term.lock().scroll_display(s);
                     pu.dirty = true;
                     self.needs_redraw = true;
+                }
+            }
+            Action::Dashboard => {
+                if self.session.toggle_dashboard() {
+                    self.after_layout_change();
                 }
             }
             Action::TaskList => self.toggle_task_list(),
@@ -729,5 +754,23 @@ mod tests {
         task.use_worktree = true;
         task.worktree = Some(PathBuf::from("/tmp/wt"));
         assert_eq!(viewed_task_tab_block(&session), Some(ALREADY_FINISHED));
+
+        assert!(session.toggle_dashboard());
+        assert_eq!(viewed_task_tab_block(&session), None);
+        assert!(exits_nav(Action::Dashboard));
+    }
+
+    #[test]
+    fn new_cwd_en_vista_global_usa_raiz_del_proyecto_activo() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session.add_task("t".into(), String::new(), 1).unwrap();
+        session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
+        session.set_view(WorkspaceView::Task(tid));
+
+        assert_eq!(default_new_cwd(&session), PathBuf::from("/tmp/wt"));
+
+        assert!(session.toggle_dashboard());
+        assert_eq!(default_new_cwd(&session), PathBuf::from("/tmp/repo"));
     }
 }

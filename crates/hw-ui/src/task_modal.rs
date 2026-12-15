@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hw_core::{Session, TaskId, WorkspaceId};
 use hw_render::FontStyle;
 use winit::event_loop::ActiveEventLoop;
 
@@ -79,6 +80,7 @@ pub enum ModalOutcome {
 
 #[derive(Debug, Clone)]
 pub struct TaskModal {
+    pub workspace: Option<WorkspaceId>,
     pub title: LineEdit,
     pub description: TextArea,
     pub use_worktree: bool,
@@ -97,6 +99,7 @@ impl Default for TaskModal {
 impl TaskModal {
     pub fn new() -> Self {
         Self {
+            workspace: None,
             title: LineEdit::new("", MAX_TASK_TITLE_CHARS),
             description: TextArea::new("", MAX_TASK_DESCRIPTION_CHARS),
             use_worktree: true,
@@ -292,11 +295,29 @@ pub(crate) fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+pub(crate) fn target_workspace_for_new_task(
+    session: &Session,
+    selected: Option<TaskId>,
+) -> Option<WorkspaceId> {
+    if session.dashboard
+        && let Some(id) = selected
+        && let Some(ws) = session
+            .workspaces
+            .iter()
+            .find(|w| w.tasks.iter().any(|t| t.id == id))
+    {
+        return Some(ws.id);
+    }
+    session.active_workspace().map(|w| w.id)
+}
+
 impl App {
     pub(crate) fn open_task_modal(&mut self) {
-        if self.session.active_workspace().is_none() {
+        let Some(workspace) =
+            target_workspace_for_new_task(&self.session, self.selected_visible_task())
+        else {
             return;
-        }
+        };
         self.task_list.cancel_delete();
         self.press = None;
         self.link_hover = None;
@@ -304,6 +325,7 @@ impl App {
         self.nav = None;
         self.shortcuts = None;
         self.task_modal = Some(TaskModal {
+            workspace: Some(workspace),
             use_worktree: self.config.tasks.worktree,
             ..TaskModal::new()
         });
@@ -375,8 +397,14 @@ impl App {
                 launch_now,
             } => {
                 self.preedit = None;
-                self.task_modal = None;
-                if let Some(id) = self.session.add_task(title, description, unix_now()) {
+                let workspace = self.task_modal.take().and_then(|m| m.workspace);
+                let created = match workspace {
+                    Some(ws_id) => self
+                        .session
+                        .add_task_to(ws_id, title, description, unix_now()),
+                    None => self.session.add_task(title, description, unix_now()),
+                };
+                if let Some(id) = created {
                     if let Some(task) = self.session.task_mut(id) {
                         task.use_worktree = use_worktree;
                     }
@@ -386,6 +414,8 @@ impl App {
                     if launch_now {
                         self.launch_task(id, true);
                     }
+                } else {
+                    self.toast("El proyecto ya no está abierto");
                 }
                 self.needs_redraw = true;
             }
@@ -713,6 +743,39 @@ mod tests {
         assert_eq!(
             m.description.text().chars().count(),
             MAX_TASK_DESCRIPTION_CHARS
+        );
+    }
+
+    #[test]
+    fn proyecto_destino_de_nueva_tarea_segun_vista_global_y_seleccion() {
+        use std::path::PathBuf;
+
+        let mut session = Session::new();
+        assert_eq!(target_workspace_for_new_task(&session, None), None);
+
+        session.add_workspace(PathBuf::from("/tmp/a"));
+        session.add_workspace(PathBuf::from("/tmp/b"));
+        let ws_a = session.workspaces[0].id;
+        let ws_b = session.workspaces[1].id;
+        let t_b = session
+            .add_task_to(ws_b, "En B".into(), String::new(), 10)
+            .unwrap();
+        session.activate_workspace(0);
+
+        assert_eq!(
+            target_workspace_for_new_task(&session, Some(t_b)),
+            Some(ws_a)
+        );
+
+        assert!(session.toggle_dashboard());
+        assert_eq!(
+            target_workspace_for_new_task(&session, Some(t_b)),
+            Some(ws_b)
+        );
+        assert_eq!(target_workspace_for_new_task(&session, None), Some(ws_a));
+        assert_eq!(
+            target_workspace_for_new_task(&session, Some(TaskId(999))),
+            Some(ws_a)
         );
     }
 }

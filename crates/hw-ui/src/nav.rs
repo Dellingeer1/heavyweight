@@ -271,26 +271,28 @@ pub(crate) fn nav_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Opti
 
 pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
     let mut targets = Vec::new();
-    for want in 0..10 {
+    for want in 0..12 {
         for h in hits {
             let ok = matches!(
                 (&h.hit, want),
-                (Hit::Workspace(_), 0)
-                    | (Hit::Agent(_), 1)
-                    | (Hit::Tab(_), 2)
-                    | (Hit::TaskRow(_), 3)
-                    | (Hit::TaskNew, 4)
-                    | (Hit::TaskPrincipal, 5)
+                (Hit::Dashboard, 0)
+                    | (Hit::Workspace(_), 1)
+                    | (Hit::Agent(_), 2)
+                    | (Hit::Tab(_), 3)
+                    | (Hit::DashboardProject(_), 4)
+                    | (Hit::TaskRow(_), 5)
+                    | (Hit::TaskNew, 6)
+                    | (Hit::TaskPrincipal, 7)
                     | (
                         Hit::TaskLaunch { .. }
                             | Hit::TaskRelaunch(_)
                             | Hit::TaskOpenAgent(_)
                             | Hit::TaskOpenPr(_),
-                        6,
+                        8,
                     )
-                    | (Hit::BackToList, 7)
-                    | (Hit::TaskFinish(_), 8)
-                    | (Hit::TaskListMode, 9)
+                    | (Hit::BackToList, 9)
+                    | (Hit::TaskFinish(_), 10)
+                    | (Hit::TaskListMode, 11)
             );
             if ok && !targets.contains(&h.hit) {
                 targets.push(h.hit.clone());
@@ -433,8 +435,7 @@ impl App {
     }
 
     fn goto_project(&mut self, i: usize) {
-        if i < self.session.workspaces.len() && self.session.active != i {
-            self.session.active = i;
+        if self.session.activate_workspace(i) {
             self.after_layout_change();
         }
     }
@@ -509,9 +510,10 @@ impl App {
 
     fn activate_hint(&mut self, hit: Hit) {
         match hit {
+            Hit::Dashboard => self.open_dashboard(),
+            Hit::DashboardProject(i) => self.open_dashboard_project(i),
             Hit::Workspace(i) => {
-                if i < self.session.workspaces.len() {
-                    self.session.active = i;
+                if self.session.activate_workspace(i) {
                     self.after_layout_change();
                 }
             }
@@ -707,9 +709,14 @@ mod tests {
             hb(Hit::TaskPrincipal),
             hb(Hit::TaskNew),
             hb(Hit::TaskRow(TaskId(2))),
+            hb(Hit::DashboardProject(1)),
             hb(Hit::Tab(1)),
             hb(Hit::Agent(PaneId(9))),
             hb(Hit::Workspace(0)),
+            hb(Hit::Dashboard),
+            hb(Hit::Dashboard),
+            hb(Hit::DashboardProject(0)),
+            hb(Hit::DashboardProject(1)),
             hb(Hit::TaskRow(TaskId(5))),
             hb(Hit::TaskRow(TaskId(2))),
             hb(Hit::TaskLaunch {
@@ -730,9 +737,12 @@ mod tests {
         assert_eq!(
             collect_hint_targets(&hits),
             vec![
+                Hit::Dashboard,
                 Hit::Workspace(0),
                 Hit::Agent(PaneId(9)),
                 Hit::Tab(1),
+                Hit::DashboardProject(1),
+                Hit::DashboardProject(0),
                 Hit::TaskRow(TaskId(2)),
                 Hit::TaskRow(TaskId(5)),
                 Hit::TaskNew,

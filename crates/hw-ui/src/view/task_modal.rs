@@ -162,6 +162,7 @@ impl App {
             return;
         };
         let focus = modal.focus;
+        let target_ws = modal.workspace;
         let toggles = [
             ToggleRow {
                 which: ModalFocus::Worktree,
@@ -189,11 +190,16 @@ impl App {
         let s = self.scale;
         let (win_w, win_h) = (self.size.0 as f32, self.size.1 as f32);
         let t = self.theme.clone();
-        let project_name = self
-            .session
-            .active_workspace()
-            .map(|w| w.name.clone())
-            .unwrap_or_default();
+        let project_name = match target_ws {
+            Some(id) => self
+                .session
+                .workspaces
+                .iter()
+                .find(|w| w.id == id)
+                .map(|w| w.name.clone()),
+            None => self.session.active_workspace().map(|w| w.name.clone()),
+        }
+        .unwrap_or_default();
         let title_preedit = if focus == ModalFocus::Title {
             self.preedit.clone()
         } else {

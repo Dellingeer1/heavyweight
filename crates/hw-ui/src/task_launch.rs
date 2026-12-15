@@ -641,7 +641,9 @@ impl App {
             }
         };
 
-        let active = self.session.active_workspace().map(|ws| (ws.id, ws.view));
+        let active = (!self.session.dashboard)
+            .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
+            .flatten();
         if should_open_task_view(active, info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
         } else if !unsupported_agent {
@@ -692,7 +694,9 @@ impl App {
             false
         };
 
-        let active = self.session.active_workspace().map(|ws| (ws.id, ws.view));
+        let active = (!self.session.dashboard)
+            .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
+            .flatten();
         if should_open_task_view(active, info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
         } else if !unsupported_agent {

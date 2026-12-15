@@ -35,11 +35,15 @@ pub const RAIL_W: f32 = 52.0;
 pub const PAD_X: f32 = 10.0;
 pub const PAD_Y: f32 = 6.0;
 const TRAFFIC_W: f32 = 78.0;
+pub(super) const SIDEBAR_ITEM_H: f32 = 30.0;
+pub(super) const DASHBOARD_GAP: f32 = 14.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hit {
     ToggleSidebar,
     NewProject,
+    Dashboard,
+    DashboardProject(usize),
     Workspace(usize),
     Agent(PaneId),
     Tab(usize),
@@ -335,9 +339,10 @@ impl App {
     pub fn projects_layout(&self, has_agents: bool) -> ProjectsLayout {
         let s = self.scale;
         let sb = self.sidebar_rect();
+        let dash_offset = (SIDEBAR_ITEM_H + DASHBOARD_GAP) * s;
         if self.sidebar_is_rail() {
-            let av = 30.0 * s;
-            let list_top = sb.y + 10.0 * s;
+            let av = SIDEBAR_ITEM_H * s;
+            let list_top = sb.y + 10.0 * s + dash_offset;
             let pitch = av + 10.0 * s;
             let bottom_reserve = if has_agents {
                 av + 12.0 * s + 10.0 * s + 28.0 * s + 4.0 * s
@@ -357,9 +362,9 @@ impl App {
                 .renderer
                 .as_ref()
                 .map_or(14.0 * s, |r| r.text.ui_line(FontStyle::UiSmallBold).1);
-            let list_top = sb.y + 12.0 * s + hh + 10.0 * s;
-            let pitch = 34.0 * s;
-            let item_h = pitch - 4.0 * s;
+            let list_top = sb.y + 12.0 * s + dash_offset + hh + 10.0 * s;
+            let item_h = SIDEBAR_ITEM_H * s;
+            let pitch = item_h + 4.0 * s;
             let max_bottom = (sb.bottom() - 60.0 * s - 8.0 * s).max(list_top);
             let max_fit = ((max_bottom - list_top) / pitch).floor().max(0.0) as usize;
             ProjectsLayout {
@@ -550,6 +555,8 @@ impl App {
         }
         if self.session.workspaces.is_empty() {
             self.draw_empty(&mut base, main);
+        } else if self.session.dashboard {
+            self.draw_task_list(&mut base, &mut hits, main);
         } else if let Some(ws) = self.session.active_workspace() {
             match ws.view {
                 WorkspaceView::List => self.draw_task_list(&mut base, &mut hits, main),
