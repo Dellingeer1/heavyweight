@@ -1549,10 +1549,10 @@ configuración por defecto, `l` ejecutaría `claude` de verdad. Por eso todas us
 `/tmp/hw-test-$USER`; ningún paso usa la red ni GitHub.
 
 ### J0 Preparación común
-Se hace antes de J1, J3, J5, J6 y J7 (instancia limpia). J2 continúa sobre la
-instancia de J1, y J4 sobre la de J3. `start` borra `/tmp/hw-test-$USER`, así que
-la configuración va en `test-results/input/` y los repos se crean después de
-arrancar.
+Se hace antes de J1, J3, J5, J6, J7, J8, J9, J10, J11 y J12 (instancia limpia).
+J2 continúa sobre la instancia de J1, J4 sobre la de J3 y J13 sobre la de J12.
+`start` borra `/tmp/hw-test-$USER`, así que la configuración va en
+`test-results/input/` y los repos se crean después de arrancar.
 ```sh
 H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER
 $H stop
@@ -1578,13 +1578,13 @@ $H cli open $D/fx/proj; sleep 1
 ```
 
 ### J1 Reposo con la lista de tareas y el modal abiertos
-Siembra 10 tareas pendientes (sin worktree ni procesos) y mide la lista y el modal
+Siembra 20 tareas pendientes (sin worktree ni procesos) y mide la lista y el modal
 de nueva tarea.
 ```sh
 $H cli key cmd+l; sleep 0.5
-for i in $(seq 1 10); do $H cli key n; $H cli type "Tarea $i"; $H cli key enter; sleep 0.3; done
+for i in $(seq 1 20); do $H cli key n; $H cli type "Tarea $i"; $H cli key enter; sleep 0.3; done
 sleep 0.5
-for i in 1 2 3; do $H metrics 10; done                      # lista con 10 pendientes
+for i in 1 2 3; do $H metrics 10; done                      # lista con 20 pendientes
 $H cli key n; sleep 0.5                                     # modal abierto
 for i in 1 2 3; do $H metrics 10; done
 $H cli key escape; sleep 0.5; $H metrics 10                 # al cerrarlo
@@ -1612,9 +1612,9 @@ sleep 3
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len([x for p in d["projects"] for x in p["tasks"]]))' $D/cfg/heavyweight/tasks.json
 ```
 PASS: tras crear «Refactor de auth» y «Para cancelar» y cancelar esta última,
-`tasks.json` tiene 11 tareas; «Refactor de auth» es `pending` con la descripción
+`tasks.json` tiene 21 tareas; «Refactor de auth» es `pending` con la descripción
 `primera línea\nsegunda línea` y ninguna se llama «Para cancelar». Tras ⌫⌫ y dd
-quedan 9. El primer intento con el título vacío muestra el aviso «La tarea
+quedan 19. El primer intento con el título vacío muestra el aviso «La tarea
 necesita un título» y no crea nada (`snapshot` si hace falta verlo).
 
 ### J3 Lanzar una tarea sobre el repo de prueba
@@ -1780,6 +1780,168 @@ PASS: el ping sigue respondiendo durante la espera, con p95 `<= 50 ms`; hacia lo
 `remoto-colgado` se crea igual; no queda ningún `git` (`pgrep` vacío),
 `zombies == 0`, y `children` vuelve a contar solo las terminales vivas.
 
+### J8 Cinco ciclos de lanzar y cerrar
+Partir de J0. Repite 5 veces el ciclo completo de crear, lanzar y cerrar una tarea
+para verificar que no queden worktrees, procesos `git`, zombis ni fugas de FDs.
+```sh
+$H cli key cmd+l; sleep 0.5
+M0=$($H metrics 3)
+FDS0=$(echo "$M0" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["fds"])')
+CH0=$(echo "$M0" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["children"])')
+echo "base fds=$FDS0 children=$CH0"
+for i in $(seq 1 5); do
+  $H cli key n; $H cli type "Ciclo $i"; $H cli key enter; sleep 0.5
+  $H cli key l; sleep 8                                     # lanza y entra a la tarea
+  $H cli key cmd+l; sleep 0.5                               # vuelve a la lista (la tarea sigue seleccionada)
+  $H cli key c; sleep 0.3; $H cli key c; sleep 3            # confirma el cierre y espera a git
+done
+git -C $D/fx/proj worktree list                             # sin ciclo-1..ciclo-5
+pgrep -fl git | grep -F "$D" || true                        # ningún git vivo del repo de prueba
+$H metrics 10                                               # reposo y recursos finales
+$H cli stats | python3 -I -c 'import json,sys; print("panes_spawned", json.load(sys.stdin)["panes_spawned"])'
+```
+PASS: `git worktree list` no incluye ninguno de los 5 worktrees (`ciclo-1`..`ciclo-5`),
+`pgrep -fl git | grep -F "$D"` sale vacío, `zombies == 0`, `children` coincide con
+`$CH0` / `panes_spawned` (solo las terminales vivas), `fds` vuelve a `$FDS0` ±2 y
+`$H metrics 10` en reposo cumple `frames == 0`, `cpu_pct <= 0.5` e
+`idle_wakeups_per_s <= 2`.
+
+### J9 «+» oculto en la tarea pendiente
+Partir de J0. Comprueba que en una tarea pendiente no se muestra ni se permite
+abrir terminales con «+» o `⌘T`, y que en una tarea lanzada sí aparece el «+».
+```sh
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Pendiente"; $H cli key enter; sleep 0.5
+$H cli key enter; sleep 0.5                                 # entra a la tarea pendiente
+$H snapshot j9-pendiente-sin-mas                            # barra con «← Tareas | Pendiente», sin «+»
+$H cli key cmd+t; sleep 0.5
+$H log 50 | grep "aviso: Lanza la tarea para abrir terminales"
+$H cli key "cmd+j f"; sleep 0.5; $H snapshot j9-pendiente-hints
+$H cli key "escape escape"; sleep 0.5
+$H cli key l; sleep 8                                       # lanza desde la vista de detalle
+$H snapshot j9-lanzada-con-mas                              # tab abierto y «+» en la barra
+```
+PASS: `j9-pendiente-sin-mas` muestra la barra sin «+»; `⌘T` deja en el log
+«aviso: Lanza la tarea para abrir terminales»; `j9-pendiente-hints` (hints de
+`⌘J`) no incluye ningún «+»; tras lanzar con `l`, `j9-lanzada-con-mas` sí
+muestra el botón «+» en la barra.
+
+### J10 Tarea lanzada sin tabs
+Partir de J0. Lanza una tarea, cierra su único tab y comprueba las acciones y el
+reposo de esa pantalla.
+```sh
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Sin tabs"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 8
+$H cli key cmd+w; sleep 0.5                                 # cierra el único tab (shell sin agente)
+$H snapshot j10-sin-tabs                                    # botones «Abrir agente  a» y «Nueva terminal  ⌘T»
+$H metrics 10                                               # reposo en la pantalla sin tabs
+N0=$($H log 500 | wc -l | tr -d ' ')
+$H cli key l; sleep 0.5                                     # no hace nada: sin aviso ni tab
+$H log 500 | tail -n +$((N0 + 1)) | grep "aviso:" || true
+$H cli panes --json | python3 -I -c 'import json,sys; print([p for p in json.load(sys.stdin)["panes"] if p.get("task")=="Sin tabs"])'
+$H cli key a; sleep 1                                       # abre tab en el worktree y avisa
+$H log 50 | grep "aviso: Agente no soportado: ninguno"
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p["task"]) for p in json.load(sys.stdin)["panes"]])'
+$H cli key cmd+w; sleep 0.5
+$H cli key cmd+t; sleep 1                                   # abre terminal en el worktree
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p["task"]) for p in json.load(sys.stdin)["panes"]])'
+```
+PASS: `j10-sin-tabs` muestra los botones «Abrir agente  a» y «Nueva terminal  ⌘T»
+y `$H metrics 10` da `frames == 0`; `l` no agrega ningún `aviso:` al log ni abre
+tabs; `a` abre un tab con `cwd` en `$D/wt/proj/sin-tabs` y registra
+«aviso: Agente no soportado: ninguno»; tras cerrar con `cmd+w`, `cmd+t` abre una
+terminal con `cwd` en `$D/wt/proj/sin-tabs`.
+
+### J11 Worktree faltante: detección, relanzado y error
+Partir de J0. Comprueba la detección cuando falta la carpeta del worktree, la
+recreación con `l` sobre la misma rama y el aviso si la rama ya no existe.
+```sh
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Faltante"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 8
+$H cli key cmd+w; sleep 0.5                                 # deja la tarea sin tabs
+$H cli key cmd+l; sleep 0.5
+rm -rf $D/wt/proj/faltante
+$H cli key p; sleep 0.3; $H cli key cmd+l; sleep 0.5        # salir y volver actualiza worktrees faltantes
+$H snapshot j11-sin-worktree                                # la fila dice «sin worktree»
+$H metrics 10                                               # reposo con la lista abierta
+$H cli key l; sleep 4                                       # recrea worktree en la misma ruta y rama, y abre terminal
+git -C $D/fx/proj worktree list                             # $D/wt/proj/faltante con [hw/faltante]
+git -C $D/fx/proj branch --list 'hw/*'                      # sin ramas nuevas
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p["task"]) for p in json.load(sys.stdin)["panes"]])'
+$H cli key cmd+l; sleep 0.5; $H snapshot j11-recreado       # deja de decir «sin worktree»
+# Caso de error: worktree y rama borrados del repo antes de relanzar.
+$H cli key n; $H cli type "Sin rama"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 8
+$H cli key cmd+l; sleep 0.5
+$H cli key p; sleep 0.3
+rm -rf $D/wt/proj/sin-rama
+git -C $D/fx/proj worktree prune
+git -C $D/fx/proj branch -D hw/sin-rama
+$H cli key cmd+l; sleep 0.5                                 # «Sin rama» sigue seleccionada
+$H cli key l; sleep 3
+$H log 100 | grep "aviso: No se pudo recrear el worktree:"
+$H snapshot j11-error-recrear                               # sigue «sin worktree»
+```
+PASS: tras `rm -rf`, salir con `p` y volver con `cmd+l`, `j11-sin-worktree`
+muestra «sin worktree» en la fila y el reposo en la lista da `frames == 0` e
+`idle_wakeups_per_s <= 2`. Con `l`, `worktree list` muestra `$D/wt/proj/faltante`
+con `[hw/faltante]`, `git branch --list 'hw/*'` no tiene ramas nuevas, se abre la
+terminal principal en `$D/wt/proj/faltante` y `j11-recreado` ya no dice
+«sin worktree». En el caso de error, el log registra
+«aviso: No se pudo recrear el worktree: …» y `j11-error-recrear` mantiene
+«sin worktree».
+
+### J12 Cerrar con el agente activo
+Partir de J0. Comprueba los avisos de confirmación al pulsar `c` o `x` según el
+estado del agente en la pestaña principal, cancelando con otra tecla sin confirmar
+el segundo `c`/`x`.
+```sh
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Agente activo"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 8
+P=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Agente activo"][0])')
+$H cli report --pane $P --state working --agent claude; sleep 0.5
+$H cli key cmd+l; sleep 0.5                                 # vuelve a la lista con la tarea seleccionada
+$H cli key c; sleep 0.5
+$H log 50 | grep "aviso: El agente está trabajando: c otra vez para cerrar «Agente activo» (quita el worktree)"
+$H cli key k; sleep 0.3                                     # cancela la confirmación
+$H cli report --pane $P --state blocked --agent claude; sleep 0.5
+$H cli key x; sleep 0.5
+$H log 50 | grep "aviso: El agente necesita input: x otra vez para descartar «Agente activo» (quita el worktree y sus cambios)"
+$H cli key k; sleep 0.3                                     # cancela la confirmación
+$H cli report --pane $P --state idle --agent claude; sleep 0.5
+$H cli key c; sleep 0.5
+$H log 50 | grep "aviso: c otra vez para cerrar «Agente activo» (quita el worktree)"
+$H cli key k; sleep 0.3                                     # cancela la confirmación; la tarea queda intacta para J13
+```
+PASS: en los tres estados el primer `c` o `x` registra en el log el texto exacto
+esperado («El agente está trabajando: c otra vez…», «El agente necesita input: x
+otra vez…» y «c otra vez…» sin prefijo en `idle`), y `k` cancela la confirmación
+sin cerrar ni descartar la tarea.
+
+### J13 Panel lateral: agente en tarea y foco en la tarea
+Continúa sobre la instancia de J12 (con el pane `$P` marcado como agente). El clic
+en la fila de AGENTES llama a la misma función que `cli focus`
+(`Session::focus_pane`).
+```sh
+$H snapshot j13-agente-panel                                # la fila de AGENTES muestra «Agente activo»
+$H cli key p; sleep 0.5                                     # va a las terminales del proyecto
+$H cli focus --pane $P; sleep 0.5                           # equivale al clic en la fila de AGENTES
+$H snapshot j13-focus-tarea                                 # vista en la tarea: barra con «← Tareas» y «Agente activo»
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["focused"], p["task"]) for p in json.load(sys.stdin)["panes"]])'
+$H stop
+```
+PASS: `j13-agente-panel` muestra el título «Agente activo» en la fila de AGENTES;
+tras ir a las terminales del proyecto (`p`) y ejecutar `cli focus --pane $P`,
+`j13-focus-tarea` entra en la tarea (barra con «← Tareas» y «Agente activo») y
+`$P` queda enfocado.
+
+Los worktrees y ramas `hw/*` del bloque se crean únicamente bajo
+`/tmp/hw-test-$USER` (`$D/wt` y `$D/fx/proj`), que `$H start` limpia al iniciar
+la siguiente prueba.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -1844,7 +2006,7 @@ ejecutar; explicar por qué) y **OBS**.
 | G | Corrección visual | ~10 min |
 | H | Soak: E10.1 / E10.2 | ~30 min / ~4 h |
 | I | Escala | ~35 min |
-| J | Tareas: lista, lanzar, PR, cerrar, persistencia y git colgado | ~30 min |
+| J | Tareas: lista, lanzar, PR, cerrar, ciclos, detalle, worktree faltante, panel y persistencia | ~35 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
