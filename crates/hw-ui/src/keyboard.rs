@@ -187,17 +187,11 @@ impl App {
         edit: Option<EditKey>,
         el: &ActiveEventLoop,
     ) {
-        if is_regex_toggle(mods, key.as_deref()) {
-            self.toggle_find_regex();
-            return;
-        }
-        let action = key.and_then(|k| self.keymap.lookup(mods, &k));
-        let shortcut = mods & (keys::MOD_CMD | keys::MOD_CTRL) != 0;
-        match (action, edit) {
-            (Some(a), _) if shortcut => self.action(a, el),
-            (_, Some(e)) => self.find_key(&e),
-            (Some(a), None) => self.action(a, el),
-            (None, None) => {}
+        match decide_find_chord(mods, key.as_deref(), edit, &self.keymap) {
+            FindChordDecision::RegexToggle => self.toggle_find_regex(),
+            FindChordDecision::Action(a) => self.action(a, el),
+            FindChordDecision::Edit(e) => self.find_key(&e),
+            FindChordDecision::Ignore => {}
         }
     }
 
@@ -370,6 +364,35 @@ impl App {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+enum FindChordDecision {
+    RegexToggle,
+    Action(Action),
+    Edit(EditKey),
+    Ignore,
+}
+
+fn decide_find_chord(
+    mods: u8,
+    key: Option<&str>,
+    edit: Option<EditKey>,
+    keymap: &Keymap,
+) -> FindChordDecision {
+    if is_regex_toggle(mods, key) {
+        return FindChordDecision::RegexToggle;
+    }
+    let action = key.and_then(|k| keymap.lookup(mods, k));
+    let shortcut = mods & (keys::MOD_CMD | keys::MOD_CTRL) != 0;
+    match (action, edit) {
+        (Some(a), _) if shortcut && !matches!(a, Action::GoBack | Action::GoForward) => {
+            FindChordDecision::Action(a)
+        }
+        (_, Some(e)) => FindChordDecision::Edit(e),
+        (Some(a), None) => FindChordDecision::Action(a),
+        (None, None) => FindChordDecision::Ignore,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum PendingChordRoute {
     TextField(EditKey),
     Action(Action),
@@ -411,8 +434,8 @@ mod tests {
 
     use hw_core::TaskId;
 
-    use super::{PendingChordRoute, route_pending_chord};
-    use crate::keys::{Action, Chord, Keymap};
+    use super::{FindChordDecision, PendingChordRoute, decide_find_chord, route_pending_chord};
+    use crate::keys::{Action, Chord, Keymap, MOD_ALT, MOD_CMD};
     use crate::line_edit::EditKey;
 
     #[test]
@@ -455,6 +478,75 @@ mod tests {
         assert_eq!(
             route_pending_chord(&up, &keymap, false, false, Some(TaskId(1))),
             PendingChordRoute::TaskDetail(TaskId(1))
+        );
+    }
+
+    #[test]
+    fn cmd_flechas_editan_con_campo_activo_y_navegan_sin_el() {
+        let keymap = Keymap::new(&BTreeMap::new());
+        let cmd_left = Chord::parse("cmd+left").unwrap();
+        let cmd_right = Chord::parse("cmd+right").unwrap();
+
+        assert_eq!(
+            route_pending_chord(&cmd_left, &keymap, true, true, None),
+            PendingChordRoute::TextField(EditKey::Left { to_start: true })
+        );
+        assert_eq!(
+            route_pending_chord(&cmd_right, &keymap, true, true, None),
+            PendingChordRoute::TextField(EditKey::Right { to_end: true })
+        );
+        assert_eq!(
+            route_pending_chord(&cmd_left, &keymap, false, true, None),
+            PendingChordRoute::Action(Action::GoBack)
+        );
+        assert_eq!(
+            route_pending_chord(&cmd_right, &keymap, false, false, None),
+            PendingChordRoute::Action(Action::GoForward)
+        );
+    }
+
+    #[test]
+    fn find_chord_prioriza_edicion_para_atras_y_adelante() {
+        let keymap = Keymap::new(&BTreeMap::new());
+
+        assert_eq!(
+            decide_find_chord(
+                MOD_CMD,
+                Some("left"),
+                Some(EditKey::Left { to_start: true }),
+                &keymap,
+            ),
+            FindChordDecision::Edit(EditKey::Left { to_start: true })
+        );
+        assert_eq!(
+            decide_find_chord(
+                MOD_CMD,
+                Some("right"),
+                Some(EditKey::Right { to_end: true }),
+                &keymap,
+            ),
+            FindChordDecision::Edit(EditKey::Right { to_end: true })
+        );
+        assert_eq!(
+            decide_find_chord(
+                MOD_CMD,
+                Some("end"),
+                Some(EditKey::Right { to_end: true }),
+                &keymap,
+            ),
+            FindChordDecision::Action(Action::ScrollBottom)
+        );
+        assert_eq!(
+            decide_find_chord(MOD_CMD | MOD_ALT, Some("r"), None, &keymap),
+            FindChordDecision::RegexToggle
+        );
+
+        let mut custom = BTreeMap::new();
+        custom.insert("cmd+[".to_string(), "go_back".to_string());
+        let custom_km = Keymap::new(&custom);
+        assert_eq!(
+            decide_find_chord(MOD_CMD, Some("["), None, &custom_km),
+            FindChordDecision::Action(Action::GoBack)
         );
     }
 }

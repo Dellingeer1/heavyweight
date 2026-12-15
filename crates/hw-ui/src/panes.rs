@@ -405,6 +405,7 @@ impl App {
         self.prune_tab_edit();
         self.prune_find();
         self.prune_task_list();
+        self.record_place();
         self.refresh_projects();
         self.mark_seen_visible();
         self.invalidate_all();

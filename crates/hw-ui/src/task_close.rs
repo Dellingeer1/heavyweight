@@ -598,6 +598,7 @@ impl App {
             task.active_tab = 0;
             task.main_tab = None;
         }
+        self.places.forget_task(id);
         self.update_badge();
         self.after_layout_change();
         self.schedule_save();

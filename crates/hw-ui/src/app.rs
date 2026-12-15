@@ -76,6 +76,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.open_folders(paths);
         }
         self.prune_task_list();
+        self.record_place();
         log::info!("ventana lista en {:?}", self.startup.elapsed());
         self.sync_pending_restart_on_startup();
         self.maybe_auto_check_updates(AutoCheckTrigger::Startup);

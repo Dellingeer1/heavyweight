@@ -52,6 +52,8 @@ pub enum Action {
     ScrollPageDown,
     ScrollTop,
     ScrollBottom,
+    GoBack,
+    GoForward,
     Dashboard,
     TaskList,
     FinishTask,
@@ -112,6 +114,8 @@ impl Action {
             "scroll_page_down" => Self::ScrollPageDown,
             "scroll_top" => Self::ScrollTop,
             "scroll_bottom" => Self::ScrollBottom,
+            "go_back" => Self::GoBack,
+            "go_forward" => Self::GoForward,
             "dashboard" => Self::Dashboard,
             "task_list" => Self::TaskList,
             "finish_task" => Self::FinishTask,
@@ -164,6 +168,8 @@ impl Action {
             Self::ScrollPageDown => "Bajar una página".into(),
             Self::ScrollTop => "Ir al inicio".into(),
             Self::ScrollBottom => "Ir al final".into(),
+            Self::GoBack => "Atrás".into(),
+            Self::GoForward => "Adelante".into(),
             Self::Dashboard => "Todas las tareas".into(),
             Self::TaskList => "Lista de tareas".into(),
             Self::FinishTask => "Terminar tarea".into(),
@@ -454,6 +460,8 @@ impl Keymap {
         bind("shift+pagedown", Action::ScrollPageDown);
         bind("cmd+home", Action::ScrollTop);
         bind("cmd+end", Action::ScrollBottom);
+        bind("cmd+left", Action::GoBack);
+        bind("cmd+right", Action::GoForward);
         bind("cmd+shift+l", Action::Dashboard);
         bind("cmd+l", Action::TaskList);
         bind("cmd+j", Action::NavMode);
@@ -1135,5 +1143,38 @@ mod tests {
         let ch = k.chord_for(Action::Dashboard).unwrap();
         assert_eq!(ch.to_symbols(), "⌘⇧L");
         assert_eq!(ch.to_muda().unwrap(), "Cmd+Shift+L");
+    }
+
+    #[test]
+    fn historial_acciones_y_atajos() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("go_back"), Some(Action::GoBack));
+        assert_eq!(Action::parse("go_forward"), Some(Action::GoForward));
+        assert_eq!(Action::GoBack.label(), "Atrás");
+        assert_eq!(Action::GoForward.label(), "Adelante");
+        assert_eq!(k.lookup(MOD_CMD, "left"), Some(Action::GoBack));
+        assert_eq!(k.lookup(MOD_CMD, "right"), Some(Action::GoForward));
+        assert_eq!(k.chord_for(Action::GoBack).unwrap().to_symbols(), "⌘←");
+        assert_eq!(k.chord_for(Action::GoForward).unwrap().to_symbols(), "⌘→");
+
+        let mut replaced = BTreeMap::new();
+        replaced.insert("cmd+left".to_string(), "prev_tab".to_string());
+        replaced.insert("cmd+[".to_string(), "go_back".to_string());
+        replaced.insert("cmd+right".to_string(), "next_tab".to_string());
+        replaced.insert("cmd+]".to_string(), "go_forward".to_string());
+        let kr = Keymap::new(&replaced);
+        assert_eq!(kr.lookup(MOD_CMD, "left"), Some(Action::PrevTab));
+        assert_eq!(kr.lookup(MOD_CMD, "["), Some(Action::GoBack));
+        assert_eq!(kr.lookup(MOD_CMD, "right"), Some(Action::NextTab));
+        assert_eq!(kr.lookup(MOD_CMD, "]"), Some(Action::GoForward));
+
+        let mut disabled = BTreeMap::new();
+        disabled.insert("cmd+left".to_string(), "none".to_string());
+        disabled.insert("cmd+right".to_string(), "none".to_string());
+        let kd = Keymap::new(&disabled);
+        assert_eq!(kd.lookup(MOD_CMD, "left"), None);
+        assert_eq!(kd.lookup(MOD_CMD, "right"), None);
+        assert_eq!(kd.chord_for(Action::GoBack), None);
+        assert_eq!(kd.chord_for(Action::GoForward), None);
     }
 }

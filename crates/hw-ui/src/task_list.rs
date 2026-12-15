@@ -175,6 +175,7 @@ pub struct TaskListState {
     in_list: bool,
     missing_worktrees: HashSet<TaskId>,
     show_finished: bool,
+    next_finished: Option<bool>,
     viewing_finished: bool,
     scroll: usize,
     max_scroll: usize,
@@ -203,6 +204,10 @@ impl TaskListState {
 
     pub(crate) fn show_finished(&self) -> bool {
         self.show_finished
+    }
+
+    pub(crate) fn open_next_in(&mut self, finished: bool) {
+        self.next_finished = Some(finished);
     }
 
     pub(crate) fn set_show_finished(&mut self, show: bool) {
@@ -361,9 +366,15 @@ impl TaskListState {
         } else if scope_changed && scope != Some(ListScope::Dashboard) {
             self.selected = None;
         }
+        let next_finished = self.next_finished.take();
         if opened {
-            self.show_finished = self.viewing_finished && !scope_changed;
+            self.show_finished = next_finished.unwrap_or(self.viewing_finished && !scope_changed);
             self.scroll_to_top();
+        } else if in_list
+            && let Some(finished) = next_finished
+            && self.show_finished != finished
+        {
+            self.set_show_finished(finished);
         }
         self.viewing_finished = viewing_finished;
         self.scope = scope;
@@ -765,6 +776,7 @@ impl App {
                     self.task_list.clear_missing(id);
                     self.task_list.select(neighbor_after_removal(&ids, id));
                     self.toast = None;
+                    self.places.forget_task(id);
                     self.after_layout_change();
                 }
             }
@@ -1823,5 +1835,32 @@ mod tests {
             decide_task_detail_action(&active_without_branch, false, true, true),
             TaskDetailAction::Ignore
         );
+    }
+
+    #[test]
+    fn open_next_in_aplica_al_abrir_y_con_lista_ya_abierta() {
+        let scope = Some(ListScope::Project(WorkspaceId(1)));
+        let mut st = TaskListState::new(Some(WorkspaceId(1)));
+
+        st.open_next_in(true);
+        assert!(st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(st.show_finished());
+
+        st.open_next_in(false);
+        assert!(!st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(!st.show_finished());
+
+        st.open_next_in(true);
+        assert!(!st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(st.show_finished());
+
+        assert!(!st.sync_context(scope, Some(WorkspaceView::Task(TaskId(1))), true));
+        st.open_next_in(false);
+        assert!(st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(!st.show_finished());
+
+        assert!(!st.sync_context(scope, Some(WorkspaceView::Principal), false));
+        assert!(st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(!st.show_finished());
     }
 }

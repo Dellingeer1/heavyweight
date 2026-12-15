@@ -423,6 +423,8 @@ impl App {
                     self.needs_redraw = true;
                 }
             }
+            Action::GoBack => self.go_back(),
+            Action::GoForward => self.go_forward(),
             Action::Dashboard => {
                 if self.session.toggle_dashboard() {
                     self.after_layout_change();
@@ -758,6 +760,8 @@ mod tests {
         assert!(session.toggle_dashboard());
         assert_eq!(viewed_task_tab_block(&session), None);
         assert!(exits_nav(Action::Dashboard));
+        assert!(!exits_nav(Action::GoBack));
+        assert!(!exits_nav(Action::GoForward));
     }
 
     #[test]
