@@ -346,7 +346,7 @@ mod tests {
             "Lanzar la tarea pendiente con su descripción como prompt"
         );
         assert_eq!(detail.rows[1].keys, "a");
-        assert_eq!(detail.rows[1].label, "Abrir el agente sin prompt");
+        assert_eq!(detail.rows[1].label, "Iniciar el agente sin prompt");
         let nav = &s[9];
         assert_eq!(nav.rows.len(), NAV_KEYS.len());
         assert_eq!(nav.rows[0].keys, "j");

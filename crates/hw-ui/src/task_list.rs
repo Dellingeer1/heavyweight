@@ -25,7 +25,7 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
         "l",
         "Lanzar la tarea pendiente con su descripción como prompt",
     ),
-    ("a", "Abrir el agente sin prompt"),
+    ("a", "Iniciar el agente sin prompt"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

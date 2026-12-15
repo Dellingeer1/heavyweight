@@ -11,8 +11,10 @@ use crate::keys::{Action, Keymap};
 use crate::task_list::can_relaunch;
 
 const HEADER_TITLE: &str = "Tareas";
-const NEW_TASK_LABEL: &str = "+ Nueva tarea  n";
-const PRINCIPAL_LABEL: &str = "Terminales  p";
+const NEW_TASK_LABEL: &str = "+ Nueva tarea";
+const NEW_TASK_TIP: &str = "Nueva tarea (n)";
+const PRINCIPAL_LABEL: &str = "Terminales";
+const PRINCIPAL_TIP: &str = "Terminales del proyecto (p)";
 const EMPTY_LIST_TEXT: &str = "Sin tareas. Pulsa n para crear una.";
 const PENDING_DELETE_LABEL: &str = "⌫ otra vez para borrar";
 const LAUNCHING_LABEL: &str = "preparando…";
@@ -20,16 +22,20 @@ const CREATING_PR_LABEL: &str = "creando PR…";
 const CLOSING_LABEL: &str = "cerrando…";
 const MISSING_WORKTREE_LABEL: &str = "sin worktree";
 const UNLAUNCHED_BRANCH: &str = "sin lanzar";
-const LAUNCH_LABEL: &str = "Lanzar  l";
-const RELAUNCH_LABEL: &str = "Relanzar  l";
-const LAUNCH_NO_PROMPT_LABEL: &str = "Abrir sin prompt  a";
-const OPEN_AGENT_LABEL: &str = "Abrir agente  a";
+const LAUNCH_LABEL: &str = "Lanzar";
+const LAUNCH_TIP: &str = "Lanzar con la descripción como prompt (l)";
+const RELAUNCH_LABEL: &str = "Relanzar";
+const RELAUNCH_TIP: &str = "Recrear el worktree de la tarea (l)";
+const LAUNCH_NO_PROMPT_LABEL: &str = "Lanzar sin prompt";
+const LAUNCH_NO_PROMPT_TIP: &str = "Lanzar y abrir el agente sin prompt (a)";
+const OPEN_AGENT_LABEL: &str = "Iniciar agente";
+const OPEN_AGENT_TIP: &str = "Iniciar el agente sin prompt (a)";
 const NEW_TERMINAL_LABEL: &str = "Nueva terminal";
 const LAUNCHING_DETAIL_TEXT: &str = "Preparando el worktree…";
 
-pub(crate) fn task_new_tab_label(keymap: &Keymap) -> String {
+pub(crate) fn task_new_tab_tooltip(keymap: &Keymap) -> String {
     match keymap.chord_for(Action::NewTab) {
-        Some(chord) => format!("{NEW_TERMINAL_LABEL}  {}", chord.to_symbols()),
+        Some(chord) => format!("{NEW_TERMINAL_LABEL} ({})", chord.to_symbols()),
         None => NEW_TERMINAL_LABEL.to_string(),
     }
 }
@@ -103,9 +109,20 @@ pub(crate) fn task_row_status(
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct DetailButtons {
-    pub primary: (String, Hit),
-    pub secondary: Option<(String, Hit)>,
+pub(crate) struct DetailButton {
+    pub label: &'static str,
+    pub tooltip: String,
+    pub hit: Hit,
+}
+
+impl DetailButton {
+    fn new(label: &'static str, tooltip: impl Into<String>, hit: Hit) -> Self {
+        Self {
+            label,
+            tooltip: tooltip.into(),
+            hit,
+        }
+    }
 }
 
 pub(crate) fn task_detail_buttons(
@@ -113,41 +130,60 @@ pub(crate) fn task_detail_buttons(
     missing_worktree: bool,
     busy: bool,
     keymap: &Keymap,
-) -> Option<DetailButtons> {
+) -> Vec<DetailButton> {
     if busy || task.status == TaskStatus::Closed {
-        return None;
+        return Vec::new();
     }
+    let id = task.id;
     if can_relaunch(task, missing_worktree) {
-        return Some(DetailButtons {
-            primary: (RELAUNCH_LABEL.to_string(), Hit::TaskRelaunch(task.id)),
-            secondary: None,
-        });
+        return vec![DetailButton::new(
+            RELAUNCH_LABEL,
+            RELAUNCH_TIP,
+            Hit::TaskRelaunch(id),
+        )];
     }
     if !missing_worktree && task.worktree.is_some() {
-        return Some(DetailButtons {
-            primary: (OPEN_AGENT_LABEL.to_string(), Hit::TaskOpenAgent(task.id)),
-            secondary: Some((task_new_tab_label(keymap), Hit::NewTab)),
-        });
+        return vec![
+            DetailButton::new(OPEN_AGENT_LABEL, OPEN_AGENT_TIP, Hit::TaskOpenAgent(id)),
+            DetailButton::new(
+                NEW_TERMINAL_LABEL,
+                task_new_tab_tooltip(keymap),
+                Hit::NewTab,
+            ),
+        ];
     }
     if task.worktree.is_none() && task.status == TaskStatus::Pending {
-        return Some(DetailButtons {
-            primary: (
-                LAUNCH_LABEL.to_string(),
-                Hit::TaskLaunch {
-                    id: task.id,
-                    prompt: true,
-                },
+        return vec![
+            DetailButton::new(
+                LAUNCH_LABEL,
+                LAUNCH_TIP,
+                Hit::TaskLaunch { id, prompt: true },
             ),
-            secondary: Some((
-                LAUNCH_NO_PROMPT_LABEL.to_string(),
-                Hit::TaskLaunch {
-                    id: task.id,
-                    prompt: false,
-                },
-            )),
-        });
+            DetailButton::new(
+                LAUNCH_NO_PROMPT_LABEL,
+                LAUNCH_NO_PROMPT_TIP,
+                Hit::TaskLaunch { id, prompt: false },
+            ),
+        ];
     }
-    None
+    Vec::new()
+}
+
+pub(crate) fn flow_buttons(widths: &[f32], gap: f32, max_w: f32) -> Vec<(usize, f32)> {
+    let mut row = 0;
+    let mut x = 0.0;
+    widths
+        .iter()
+        .map(|&w| {
+            if x > 0.0 && x + w > max_w {
+                row += 1;
+                x = 0.0;
+            }
+            let at = (row, x);
+            x += w + gap;
+            at
+        })
+        .collect()
 }
 
 pub(crate) fn visible_range(
@@ -375,7 +411,7 @@ impl App {
         hits.push(HitBox {
             rect: new_rect,
             hit: Hit::TaskNew,
-            tooltip: None,
+            tooltip: Some(NEW_TASK_TIP.into()),
         });
 
         let principal_hover = allow_hover && self.hovered(principal_rect);
@@ -396,7 +432,7 @@ impl App {
         hits.push(HitBox {
             rect: principal_rect,
             hit: Hit::TaskPrincipal,
-            tooltip: None,
+            tooltip: Some(PRINCIPAL_TIP.into()),
         });
 
         let btn_baseline = (btn_y + (btn_h - small_lh) / 2.0 + small_a).round();
@@ -675,22 +711,17 @@ impl App {
         let col_w = (main.w - 2.0 * pad_x).min(560.0 * s).max(1.0);
         let col_x = (main.x + (main.w - col_w) / 2.0).round();
 
-        let (bold_a, bold_lh, ui_a, ui_lh, small_a, small_lh, desc_lines, primary_w, secondary_w) = {
+        let (bold_a, bold_lh, ui_a, ui_lh, small_a, small_lh, desc_lines, label_ws) = {
             let ts = self.ts();
             let (ba, blh) = ts.ui_line(FontStyle::UiBold);
             let (ua, ulh) = ts.ui_line(FontStyle::Ui);
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
             let wrapped = wrap_words(&description, col_w, |line| ts.measure(line, FontStyle::Ui));
-            let (pw, sw) = match &buttons {
-                Some(btns) => (
-                    ts.measure(&btns.primary.0, FontStyle::Ui),
-                    btns.secondary
-                        .as_ref()
-                        .map_or(0.0, |(label, _)| ts.measure(label, FontStyle::Ui)),
-                ),
-                None => (0.0, 0.0),
-            };
-            (ba, blh, ua, ulh, sa, slh, wrapped, pw, sw)
+            let label_ws: Vec<f32> = buttons
+                .iter()
+                .map(|b| ts.measure(b.label, FontStyle::Ui))
+                .collect();
+            (ba, blh, ua, ulh, sa, slh, wrapped, label_ws)
         };
 
         let meta_gap = 8.0 * s;
@@ -700,16 +731,13 @@ impl App {
         let btn_h = (ui_lh + 10.0 * s).round();
         let btn_pad_x = 12.0 * s;
         let btn_gap = 10.0 * s;
-        let primary_btn_w = (primary_w + 2.0 * btn_pad_x).min(col_w).round();
-        let secondary_btn_w = (secondary_w + 2.0 * btn_pad_x).min(col_w).round();
-        let has_secondary = buttons.as_ref().is_some_and(|b| b.secondary.is_some());
-        let stacked = has_secondary && primary_btn_w + btn_gap + secondary_btn_w > col_w;
-        let footer_h = if buttons.is_some() {
-            if stacked {
-                2.0 * btn_h + btn_gap
-            } else {
-                btn_h
-            }
+        let btn_ws: Vec<f32> = label_ws
+            .iter()
+            .map(|w| (w + 2.0 * btn_pad_x).min(col_w).round())
+            .collect();
+        let btn_slots = flow_buttons(&btn_ws, btn_gap, col_w);
+        let footer_h = if let Some(&(last_row, _)) = btn_slots.last() {
+            btn_h + last_row as f32 * (btn_h + btn_gap)
         } else if launching {
             ui_lh
         } else {
@@ -810,100 +838,48 @@ impl App {
         }
 
         y += footer_gap;
-        if let Some(btns) = buttons {
+        if !buttons.is_empty() {
             let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
-            let (primary_label, primary_hit) = btns.primary;
-            let primary_rect = Rect::new(col_x, y.round(), primary_btn_w, btn_h);
-            let primary_hover = allow_hover && self.hovered(primary_rect);
-            l.bordered(
-                primary_rect.x,
-                primary_rect.y,
-                primary_rect.w,
-                primary_rect.h,
-                7.0 * s,
-                ca(t.accent, if primary_hover { 0.24 } else { 0.14 }),
-                1.0 * s,
-                ca(t.accent, if primary_hover { 0.85 } else { 0.55 }),
-            );
-            hits.push(HitBox {
-                rect: primary_rect,
-                hit: primary_hit,
-                tooltip: None,
-            });
-
-            let primary_max = (primary_rect.w - 16.0 * s).max(1.0);
-            let primary_x = primary_rect.x + (primary_rect.w - primary_w.min(primary_max)) / 2.0;
-            {
-                let ts = self.ts();
-                l.text(
-                    ts,
-                    &primary_label,
-                    primary_x,
-                    (primary_rect.y + (primary_rect.h - ui_lh) / 2.0 + ui_a).round(),
-                    FontStyle::Ui,
-                    c(if primary_hover {
-                        t.text_bright
-                    } else {
-                        t.accent
-                    }),
-                    primary_max,
+            for (i, button) in buttons.into_iter().enumerate() {
+                let (row, dx) = btn_slots[i];
+                let rect = Rect::new(
+                    (col_x + dx).round(),
+                    (y + row as f32 * (btn_h + btn_gap)).round(),
+                    btn_ws[i],
+                    btn_h,
                 );
-            }
-
-            if let Some((secondary_label, secondary_hit)) = btns.secondary {
-                let secondary_rect = if stacked {
-                    Rect::new(
-                        col_x,
-                        (primary_rect.y + btn_h + btn_gap).round(),
-                        secondary_btn_w,
-                        btn_h,
+                let hover = allow_hover && self.hovered(rect);
+                let (bg, border, fg) = if i == 0 {
+                    (
+                        ca(t.accent, if hover { 0.24 } else { 0.14 }),
+                        ca(t.accent, if hover { 0.85 } else { 0.55 }),
+                        c(if hover { t.text_bright } else { t.accent }),
                     )
                 } else {
-                    Rect::new(
-                        (primary_rect.x + primary_btn_w + btn_gap).round(),
-                        primary_rect.y,
-                        secondary_btn_w,
-                        btn_h,
+                    (
+                        c(if hover { t.hover_bg } else { t.active_bg }),
+                        ca(t.text_dim, if hover { 0.45 } else { 0.25 }),
+                        c(if hover { t.text_bright } else { t.text }),
                     )
                 };
-                let secondary_hover = allow_hover && self.hovered(secondary_rect);
-                l.bordered(
-                    secondary_rect.x,
-                    secondary_rect.y,
-                    secondary_rect.w,
-                    secondary_rect.h,
-                    7.0 * s,
-                    if secondary_hover {
-                        c(t.hover_bg)
-                    } else {
-                        c(t.active_bg)
-                    },
-                    1.0 * s,
-                    ca(t.text_dim, if secondary_hover { 0.45 } else { 0.25 }),
-                );
-                hits.push(HitBox {
-                    rect: secondary_rect,
-                    hit: secondary_hit,
-                    tooltip: None,
-                });
-
-                let secondary_max = (secondary_rect.w - 16.0 * s).max(1.0);
-                let secondary_x =
-                    secondary_rect.x + (secondary_rect.w - secondary_w.min(secondary_max)) / 2.0;
+                l.bordered(rect.x, rect.y, rect.w, rect.h, 7.0 * s, bg, 1.0 * s, border);
+                let label_max = (rect.w - 16.0 * s).max(1.0);
+                let label_x = rect.x + (rect.w - label_ws[i].min(label_max)) / 2.0;
                 let ts = self.ts();
                 l.text(
                     ts,
-                    &secondary_label,
-                    secondary_x,
-                    (secondary_rect.y + (secondary_rect.h - ui_lh) / 2.0 + ui_a).round(),
+                    button.label,
+                    label_x,
+                    (rect.y + (rect.h - ui_lh) / 2.0 + ui_a).round(),
                     FontStyle::Ui,
-                    c(if secondary_hover {
-                        t.text_bright
-                    } else {
-                        t.text
-                    }),
-                    secondary_max,
+                    fg,
+                    label_max,
                 );
+                hits.push(HitBox {
+                    rect,
+                    hit: button.hit,
+                    tooltip: Some(button.tooltip),
+                });
             }
         } else if launching {
             let ts = self.ts();
@@ -929,10 +905,11 @@ mod tests {
     use hw_core::{AgentStatus, Task, TaskId, TaskStatus};
 
     use super::{
-        CLOSING_LABEL, CREATING_PR_LABEL, DetailButtons, Hit, LAUNCH_LABEL, LAUNCH_NO_PROMPT_LABEL,
-        LAUNCHING_LABEL, MISSING_WORKTREE_LABEL, OPEN_AGENT_LABEL, PENDING_DELETE_LABEL,
-        RELAUNCH_LABEL, RowStatusFlags, format_age, task_detail_buttons, task_new_tab_label,
-        task_row_status, task_status_badge, visible_range, wrap_words,
+        CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL,
+        MISSING_WORKTREE_LABEL, NEW_TASK_LABEL, NEW_TASK_TIP, PENDING_DELETE_LABEL,
+        PRINCIPAL_LABEL, PRINCIPAL_TIP, RowStatusFlags, flow_buttons, format_age,
+        task_detail_buttons, task_new_tab_tooltip, task_row_status, task_status_badge,
+        visible_range, wrap_words,
     };
     use crate::keys::Keymap;
 
@@ -1117,62 +1094,108 @@ mod tests {
         );
     }
 
+    fn labels_and_hits(buttons: Vec<DetailButton>) -> Vec<(&'static str, Hit)> {
+        buttons.into_iter().map(|b| (b.label, b.hit)).collect()
+    }
+
+    fn launched_task(id: u64, status: TaskStatus) -> Task {
+        let mut task = Task::new(TaskId(id), "Activa".into(), String::new(), 20);
+        task.status = status;
+        task.worktree = Some(PathBuf::from("/tmp/wt/activa"));
+        task.branch = Some("hw/activa".into());
+        task
+    }
+
     #[test]
     fn botones_de_detalle_para_pendiente_lanzada_y_sin_worktree() {
         let km = Keymap::new(&BTreeMap::new());
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         assert_eq!(
-            task_detail_buttons(&pending, false, false, &km),
-            Some(DetailButtons {
-                primary: (
-                    LAUNCH_LABEL.to_string(),
+            labels_and_hits(task_detail_buttons(&pending, false, false, &km)),
+            vec![
+                (
+                    "Lanzar",
                     Hit::TaskLaunch {
                         id: TaskId(1),
                         prompt: true,
                     }
                 ),
-                secondary: Some((
-                    LAUNCH_NO_PROMPT_LABEL.to_string(),
+                (
+                    "Lanzar sin prompt",
                     Hit::TaskLaunch {
                         id: TaskId(1),
                         prompt: false,
                     }
+                ),
+            ]
+        );
+        assert!(task_detail_buttons(&pending, false, true, &km).is_empty());
+
+        let active = launched_task(2, TaskStatus::Active);
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(&active, false, false, &km)),
+            vec![
+                ("Iniciar agente", Hit::TaskOpenAgent(TaskId(2))),
+                ("Nueva terminal", Hit::NewTab),
+            ]
+        );
+        assert!(task_detail_buttons(&active, true, true, &km).is_empty());
+
+        for status in [TaskStatus::Active, TaskStatus::WithPr] {
+            assert_eq!(
+                labels_and_hits(task_detail_buttons(
+                    &launched_task(2, status),
+                    true,
+                    false,
+                    &km
                 )),
-            })
-        );
-        assert_eq!(task_detail_buttons(&pending, false, true, &km), None);
+                vec![("Relanzar", Hit::TaskRelaunch(TaskId(2)))]
+            );
+        }
+        let closed = launched_task(2, TaskStatus::Closed);
+        assert!(task_detail_buttons(&closed, true, false, &km).is_empty());
+    }
 
-        let mut active = Task::new(TaskId(2), "Activa".into(), String::new(), 20);
-        active.status = TaskStatus::Active;
-        active.worktree = Some(PathBuf::from("/tmp/wt/activa"));
-        active.branch = Some("hw/activa".into());
-        assert_eq!(
+    #[test]
+    fn los_botones_muestran_su_tecla_solo_en_el_tooltip() {
+        let km = Keymap::new(&BTreeMap::new());
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        let active = launched_task(2, TaskStatus::Active);
+        let mut texts: Vec<(&str, String)> = vec![
+            (NEW_TASK_LABEL, NEW_TASK_TIP.into()),
+            (PRINCIPAL_LABEL, PRINCIPAL_TIP.into()),
+        ];
+        for buttons in [
+            task_detail_buttons(&pending, false, false, &km),
             task_detail_buttons(&active, false, false, &km),
-            Some(DetailButtons {
-                primary: (OPEN_AGENT_LABEL.to_string(), Hit::TaskOpenAgent(TaskId(2))),
-                secondary: Some(("Nueva terminal  ⌘T".to_string(), Hit::NewTab)),
-            })
+            task_detail_buttons(&active, true, false, &km),
+        ] {
+            texts.extend(buttons.into_iter().map(|b| (b.label, b.tooltip)));
+        }
+        for (label, tooltip) in texts {
+            assert!(!label.contains("  "), "{label}");
+            assert!(
+                tooltip.ends_with(')') && tooltip.contains(" ("),
+                "{label}: {tooltip}"
+            );
+        }
+    }
+
+    #[test]
+    fn los_botones_pasan_a_otra_fila_si_no_caben() {
+        assert!(flow_buttons(&[], 10.0, 100.0).is_empty());
+        assert_eq!(
+            flow_buttons(&[40.0, 50.0], 10.0, 100.0),
+            vec![(0, 0.0), (0, 50.0)]
         );
         assert_eq!(
-            task_detail_buttons(&active, true, false, &km),
-            Some(DetailButtons {
-                primary: (RELAUNCH_LABEL.to_string(), Hit::TaskRelaunch(TaskId(2))),
-                secondary: None,
-            })
+            flow_buttons(&[40.0, 51.0, 30.0], 10.0, 100.0),
+            vec![(0, 0.0), (1, 0.0), (1, 61.0)]
         );
-        assert_eq!(task_detail_buttons(&active, true, true, &km), None);
-
-        active.status = TaskStatus::WithPr;
         assert_eq!(
-            task_detail_buttons(&active, true, false, &km),
-            Some(DetailButtons {
-                primary: (RELAUNCH_LABEL.to_string(), Hit::TaskRelaunch(TaskId(2))),
-                secondary: None,
-            })
+            flow_buttons(&[120.0, 120.0], 10.0, 100.0),
+            vec![(0, 0.0), (1, 0.0)]
         );
-
-        active.status = TaskStatus::Closed;
-        assert_eq!(task_detail_buttons(&active, true, false, &km), None);
     }
 
     #[test]
@@ -1214,21 +1237,24 @@ mod tests {
     }
 
     #[test]
-    fn etiqueta_nueva_terminal_en_tarea_refleja_keymap() {
+    fn tooltip_nueva_terminal_en_tarea_refleja_keymap() {
         let default_map = Keymap::new(&BTreeMap::new());
-        assert_eq!(task_new_tab_label(&default_map), "Nueva terminal  ⌘T");
+        assert_eq!(task_new_tab_tooltip(&default_map), "Nueva terminal (⌘T)");
 
         let mut custom = BTreeMap::new();
         custom.insert("cmd+t".to_string(), "none".to_string());
         custom.insert("cmd+shift+t".to_string(), "new_tab".to_string());
         assert_eq!(
-            task_new_tab_label(&Keymap::new(&custom)),
-            "Nueva terminal  ⌘⇧T"
+            task_new_tab_tooltip(&Keymap::new(&custom)),
+            "Nueva terminal (⌘⇧T)"
         );
 
         let mut unbound = BTreeMap::new();
         unbound.insert("cmd+t".to_string(), "none".to_string());
-        assert_eq!(task_new_tab_label(&Keymap::new(&unbound)), "Nueva terminal");
+        assert_eq!(
+            task_new_tab_tooltip(&Keymap::new(&unbound)),
+            "Nueva terminal"
+        );
     }
 
     #[test]
