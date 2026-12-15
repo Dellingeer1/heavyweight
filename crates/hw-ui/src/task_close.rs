@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hw_core::{PaneId, PrInfo, Task, TaskId, TaskStatus, WorkspaceView, git};
+use hw_core::{AgentStatus, PaneId, PrInfo, Task, TaskId, TaskStatus, WorkspaceView, git};
 use hw_term::CommandSpec;
 
 use crate::App;
@@ -200,12 +200,21 @@ pub(crate) fn active_worktree(
     is_dir(worktree).then(|| worktree.to_path_buf())
 }
 
-pub(crate) fn confirm_message(kind: CloseKind, title: &str) -> String {
-    match kind {
+pub(crate) fn confirm_message(
+    kind: CloseKind,
+    title: &str,
+    main_agent: Option<AgentStatus>,
+) -> String {
+    let base = match kind {
         CloseKind::Close => format!("c otra vez para cerrar «{title}» (quita el worktree)"),
         CloseKind::Discard => {
             format!("x otra vez para descartar «{title}» (quita el worktree y sus cambios)")
         }
+    };
+    match main_agent {
+        Some(AgentStatus::Working) => format!("El agente está trabajando: {base}"),
+        Some(AgentStatus::Blocked) => format!("El agente necesita input: {base}"),
+        Some(AgentStatus::Idle | AgentStatus::DoneUnseen) | None => base,
     }
 }
 
@@ -1107,13 +1116,49 @@ mod tests {
 
     #[test]
     fn confirm_message_para_cerrar_y_descartar() {
+        for status in [None, Some(AgentStatus::Idle), Some(AgentStatus::DoneUnseen)] {
+            assert_eq!(
+                confirm_message(CloseKind::Close, "Arreglar login", status),
+                "c otra vez para cerrar «Arreglar login» (quita el worktree)"
+            );
+            assert_eq!(
+                confirm_message(CloseKind::Discard, "Arreglar login", status),
+                "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
+            );
+        }
+
         assert_eq!(
-            confirm_message(CloseKind::Close, "Arreglar login"),
-            "c otra vez para cerrar «Arreglar login» (quita el worktree)"
+            confirm_message(
+                CloseKind::Close,
+                "Arreglar login",
+                Some(AgentStatus::Working)
+            ),
+            "El agente está trabajando: c otra vez para cerrar «Arreglar login» (quita el worktree)"
         );
         assert_eq!(
-            confirm_message(CloseKind::Discard, "Arreglar login"),
-            "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
+            confirm_message(
+                CloseKind::Discard,
+                "Arreglar login",
+                Some(AgentStatus::Working)
+            ),
+            "El agente está trabajando: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
+        );
+
+        assert_eq!(
+            confirm_message(
+                CloseKind::Close,
+                "Arreglar login",
+                Some(AgentStatus::Blocked)
+            ),
+            "El agente necesita input: c otra vez para cerrar «Arreglar login» (quita el worktree)"
+        );
+        assert_eq!(
+            confirm_message(
+                CloseKind::Discard,
+                "Arreglar login",
+                Some(AgentStatus::Blocked)
+            ),
+            "El agente necesita input: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
         );
     }
 
