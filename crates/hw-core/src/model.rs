@@ -1924,4 +1924,52 @@ mod tests {
         assert_eq!(task.active_tab, 2);
         assert_eq!(task.main_tab, Some(tab2));
     }
+
+    #[test]
+    fn focus_pane_en_tarea_de_otro_proyecto_y_desde_lista() {
+        let mut s = Session::new();
+        let p_ws0 = s.add_workspace("/tmp/alfa".into());
+        let _p_ws1 = s.add_workspace("/tmp/beta".into());
+
+        let _t1 = s.add_task("primera".into(), String::new(), 1).unwrap();
+        let t2 = s.add_task("segunda".into(), String::new(), 2).unwrap();
+        s.set_view(WorkspaceView::Task(t2));
+        let p_left = s.add_tab("/tmp/wt/segunda".into()).unwrap();
+        let p_right = s
+            .split_focused(SplitDir::Horizontal, "/tmp/wt/segunda".into())
+            .unwrap();
+        let tab0 = s.active_tab_mut().unwrap();
+        tab0.focused = p_left;
+        tab0.zoomed = true;
+        let p_tab1 = s.add_tab("/tmp/wt/segunda/sub".into()).unwrap();
+        assert_eq!(s.task(t2).unwrap().active_tab, 1);
+
+        s.set_view(WorkspaceView::List);
+        s.active = 0;
+        assert_eq!(s.active, 0);
+        assert_eq!(s.workspaces[1].view, WorkspaceView::List);
+
+        assert!(s.focus_pane(p_right));
+        assert_eq!(s.active, 1);
+        assert_eq!(s.workspaces[1].view, WorkspaceView::Task(t2));
+        assert_eq!(s.task(t2).unwrap().active_tab, 0);
+        assert_eq!(s.focused_pane(), Some(p_right));
+        assert!(!s.task(t2).unwrap().tabs[0].zoomed);
+
+        assert!(s.toggle_task_list());
+        assert_eq!(s.workspaces[1].view, WorkspaceView::List);
+        assert_eq!(s.workspaces[1].prev_view, WorkspaceView::Task(t2));
+        assert_eq!(s.focused_pane(), None);
+
+        assert!(s.focus_pane(p_tab1));
+        assert_eq!(s.active, 1);
+        assert_eq!(s.workspaces[1].view, WorkspaceView::Task(t2));
+        assert_eq!(s.task(t2).unwrap().active_tab, 1);
+        assert_eq!(s.focused_pane(), Some(p_tab1));
+
+        assert!(s.focus_pane(p_ws0));
+        assert_eq!(s.active, 0);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+        assert_eq!(s.focused_pane(), Some(p_ws0));
+    }
 }

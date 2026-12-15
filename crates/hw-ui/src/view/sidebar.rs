@@ -5,8 +5,31 @@ use std::time::Instant;
 use hw_core::{AgentStatus, PaneId, Rect, WorkspaceId};
 use hw_render::{FontStyle, Layer};
 
-use super::{Hit, HitBox, c, ca, elapsed, spinner, status_color};
+use super::{AgentRow, Hit, HitBox, c, ca, elapsed, spinner, status_color};
 use crate::App;
+
+fn sidebar_agent_tooltip(a: &AgentRow, title: &str) -> String {
+    format!("{} · {title}", a.name)
+}
+
+fn rail_agent_tooltip(a: &AgentRow) -> String {
+    match a.display_title() {
+        Some(title) => format!(
+            "{} · {title} ({} {} — {})",
+            a.name,
+            a.workspace,
+            a.tab + 1,
+            a.status.label()
+        ),
+        None => format!(
+            "{} · {} {} — {}",
+            a.name,
+            a.workspace,
+            a.tab + 1,
+            a.status.label()
+        ),
+    }
+}
 
 struct WsItem {
     id: WorkspaceId,
@@ -356,7 +379,8 @@ impl App {
             return;
         }
         for a in agents {
-            let rh = if a.title.is_some() {
+            let row_title = a.display_title();
+            let rh = if row_title.is_some() {
                 row_h_titled
             } else {
                 row_h_plain
@@ -376,7 +400,7 @@ impl App {
             self.dot(l, r.x + 14.0 * s, top_line + bh / 2.0, 8.0 * s, col, None);
             let tx = r.x + 26.0 * s;
             let max_w = (r.right() - tx - 8.0 * s).max(20.0 * s);
-            let (status_y, tooltip) = if let Some(title) = &a.title {
+            let (status_y, tooltip) = if let Some(title) = row_title {
                 let ts = self.ts();
                 let natural_w = ts.measure(title, FontStyle::UiBold);
                 l.text(
@@ -400,7 +424,7 @@ impl App {
                     c(t.text_dim),
                     max_w,
                 );
-                let tip = (natural_w > max_w).then(|| format!("{} · {title}", a.name));
+                let tip = (natural_w > max_w).then(|| sidebar_agent_tooltip(&a, title));
                 (meta_line + sh + 2.0 * s, tip)
             } else {
                 let ts = self.ts();
@@ -588,28 +612,67 @@ impl App {
                 col,
                 Some(t.sidebar_bg),
             );
-            let tip = match &a.title {
-                Some(title) => format!(
-                    "{} · {title} ({} {} — {})",
-                    a.name,
-                    a.workspace,
-                    a.tab + 1,
-                    a.status.label()
-                ),
-                None => format!(
-                    "{} · {} {} — {}",
-                    a.name,
-                    a.workspace,
-                    a.tab + 1,
-                    a.status.label()
-                ),
-            };
             hits.push(HitBox {
                 rect: r,
                 hit: Hit::Agent(a.pane),
-                tooltip: Some(tip),
+                tooltip: Some(rail_agent_tooltip(&a)),
             });
             ay += box_sz + 10.0 * s;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use hw_core::{AgentStatus, PaneId};
+
+    use super::{rail_agent_tooltip, sidebar_agent_tooltip};
+    use crate::view::AgentRow;
+
+    fn sample_row(task: Option<&str>, title: Option<&str>) -> AgentRow {
+        AgentRow {
+            pane: PaneId(7),
+            name: "Claude".into(),
+            title: title.map(str::to_string),
+            task: task.map(str::to_string),
+            status: AgentStatus::Working,
+            workspace: "heavyweight".into(),
+            tab: 1,
+            since: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn tooltips_de_sidebar_y_rail_usan_titulo_de_tarea() {
+        let task_row = sample_row(Some("Arreglar login"), Some("Chat interno"));
+        let display = task_row.display_title().unwrap();
+        assert_eq!(
+            sidebar_agent_tooltip(&task_row, display),
+            "Claude · Arreglar login"
+        );
+        assert_eq!(
+            rail_agent_tooltip(&task_row),
+            format!(
+                "Claude · Arreglar login (heavyweight 2 — {})",
+                AgentStatus::Working.label()
+            )
+        );
+
+        let empty_task_row = sample_row(Some(""), Some("Chat interno"));
+        assert_eq!(
+            rail_agent_tooltip(&empty_task_row),
+            format!(
+                "Claude · Chat interno (heavyweight 2 — {})",
+                AgentStatus::Working.label()
+            )
+        );
+
+        let plain_row = sample_row(None, None);
+        assert_eq!(
+            rail_agent_tooltip(&plain_row),
+            format!("Claude · heavyweight 2 — {}", AgentStatus::Working.label())
+        );
     }
 }

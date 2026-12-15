@@ -254,12 +254,22 @@ impl TaskListState {
         CloseStep::Arm(confirm_message(kind, &task.title, main_agent))
     }
 
-    pub(crate) fn sync_context(&mut self, workspace: Option<WorkspaceId>, in_list: bool) -> bool {
-        let opened =
-            in_list && workspace.is_some() && (!self.in_list || self.workspace != workspace);
-        if !in_list || self.workspace != workspace {
+    pub(crate) fn sync_context(
+        &mut self,
+        workspace: Option<WorkspaceId>,
+        view: Option<WorkspaceView>,
+    ) -> bool {
+        let in_list = view == Some(WorkspaceView::List);
+        let workspace_changed = self.workspace != workspace;
+        let opened = in_list && workspace.is_some() && (!self.in_list || workspace_changed);
+        if !in_list || workspace_changed {
             self.pending_delete = None;
             self.pending_close = None;
+        }
+        if let Some(WorkspaceView::Task(id)) = view {
+            self.selected = Some(id);
+        } else if workspace_changed {
+            self.selected = None;
         }
         self.workspace = workspace;
         self.in_list = in_list;
@@ -340,9 +350,11 @@ impl App {
     }
 
     pub(crate) fn prune_task_list(&mut self) {
-        let ws_id = self.session.active_workspace().map(|w| w.id);
-        let in_list = self.in_task_list();
-        if self.task_list.sync_context(ws_id, in_list)
+        let (ws_id, view) = match self.session.active_workspace() {
+            Some(ws) => (Some(ws.id), Some(ws.view)),
+            None => (None, None),
+        };
+        if self.task_list.sync_context(ws_id, view)
             && let Some(ws) = self.session.active_workspace()
         {
             let launches = &self.launches;
@@ -640,14 +652,14 @@ mod tests {
         let mut st = TaskListState::new(Some(ws1));
 
         st.pending_delete = Some(TaskId(7));
-        st.sync_context(Some(ws1), true);
+        st.sync_context(Some(ws1), Some(WorkspaceView::List));
         assert_eq!(st.pending_delete, Some(TaskId(7)));
 
-        st.sync_context(Some(ws2), true);
+        st.sync_context(Some(ws2), Some(WorkspaceView::List));
         assert_eq!(st.pending_delete, None);
 
         st.pending_delete = Some(TaskId(8));
-        st.sync_context(Some(ws2), false);
+        st.sync_context(Some(ws2), Some(WorkspaceView::Principal));
         assert_eq!(st.pending_delete, None);
     }
 
@@ -657,21 +669,48 @@ mod tests {
         let ws2 = WorkspaceId(2);
         let mut st = TaskListState::new(Some(ws1));
 
-        assert!(st.sync_context(Some(ws1), true));
-        assert!(!st.sync_context(Some(ws1), true));
-        assert!(!st.sync_context(Some(ws1), false));
-        assert!(!st.sync_context(Some(ws1), false));
-        assert!(st.sync_context(Some(ws1), true));
-        assert!(!st.sync_context(Some(ws1), true));
+        assert!(st.sync_context(Some(ws1), Some(WorkspaceView::List)));
+        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::List)));
+        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Principal)));
+        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Principal)));
+        assert!(st.sync_context(Some(ws1), Some(WorkspaceView::List)));
+        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::List)));
 
-        assert!(st.sync_context(Some(ws2), true));
-        assert!(!st.sync_context(Some(ws2), true));
+        assert!(st.sync_context(Some(ws2), Some(WorkspaceView::List)));
+        assert!(!st.sync_context(Some(ws2), Some(WorkspaceView::List)));
 
-        assert!(!st.sync_context(Some(ws1), false));
-        assert!(st.sync_context(Some(ws1), true));
+        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Principal)));
+        assert!(st.sync_context(Some(ws1), Some(WorkspaceView::List)));
 
-        assert!(!st.sync_context(None, true));
-        assert!(!st.sync_context(None, false));
+        assert!(!st.sync_context(None, None));
+        assert!(!st.sync_context(None, Some(WorkspaceView::List)));
+    }
+
+    #[test]
+    fn sync_context_actualiza_seleccion_al_entrar_a_tarea_y_al_cambiar_proyecto() {
+        let ws1 = WorkspaceId(1);
+        let ws2 = WorkspaceId(2);
+        let mut st = TaskListState::new(Some(ws1));
+        st.selected = Some(TaskId(10));
+        st.pending_delete = Some(TaskId(10));
+        st.pending_close = Some((TaskId(10), CloseKind::Close));
+
+        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Task(TaskId(20)))));
+        assert_eq!(st.selected, Some(TaskId(20)));
+        assert_eq!(st.pending_delete, None);
+        assert_eq!(st.pending_close, None);
+
+        assert!(st.sync_context(Some(ws1), Some(WorkspaceView::List)));
+        assert_eq!(st.selected, Some(TaskId(20)));
+
+        assert!(!st.sync_context(Some(ws2), Some(WorkspaceView::Task(TaskId(30)))));
+        assert_eq!(st.selected, Some(TaskId(30)));
+
+        assert!(st.sync_context(Some(ws2), Some(WorkspaceView::List)));
+        assert_eq!(st.selected, Some(TaskId(30)));
+
+        assert!(!st.sync_context(Some(ws1), Some(WorkspaceView::Principal)));
+        assert_eq!(st.selected, None);
     }
 
     #[test]
@@ -1129,9 +1168,9 @@ mod tests {
     fn sync_context_descarta_cierre_pendiente() {
         let mut st = TaskListState::new(Some(WorkspaceId(1)));
         st.pending_close = Some((TaskId(4), CloseKind::Close));
-        st.sync_context(Some(WorkspaceId(1)), true);
+        st.sync_context(Some(WorkspaceId(1)), Some(WorkspaceView::List));
         assert_eq!(st.pending_close, Some((TaskId(4), CloseKind::Close)));
-        st.sync_context(Some(WorkspaceId(1)), false);
+        st.sync_context(Some(WorkspaceId(1)), Some(WorkspaceView::Principal));
         assert_eq!(st.pending_close, None);
     }
 
