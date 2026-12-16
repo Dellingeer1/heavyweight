@@ -20,6 +20,8 @@ mod nav;
 mod panes;
 mod places;
 mod png;
+#[allow(dead_code)]
+mod review;
 mod session_io;
 mod settings;
 mod shortcuts;
@@ -62,6 +64,7 @@ use crate::keys::{AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
 use crate::nav::NavMode;
 use crate::places::Places;
+use crate::review::ReviewState;
 use crate::session_io::mtime;
 use crate::settings::SettingsModal;
 use crate::shortcuts::ShortcutsPanel;
@@ -190,6 +193,7 @@ pub struct App {
     pub(crate) launches: Launches,
     pub(crate) pr_ops: PrOps,
     pub(crate) close_ops: CloseOps,
+    pub(crate) review: Option<ReviewState>,
     last_ime_area: Option<(i32, i32, i32, i32)>,
     pub started: Instant,
     last_tick: Option<Instant>,
@@ -316,6 +320,7 @@ pub fn run(
         launches: Launches::default(),
         pr_ops: PrOps::default(),
         close_ops: CloseOps::default(),
+        review: None,
         last_ime_area: None,
         started: Instant::now(),
         last_tick: None,

@@ -10,6 +10,7 @@ use hw_core::{AgentState, PaneId, Rect, paths};
 use hw_term::{ReactorEvent, SpawnOptions};
 
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
+use crate::task_launch::StepResult;
 use crate::{AgentUi, App, PaneUi, macos, term_view, view};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,16 +18,24 @@ pub(crate) enum CommandOwner {
     Launch,
     Pr,
     Close,
+    Review,
     None,
 }
 
-pub(crate) fn command_owner(in_launch: bool, in_pr: bool, in_close: bool) -> CommandOwner {
+pub(crate) fn command_owner(
+    in_launch: bool,
+    in_pr: bool,
+    in_close: bool,
+    in_review: bool,
+) -> CommandOwner {
     if in_launch {
         CommandOwner::Launch
     } else if in_pr {
         CommandOwner::Pr
     } else if in_close {
         CommandOwner::Close
+    } else if in_review {
+        CommandOwner::Review
     } else {
         CommandOwner::None
     }
@@ -233,6 +242,7 @@ impl App {
                         self.launches.has_command(id),
                         self.pr_ops.has_command(id),
                         self.close_ops.has_command(id),
+                        self.review.as_ref().is_some_and(|r| r.has_command(id)),
                     ) {
                         CommandOwner::Launch => {
                             let _ = self.launch_command_done(
@@ -246,6 +256,19 @@ impl App {
                         CommandOwner::Close => {
                             let _ = self
                                 .close_command_done(id, code, stdout, stderr, timed_out, cancelled);
+                        }
+                        CommandOwner::Review => {
+                            self.review_command_done(
+                                id,
+                                StepResult {
+                                    code,
+                                    stdout,
+                                    stderr,
+                                    timed_out,
+                                    cancelled,
+                                },
+                                truncated,
+                            );
                         }
                         CommandOwner::None => {}
                     }
@@ -298,13 +321,21 @@ impl App {
             return;
         };
         let mut attention = false;
+        let mut settled = false;
         match snap {
             None => {
-                if let Some(prev) = pu.agent.take()
-                    && let Some(t) = pu.title.as_deref()
-                    && view::is_agent_like_title(&prev.kind, t, cwd.as_deref(), ws_name.as_deref())
-                {
-                    pu.title = None;
+                if let Some(prev) = pu.agent.take() {
+                    settled = prev.state == AgentState::Working;
+                    if let Some(t) = pu.title.as_deref()
+                        && view::is_agent_like_title(
+                            &prev.kind,
+                            t,
+                            cwd.as_deref(),
+                            ws_name.as_deref(),
+                        )
+                    {
+                        pu.title = None;
+                    }
                 }
             }
             Some(s) => {
@@ -313,6 +344,7 @@ impl App {
                     Some(a) => {
                         if a.state != s.state {
                             let was_working = a.state == AgentState::Working;
+                            settled = was_working;
                             a.since = now;
                             if s.state == AgentState::Idle && was_working && !seen {
                                 a.unseen = true;
@@ -352,6 +384,9 @@ impl App {
         }
         self.update_badge();
         self.needs_redraw = true;
+        if settled {
+            self.review_pane_settled(pane);
+        }
     }
 
     pub(crate) fn update_badge(&mut self) {
@@ -402,6 +437,7 @@ impl App {
     }
 
     pub(crate) fn after_layout_change(&mut self) {
+        self.prune_review();
         self.prune_tab_edit();
         self.prune_find();
         self.prune_task_list();
@@ -418,12 +454,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_owner_prioriza_launch_luego_pr_y_luego_cierre() {
-        assert_eq!(command_owner(true, false, false), CommandOwner::Launch);
-        assert_eq!(command_owner(true, true, true), CommandOwner::Launch);
-        assert_eq!(command_owner(false, true, false), CommandOwner::Pr);
-        assert_eq!(command_owner(false, true, true), CommandOwner::Pr);
-        assert_eq!(command_owner(false, false, true), CommandOwner::Close);
-        assert_eq!(command_owner(false, false, false), CommandOwner::None);
+    fn command_owner_prioriza_launch_luego_pr_cierre_y_revision() {
+        assert_eq!(
+            command_owner(true, false, false, false),
+            CommandOwner::Launch
+        );
+        assert_eq!(command_owner(true, true, true, true), CommandOwner::Launch);
+        assert_eq!(command_owner(false, true, false, false), CommandOwner::Pr);
+        assert_eq!(command_owner(false, true, true, true), CommandOwner::Pr);
+        assert_eq!(
+            command_owner(false, false, true, false),
+            CommandOwner::Close
+        );
+        assert_eq!(command_owner(false, false, true, true), CommandOwner::Close);
+        assert_eq!(
+            command_owner(false, false, false, true),
+            CommandOwner::Review
+        );
+        assert_eq!(
+            command_owner(false, false, false, false),
+            CommandOwner::None
+        );
     }
 }
