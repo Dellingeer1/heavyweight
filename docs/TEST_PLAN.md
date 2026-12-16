@@ -36,7 +36,7 @@ vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
 | Comando | Para qué |
 |---|---|
 | `H=./scripts/hw-test.sh` | Alias usado en todo el plan |
-| `$H start [--keep-session]` | Instancia limpia (o conservando la sesión). Imprime "listo en X ms" y "primer frame en …" |
+| `$H start [--keep-session] [--open CARPETA]` | Instancia limpia (o conservando la sesión; `--open ""` arranca sin carpeta para no cambiar la vista restaurada). Imprime "listo en X ms" y "primer frame en …" |
 | `$H stop` / `$H kill9` | Cierre normal / crash simulado |
 | `$H raise` | Ventana al frente. **Una ventana tapada no dibuja**: sin `raise`, las pruebas de frames no valen |
 | `$H metrics [SEG]` | JSON de una línea: `cpu_pct`, `idle_wakeups_per_s`, `threads`, `footprint`, `fds`, `children`, `zombies`, `frames`, `fps`, tiempos de frame, contadores del reactor, `occluded`. Los campos `max_*` (frame, vuelta del reactor, evaluación de agente, espera del lock del `Term`) son el máximo **de ese intervalo** |
@@ -1736,13 +1736,14 @@ $H cli key n; $H cli type "Persistente"; $H cli key enter; sleep 0.5
 $H cli key l; sleep 8
 sleep 3                                                     # guardado (debounce de 2 s)
 $H stop
-$H start --keep-session --config test-results/input/j-config.toml; sleep 2; $H raise
+# --open "" arranca sin carpeta: abrir una carpeta activaría su proyecto y la vista Principal.
+$H start --keep-session --open "" --config test-results/input/j-config.toml; sleep 2; $H raise
 $H snapshot j6-reinicio                                     # vista de la tarea, con «← Tareas»
 $H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"]) for p in json.load(sys.stdin)["panes"]])'
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(x["title"], x["status"], x["branch"]) for p in d["projects"] for x in p["tasks"]])' $D/cfg/heavyweight/tasks.json
 $H stop
 echo '{basura' > $D/cfg/heavyweight/tasks.json
-$H start --keep-session --config test-results/input/j-config.toml; sleep 2
+$H start --keep-session --open "" --config test-results/input/j-config.toml; sleep 2
 ls $D/cfg/heavyweight/ | grep tasks                         # tasks.json.bad
 $H cli ping
 $H snapshot j6-tasks-ilegible                               # si no es la lista, cmd+l; lista vacía: «Sin tareas. Pulsa n para crear una.»

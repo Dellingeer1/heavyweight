@@ -105,7 +105,11 @@ cmd_start() {
   fi
   : > "$DIR/stdout.log"
   local t0; t0="$(now_ms)"
-  HEAVYWEIGHT_LOG="${HEAVYWEIGHT_LOG:-debug}" nohup "$BIN" "$open" >>"$DIR/stdout.log" 2>&1 &
+  if [ -n "$open" ]; then
+    HEAVYWEIGHT_LOG="${HEAVYWEIGHT_LOG:-debug}" nohup "$BIN" "$open" >>"$DIR/stdout.log" 2>&1 &
+  else
+    HEAVYWEIGHT_LOG="${HEAVYWEIGHT_LOG:-debug}" nohup "$BIN" >>"$DIR/stdout.log" 2>&1 &
+  fi
   echo $! > "$PIDFILE"
   if ! wait_ping; then
     echo "--- stdout:"; tail -20 "$DIR/stdout.log" || true
@@ -489,6 +493,7 @@ Arnés de pruebas de Heavyweight (instancia aislada en $DIR)
   build                      compila target/release/heavyweight
   start [--keep-session] [--config ARCHIVO] [--open CARPETA] [--seed-legacy CARPETA]
                              lanza una instancia limpia y espera el ping;
+                             --open "" arranca sin carpeta para restaurar la sesión;
                              --seed-legacy copia CARPETA como config de Vord
                              (cfg/vord) para probar la migración
   stop                       cierra la instancia (cmd+q → SIGTERM → SIGKILL)
