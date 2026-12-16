@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentStatus;
 use crate::model::{Tab, TabId, WorkspaceId};
+use crate::note::{MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NoteSide, ReviewNote};
 
 pub const DEFAULT_BASE: &str = "origin/main";
 
@@ -75,6 +76,8 @@ pub struct Task {
     pub finished: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<TaskOutcome>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ReviewNote>,
 }
 
 impl Task {
@@ -96,6 +99,7 @@ impl Task {
             prompt_sent: false,
             finished: None,
             outcome: None,
+            notes: Vec::new(),
         }
     }
 
@@ -129,6 +133,56 @@ impl Task {
 
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
         self.tabs.get_mut(self.active_tab)
+    }
+
+    pub fn add_note(
+        &mut self,
+        path: String,
+        side: NoteSide,
+        line: u32,
+        quote: String,
+        text: String,
+        created: u64,
+    ) -> Option<u64> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let text: String = trimmed.chars().take(MAX_NOTE_CHARS).collect();
+        let quote: String = quote.chars().take(MAX_QUOTE_CHARS).collect();
+        let id = self.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        self.notes.push(ReviewNote {
+            id,
+            path,
+            side,
+            line,
+            quote,
+            text,
+            created,
+            sent: None,
+        });
+        Some(id)
+    }
+
+    pub fn remove_note(&mut self, id: u64) -> bool {
+        let before = self.notes.len();
+        self.notes.retain(|n| n.id != id);
+        self.notes.len() != before
+    }
+
+    pub fn pending_notes(&self) -> Vec<&ReviewNote> {
+        let mut pending: Vec<&ReviewNote> =
+            self.notes.iter().filter(|n| n.sent.is_none()).collect();
+        pending.sort_by_key(|n| (n.path.as_str(), n.line, n.id));
+        pending
+    }
+
+    pub fn mark_notes_sent(&mut self, ids: &[u64], at: u64) {
+        for note in &mut self.notes {
+            if note.sent.is_none() && ids.contains(&note.id) {
+                note.sent = Some(at);
+            }
+        }
     }
 }
 
@@ -375,5 +429,160 @@ mod tests {
                 (TaskId(20), None),
             ]
         );
+    }
+
+    #[test]
+    fn add_note_asigna_ids_y_rechaza_texto_vacio() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        assert_eq!(
+            t.add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                1,
+                String::new(),
+                "   \n\t  ".into(),
+                100
+            ),
+            None
+        );
+        assert!(t.notes.is_empty());
+
+        let id1 = t.add_note(
+            "src/a.rs".into(),
+            NoteSide::New,
+            1,
+            String::new(),
+            "  primero  ".into(),
+            100,
+        );
+        let id2 = t.add_note(
+            "src/a.rs".into(),
+            NoteSide::Old,
+            2,
+            String::new(),
+            "segundo".into(),
+            101,
+        );
+        assert_eq!(id1, Some(1));
+        assert_eq!(id2, Some(2));
+        assert_eq!(t.notes[0].text, "primero");
+
+        assert!(t.remove_note(1));
+        assert!(!t.remove_note(99));
+        let id3 = t.add_note(
+            "src/a.rs".into(),
+            NoteSide::New,
+            3,
+            String::new(),
+            "tercero".into(),
+            102,
+        );
+        assert_eq!(id3, Some(3));
+    }
+
+    #[test]
+    fn add_note_recorta_texto_y_cita() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        let largo = "á".repeat(MAX_NOTE_CHARS + 50);
+        let cita_larga = "é".repeat(MAX_QUOTE_CHARS + 20);
+        let id = t
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                1,
+                cita_larga,
+                format!("  {largo}  "),
+                100,
+            )
+            .unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(t.notes[0].text.chars().count(), MAX_NOTE_CHARS);
+        assert_eq!(t.notes[0].quote.chars().count(), MAX_QUOTE_CHARS);
+    }
+
+    #[test]
+    fn pending_notes_ordena_y_mark_notes_sent_solo_marca_pendientes() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        let id1 = t
+            .add_note(
+                "src/b.rs".into(),
+                NoteSide::New,
+                10,
+                "".into(),
+                "uno".into(),
+                1,
+            )
+            .unwrap();
+        let id2 = t
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                20,
+                "".into(),
+                "dos".into(),
+                2,
+            )
+            .unwrap();
+        let id3 = t
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::Old,
+                5,
+                "".into(),
+                "tres".into(),
+                3,
+            )
+            .unwrap();
+        let id4 = t
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                5,
+                "".into(),
+                "cuatro".into(),
+                4,
+            )
+            .unwrap();
+
+        let orden: Vec<u64> = t.pending_notes().iter().map(|n| n.id).collect();
+        assert_eq!(orden, vec![id3, id4, id2, id1]);
+
+        t.mark_notes_sent(&[id2, id3], 500);
+        let pendientes: Vec<u64> = t.pending_notes().iter().map(|n| n.id).collect();
+        assert_eq!(pendientes, vec![id4, id1]);
+
+        t.mark_notes_sent(&[id2, id4], 900);
+        assert_eq!(
+            t.notes.iter().find(|n| n.id == id2).unwrap().sent,
+            Some(500)
+        );
+        assert_eq!(
+            t.notes.iter().find(|n| n.id == id4).unwrap().sent,
+            Some(900)
+        );
+        assert_eq!(t.notes.iter().find(|n| n.id == id1).unwrap().sent, None);
+    }
+
+    #[test]
+    fn tarea_sin_notes_se_lee_y_no_serializa_vacio() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert!(old.notes.is_empty());
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("notes"));
+
+        let mut t = old;
+        t.add_note(
+            "src/a.rs".into(),
+            NoteSide::Old,
+            4,
+            "x".into(),
+            "revisar".into(),
+            12,
+        );
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""notes""#));
+        assert!(json.contains(r#""side":"old""#));
+        assert!(!json.contains(r#""sent""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
     }
 }

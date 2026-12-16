@@ -10,6 +10,7 @@ pub mod git;
 pub mod ipc;
 pub mod layout;
 pub mod model;
+pub mod note;
 pub mod paths;
 pub mod persist;
 pub mod resume;
@@ -23,6 +24,7 @@ pub use model::{
     PaneCtx, PaneId, PaneLoc, PaneMeta, Session, Tab, TabId, Workspace, WorkspaceId, project_name,
     project_root,
 };
+pub use note::{NoteSide, ReviewNote, notes_message};
 pub use task::{
     PrInfo, ProjectTasks, Task, TaskId, TaskOutcome, TaskStatus, TasksStore, WorkspaceView,
     list_rank, sort_finished, sort_for_list,
