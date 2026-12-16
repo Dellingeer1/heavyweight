@@ -161,14 +161,18 @@ más de una vez por hora.
 | `⌘,` | Configuración (interruptores) |
 | `⌘⇧R` | Recargar `config.toml` |
 | `⌘L` | Abrir o cerrar la lista de tareas del proyecto |
+| `⌘⇧L` | Abrir o cerrar «Todas las tareas» |
+| `⌘←` / `⌘→` | Ir atrás / adelante entre vistas visitadas (en campos de texto mueven el cursor) |
 | `⌘J` | Entrar o salir del modo navegación |
 | `⌘?` | Abrir o cerrar el panel de atajos |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
 Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
-`task_list` para `⌘L`, `nav_mode` para `⌘J` y `shortcuts` para `⌘?`); las
-teclas dentro del modo navegación y de la lista de tareas son fijas. El menú
-nativo y el panel de atajos se generan desde ese keymap.
+`task_list` para `⌘L`, `dashboard` para `⌘⇧L`, `go_back` y `go_forward` para
+`⌘←`/`⌘→`, `nav_mode` para `⌘J`, `shortcuts` para `⌘?`, y `finish_task` sin
+atajo por defecto); las teclas dentro del modo navegación y de la lista de
+tareas son fijas. El menú nativo y el panel de atajos se generan desde ese
+keymap.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -290,13 +294,16 @@ sin modificadores Heavyweight ofrece un modo aparte.
 
 #### Hints (`f`)
 
-En el modo navegación, `f` etiqueta los proyectos, los agentes, los tabs
-visibles y los panes del tab activo (cuando hay más de uno visible) y, en la
-vista de tareas, sus filas, «+ Nueva tarea», «Terminales», «Lanzar» / «Abrir sin
-prompt» / «Abrir agente» / «Relanzar» y «← Tareas», con letras del alfabeto `asdfghjklqweruiop` (una letra hasta 17 objetivos; una o dos letras
-sin prefijos ambiguos si hay más). Escribir la etiqueta enfoca ese objetivo y
-vuelve a la terminal; `⌫` borra la última letra escrita y `Esc` cancela los
-hints y vuelve al modo navegación.
+En el modo navegación, `f` etiqueta «Todas las tareas», los proyectos, los
+agentes, los tabs visibles y los panes del tab activo (cuando hay más de uno
+visible); en las vistas de tareas también etiqueta los encabezados de proyecto
+en «Todas las tareas», sus filas y los botones visibles («+ Nueva tarea»,
+«Terminales», «Terminadas», «Lanzar», «Lanzar sin prompt», «Iniciar agente»,
+«Relanzar», «Abrir PR», «Terminar» y «← Tareas»), con letras del alfabeto
+`asdfghjklqweruiop` (una letra hasta 17 objetivos; una o dos letras sin prefijos
+ambiguos si hay más). Escribir la etiqueta enfoca ese objetivo y vuelve a la
+terminal; `⌫` borra la última letra escrita y `Esc` cancela los hints y vuelve
+al modo navegación.
 
 #### Panel de atajos (`⌘?`)
 
@@ -311,44 +318,80 @@ abrir el panel, o a la terminal en caso contrario.
 ## Tareas
 
 Cada proyecto puede tener una lista de tareas. Al lanzar una tarea, Heavyweight
-crea un `git worktree` con su rama `hw/<nombre>` y abre en él la terminal
-principal con el agente (Claude Code), que recibe el título y la descripción
-como prompt. Dentro de la tarea puedes abrir más tabs y terminales.
+abre en ella la terminal principal con el agente (Claude Code), que recibe el
+título y la descripción como prompt; por defecto crea un `git worktree` con su
+rama `hw/<nombre>`, aunque también puedes trabajar directo en la carpeta del
+proyecto. Dentro de la tarea puedes abrir más tabs y terminales.
 
-Requisitos: `git`. Para crear el PR desde la app, `gh` con sesión iniciada es
-opcional: sin él, si el remoto es de GitHub se abre la página de comparación.
+Requisitos: `git` (para worktrees, diff y PR; sin worktree, lanzar funciona
+aunque el proyecto no sea un repo). Para crear el PR desde la app, `gh` con
+sesión iniciada es opcional: sin él, si el remoto es de GitHub se abre la página
+de comparación.
 
 ### Lista de tareas
 
 `⌘L` abre o cierra la lista del proyecto activo; desde una tarea, el botón
-`← Tareas` de la barra de tabs también vuelve a ella. Cada fila muestra el punto
-de estado, el título, la etiqueta (`necesita input`, `listo`, `trabajando`,
-`en reposo`, `con PR`, `sin worktree` o `pendiente`), la rama (o `sin lanzar`), el PR (`#N`) y la
-antigüedad. Las tareas cerradas no aparecen. Dentro de la lista:
+`← Tareas` de la barra de tabs también vuelve a ella, y `⌘←` / `⌘→` recorren
+los lugares visitados (terminales de un proyecto, su lista, una tarea y la vista
+global; hasta 50 en memoria, sin incluir tabs). La lista se desplaza también con
+la rueda o el trackpad.
+
+Cada fila muestra el punto de estado, el título, la etiqueta (`necesita input`,
+`listo`, `trabajando`, `en reposo`, `con PR`, `falta el worktree` o `pendiente`),
+la rama (`en el proyecto` si no usa worktree, o `sin lanzar`), el PR (`#N`) y
+la antigüedad. Dentro de la lista:
 
 | Tecla | Acción |
 |---|---|
 | `↑`/`↓` o `k`/`j` | Mover la selección |
 | `↩` | Entrar a la tarea seleccionada |
 | `n` | Nueva tarea |
-| `l` | Lanzar la tarea con su descripción como prompt, o relanzar una marcada `sin worktree` (`git worktree prune` y `git worktree add` sobre su rama existente) |
+| `l` | Lanzar la tarea con su descripción como prompt, o relanzar una marcada `falta el worktree` (`git worktree prune` y `git worktree add` sobre su rama existente) |
 | `r` | Crear el PR |
-| `v` | Ver los cambios: abre una pestaña con `git diff <base>...HEAD` |
+| `v` | Ver los cambios: abre una pestaña con `git diff <base>...HEAD` (o `git diff HEAD` sin worktree) |
 | `o` | Abrir el PR en GitHub |
 | `p` | Ir a las terminales del proyecto |
+| `h` | Alternar entre tareas abiertas y terminadas (historial) |
 | `⌫` o `d` | Borrar tarea pendiente (pide repetir) |
-| `c` | Cerrar la tarea: quita el worktree (pide repetir) |
+| `c` | Terminar la tarea (pide repetir) |
 | `x` | Descartar la tarea y sus cambios (pide repetir) |
 
 Las confirmaciones de `⌫`, `c` y `x` piden repetir la tecla; cualquier otra
 tecla cancela. Mientras `c` o `x` corren, la fila muestra `cerrando…`.
 
-Una tarea pendiente (sin lanzar) tiene su propia pantalla, con los botones
-`Lanzar  l` y `Abrir sin prompt  a` (la barra de tabs oculta el `+`, y `⌘T`
-avisa `Lanza la tarea para abrir terminales`). Una tarea lanzada sin tabs
-muestra `Abrir agente  a` (abre la terminal principal en el worktree con el
-agente por defecto y sin prompt; `l` no hace nada ahí) y `Nueva terminal  ⌘T`
-(con el atajo configurado), o `Relanzar  l` si falta la carpeta del worktree.
+Los botones de la vista de tareas muestran su atajo en el tooltip. Una tarea
+pendiente (sin lanzar) tiene su propia pantalla, con los botones `Lanzar` (`l`)
+y `Lanzar sin prompt` (`a`; la barra de tabs oculta el `+`, y `⌘T` avisa
+`Lanza la tarea para abrir terminales`). Una tarea lanzada sin tabs muestra
+`Iniciar agente` (`a`, abre la terminal principal con el agente por defecto y
+sin prompt; `l` no hace nada ahí), `Nueva terminal` (`⌘T`, con el atajo
+configurado) y `Terminar`, o `Relanzar` (`l`) si falta la carpeta del worktree.
+
+### Todas las tareas
+
+La fila `Todas las tareas` encima de `PROYECTOS` (con el número de tareas
+abiertas) y `⌘⇧L` (`dashboard` en `[keys]`) abren la vista global con las
+tareas de todos los proyectos agrupadas por proyecto y un resumen arriba
+(`1 necesita input · 2 listas · 3 trabajando · 4 pendientes`). Pulsando `⌘⇧L`
+otra vez vuelves al proyecto.
+
+Las teclas de la lista actúan sobre la tarea seleccionada, sea del proyecto que
+sea (`n` crea en ese proyecto y el modal muestra cuál; `p` va a sus terminales),
+y hacer clic en el nombre de un proyecto abre su lista. Lanzar una tarea desde
+aquí no cambia de vista: avisa `Tarea lista: …`. La vista global no se guarda
+en disco.
+
+### Historial
+
+`h` o el botón `Terminadas (N)` alternan entre tareas abiertas y terminadas,
+ordenadas de la más reciente a la más antigua, con la etiqueta `terminada` o
+`descartada` y la antigüedad desde que acabó (las cerradas por versiones
+anteriores salen como `terminada`).
+
+`↩` abre su ficha (título, rama, descripción y `Abrir PR` si tiene; `← Tareas`
+vuelve al historial), `o` abre el PR en el navegador y `⌫` o `d` dos veces la
+borra del historial sin borrar la rama. `l`, `r`, `v`, `c` y `x` avisan `La tarea ya está
+terminada`. No se guarda en disco en qué modo estaba la lista.
 
 ### Nueva tarea
 
@@ -356,13 +399,17 @@ agente por defecto y sin prompt; `l` no hace nada ahí) y `Nueva terminal  ⌘T`
 
 - **Título**: una línea, hasta 200 caracteres. Sin título no crea nada y avisa.
 - **Descripción**: varias líneas, hasta 4000 caracteres. `⇧↩` salta de línea.
+- **Crear worktree**: empieza según `[tasks] worktree` (encendido por defecto;
+  editable también en `⌘,`). Apagado, la tarea trabaja en la carpeta del
+  proyecto sin crear worktree ni rama; la elección se guarda en la tarea y no se
+  puede cambiar después.
 - **Lanzar ahora**: apagado por defecto. Encendido, la tarea se lanza al crearla.
-  `Espacio` o `↩` lo alternan.
 
-`Tab` y `⇧Tab` cambian de campo (título, descripción, «Lanzar ahora», Crear y
-Cancelar). `↩` crea desde el título o la descripción; en Crear o Cancelar,
-`↩` o `Espacio` activan el botón. `⌘↩` crea desde cualquier campo, y `Esc` cancela. Una tarea sin lanzar
-queda pendiente: no crea worktree ni procesos.
+`Tab` y `⇧Tab` cambian de campo (título, descripción, Crear worktree, Lanzar
+ahora, Crear y Cancelar). En los interruptores, `Espacio` o `↩` los alternan;
+en el título o la descripción, `↩` crea la tarea; en Crear o Cancelar, `↩` o
+`Espacio` activan el botón. `⌘↩` crea desde cualquier campo y `Esc` cancela.
+Una tarea sin lanzar queda pendiente: no crea worktree ni procesos.
 
 ### Lanzar
 
@@ -380,16 +427,23 @@ queda pendiente: no crea worktree ni procesos.
    proyecto o ya en esa tarea, la vista pasa a la tarea; si no, aparece
    `Tarea lista: <título>`.
 
+Si la tarea no usa worktree, se omiten los pasos 1 y 2: no ejecuta `git` ni crea
+rama, funciona aunque el proyecto no sea un repo y abre el agente directo en la
+carpeta del proyecto (con la rama que esté puesta).
+
 Con `agent` distinto de `claude`, la terminal principal es un shell normal y
 avisa `Agente no soportado: <valor>`. En una tarea pendiente, `a` lanza la tarea
-sin prompt; en una tarea lanzada sin tabs, `a` abre el agente en el worktree sin prompt.
+sin prompt; en una tarea lanzada sin tabs, `a` abre el agente en la carpeta de
+la tarea sin prompt.
 
 ### Pedir el PR
 
-`r` requiere una tarea activa. Heavyweight no commitea: los commits los hace el
-agente. Si quedan cambios sin commitear, avisa `Hay cambios sin commitear: pide al
-agente que los commitee`; si la rama no tiene commits nuevos respecto de la base,
-avisa y no hace nada más. Si todo está bien:
+`r` requiere una tarea activa con worktree (sin worktree avisa `Sin worktree no
+hay rama propia: haz el push y el PR desde su terminal`). Heavyweight no
+commitea: los commits los hace el agente. Si quedan cambios sin commitear, avisa
+`Hay cambios sin commitear: pide al agente que los commitee`; si la rama no
+tiene commits nuevos respecto de la base, avisa y no hace nada más. Si todo
+está bien:
 
 1. `git push -u <remoto> <rama>`.
 2. Si el remoto es de GitHub, `gh pr create` con el título y la descripción (o
@@ -401,30 +455,39 @@ avisa y no hace nada más. Si todo está bien:
 
 `o` abre el PR en el navegador; si la tarea no tiene PR, avisa.
 
-### Cerrar y descartar
+### Terminar y descartar
 
-- `c` cierra una tarea lanzada (activa o con PR), normalmente después de mergear
-  su PR: ejecuta `git worktree remove`, cierra sus terminales y la tarea sale de la
-  lista. Si el worktree tiene cambios sin commitear, no lo quita y avisa.
-- `x` cierra sus terminales y quita el worktree aunque tenga cambios
-  (`git worktree remove --force`). Úsalo cuando esos cambios ya no importen.
+- `c` termina cualquier tarea abierta (pendiente, activa o con PR; el PR no es
+  obligatorio). Con worktree ejecuta `git worktree remove` y conserva la rama
+  local; si hay cambios sin commitear, no lo quita y avisa (`El worktree tiene
+  cambios sin commitear: haz commit antes de terminar, o descarta la tarea con
+  x`). Sin worktree solo cierra sus terminales y nunca toca archivos. Al acabar
+  avisa `Tarea terminada: <título>`.
+- También puedes terminar la tarea abierta desde dentro con el botón `Terminar`
+  (en la barra de tabs junto al título cuando tiene terminales, o en su pantalla
+  sin terminales; el primer clic cambia el texto a `¿Terminar?` durante 3
+  segundos para confirmar), desde el menú **Archivo** o con la acción
+  `finish_task` de `[keys]` (sin atajo por defecto).
+- `x` descarta la tarea: cierra sus terminales y, si tiene worktree, lo quita
+  aunque tenga cambios (`git worktree remove --force`); sin worktree tampoco toca
+  archivos.
 - Si el agente de la terminal principal está trabajando o necesita input, el
   primer `c` o `x` antepone `El agente está trabajando:` o
   `El agente necesita input:` al aviso de confirmación.
 - Si borraste a mano la carpeta del worktree, al abrir la lista la fila queda
-  marcada como `sin worktree` (puedes relanzarla con `l`), y `c` ejecuta
-  `git worktree prune` y cierra la tarea igual.
+  marcada como `falta el worktree` (puedes relanzarla con `l`), y `c` ejecuta
+  `git worktree prune` y termina la tarea igual.
 - Heavyweight no borra la rama local. Tras un squash merge, `git branch -d` no la
   reconoce como mergeada: bórrala a mano con `git branch -D <rama>`.
 
 ### Notas
 
 - Cada worktree es una copia del árbol de trabajo (en proyectos Rust, también su
-  `target/`): cierra las tareas terminadas para liberar disco.
+  `target/`): termina las tareas acabadas para liberar disco.
 - Las tareas se guardan en `~/.config/heavyweight/tasks.json`. Si ese archivo no se
   puede leer, se renombra a `tasks.json.bad` y la app arranca sin tareas.
 - Si la carpeta de un worktree ya no existe, la fila queda marcada como
-  `sin worktree` (se comprueba al abrir la lista y al usar la tarea); `a`, `⌘T`,
+  `falta el worktree` (se comprueba al abrir la lista y al usar la tarea); `a`, `⌘T`,
   los splits y `v` avisan `La tarea no tiene un worktree activo`, y `l` recrea el
   worktree sobre la rama existente (abre el agente sin prompt si no tenía tabs).
 - Al reiniciar se restauran las tareas, su vista, sus tabs y el cwd de cada pane,
@@ -433,9 +496,9 @@ avisa y no hace nada más. Si todo está bien:
 ## Configuración
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
-"Configuración…") con 8 interruptores (`resume_agents`, `confirm_quit`,
+"Configuración…") con 9 interruptores (`resume_agents`, `confirm_quit`,
 `confirm_close_working`, `copy_on_select`, `notify_sound`, `notify_bounce`,
-`animations` y `check_updates`) y el botón "Abrir config.toml". Cada cambio se aplica al momento y
+`animations`, `check_updates` y `worktree` de `[tasks]`) y el botón "Abrir config.toml". Cada cambio se aplica al momento y
 escribe `~/.config/heavyweight/config.toml` de forma atómica conservando el
 resto del archivo y sus comentarios.
 
@@ -466,6 +529,8 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   modelo; Claude recibe Ctrl+M como Enter y no permite asignarlo).
 
 - `[tasks]`: worktrees y agente de las tareas (ver [Tareas](#tareas)).
+  - `worktree = true`: valor inicial del interruptor «Crear worktree» al crear
+    una tarea (también editable desde `⌘,` como «Worktree en tareas nuevas»).
   - `agent = "claude"`: agente de la terminal principal de cada tarea. Solo
     `claude` está soportado; con otro valor la terminal es un shell normal y se avisa.
   - `agent_args = "--model opus"`: flags que se agregan tal cual al comando
@@ -478,7 +543,9 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
-bindings como `cmd+p` en `~/.claude/keybindings.json`.
+bindings como `cmd+p` en `~/.claude/keybindings.json`. Como `⌘←` y `⌘→` son
+atajos de Heavyweight (`go_back` y `go_forward`), ya no llegan al programa; para
+devolverlas pon `"cmd+left" = "none"` y `"cmd+right" = "none"` en `[keys]`.
 
 Los manifests propios de agentes van en `~/.config/heavyweight/agents/<agente>.toml`
 y tienen prioridad sobre los incluidos.
