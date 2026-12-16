@@ -76,6 +76,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &PredefinedMenuItem::separator(),
         &a(Action::Close),
         &a(Action::CloseProject),
+        &a(Action::ReviewTask),
         &a(Action::FinishTask),
     ]);
 

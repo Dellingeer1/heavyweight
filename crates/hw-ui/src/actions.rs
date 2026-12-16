@@ -239,7 +239,7 @@ impl App {
         match a {
             Action::NewTab => self.new_tab(),
             Action::RenameTab => {
-                if !self.session.dashboard {
+                if !self.session.dashboard && self.session.review.is_none() {
                     self.start_tab_rename_active();
                 }
             }
@@ -259,12 +259,15 @@ impl App {
                 }
             }
             Action::Close => {
-                if let Some(p) = self.session.focused_pane() {
+                if self.session.review.is_some() {
+                    self.close_review();
+                } else if let Some(p) = self.session.focused_pane() {
                     self.close_pane(p);
                 }
             }
             Action::CloseProject => {
                 if !self.session.dashboard
+                    && self.session.review.is_none()
                     && let Some(ws) = self.session.active_workspace()
                 {
                     let ws_id = ws.id;
@@ -289,6 +292,7 @@ impl App {
             }
             Action::Tab(n) => {
                 if !self.session.dashboard
+                    && self.session.review.is_none()
                     && let Some(ws) = self.session.active_workspace_mut()
                 {
                     let i = if n == 9 {
@@ -431,6 +435,24 @@ impl App {
                 }
             }
             Action::TaskList => self.toggle_task_list(),
+            Action::ReviewTask => {
+                if self.session.review.is_some() {
+                    self.close_review();
+                } else {
+                    let id = self.viewed_task().or_else(|| {
+                        self.in_task_list()
+                            .then(|| self.selected_visible_task())
+                            .flatten()
+                    });
+                    match id {
+                        Some(id) if self.session.task(id).is_some_and(hw_core::Task::is_closed) => {
+                            self.toast(ALREADY_FINISHED);
+                        }
+                        Some(id) => self.open_review(id),
+                        None => self.toast("No hay una tarea para revisar"),
+                    }
+                }
+            }
             Action::FinishTask => {
                 if let Some(id) = self.viewed_task() {
                     self.request_finish_task(id, REPEAT_CLICK);

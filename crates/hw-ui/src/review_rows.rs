@@ -151,6 +151,7 @@ impl RowScroll {
         self.capacity.saturating_sub(1).max(1)
     }
 
+    #[cfg(test)]
     pub(crate) fn top(&self) -> usize {
         self.top
     }
@@ -238,20 +239,53 @@ fn wrap_text(text: &str, limit: usize) -> Vec<String> {
     if text.is_empty() {
         return vec![String::new()];
     }
+    let leading_spaces = text.bytes().take_while(|&b| b == b' ').count();
+    let cont_indent = if leading_spaces == text.len() {
+        0
+    } else {
+        (leading_spaces + 2).min(limit / 2)
+    };
     let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut width = 0usize;
-    for ch in text.chars() {
-        let ch_width = char_cols(ch);
-        if ch_width > 0 && width + ch_width > limit && !current.is_empty() {
-            chunks.push(std::mem::take(&mut current));
-            width = 0;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let indent = if chunks.is_empty() { 0 } else { cont_indent };
+        let avail = limit.saturating_sub(indent);
+        let split_at = find_wrap_split(rest, avail);
+        let (piece, tail) = rest.split_at(split_at);
+        if indent > 0 {
+            let mut line = String::with_capacity(indent + piece.len());
+            for _ in 0..indent {
+                line.push(' ');
+            }
+            line.push_str(piece);
+            chunks.push(line);
+        } else {
+            chunks.push(piece.to_string());
         }
-        current.push(ch);
-        width += ch_width;
+        rest = tail;
     }
-    chunks.push(current);
     chunks
+}
+
+fn find_wrap_split(text: &str, avail: usize) -> usize {
+    let mut width = 0usize;
+    let mut seen_visible = false;
+    let mut last_space_end = None;
+    for (idx, ch) in text.char_indices() {
+        let ch_width = char_cols(ch);
+        if ch_width > 0 && width + ch_width > avail && idx > 0 {
+            return last_space_end.unwrap_or(idx);
+        }
+        width += ch_width;
+        if ch == ' ' {
+            if seen_visible {
+                last_space_end = Some(idx + ch.len_utf8());
+            }
+        } else if ch_width > 0 {
+            seen_visible = true;
+        }
+    }
+    text.len()
 }
 
 #[cfg(test)]
@@ -353,7 +387,7 @@ mod tests {
         );
 
         let rows = visual_rows(&diff, 8);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[1].kind, RowKind::Context);
         assert_eq!(rows[1].hunk, 0);
         assert_eq!(rows[1].line, Some(0));
@@ -366,7 +400,14 @@ mod tests {
         assert_eq!(rows[2].line, Some(0));
         assert_eq!(rows[2].old, None);
         assert_eq!(rows[2].new, None);
-        assert_eq!(rows[2].text, "89abcdef");
+        assert_eq!(rows[2].text, "  89abcd");
+
+        assert_eq!(rows[3].kind, RowKind::Context);
+        assert_eq!(rows[3].hunk, 0);
+        assert_eq!(rows[3].line, Some(0));
+        assert_eq!(rows[3].old, None);
+        assert_eq!(rows[3].new, None);
+        assert_eq!(rows[3].text, "  ef");
     }
 
     #[test]
@@ -391,7 +432,7 @@ mod tests {
         assert_eq!(rows[2].line, Some(1));
         assert_eq!(rows[2].old, Some(10));
 
-        assert_eq!(rows[3].text, "9");
+        assert_eq!(rows[3].text, "  9");
         assert_eq!(rows[3].kind, RowKind::Removed);
         assert_eq!(rows[3].line, Some(1));
         assert_eq!(rows[3].old, None);
@@ -418,7 +459,7 @@ mod tests {
         let rows = visual_rows(&diff, 8);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].text, "1234567");
-        assert_eq!(rows[2].text, "中x");
+        assert_eq!(rows[2].text, "  中x");
     }
 
     #[test]
@@ -443,7 +484,7 @@ mod tests {
         let rows = visual_rows(&diff, 8);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].text, "1234567e\u{0301}");
-        assert_eq!(rows[2].text, "9");
+        assert_eq!(rows[2].text, "  9");
     }
 
     #[test]
@@ -506,7 +547,7 @@ mod tests {
         let rows = visual_rows(&diff, 8);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[1].text, "12345678");
-        assert_eq!(rows[2].text, "9");
+        assert_eq!(rows[2].text, "  9");
         assert_eq!(
             rows[3],
             VisualRow {
@@ -566,7 +607,83 @@ mod tests {
         let rows = visual_rows(&diff, 0);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].text, "abcdefgh");
-        assert_eq!(rows[2].text, "ij");
+        assert_eq!(rows[2].text, "  ij");
+    }
+
+    #[test]
+    fn corte_en_espacio() {
+        let chunks = wrap_text("hola mundo cruel", 12);
+        assert_eq!(chunks, vec!["hola mundo ", "  cruel"]);
+    }
+
+    #[test]
+    fn palabra_mas_larga_que_la_fila() {
+        let chunks = wrap_text("supercalifragilistico", 10);
+        assert_eq!(chunks, vec!["supercalif", "  ragilist", "  ico"]);
+    }
+
+    #[test]
+    fn sangria_de_continuacion_en_codigo_con_ocho_espacios() {
+        let chunks = wrap_text("        let valor = calcular(a, b);", 24);
+        assert_eq!(
+            chunks,
+            vec![
+                "        let valor = ",
+                "          calcular(a, ",
+                "          b);",
+            ]
+        );
+    }
+
+    #[test]
+    fn sangria_enorme_recortada_a_la_mitad() {
+        let chunks = wrap_text("                    alfa beta gamma", 20);
+        assert_eq!(
+            chunks,
+            vec![
+                "                    ",
+                "          alfa beta ",
+                "          gamma"
+            ]
+        );
+    }
+
+    #[test]
+    fn linea_de_solo_espacios_mas_larga_que_la_fila() {
+        let chunks = wrap_text("            ", 8);
+        assert_eq!(chunks, vec!["        ", "    "]);
+    }
+
+    #[test]
+    fn reconstruir_texto_original_quitando_sangria_agregada() {
+        let casos = [
+            ("hola mundo desde heavyweight", 14, 2),
+            ("        let valor = calcular(a, b, c);", 24, 10),
+            ("                    alfa beta gamma delta", 20, 10),
+            ("            ", 8, 0),
+            ("sin_espacios_larguisimo", 8, 2),
+            ("hola mundo", 1, 0),
+            ("hola mundo", 2, 1),
+        ];
+
+        for (original, limit, expected_indent) in casos {
+            let chunks = wrap_text(original, limit);
+            for chunk in &chunks {
+                let cols: usize = chunk.chars().map(char_cols).sum();
+                assert!(cols <= limit);
+            }
+            let prefix = " ".repeat(expected_indent);
+            let mut rebuilt = String::new();
+            for (i, chunk) in chunks.iter().enumerate() {
+                if i == 0 {
+                    rebuilt.push_str(chunk);
+                } else {
+                    let stripped = chunk.strip_prefix(&prefix).unwrap();
+                    rebuilt.push_str(stripped);
+                }
+            }
+            assert_eq!(rebuilt, original);
+        }
     }
 
     #[test]

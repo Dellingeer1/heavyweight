@@ -3,6 +3,7 @@ use winit::event_loop::ActiveEventLoop;
 use crate::App;
 use crate::keys::{Action, Chord, Keymap};
 use crate::nav::{HINT_KEYS, NAV_KEYS, nav_token};
+use crate::review::REVIEW_KEYS;
 use crate::task_list::{TASK_DETAIL_KEYS, TASK_LIST_KEYS};
 use crate::task_modal::TASK_MODAL_KEYS;
 
@@ -65,6 +66,7 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
             Item::One(Action::GoForward),
             Item::One(Action::Dashboard),
             Item::One(Action::TaskList),
+            Item::One(Action::ReviewTask),
             Item::One(Action::FinishTask),
             Item::One(Action::NewProject),
             Item::One(Action::CloseProject),
@@ -200,6 +202,16 @@ pub(crate) fn sections(keymap: &Keymap) -> Vec<ShortcutSection> {
             })
             .collect(),
     });
+    out.push(ShortcutSection {
+        title: "Visor de cambios".to_string(),
+        rows: REVIEW_KEYS
+            .iter()
+            .map(|(k, l)| ShortcutRow {
+                keys: k.to_string(),
+                label: l.to_string(),
+            })
+            .collect(),
+    });
     let nav_title = match keymap.chord_for(Action::NavMode) {
         Some(c) => format!("Modo navegación {}", c.to_symbols()),
         None => "Modo navegación".to_string(),
@@ -314,6 +326,7 @@ mod tests {
                 "Lista de tareas ⌘L",
                 "Nueva tarea",
                 "Tarea sin terminales",
+                "Visor de cambios",
                 "Modo navegación ⌘J",
                 "Hints",
             ]
@@ -326,7 +339,9 @@ mod tests {
         assert_eq!(s[2].rows[1].label, "Adelante");
         assert_eq!(s[2].rows[2].label, "Todas las tareas");
         assert_eq!(s[2].rows[3].label, "Lista de tareas");
+        assert_eq!(s[2].rows[4].label, "Ver cambios de la tarea");
         assert_eq!(find(&s, "Lista de tareas").unwrap().keys, "⌘L");
+        assert_eq!(find(&s, "Ver cambios de la tarea").unwrap().keys, "⌘⇧V");
         assert_eq!(find(&s, "Modo navegación").unwrap().keys, "⌘J");
         assert_eq!(find(&s, "Tab N (9 = último)").unwrap().keys, "⌘1…9");
         assert_eq!(find(&s, "Proyecto N").unwrap().keys, "⌘⌥1…9");
@@ -358,10 +373,15 @@ mod tests {
         );
         assert_eq!(detail.rows[1].keys, "a");
         assert_eq!(detail.rows[1].label, "Iniciar el agente sin prompt");
-        let nav = &s[9];
+        let review = &s[9];
+        assert_eq!(review.title, "Visor de cambios");
+        assert_eq!(review.rows.len(), REVIEW_KEYS.len());
+        assert_eq!(review.rows[0].keys, REVIEW_KEYS[0].0);
+        assert_eq!(review.rows[0].label, REVIEW_KEYS[0].1);
+        let nav = &s[10];
         assert_eq!(nav.rows.len(), NAV_KEYS.len());
         assert_eq!(nav.rows[0].keys, "j");
-        assert_eq!(s[10].rows.len(), HINT_KEYS.len());
+        assert_eq!(s[11].rows.len(), HINT_KEYS.len());
     }
 
     #[test]

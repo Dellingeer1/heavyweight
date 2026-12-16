@@ -162,6 +162,10 @@ impl App {
     }
 
     pub(crate) fn go_back(&mut self) {
+        if self.session.review.is_some() {
+            self.close_review();
+            return;
+        }
         let session = &self.session;
         if let Some(target) = self.places.back(|p| place_is_valid(session, p)) {
             self.show_place(target);
@@ -182,6 +186,9 @@ impl App {
     }
 
     pub(crate) fn go_forward(&mut self) {
+        if self.session.review.is_some() {
+            return;
+        }
         let session = &self.session;
         if let Some(target) = self.places.forward(|p| place_is_valid(session, p)) {
             self.show_place(target);

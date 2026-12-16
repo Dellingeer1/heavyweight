@@ -21,6 +21,10 @@ fn files_label(count: usize) -> String {
     }
 }
 
+fn count_label(sign: &str, n: u64) -> Option<String> {
+    (n > 0).then(|| format!("{sign}{n}"))
+}
+
 fn split_path(path: &str) -> (&str, &str) {
     match path.rsplit_once('/') {
         Some((dir, name)) => (dir, name),
@@ -149,37 +153,54 @@ impl App {
         if review.loaded && content_w > 0.0 {
             let label = files_label(review.files.len());
             let (added, removed) = review.totals();
-            let added_text = format!("+{added}");
-            let removed_text = format!("−{removed}");
+            let added_text = count_label("+", added);
+            let removed_text = count_label("−", removed);
             let ts = self.ts();
-            let added_w = ts.measure(&added_text, FontStyle::UiSmall);
-            let removed_w = ts.measure(&removed_text, FontStyle::UiSmall);
-            let stats_w = added_w + stat_gap + removed_w;
+            let added_w = added_text
+                .as_deref()
+                .map_or(0.0, |text| ts.measure(text, FontStyle::UiSmall));
+            let removed_w = removed_text
+                .as_deref()
+                .map_or(0.0, |text| ts.measure(text, FontStyle::UiSmall));
+            let stats_w = match (added_text.is_some(), removed_text.is_some()) {
+                (true, true) => added_w + stat_gap + removed_w,
+                (true, false) => added_w,
+                (false, true) => removed_w,
+                (false, false) => 0.0,
+            };
             let hdr_small_base = (y0 + (hdr_h - small_lh) / 2.0 + small_a).round();
             let hdr_bold_base = (y0 + (hdr_h - bold_lh) / 2.0 + bold_a).round();
 
-            let label_max_w = if stats_w + 8.0 * s <= content_w {
-                let removed_x = (x1 - removed_w).round();
-                let added_x = (removed_x - stat_gap - added_w).round();
-                l.text(
-                    ts,
-                    &added_text,
-                    added_x,
-                    hdr_small_base,
-                    FontStyle::UiSmall,
-                    c(t.done),
-                    added_w + 1.0,
-                );
-                l.text(
-                    ts,
-                    &removed_text,
-                    removed_x,
-                    hdr_small_base,
-                    FontStyle::UiSmall,
-                    c(t.ansi[1]),
-                    removed_w + 1.0,
-                );
-                (added_x - 8.0 * s - x0).max(0.0)
+            let label_max_w = if stats_w > 0.0 && stats_w + 8.0 * s <= content_w {
+                let mut cursor = x1;
+                if let Some(ref text) = removed_text {
+                    cursor = (cursor - removed_w).round();
+                    l.text(
+                        ts,
+                        text,
+                        cursor,
+                        hdr_small_base,
+                        FontStyle::UiSmall,
+                        c(t.ansi[1]),
+                        removed_w + 1.0,
+                    );
+                    if added_text.is_some() {
+                        cursor -= stat_gap;
+                    }
+                }
+                if let Some(ref text) = added_text {
+                    cursor = (cursor - added_w).round();
+                    l.text(
+                        ts,
+                        text,
+                        cursor,
+                        hdr_small_base,
+                        FontStyle::UiSmall,
+                        c(t.done),
+                        added_w + 1.0,
+                    );
+                }
+                (cursor - 8.0 * s - x0).max(0.0)
             } else {
                 content_w
             };
@@ -272,8 +293,8 @@ impl App {
                     right_limit = bin_x - 8.0 * s;
                 }
             } else {
-                let removed_text = file.removed.map(|r| format!("−{r}"));
-                let added_text = file.added.map(|a| format!("+{a}"));
+                let removed_text = file.removed.and_then(|r| count_label("−", u64::from(r)));
+                let added_text = file.added.and_then(|a| count_label("+", u64::from(a)));
                 let removed_w = removed_text
                     .as_deref()
                     .map_or(0.0, |text| ts.measure(text, FontStyle::UiSmall));
@@ -668,6 +689,14 @@ mod tests {
         assert_eq!(files_label(0), "0 archivos");
         assert_eq!(files_label(1), "1 archivo");
         assert_eq!(files_label(3), "3 archivos");
+    }
+
+    #[test]
+    fn etiqueta_de_conteo_omite_cero() {
+        assert_eq!(count_label("+", 0), None);
+        assert_eq!(count_label("−", 0), None);
+        assert_eq!(count_label("+", 7), Some("+7".to_string()));
+        assert_eq!(count_label("−", 12), Some("−12".to_string()));
     }
 
     #[test]

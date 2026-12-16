@@ -20,9 +20,7 @@ mod nav;
 mod panes;
 mod places;
 mod png;
-#[allow(dead_code)]
 mod review;
-#[allow(dead_code)]
 mod review_rows;
 mod session_io;
 mod settings;

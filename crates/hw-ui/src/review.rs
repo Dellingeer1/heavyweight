@@ -987,7 +987,7 @@ mod tests {
         state.begin(3, ReviewCmd::File(primero.clone()));
         state.finish(3, ok_result("@@ -1,1 +1,1 @@\n+0123456789abcdef\n"), false);
         state.prepare_rows(8);
-        assert_eq!(state.rows().len(), 3);
+        assert_eq!(state.rows().len(), 4);
         assert_eq!(state.digits(), 3);
 
         state.prepare_rows(20);

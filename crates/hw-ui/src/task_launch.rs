@@ -641,7 +641,7 @@ impl App {
             }
         };
 
-        let active = (!self.session.dashboard)
+        let active = (!self.session.dashboard && self.session.review.is_none())
             .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
             .flatten();
         if should_open_task_view(active, info.workspace_id, task_id) {
@@ -694,7 +694,7 @@ impl App {
             false
         };
 
-        let active = (!self.session.dashboard)
+        let active = (!self.session.dashboard && self.session.review.is_none())
             .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
             .flatten();
         if should_open_task_view(active, info.workspace_id, task_id) {

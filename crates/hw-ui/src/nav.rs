@@ -271,7 +271,7 @@ pub(crate) fn nav_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Opti
 
 pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
     let mut targets = Vec::new();
-    for want in 0..12 {
+    for want in 0..14 {
         for h in hits {
             let ok = matches!(
                 (&h.hit, want),
@@ -293,6 +293,8 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     | (Hit::BackToList, 9)
                     | (Hit::TaskFinish(_), 10)
                     | (Hit::TaskListMode, 11)
+                    | (Hit::ReviewFile(_), 12)
+                    | (Hit::ReviewClose, 13)
             );
             if ok && !targets.contains(&h.hit) {
                 targets.push(h.hit.clone());
@@ -545,6 +547,8 @@ impl App {
             Hit::TaskOpenPr(id) => self.open_task_pr(id),
             Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::BackToList => self.toggle_task_list(),
+            Hit::ReviewFile(i) => self.review_select(i),
+            Hit::ReviewClose => self.close_review(),
             _ => {}
         }
         self.needs_redraw = true;
@@ -765,5 +769,39 @@ mod tests {
 
         let single_pane = vec![hb(Hit::Pane(PaneId(1))), hb(Hit::TaskNew)];
         assert_eq!(collect_hint_targets(&single_pane), vec![Hit::TaskNew]);
+    }
+
+    #[test]
+    fn collect_hint_targets_con_visor_de_cambios_abierto() {
+        use hw_core::Rect;
+
+        let hb = |hit: Hit| HitBox {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            hit,
+            tooltip: None,
+        };
+        let hits = vec![
+            hb(Hit::ReviewDiff),
+            hb(Hit::ReviewClose),
+            hb(Hit::ReviewFile(1)),
+            hb(Hit::ReviewList),
+            hb(Hit::Pane(PaneId(1))),
+            hb(Hit::Workspace(0)),
+            hb(Hit::ReviewFile(0)),
+            hb(Hit::ReviewFile(1)),
+            hb(Hit::ReviewClose),
+            hb(Hit::Pane(PaneId(2))),
+        ];
+        assert_eq!(
+            collect_hint_targets(&hits),
+            vec![
+                Hit::Workspace(0),
+                Hit::ReviewFile(1),
+                Hit::ReviewFile(0),
+                Hit::ReviewClose,
+                Hit::Pane(PaneId(1)),
+                Hit::Pane(PaneId(2)),
+            ]
+        );
     }
 }

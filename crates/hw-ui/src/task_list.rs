@@ -30,6 +30,7 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
         "Lanzar la tarea pendiente con su descripción como prompt",
     ),
     ("a", "Iniciar el agente sin prompt"),
+    ("v", "Ver los cambios"),
     ("c", "Terminar la tarea"),
     ("o", "Abrir el PR"),
 ];
@@ -105,8 +106,13 @@ pub(crate) fn decide_launch(task: &Task, busy: bool, missing_worktree: bool) -> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailKey {
     Launch { with_prompt: bool },
+    Review,
     Finish,
     OpenPr,
+}
+
+pub(crate) fn can_review_in_detail(task: &Task) -> bool {
+    task.is_launched()
 }
 
 pub(crate) fn task_detail_key(
@@ -117,6 +123,7 @@ pub(crate) fn task_detail_key(
     match task_list_token(mods, key, text).as_deref() {
         Some("l") => Some(DetailKey::Launch { with_prompt: true }),
         Some("a") => Some(DetailKey::Launch { with_prompt: false }),
+        Some("v") => Some(DetailKey::Review),
         Some("c") => Some(DetailKey::Finish),
         Some("o") => Some(DetailKey::OpenPr),
         _ => None,
@@ -481,6 +488,12 @@ impl App {
     ) {
         let with_prompt = match task_detail_key(mods, key, text) {
             Some(DetailKey::Launch { with_prompt }) => with_prompt,
+            Some(DetailKey::Review) => {
+                if self.session.task(id).is_some_and(can_review_in_detail) {
+                    self.open_review(id);
+                }
+                return;
+            }
             Some(DetailKey::Finish) => {
                 self.request_finish_task(id, CloseKind::Close.repeat_key());
                 return;
@@ -1378,6 +1391,10 @@ mod tests {
         assert_eq!(task_detail_key(0, Some("l"), Some("l")), launch(true));
         assert_eq!(task_detail_key(0, Some("a"), Some("a")), launch(false));
         assert_eq!(
+            task_detail_key(0, Some("v"), Some("v")),
+            Some(DetailKey::Review)
+        );
+        assert_eq!(
             task_detail_key(0, Some("c"), Some("c")),
             Some(DetailKey::Finish)
         );
@@ -1387,13 +1404,30 @@ mod tests {
         );
         for (mods, key, text) in [
             (keys::MOD_SHIFT, "l", Some("L")),
+            (keys::MOD_SHIFT, "v", Some("V")),
             (keys::MOD_CMD, "l", Some("l")),
+            (keys::MOD_CMD, "v", Some("v")),
             (keys::MOD_CTRL, "a", Some("a")),
             (0, "x", Some("x")),
             (0, "enter", None),
         ] {
             assert_eq!(task_detail_key(mods, Some(key), text), None);
         }
+        assert!(TASK_DETAIL_KEYS.contains(&("v", "Ver los cambios")));
+        assert_eq!(TASK_DETAIL_KEYS.len(), 5);
+    }
+
+    #[test]
+    fn revisar_en_pantalla_de_tarea_solo_si_esta_lanzada() {
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        let active = launched(2, "Activa", TaskStatus::Active);
+        let with_pr = launched(3, "Con PR", TaskStatus::WithPr);
+        let closed = launched(4, "Cerrada", TaskStatus::Closed);
+
+        assert!(!can_review_in_detail(&pending));
+        assert!(can_review_in_detail(&active));
+        assert!(can_review_in_detail(&with_pr));
+        assert!(!can_review_in_detail(&closed));
     }
 
     #[test]
