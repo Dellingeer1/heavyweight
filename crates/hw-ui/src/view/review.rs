@@ -5,7 +5,7 @@ use hw_render::{FontStyle, Layer};
 
 use super::{GAP, Hit, HitBox, RADIUS, c, ca};
 use crate::App;
-use crate::review::ReviewState;
+use crate::review::{ReviewState, row_line};
 use crate::review_rows::RowKind;
 
 const SPLIT_MIN_W: f32 = 560.0;
@@ -582,7 +582,8 @@ impl App {
         } else {
             0
         };
-        let range = review.scroll.window(review.rows().len(), capacity);
+        let range = review.diff_window(capacity);
+        let cursor = review.cursor();
         let rows = review.rows();
         let old_x = x0;
         let new_x = x0 + (d + 1) as f32 * cw;
@@ -606,6 +607,17 @@ impl App {
             };
             if let Some(bg) = bg {
                 l.rect(area.x, ry, area.w, ch, bg);
+            }
+            if let Some(pos) = row_line(row) {
+                hits.push(HitBox {
+                    rect: Rect::new(area.x, ry, area.w, ch),
+                    hit: Hit::ReviewRow(row_idx),
+                    tooltip: None,
+                });
+                if cursor == Some(pos) {
+                    l.rect(area.x, ry, area.w, ch, ca(t.text_bright, 0.07));
+                    l.rect(area.x, ry, 3.0 * s, ch, c(t.accent));
+                }
             }
 
             if cw <= 0.0 {

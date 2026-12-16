@@ -95,6 +95,7 @@ pub enum Hit {
     ReviewFile(usize),
     ReviewList,
     ReviewDiff,
+    ReviewRow(usize),
     ReviewClose,
 }
 
@@ -115,6 +116,7 @@ impl Hit {
                 | Hit::TaskModalField(_)
                 | Hit::ReviewList
                 | Hit::ReviewDiff
+                | Hit::ReviewRow(_)
         )
     }
 
@@ -126,7 +128,7 @@ impl Hit {
         match self {
             Hit::Titlebar => 0,
             Hit::Pane(_) | Hit::ReviewList | Hit::ReviewDiff => 1,
-            Hit::Divider { .. } => 2,
+            Hit::Divider { .. } | Hit::ReviewRow(_) => 2,
             Hit::Tab(_) => 3,
             Hit::FindRegex => 5,
             Hit::SettingsBackdrop | Hit::ShortcutsBackdrop | Hit::TaskModalBackdrop => 10,

@@ -728,6 +728,15 @@ impl App {
                 }
             }
             Some(Hit::ReviewFile(i)) => self.review_select(i),
+            Some(Hit::ReviewRow(i)) => {
+                if self
+                    .review
+                    .as_mut()
+                    .is_some_and(|review| review.cursor_to_row(i))
+                {
+                    self.needs_redraw = true;
+                }
+            }
             Some(Hit::ReviewClose) => self.close_review(),
             Some(
                 Hit::SettingsBackdrop
@@ -831,7 +840,7 @@ impl App {
         if self.session.review.is_some() {
             let over_list = match self.hit_at(self.mouse.0, self.mouse.1) {
                 Some(Hit::ReviewList | Hit::ReviewFile(_)) => true,
-                Some(Hit::ReviewDiff) => false,
+                Some(Hit::ReviewDiff | Hit::ReviewRow(_)) => false,
                 _ => return,
             };
             let rows = match delta {

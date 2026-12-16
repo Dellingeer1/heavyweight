@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hw_core::diff::{FileDiff, parse_file_diff};
+use hw_core::diff::{DiffLine, FileDiff, LineKind, parse_file_diff};
 use hw_core::git::{
     ChangeKind, ChangedFile, DiffTarget, changed_files_args, file_diff_args, parse_changed_files,
     parse_untracked_files, untracked_files_args,
@@ -11,14 +11,14 @@ use hw_core::git::{
 use hw_core::{PaneId, Task, TaskId};
 use hw_term::CommandSpec;
 
-use crate::review_rows::{RowScroll, VisualRow, number_digits, visual_rows};
+use crate::review_rows::{RowKind, RowScroll, VisualRow, number_digits, visual_rows};
 use crate::task_launch::{StepResult, git_env};
 use crate::{App, keys};
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
-    ("↑↓  jk", "Desplazar el diff"),
+    ("↑↓  jk", "Mover la línea actual"),
     ("←→  pn", "Archivo anterior o siguiente"),
     ("Espacio  ⇧Espacio", "Página siguiente o anterior"),
     ("g  G", "Ir al inicio o al final"),
@@ -102,6 +102,9 @@ pub(crate) struct ReviewState {
     pub scroll: RowScroll,
     pub list_scroll: RowScroll,
     reveal: bool,
+    cursor: Option<(usize, usize)>,
+    reveal_cursor: bool,
+    diff_capacity: usize,
     rows: Vec<VisualRow>,
     rows_cols: Option<usize>,
     digits: usize,
@@ -124,6 +127,9 @@ impl ReviewState {
             scroll: RowScroll::default(),
             list_scroll: RowScroll::default(),
             reveal: true,
+            cursor: None,
+            reveal_cursor: false,
+            diff_capacity: 0,
             rows: Vec::new(),
             rows_cols: None,
             digits: 3,
@@ -207,6 +213,172 @@ impl ReviewState {
         self.digits
     }
 
+    pub(crate) fn cursor(&self) -> Option<(usize, usize)> {
+        let diff = self.current_diff()?;
+        let (h, l) = self.cursor?;
+        diff.hunks.get(h)?.lines.get(l)?;
+        Some((h, l))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn cursor_line(&self) -> Option<&DiffLine> {
+        let diff = self.current_diff()?;
+        let (h, l) = self.cursor?;
+        diff.hunks.get(h)?.lines.get(l)
+    }
+
+    pub(crate) fn move_cursor(&mut self, delta: isize) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let Some(diff) = self.current_diff() else {
+            return false;
+        };
+        let Some((mut h, mut l)) = self.cursor() else {
+            return false;
+        };
+        let orig = (h, l);
+        if delta > 0 {
+            let mut steps = delta as usize;
+            while steps > 0 {
+                let len = diff.hunks[h].lines.len();
+                if l + 1 < len {
+                    let take = steps.min(len - 1 - l);
+                    l += take;
+                    steps -= take;
+                } else if let Some(next_h) =
+                    ((h + 1)..diff.hunks.len()).find(|&idx| !diff.hunks[idx].lines.is_empty())
+                {
+                    h = next_h;
+                    l = 0;
+                    steps -= 1;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            let mut steps = delta.unsigned_abs();
+            while steps > 0 {
+                if l > 0 {
+                    let take = steps.min(l);
+                    l -= take;
+                    steps -= take;
+                } else if let Some(prev_h) =
+                    (0..h).rev().find(|&idx| !diff.hunks[idx].lines.is_empty())
+                {
+                    h = prev_h;
+                    l = diff.hunks[prev_h].lines.len() - 1;
+                    steps -= 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        self.cursor = Some((h, l));
+        self.reveal_cursor = true;
+        (h, l) != orig
+    }
+
+    pub(crate) fn cursor_to_edge(&mut self, last: bool) -> bool {
+        let Some(diff) = self.current_diff() else {
+            return false;
+        };
+        let Some(target) = (if last {
+            last_line(diff)
+        } else {
+            first_line(diff)
+        }) else {
+            return false;
+        };
+        let changed = self.cursor != Some(target);
+        self.cursor = Some(target);
+        self.reveal_cursor = true;
+        changed
+    }
+
+    pub(crate) fn cursor_to_row(&mut self, row: usize) -> bool {
+        let Some(diff) = self.current_diff() else {
+            return false;
+        };
+        let Some(vr) = self.rows.get(row) else {
+            return false;
+        };
+        let Some((h, l)) = row_line(vr) else {
+            return false;
+        };
+        if diff
+            .hunks
+            .get(h)
+            .and_then(|hunk| hunk.lines.get(l))
+            .is_none()
+        {
+            return false;
+        }
+        let changed = self.cursor != Some((h, l));
+        self.cursor = Some((h, l));
+        changed
+    }
+
+    pub(crate) fn page_cursor(&mut self, delta: isize) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let step = self.scroll.page() as f32;
+        if self.scroll.by(delta as f32 * step) {
+            let window = self.scroll.window(self.rows.len(), self.diff_capacity);
+            if let Some(pos) = self.rows[window].iter().find_map(row_line) {
+                self.cursor = Some(pos);
+            }
+            self.reveal_cursor = false;
+            true
+        } else {
+            self.cursor_to_edge(delta > 0)
+        }
+    }
+
+    pub(crate) fn diff_window(&mut self, capacity: usize) -> Range<usize> {
+        self.diff_capacity = capacity;
+        let total = self.rows.len();
+        let window = self.scroll.window(total, capacity);
+        if !self.reveal_cursor || capacity == 0 {
+            return window;
+        }
+        self.reveal_cursor = false;
+        let Some(cursor) = self.cursor() else {
+            return window;
+        };
+        let Some(cursor_rows) = self.cursor_row_range(cursor) else {
+            return window;
+        };
+        let desired = if cursor_rows.len() > capacity {
+            cursor_rows.start..cursor_rows.start + 1
+        } else {
+            cursor_rows
+        };
+        let target = if desired.start < window.start {
+            desired.start
+        } else if desired.end > window.end {
+            desired.end.saturating_sub(capacity)
+        } else {
+            return window;
+        };
+        self.scroll.to(target);
+        self.scroll.window(total, capacity)
+    }
+
+    fn cursor_row_range(&self, cursor: (usize, usize)) -> Option<Range<usize>> {
+        let start = self
+            .rows
+            .iter()
+            .position(|row| row_line(row) == Some(cursor))?;
+        let end = start
+            + self.rows[start..]
+                .iter()
+                .take_while(|row| row_line(row) == Some(cursor))
+                .count();
+        Some(start..end)
+    }
+
     pub(crate) fn list_window(&mut self, capacity: usize) -> Range<usize> {
         let total = self.files.len();
         let window = self.list_scroll.window(total, capacity);
@@ -246,6 +418,8 @@ impl ReviewState {
         self.selected = index;
         self.reveal = true;
         self.scroll.reset();
+        self.cursor = None;
+        self.reveal_cursor = false;
         self.files.get(index).cloned()
     }
 
@@ -296,7 +470,20 @@ impl ReviewState {
                         && !r.timed_out
                         && !r.cancelled);
                 if accepted {
-                    self.diff = Some((file.path, parse_file_diff(&r.stdout, truncated)));
+                    let same_file = self
+                        .diff
+                        .as_ref()
+                        .is_some_and(|(path, _)| path == &file.path);
+                    let diff = parse_file_diff(&r.stdout, truncated);
+                    self.cursor = if same_file {
+                        match self.cursor {
+                            Some(prev) => clamp_cursor(&diff, prev),
+                            None => initial_cursor(&diff),
+                        }
+                    } else {
+                        initial_cursor(&diff)
+                    };
+                    self.diff = Some((file.path, diff));
                     self.rows_cols = None;
                     self.error = None;
                 } else {
@@ -322,6 +509,8 @@ impl ReviewState {
         if self.files.is_empty() {
             self.selected = 0;
             self.diff = None;
+            self.cursor = None;
+            self.reveal_cursor = false;
             if prev_path.is_some() {
                 self.reveal = true;
                 self.scroll.reset();
@@ -338,9 +527,70 @@ impl ReviewState {
         if prev_path.as_deref() != self.current().map(|f| f.path.as_str()) {
             self.reveal = true;
             self.scroll.reset();
+            self.cursor = None;
+            self.reveal_cursor = false;
         }
         ReviewStep::Load(self.files[self.selected].clone())
     }
+}
+
+pub(crate) fn row_line(row: &VisualRow) -> Option<(usize, usize)> {
+    match row.kind {
+        RowKind::Context | RowKind::Added | RowKind::Removed => {
+            row.line.map(|line| (row.hunk, line))
+        }
+        RowKind::Hunk | RowKind::Note => None,
+    }
+}
+
+fn first_line(diff: &FileDiff) -> Option<(usize, usize)> {
+    diff.hunks
+        .iter()
+        .enumerate()
+        .find_map(|(h, hunk)| (!hunk.lines.is_empty()).then_some((h, 0)))
+}
+
+fn last_line(diff: &FileDiff) -> Option<(usize, usize)> {
+    diff.hunks
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(h, hunk)| hunk.lines.len().checked_sub(1).map(|l| (h, l)))
+}
+
+fn initial_cursor(diff: &FileDiff) -> Option<(usize, usize)> {
+    for (h, hunk) in diff.hunks.iter().enumerate() {
+        for (l, line) in hunk.lines.iter().enumerate() {
+            if matches!(line.kind, LineKind::Added | LineKind::Removed) {
+                return Some((h, l));
+            }
+        }
+    }
+    first_line(diff)
+}
+
+fn clamp_cursor(diff: &FileDiff, (h, l): (usize, usize)) -> Option<(usize, usize)> {
+    if let Some(hunk) = diff.hunks.get(h)
+        && let Some(last) = hunk.lines.len().checked_sub(1)
+    {
+        return Some((h, l.min(last)));
+    }
+    if h >= diff.hunks.len() {
+        return last_line(diff);
+    }
+    (0..h)
+        .rev()
+        .find_map(|idx| {
+            diff.hunks[idx]
+                .lines
+                .len()
+                .checked_sub(1)
+                .map(|last| (idx, last))
+        })
+        .or_else(|| {
+            ((h + 1)..diff.hunks.len())
+                .find_map(|idx| (!diff.hunks[idx].lines.is_empty()).then_some((idx, 0)))
+        })
 }
 
 fn same_kind(a: &ReviewCmd, b: &ReviewCmd) -> bool {
@@ -521,25 +771,26 @@ impl App {
                 if self
                     .review
                     .as_mut()
-                    .is_some_and(|review| review.scroll.by(delta as f32))
+                    .is_some_and(|review| review.move_cursor(delta))
                 {
                     self.needs_redraw = true;
                 }
             }
             ReviewKey::Page(delta) => {
-                if self.review.as_mut().is_some_and(|review| {
-                    let step = review.scroll.page() as f32;
-                    review.scroll.by(delta as f32 * step)
-                }) {
+                if self
+                    .review
+                    .as_mut()
+                    .is_some_and(|review| review.page_cursor(delta))
+                {
                     self.needs_redraw = true;
                 }
             }
             ReviewKey::Top => {
-                if self
-                    .review
-                    .as_mut()
-                    .is_some_and(|review| review.scroll.to(0))
-                {
+                if self.review.as_mut().is_some_and(|review| {
+                    let moved = review.cursor_to_edge(false);
+                    let scrolled = review.scroll.to(0);
+                    moved || scrolled
+                }) {
                     self.needs_redraw = true;
                 }
             }
@@ -547,7 +798,7 @@ impl App {
                 if self
                     .review
                     .as_mut()
-                    .is_some_and(|review| review.scroll.to(usize::MAX))
+                    .is_some_and(|review| review.cursor_to_edge(true))
                 {
                     self.needs_redraw = true;
                 }
@@ -1195,5 +1446,219 @@ mod tests {
         assert_eq!(review_key(keys::MOD_SHIFT, Some("up"), None), None);
         assert_eq!(review_key(0, Some("x"), Some("x")), None);
         assert_eq!(review_key(0, None, None), None);
+    }
+
+    fn load_single_diff(paths: &[&str], diff_raw: &str) -> ReviewState {
+        let mut state = make_state(None);
+        state.begin(1, ReviewCmd::Changed);
+        state.begin(2, ReviewCmd::Untracked);
+        state.finish(1, ok_result(&changed_raw(paths)), false);
+        let ReviewStep::Load(file) = state.finish(2, ok_result(""), false) else {
+            panic!("se esperaba Load");
+        };
+        state.begin(3, ReviewCmd::File(file));
+        state.finish(3, ok_result(diff_raw), false);
+        state
+    }
+
+    #[test]
+    fn cursor_inicial_en_primera_cambiada_y_sin_cambios_marcados() {
+        let con_cambios =
+            load_single_diff(&["a.rs"], "@@ -1,4 +1,4 @@\n ctx1\n ctx2\n-vieja\n+nueva\n");
+        assert_eq!(con_cambios.cursor(), Some((0, 2)));
+        assert_eq!(con_cambios.cursor_line().unwrap().text, "vieja");
+        assert_eq!(con_cambios.cursor_line().unwrap().kind, LineKind::Removed);
+
+        let solo_contexto = load_single_diff(&["a.rs"], "@@ -1,2 +1,2 @@\n uno\n dos\n");
+        assert_eq!(solo_contexto.cursor(), Some((0, 0)));
+        assert_eq!(solo_contexto.cursor_line().unwrap().text, "uno");
+
+        let sin_lineas = load_single_diff(&["a.rs"], "");
+        assert_eq!(sin_lineas.cursor(), None);
+        assert_eq!(sin_lineas.cursor_line(), None);
+    }
+
+    #[test]
+    fn cursor_cruza_fragmentos_extremos_y_pagina() {
+        let mut state = load_single_diff(
+            &["a.rs"],
+            "@@ -1,2 +1,2 @@\n uno\n+dos\n@@ -10,3 +10,3 @@\n tres\n-cuatro\n cinco\n",
+        );
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert!(!state.move_cursor(0));
+        assert!(state.move_cursor(1));
+        assert_eq!(state.cursor(), Some((1, 0)));
+        assert_eq!(state.cursor_line().unwrap().text, "tres");
+
+        assert!(state.move_cursor(-1));
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert!(state.move_cursor(-5));
+        assert_eq!(state.cursor(), Some((0, 0)));
+        assert!(!state.move_cursor(-1));
+
+        assert!(state.move_cursor(10));
+        assert_eq!(state.cursor(), Some((1, 2)));
+        assert!(!state.move_cursor(1));
+
+        assert!(state.cursor_to_edge(false));
+        assert_eq!(state.cursor(), Some((0, 0)));
+        assert!(!state.cursor_to_edge(false));
+
+        assert!(state.cursor_to_edge(true));
+        assert_eq!(state.cursor(), Some((1, 2)));
+        assert!(!state.cursor_to_edge(true));
+
+        state.prepare_rows(40);
+        state.cursor_to_edge(false);
+        state.scroll.to(0);
+        assert_eq!(state.diff_window(3), 0..3);
+        assert!(state.page_cursor(1));
+        assert_eq!(state.cursor(), Some((0, 1)));
+        assert!(state.page_cursor(1));
+        assert_eq!(state.cursor(), Some((1, 0)));
+        assert!(state.page_cursor(1));
+        assert_eq!(state.cursor(), Some((1, 2)));
+        assert!(!state.page_cursor(1));
+    }
+
+    #[test]
+    fn cursor_se_conserva_y_recorta_al_actualizar() {
+        let mut state = load_single_diff(
+            &["a.rs"],
+            "@@ -1,3 +1,3 @@\n uno\n+dos\n tres\n@@ -10,2 +10,2 @@\n cuatro\n+cinco\n",
+        );
+        let file = state.current().unwrap().clone();
+        assert!(state.cursor_to_edge(true));
+        assert_eq!(state.cursor(), Some((1, 1)));
+
+        state.begin(10, ReviewCmd::File(file.clone()));
+        state.finish(
+            10,
+            ok_result("@@ -1,3 +1,3 @@\n uno\n+dos\n tres\n@@ -10,2 +10,2 @@\n cuatro\n+seis\n"),
+            false,
+        );
+        assert_eq!(state.cursor(), Some((1, 1)));
+        assert_eq!(state.cursor_line().unwrap().text, "seis");
+
+        state.begin(11, ReviewCmd::File(file.clone()));
+        state.finish(
+            11,
+            ok_result("@@ -1,3 +1,3 @@\n uno\n+dos\n tres\n@@ -10,1 +10,1 @@\n cuatro\n"),
+            false,
+        );
+        assert_eq!(state.cursor(), Some((1, 0)));
+
+        state.begin(12, ReviewCmd::File(file.clone()));
+        state.finish(12, ok_result("@@ -1,2 +1,2 @@\n uno\n+dos\n"), false);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        state.begin(13, ReviewCmd::File(file));
+        state.finish(13, ok_result(""), false);
+        assert_eq!(state.cursor(), None);
+        assert_eq!(state.cursor_line(), None);
+    }
+
+    #[test]
+    fn cursor_se_reinicia_al_cambiar_de_archivo() {
+        let mut state = load_single_diff(&["a.rs", "b.rs"], "@@ -1,3 +1,3 @@\n uno\n+dos\n tres\n");
+        assert_eq!(state.cursor(), Some((0, 1)));
+        assert!(state.move_cursor(1));
+        assert_eq!(state.cursor(), Some((0, 2)));
+
+        let segundo = state.select(1).unwrap();
+        assert_eq!(segundo.path, "b.rs");
+        assert_eq!(state.cursor(), None);
+        assert_eq!(state.cursor_line(), None);
+
+        state.begin(10, ReviewCmd::File(segundo));
+        state.finish(10, ok_result("@@ -1,2 +1,2 @@\n ctx\n-quitada\n"), false);
+        assert_eq!(state.cursor(), Some((0, 1)));
+        assert_eq!(state.cursor_line().unwrap().text, "quitada");
+
+        state.begin(11, ReviewCmd::Changed);
+        state.begin(12, ReviewCmd::Untracked);
+        state.finish(11, ok_result(&changed_raw(&["a.rs"])), false);
+        state.finish(12, ok_result(""), false);
+        assert_eq!(state.current().unwrap().path, "a.rs");
+        assert_eq!(state.cursor(), None);
+    }
+
+    #[test]
+    fn fila_de_encabezado_y_nota_no_son_seleccionables() {
+        let mut state = load_single_diff(
+            &["a.rs"],
+            "@@ -1,2 +1,2 @@ fn prueba()\n ctx\n-vieja\n\\ No newline at end of file\n",
+        );
+        state.prepare_rows(40);
+        assert_eq!(state.rows().len(), 4);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert!(!state.cursor_to_row(0));
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert!(!state.cursor_to_row(3));
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert!(!state.cursor_to_row(99));
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert!(state.cursor_to_row(1));
+        assert_eq!(state.cursor(), Some((0, 0)));
+        assert!(!state.cursor_to_row(1));
+    }
+
+    #[test]
+    fn diff_window_muestra_cursor_hacia_abajo_y_arriba_y_respeta_la_rueda() {
+        let mut state = load_single_diff(
+            &["a.rs"],
+            "@@ -1,7 +1,7 @@\n l0\n+l1\n l2\n l3\n l4\n l5\n l6\n",
+        );
+        state.prepare_rows(40);
+        assert_eq!(state.rows().len(), 8);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert_eq!(state.diff_window(3), 0..3);
+
+        assert!(state.move_cursor(4));
+        assert_eq!(state.cursor(), Some((0, 5)));
+        assert_eq!(state.diff_window(3), 4..7);
+
+        assert!(state.move_cursor(-4));
+        assert_eq!(state.cursor(), Some((0, 1)));
+        assert_eq!(state.diff_window(3), 2..5);
+
+        assert!(state.scroll.by(3.0));
+        assert_eq!(state.diff_window(3), 5..8);
+        assert_eq!(state.diff_window(3), 5..8);
+    }
+
+    #[test]
+    fn diff_window_con_linea_partida_en_varias_filas() {
+        let mut state = load_single_diff(
+            &["a.rs"],
+            "@@ -1,4 +1,4 @@\n+uno\n dos\n 0123456789abcdef\n fin\n",
+        );
+        state.prepare_rows(8);
+        assert_eq!(state.rows().len(), 7);
+        assert_eq!(state.cursor(), Some((0, 0)));
+
+        assert_eq!(state.diff_window(4), 0..4);
+
+        assert!(state.move_cursor(2));
+        assert_eq!(state.cursor(), Some((0, 2)));
+        assert_eq!(state.diff_window(4), 2..6);
+
+        state.scroll.to(0);
+        assert_eq!(state.diff_window(2), 0..2);
+        assert!(state.move_cursor(-1));
+        assert!(state.move_cursor(1));
+        assert_eq!(state.diff_window(2), 2..4);
+
+        assert!(state.cursor_to_row(1));
+        assert_eq!(state.cursor(), Some((0, 0)));
+        assert!(state.cursor_to_row(5));
+        assert_eq!(state.cursor(), Some((0, 2)));
     }
 }
