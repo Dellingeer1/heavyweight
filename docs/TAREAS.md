@@ -6,6 +6,8 @@ Estado (2026-12-15): además de las fases 1–3 (commiteadas en `50d51b1`), esta
 
 Este documento describe el diseño acordado para proyectos con tareas en git worktrees y lo que se implementó. Donde la implementación difiere del diseño, el texto lo indica con **Implementado:** o **Pendiente:**. Las teclas y textos de la app están en el README, sección «Tareas».
 
+La siguiente etapa de diseño está en [docs/ORQUESTADOR.md](ORQUESTADOR.md).
+
 ## Qué es y qué no es
 
 Cada proyecto tiene una lista de tareas. Una tarea tiene título y descripción; al lanzarla recibe su propio git worktree con su rama, creado desde `origin/main` (**Implementado:** crear el worktree es opcional mediante el interruptor `Crear worktree`; si se desactiva, trabaja en la carpeta del proyecto y en la rama que esté puesta, sin ejecutar git ni requerir un repo). Dentro de la tarea manda su terminal principal, con el agente por defecto (hoy Claude Code), con el que el usuario orquesta —el agente deriva a sus subagentes dentro de Claude Code—. El usuario puede abrir más tabs o terminales dentro de la tarea. La tarea puede terminar con un PR o a mano (**Implementado:** `Terminar` vale para cualquier tarea abierta sin exigir PR).
@@ -113,7 +115,7 @@ Si `use_worktree` es `false`, la tarea trabaja en la carpeta del proyecto y en l
 
 1. **Requisito previo:** con worktree, la rama tiene commits respecto de `origin/main` y no quedan cambios sin commitear. Los commits los hace el agente; Heavyweight no commitea automáticamente, solo avisa si hay cambios pendientes. Sin worktree, `r` avisa «Sin worktree no hay rama propia: haz el push y el PR desde su terminal».
 2. **Crear PR:** ejecuta `git push -u <remoto> <rama>` y, si el remoto es de GitHub, `gh pr create` con el título y la descripción de la tarea (o «Tarea creada con Heavyweight.» si no hay descripción), usando `[tasks] remote` tanto para el push como para detectar GitHub (`git remote get-url`). Si ya existe un PR para la rama, usa ese. **Implementado** en `pr_next` (`crates/hw-ui/src/task_close.rs`). Si `gh` no está instalado o no tiene sesión activa, Heavyweight hace el push y abre en el navegador la página de comparación de GitHub (`https://github.com/<dueño>/<repo>/compare/main...<rama>?expand=1`). Heavyweight nunca lee credenciales de `gh`. Si el remoto no es de GitHub, solo hace el push y muestra el nombre de la rama.
-3. **Ver cambios:** abre una tab dentro de la tarea con `git diff <base>...HEAD` si tiene worktree, o `git diff HEAD` si no tiene worktree (tecla `v`). **Implementado** así, sin buscar `delta`: usa el paginador que git tenga configurado. La tecla `o` (y el botón `Abrir PR` en la ficha del historial) abre el PR en el navegador. No se construye un visor de diffs propio.
+3. **Ver cambios:** abre una tab dentro de la tarea con `git diff <base>...HEAD` si tiene worktree, o `git diff HEAD` si no tiene worktree (tecla `v`). **Implementado** así, sin buscar `delta`: usa el paginador que git tenga configurado. La tecla `o` (y el botón `Abrir PR` en la ficha del historial) abre el PR en el navegador. El 2026-12-16 se decidió construir un visor de diffs propio en la siguiente etapa ([ORQUESTADOR.md §4](ORQUESTADOR.md#4-visor-de-diffs-fase-1)); lo implementado hoy sigue igual.
 4. **Merge:** los PR se mergean siempre con squash en GitHub. Aceptar o mergear el PR desde la app queda para una fase posterior.
 5. **Terminar la tarea:** **implementado** con `c` (dos pulsaciones; confirmación: `c otra vez para terminar «T» (quita el worktree y conserva la rama)` o `c otra vez para terminar «T»` si no hay worktree), el botón `Terminar` (dos clics), el menú Archivo o la acción `finish_task`. Vale para cualquier tarea abierta (pendiente, activa o con PR; el PR no es obligatorio). Con worktree ejecuta `git worktree remove` y conserva la rama local; si hay cambios sin commitear no lo quita y avisa «El worktree tiene cambios sin commitear: haz commit antes de terminar, o descarta la tarea con x». Sin worktree solo cierra sus terminales y nunca toca archivos. Al acabar avisa «Tarea terminada: T» y la tarea pasa al historial como `terminada`. En esta versión Heavyweight no borra ramas: tras un squash merge en GitHub, `git branch -d` falla porque git no reconoce la rama como mergeada, así que borrar la rama local (`git branch -D`) queda a cargo del usuario hasta definir una solución. La rama remota la puede eliminar GitHub con la opción del repositorio para borrar ramas al mergear.
 6. **Descartar sin PR:** **implementado** con `x` (dos pulsaciones): cierra las terminales de la tarea; si tiene worktree lo elimina con `git worktree remove --force` (sin worktree no toca archivos), no borra la rama y la pasa al historial como `descartada`.
@@ -166,7 +168,7 @@ El estado del PR en GitHub no se consulta con timers ni polling: se consultará 
 1. **Modelo y lista:** modelo de tareas, persistencia compatible, migración de tabs actuales a la tarea principal, vista de lista y navegación lista ↔ tarea.
 2. **Crear y lanzar:** modal de nueva tarea (editor multilínea e interruptor), ejecutor de comandos en el reactor, creación del worktree al lanzar, agente por defecto y verificación de la confianza de carpeta.
 3. **Cerrar:** creación de PR (`gh` o navegador), ver cambios en una tab, cerrar y descartar quitando el worktree.
-4. **Después:** consulta del estado del PR al enfocar, merge desde la app, borrado de ramas tras squash, subcomando `hw task`, selector de proveedor en la UI, selector de modelo (y esfuerzo) en el modal de nueva tarea, preseleccionado con el valor de `[tasks] agent_args` (la tarea guarda su elección y la usa al lanzar y al abrir el agente; hoy el modelo solo se fija para todas las tareas con `agent_args`), paneles de Git y Archivos en el sidebar, vista kanban como diseño alternativo de la misma lista, inspector de skills y hooks, carpeta contenedora cuyas subcarpetas son proyectos, y copia de archivos ignorados (`.env`, `.claude/settings.local.json`).
+4. **Después:** consulta del estado del PR al enfocar, merge desde la app, borrado de ramas tras squash, subcomando `hw task`, selector de proveedor en la UI, selector de modelo (y esfuerzo) en el modal de nueva tarea, preseleccionado con el valor de `[tasks] agent_args` (la tarea guarda su elección y la usa al lanzar y al abrir el agente; hoy el modelo solo se fija para todas las tareas con `agent_args`), paneles de Git y Archivos en el sidebar, vista kanban como diseño alternativo de la misma lista, inspector de skills y hooks, carpeta contenedora cuyas subcarpetas son proyectos, y copia de archivos ignorados (`.env`, `.claude/settings.local.json`). El estado del PR, el merge, el borrado de ramas y `hw task` pasan al plan de [ORQUESTADOR.md](ORQUESTADOR.md).
 
 Cada fase se entrega en commits que compilan y pasan los tests por sí solos.
 
@@ -197,6 +199,13 @@ Decisiones cerradas el 2026-12-15:
 | Historial | Dentro de la misma lista (`h` / `Terminadas (N)`), sin guardar el modo en disco |
 | Vista global | `Todas las tareas` encima de proyectos (`⌘⇧L`), agrupada por proyecto y sin guardarse en disco |
 | Atrás y adelante | `⌘←` y `⌘→` como en un navegador, con prioridad sobre el programa de la terminal |
+
+Decisiones cerradas el 2026-12-16 (ver [ORQUESTADOR.md](ORQUESTADOR.md)):
+
+| Tema | Decisión |
+|---|---|
+| Visor de diffs propio | Sí, reemplaza «no se construye un visor propio» ([ORQUESTADOR.md §4](ORQUESTADOR.md#4-visor-de-diffs-fase-1)) |
+| `hw task` | Entra en el plan para cerrar y delegar tareas ([ORQUESTADOR.md §5](ORQUESTADOR.md#5-hw-task-para-los-agentes-fases-2-y-4)) |
 
 ## 8. Por verificar
 
