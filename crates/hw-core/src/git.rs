@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const MAX_SLUG_LEN: usize = 48;
@@ -244,6 +245,214 @@ pub fn default_branch_args() -> Vec<String> {
 
 pub fn remote_url_args(remote: &str) -> Vec<String> {
     vec!["remote".into(), "get-url".into(), remote.into()]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    TypeChanged,
+    Unmerged,
+    Untracked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub kind: ChangeKind,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffTarget<'a> {
+    MergeBase(&'a str),
+    Head,
+}
+
+pub fn changed_files_args(target: DiffTarget<'_>) -> Vec<String> {
+    let mut args = vec![
+        "diff".into(),
+        "--raw".into(),
+        "--numstat".into(),
+        "-z".into(),
+        "--no-ext-diff".into(),
+        "--no-textconv".into(),
+        "-M".into(),
+    ];
+    match target {
+        DiffTarget::MergeBase(base) => {
+            args.push("--merge-base".into());
+            args.push(base.into());
+        }
+        DiffTarget::Head => {
+            args.push("HEAD".into());
+        }
+    }
+    args
+}
+
+pub fn untracked_files_args() -> Vec<String> {
+    vec![
+        "ls-files".into(),
+        "--others".into(),
+        "--exclude-standard".into(),
+        "-z".into(),
+    ]
+}
+
+pub fn file_diff_args(target: DiffTarget<'_>, file: &ChangedFile) -> Vec<String> {
+    if file.kind == ChangeKind::Untracked {
+        return vec![
+            "diff".into(),
+            "--no-color".into(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
+            "--no-index".into(),
+            "--".into(),
+            "/dev/null".into(),
+            file.path.clone(),
+        ];
+    }
+    let mut args = vec![
+        "--literal-pathspecs".into(),
+        "diff".into(),
+        "--no-color".into(),
+        "--no-ext-diff".into(),
+        "--no-textconv".into(),
+        "-M".into(),
+    ];
+    match target {
+        DiffTarget::MergeBase(base) => {
+            args.push("--merge-base".into());
+            args.push(base.into());
+        }
+        DiffTarget::Head => {
+            args.push("HEAD".into());
+        }
+    }
+    args.push("--".into());
+    if let Some(old_path) = &file.old_path {
+        args.push(old_path.clone());
+    }
+    args.push(file.path.clone());
+    args
+}
+
+fn change_kind_from_raw(field: &str) -> ChangeKind {
+    match field
+        .split_whitespace()
+        .last()
+        .and_then(|s| s.bytes().next())
+    {
+        Some(b'A') => ChangeKind::Added,
+        Some(b'D') => ChangeKind::Deleted,
+        Some(b'R') => ChangeKind::Renamed,
+        Some(b'C') => ChangeKind::Copied,
+        Some(b'T') => ChangeKind::TypeChanged,
+        Some(b'U') => ChangeKind::Unmerged,
+        _ => ChangeKind::Modified,
+    }
+}
+
+pub fn parse_changed_files(out: &str) -> Vec<ChangedFile> {
+    let Some(last_nul) = out.rfind('\0') else {
+        return Vec::new();
+    };
+    let mut files: Vec<ChangedFile> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    let mut fields = out[..last_nul].split('\0');
+
+    while let Some(field) = fields.next() {
+        if field.is_empty() {
+            continue;
+        }
+        if field.starts_with(':') {
+            let kind = change_kind_from_raw(field);
+            let (old_path, path) = if matches!(kind, ChangeKind::Renamed | ChangeKind::Copied) {
+                let (Some(old), Some(new)) = (fields.next(), fields.next()) else {
+                    break;
+                };
+                (Some(old), new)
+            } else {
+                let Some(path) = fields.next() else {
+                    break;
+                };
+                (None, path)
+            };
+            if let Some(&pos) = index.get(path) {
+                if kind == ChangeKind::Unmerged {
+                    files[pos].kind = ChangeKind::Unmerged;
+                }
+            } else {
+                let pos = files.len();
+                files.push(ChangedFile {
+                    path: path.to_string(),
+                    old_path: old_path.map(str::to_string),
+                    kind,
+                    added: None,
+                    removed: None,
+                    binary: false,
+                });
+                index.insert(path, pos);
+            }
+            continue;
+        }
+
+        let mut parts = field.splitn(3, '\t');
+        let (Some(added_str), Some(removed_str), Some(path_part)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let path = if path_part.is_empty() {
+            let (Some(_old), Some(new)) = (fields.next(), fields.next()) else {
+                break;
+            };
+            new
+        } else {
+            path_part
+        };
+        let Some(&pos) = index.get(path) else {
+            continue;
+        };
+        if added_str == "-" && removed_str == "-" {
+            files[pos].binary = true;
+            files[pos].added = None;
+            files[pos].removed = None;
+        } else if let (Ok(added), Ok(removed)) =
+            (added_str.parse::<u32>(), removed_str.parse::<u32>())
+        {
+            files[pos].binary = false;
+            files[pos].added = Some(added);
+            files[pos].removed = Some(removed);
+        }
+    }
+
+    files
+}
+
+pub fn parse_untracked_files(out: &str) -> Vec<ChangedFile> {
+    let Some(last_nul) = out.rfind('\0') else {
+        return Vec::new();
+    };
+    out[..last_nul]
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| ChangedFile {
+            path: path.to_string(),
+            old_path: None,
+            kind: ChangeKind::Untracked,
+            added: None,
+            removed: None,
+            binary: false,
+        })
+        .collect()
 }
 
 pub fn gh_pr_create_args(base: &str, head: &str, title: &str, body: &str) -> Vec<String> {
@@ -767,5 +976,356 @@ https://github.com/acme/heavyweight/pull/42\n";
             "fatal: '/tmp/wt' is not a working tree\n"
         ));
         assert!(!worktree_missing_error("fatal: permission denied"));
+    }
+
+    #[test]
+    fn changed_files_args_con_merge_base() {
+        assert_eq!(
+            changed_files_args(DiffTarget::MergeBase("origin/main")),
+            [
+                "diff",
+                "--raw",
+                "--numstat",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "--merge-base",
+                "origin/main",
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_files_args_con_head() {
+        assert_eq!(
+            changed_files_args(DiffTarget::Head),
+            [
+                "diff",
+                "--raw",
+                "--numstat",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "HEAD",
+            ]
+        );
+    }
+
+    #[test]
+    fn untracked_files_args_devuelve_ls_files() {
+        assert_eq!(
+            untracked_files_args(),
+            ["ls-files", "--others", "--exclude-standard", "-z"]
+        );
+    }
+
+    #[test]
+    fn file_diff_args_con_merge_base() {
+        let file = ChangedFile {
+            path: "a.rs".into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            added: Some(3),
+            removed: Some(1),
+            binary: false,
+        };
+        assert_eq!(
+            file_diff_args(DiffTarget::MergeBase("origin/main"), &file),
+            [
+                "--literal-pathspecs",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "--merge-base",
+                "origin/main",
+                "--",
+                "a.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn file_diff_args_con_head() {
+        let file = ChangedFile {
+            path: "a.rs".into(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            added: Some(3),
+            removed: Some(1),
+            binary: false,
+        };
+        assert_eq!(
+            file_diff_args(DiffTarget::Head, &file),
+            [
+                "--literal-pathspecs",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "HEAD",
+                "--",
+                "a.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn file_diff_args_con_ruta_anterior_incluye_old_path_antes() {
+        let file = ChangedFile {
+            path: "a.rs".into(),
+            old_path: Some("viejo.rs".into()),
+            kind: ChangeKind::Renamed,
+            added: Some(0),
+            removed: Some(0),
+            binary: false,
+        };
+        assert_eq!(
+            file_diff_args(DiffTarget::MergeBase("origin/main"), &file),
+            [
+                "--literal-pathspecs",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "--merge-base",
+                "origin/main",
+                "--",
+                "viejo.rs",
+                "a.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn file_diff_args_sin_seguimiento_usa_no_index_para_cualquier_target() {
+        let file = ChangedFile {
+            path: "a.rs".into(),
+            old_path: None,
+            kind: ChangeKind::Untracked,
+            added: None,
+            removed: None,
+            binary: false,
+        };
+        let esperado = [
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-index",
+            "--",
+            "/dev/null",
+            "a.rs",
+        ];
+        assert_eq!(
+            file_diff_args(DiffTarget::MergeBase("origin/main"), &file),
+            esperado
+        );
+        assert_eq!(file_diff_args(DiffTarget::Head, &file), esperado);
+    }
+
+    #[test]
+    fn parse_changed_files_ejemplo_real_completo() {
+        let salida = ":100644 100644 a470291 a470291 R100\0viejo.txt\0con espacio.txt\0:100644 100644 de98044 0000000 M\0uno.txt\u{0}0\t0\t\0viejo.txt\0con espacio.txt\u{0}2\t2\tuno.txt\0";
+        assert_eq!(
+            parse_changed_files(salida),
+            vec![
+                ChangedFile {
+                    path: "con espacio.txt".into(),
+                    old_path: Some("viejo.txt".into()),
+                    kind: ChangeKind::Renamed,
+                    added: Some(0),
+                    removed: Some(0),
+                    binary: false,
+                },
+                ChangedFile {
+                    path: "uno.txt".into(),
+                    old_path: None,
+                    kind: ChangeKind::Modified,
+                    added: Some(2),
+                    removed: Some(2),
+                    binary: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_changed_files_agregado_borrado_y_cambio_de_tipo() {
+        let salida = concat!(
+            ":000000 100644 0000000 1111111 A\0nuevo.rs\0",
+            ":100644 000000 2222222 0000000 D\0viejo.rs\0",
+            ":100644 120000 3333333 4444444 T\0enlace.txt\0",
+            ":100644 100644 5555555 6666666 C095\0orig.rs\0copia.rs\0",
+            "10\t0\tnuevo.rs\0",
+            "0\t5\tviejo.rs\0",
+            "1\t1\tenlace.txt\0",
+            "3\t1\t\0orig.rs\0copia.rs\0",
+        );
+        assert_eq!(
+            parse_changed_files(salida),
+            vec![
+                ChangedFile {
+                    path: "nuevo.rs".into(),
+                    old_path: None,
+                    kind: ChangeKind::Added,
+                    added: Some(10),
+                    removed: Some(0),
+                    binary: false,
+                },
+                ChangedFile {
+                    path: "viejo.rs".into(),
+                    old_path: None,
+                    kind: ChangeKind::Deleted,
+                    added: Some(0),
+                    removed: Some(5),
+                    binary: false,
+                },
+                ChangedFile {
+                    path: "enlace.txt".into(),
+                    old_path: None,
+                    kind: ChangeKind::TypeChanged,
+                    added: Some(1),
+                    removed: Some(1),
+                    binary: false,
+                },
+                ChangedFile {
+                    path: "copia.rs".into(),
+                    old_path: Some("orig.rs".into()),
+                    kind: ChangeKind::Copied,
+                    added: Some(3),
+                    removed: Some(1),
+                    binary: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_changed_files_binario() {
+        let salida = ":000000 100644 0000000 1111111 A\0imagen.png\0-\t-\timagen.png\0";
+        assert_eq!(
+            parse_changed_files(salida),
+            vec![ChangedFile {
+                path: "imagen.png".into(),
+                old_path: None,
+                kind: ChangeKind::Added,
+                added: None,
+                removed: None,
+                binary: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_changed_files_conflicto_u_y_m_de_la_misma_ruta() {
+        let u_primero = concat!(
+            ":000000 100644 0000000 0000000 U\0conflicto.rs\0",
+            ":100644 100644 1111111 0000000 M\0conflicto.rs\0",
+            "4\t2\tconflicto.rs\0",
+        );
+        let esperado = vec![ChangedFile {
+            path: "conflicto.rs".into(),
+            old_path: None,
+            kind: ChangeKind::Unmerged,
+            added: Some(4),
+            removed: Some(2),
+            binary: false,
+        }];
+        assert_eq!(parse_changed_files(u_primero), esperado);
+
+        let m_primero = concat!(
+            ":100644 100644 1111111 0000000 M\0conflicto.rs\0",
+            ":000000 100644 0000000 0000000 U\0conflicto.rs\0",
+            "4\t2\tconflicto.rs\0",
+        );
+        assert_eq!(parse_changed_files(m_primero), esperado);
+    }
+
+    #[test]
+    fn parse_changed_files_ruta_con_tab_y_ruta_que_empieza_con_dos_puntos() {
+        let salida = concat!(
+            ":100644 100644 1111111 2222222 M\0con\ttab.txt\0",
+            ":100644 100644 3333333 4444444 M\0:dos_puntos.txt\0",
+            "7\t3\tcon\ttab.txt\0",
+            "1\t0\t:dos_puntos.txt\0",
+        );
+        assert_eq!(
+            parse_changed_files(salida),
+            vec![
+                ChangedFile {
+                    path: "con\ttab.txt".into(),
+                    old_path: None,
+                    kind: ChangeKind::Modified,
+                    added: Some(7),
+                    removed: Some(3),
+                    binary: false,
+                },
+                ChangedFile {
+                    path: ":dos_puntos.txt".into(),
+                    old_path: None,
+                    kind: ChangeKind::Modified,
+                    added: Some(1),
+                    removed: Some(0),
+                    binary: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_changed_files_salida_vacia() {
+        assert_eq!(parse_changed_files(""), Vec::<ChangedFile>::new());
+        assert_eq!(parse_changed_files("\0"), Vec::<ChangedFile>::new());
+        assert_eq!(
+            parse_changed_files(":100644 100644 111 222 M"),
+            Vec::<ChangedFile>::new()
+        );
+    }
+
+    #[test]
+    fn parse_changed_files_todos_los_prefijos_sin_panico() {
+        let ejemplo = ":100644 100644 a470291 a470291 R100\0viejo.txt\0con espacio.txt\0:100644 100644 de98044 0000000 M\0uno.txt\u{0}0\t0\t\0viejo.txt\0con espacio.txt\u{0}2\t2\tuno.txt\0";
+        for i in 0..=ejemplo.len() {
+            if ejemplo.is_char_boundary(i) {
+                let _ = parse_changed_files(&ejemplo[..i]);
+            }
+        }
+    }
+
+    #[test]
+    fn parse_untracked_files_con_espacios_y_tildes() {
+        let salida = "archivo con espacio.txt\0\0diseño/canción ñandú.md\0cortado_sin_nul";
+        assert_eq!(
+            parse_untracked_files(salida),
+            vec![
+                ChangedFile {
+                    path: "archivo con espacio.txt".into(),
+                    old_path: None,
+                    kind: ChangeKind::Untracked,
+                    added: None,
+                    removed: None,
+                    binary: false,
+                },
+                ChangedFile {
+                    path: "diseño/canción ñandú.md".into(),
+                    old_path: None,
+                    kind: ChangeKind::Untracked,
+                    added: None,
+                    removed: None,
+                    binary: false,
+                },
+            ]
+        );
+        assert_eq!(parse_untracked_files(""), Vec::<ChangedFile>::new());
+        assert_eq!(
+            parse_untracked_files("sin_terminador"),
+            Vec::<ChangedFile>::new()
+        );
     }
 }
