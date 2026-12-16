@@ -1,6 +1,12 @@
-use hw_core::{AgentStatus, Task, TaskId, TaskStatus, WorkspaceId, WorkspaceView};
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::Path;
 
-use crate::task_close::{CloseKind, close_block_reason, confirm_message};
+use hw_core::{
+    AgentStatus, PaneId, Session, Task, TaskId, TaskStatus, Workspace, WorkspaceId, WorkspaceView,
+};
+
+use crate::task_close::{ALREADY_FINISHED, CloseKind, close_block_reason, confirm_message};
 use crate::{App, keys, view};
 
 pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
@@ -12,38 +18,107 @@ pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
     ("o", "Abrir el PR en GitHub"),
     ("n", "Nueva tarea"),
     ("p", "Ir a las terminales del proyecto"),
-    ("⌫  d", "Borrar tarea pendiente"),
-    ("c", "Cerrar la tarea (quita el worktree)"),
+    ("h", "Ver las terminadas o las abiertas"),
+    ("⌫  d", "Borrar una tarea pendiente o terminada"),
+    ("c", "Terminar la tarea"),
     ("x", "Descartar la tarea y sus cambios"),
 ];
 
 pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
-    ("l", "Lanzar la tarea con su descripción como prompt"),
-    ("a", "Abrir sin prompt"),
+    (
+        "l",
+        "Lanzar la tarea pendiente con su descripción como prompt",
+    ),
+    ("a", "Iniciar el agente sin prompt"),
+    ("c", "Terminar la tarea"),
+    ("o", "Abrir el PR"),
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskDetailAction {
+    Launch { with_prompt: bool },
+    Relaunch,
+    OpenAgent,
+    Ignore,
+}
+
+pub(crate) fn can_relaunch(task: &Task, missing_worktree: bool) -> bool {
+    missing_worktree
+        && task.use_worktree
+        && task.is_launched()
+        && task.worktree.is_some()
+        && task.branch.as_deref().is_some_and(|b| !b.is_empty())
+}
+
+pub(crate) fn worktree_to_check(task: &Task, skip: bool) -> Option<&Path> {
+    if skip || !task.use_worktree || !task.is_launched() {
+        return None;
+    }
+    task.worktree.as_deref()
+}
+
+pub(crate) fn decide_task_detail_action(
+    task: &Task,
+    busy: bool,
+    missing_worktree: bool,
+    with_prompt: bool,
+) -> TaskDetailAction {
+    if busy || task.status == TaskStatus::Closed {
+        return TaskDetailAction::Ignore;
+    }
+    if task.status == TaskStatus::Pending && task.worktree.is_none() {
+        return TaskDetailAction::Launch { with_prompt };
+    }
+    if with_prompt {
+        if can_relaunch(task, missing_worktree) {
+            return TaskDetailAction::Relaunch;
+        }
+        return TaskDetailAction::Ignore;
+    }
+    if !missing_worktree && task.has_workdir() {
+        return TaskDetailAction::OpenAgent;
+    }
+    TaskDetailAction::Ignore
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchAction {
     Launch,
+    Relaunch,
     AlreadyLaunched,
     Ignore,
 }
 
-pub(crate) fn decide_launch(task: &Task, launching: bool) -> LaunchAction {
-    if launching {
+pub(crate) fn decide_launch(task: &Task, busy: bool, missing_worktree: bool) -> LaunchAction {
+    if busy {
         return LaunchAction::Ignore;
     }
     if task.status == TaskStatus::Pending && task.worktree.is_none() {
         LaunchAction::Launch
+    } else if can_relaunch(task, missing_worktree) {
+        LaunchAction::Relaunch
     } else {
         LaunchAction::AlreadyLaunched
     }
 }
 
-pub(crate) fn task_detail_launch(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<bool> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailKey {
+    Launch { with_prompt: bool },
+    Finish,
+    OpenPr,
+}
+
+pub(crate) fn task_detail_key(
+    mods: u8,
+    key: Option<&str>,
+    text: Option<&str>,
+) -> Option<DetailKey> {
     match task_list_token(mods, key, text).as_deref() {
-        Some("l") => Some(true),
-        Some("a") => Some(false),
+        Some("l") => Some(DetailKey::Launch { with_prompt: true }),
+        Some("a") => Some(DetailKey::Launch { with_prompt: false }),
+        Some("c") => Some(DetailKey::Finish),
+        Some("o") => Some(DetailKey::OpenPr),
         _ => None,
     }
 }
@@ -77,21 +152,135 @@ pub(crate) fn close_kind_for(token: Option<&str>) -> Option<CloseKind> {
     }
 }
 
+pub(crate) fn main_tab_agent_status(
+    task: &Task,
+    pane_status: impl Fn(PaneId) -> Option<AgentStatus>,
+) -> Option<AgentStatus> {
+    let tab = task.tabs.iter().find(|t| Some(t.id) == task.main_tab)?;
+    view::most_urgent(tab.tree.leaves().into_iter().filter_map(pane_status))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListScope {
+    Project(WorkspaceId),
+    Dashboard,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct TaskListState {
     pub selected: Option<TaskId>,
     pub pending_delete: Option<TaskId>,
     pub(crate) pending_close: Option<(TaskId, CloseKind)>,
-    workspace: Option<WorkspaceId>,
+    scope: Option<ListScope>,
+    in_list: bool,
+    missing_worktrees: HashSet<TaskId>,
+    show_finished: bool,
+    next_finished: Option<bool>,
+    viewing_finished: bool,
+    scroll: usize,
+    max_scroll: usize,
+    wheel_rows: f32,
+    reveal: bool,
+}
+
+pub(crate) fn first_visible_row(
+    capacity: usize,
+    scroll: usize,
+    reveal: Option<(usize, usize)>,
+) -> usize {
+    let Some((first, last)) = reveal.filter(|_| capacity > 0) else {
+        return scroll;
+    };
+    scroll.max((last + 1).saturating_sub(capacity)).min(first)
 }
 
 impl TaskListState {
     pub(crate) fn new(workspace: Option<WorkspaceId>) -> Self {
         Self {
-            selected: None,
-            pending_delete: None,
-            pending_close: None,
-            workspace,
+            scope: workspace.map(ListScope::Project),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn show_finished(&self) -> bool {
+        self.show_finished
+    }
+
+    pub(crate) fn open_next_in(&mut self, finished: bool) {
+        self.next_finished = Some(finished);
+    }
+
+    pub(crate) fn set_show_finished(&mut self, show: bool) {
+        self.show_finished = show;
+        self.pending_delete = None;
+        self.pending_close = None;
+        self.scroll_to_top();
+    }
+
+    pub(crate) fn select(&mut self, id: Option<TaskId>) {
+        self.selected = id;
+        self.reveal = true;
+    }
+
+    fn scroll_to_top(&mut self) {
+        self.scroll = 0;
+        self.wheel_rows = 0.0;
+        self.reveal = true;
+    }
+
+    pub(crate) fn scroll_by(&mut self, rows: f32) -> bool {
+        self.wheel_rows += rows;
+        let whole = self.wheel_rows.trunc();
+        self.wheel_rows -= whole;
+        let next = (self.scroll as f32 + whole).clamp(0.0, self.max_scroll as f32) as usize;
+        let changed = next != self.scroll;
+        self.scroll = next;
+        changed
+    }
+
+    pub(crate) fn visible_rows(
+        &mut self,
+        total: usize,
+        capacity: usize,
+        selected: Option<(usize, usize)>,
+    ) -> Range<usize> {
+        self.max_scroll = total.saturating_sub(capacity);
+        let reveal = selected.filter(|_| std::mem::take(&mut self.reveal));
+        self.scroll = first_visible_row(capacity, self.scroll.min(self.max_scroll), reveal);
+        self.scroll..(self.scroll + capacity).min(total)
+    }
+
+    pub(crate) fn is_missing(&self, id: TaskId) -> bool {
+        self.missing_worktrees.contains(&id)
+    }
+
+    pub(crate) fn mark_missing(&mut self, id: TaskId) -> bool {
+        self.missing_worktrees.insert(id)
+    }
+
+    pub(crate) fn clear_missing(&mut self, id: TaskId) -> bool {
+        self.missing_worktrees.remove(&id)
+    }
+
+    pub(crate) fn refresh_missing_worktrees<'a>(
+        &mut self,
+        tasks: impl IntoIterator<Item = &'a Task>,
+        skip: impl Fn(TaskId) -> bool,
+        mut is_dir: impl FnMut(&Path) -> bool,
+    ) {
+        for task in tasks {
+            if skip(task.id) {
+                continue;
+            }
+            let Some(path) = worktree_to_check(task, false) else {
+                self.missing_worktrees.remove(&task.id);
+                continue;
+            };
+            if is_dir(path) {
+                self.missing_worktrees.remove(&task.id);
+            } else {
+                self.missing_worktrees.insert(task.id);
+            }
         }
     }
 
@@ -109,7 +298,7 @@ impl TaskListState {
             None => ids[0],
         };
         let changed = self.selected != Some(next);
-        self.selected = Some(next);
+        self.select(Some(next));
         changed
     }
 
@@ -118,7 +307,8 @@ impl TaskListState {
     }
 
     pub(crate) fn request_delete(&mut self, task: &Task) -> DeleteStep {
-        if task.status != TaskStatus::Pending || task.worktree.is_some() {
+        let unlaunched = task.status == TaskStatus::Pending && task.worktree.is_none();
+        if !unlaunched && !task.is_closed() {
             self.pending_delete = None;
             return DeleteStep::NotDeletable;
         }
@@ -127,14 +317,25 @@ impl TaskListState {
             return DeleteStep::Confirm(task.id);
         }
         self.pending_delete = Some(task.id);
-        DeleteStep::Arm(format!("⌫ otra vez para borrar «{}»", task.title))
+        let place = if task.is_closed() {
+            " del historial"
+        } else {
+            ""
+        };
+        DeleteStep::Arm(format!("⌫ otra vez para borrar «{}»{place}", task.title))
     }
 
     pub(crate) fn cancel_close(&mut self) -> bool {
         self.pending_close.take().is_some()
     }
 
-    pub(crate) fn request_close(&mut self, task: &Task, kind: CloseKind, busy: bool) -> CloseStep {
+    pub(crate) fn request_close(
+        &mut self,
+        task: &Task,
+        kind: CloseKind,
+        busy: bool,
+        main_agent: Option<AgentStatus>,
+    ) -> CloseStep {
         if let Some(reason) = close_block_reason(task, kind, busy) {
             self.pending_close = None;
             return CloseStep::NotAllowed(reason);
@@ -144,16 +345,101 @@ impl TaskListState {
             return CloseStep::Confirm(task.id, kind);
         }
         self.pending_close = Some((task.id, kind));
-        CloseStep::Arm(confirm_message(kind, &task.title))
+        CloseStep::Arm(confirm_message(kind, task, main_agent, kind.repeat_key()))
     }
 
-    pub(crate) fn sync_context(&mut self, workspace: Option<WorkspaceId>, in_list: bool) {
-        if !in_list || self.workspace != workspace {
+    pub(crate) fn sync_context(
+        &mut self,
+        scope: Option<ListScope>,
+        view: Option<WorkspaceView>,
+        viewing_finished: bool,
+    ) -> bool {
+        let in_list = view == Some(WorkspaceView::List);
+        let scope_changed = self.scope != scope;
+        let opened = in_list && scope.is_some() && (!self.in_list || scope_changed);
+        if !in_list || scope_changed {
             self.pending_delete = None;
             self.pending_close = None;
-            self.workspace = workspace;
+        }
+        if let Some(WorkspaceView::Task(id)) = view {
+            self.selected = Some(id);
+        } else if scope_changed && scope != Some(ListScope::Dashboard) {
+            self.selected = None;
+        }
+        let next_finished = self.next_finished.take();
+        if opened {
+            self.show_finished = next_finished.unwrap_or(self.viewing_finished && !scope_changed);
+            self.scroll_to_top();
+        } else if in_list
+            && let Some(finished) = next_finished
+            && self.show_finished != finished
+        {
+            self.set_show_finished(finished);
+        }
+        self.viewing_finished = viewing_finished;
+        self.scope = scope;
+        self.in_list = in_list;
+        opened
+    }
+}
+
+pub(crate) type VisibleTask<'a> = (&'a Task, Option<AgentStatus>);
+pub(crate) type TaskGroup<'a> = (usize, Vec<VisibleTask<'a>>);
+
+fn sorted_workspace_tasks<'a>(
+    ws: &'a Workspace,
+    show_finished: bool,
+    status: &impl Fn(&Task) -> Option<AgentStatus>,
+) -> Vec<VisibleTask<'a>> {
+    if show_finished {
+        hw_core::sort_finished(&ws.tasks)
+            .into_iter()
+            .map(|t| (t, None))
+            .collect()
+    } else {
+        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, status(t))))
+    }
+}
+
+pub(crate) fn session_task_groups(
+    session: &Session,
+    show_finished: bool,
+    status: impl Fn(&Task) -> Option<AgentStatus>,
+) -> Vec<TaskGroup<'_>> {
+    if session.dashboard {
+        session
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ws)| {
+                let tasks = sorted_workspace_tasks(ws, show_finished, &status);
+                (!tasks.is_empty()).then_some((i, tasks))
+            })
+            .collect()
+    } else {
+        let Some(ws) = session.workspaces.get(session.active) else {
+            return Vec::new();
+        };
+        let tasks = sorted_workspace_tasks(ws, show_finished, &status);
+        if tasks.is_empty() {
+            Vec::new()
+        } else {
+            vec![(session.active, tasks)]
         }
     }
+}
+
+pub(crate) fn open_principal_in_session(session: &mut Session, selected: Option<TaskId>) {
+    if session.dashboard
+        && let Some(id) = selected
+        && let Some(wi) = session
+            .workspaces
+            .iter()
+            .position(|w| w.tasks.iter().any(|t| t.id == id))
+    {
+        session.activate_workspace(wi);
+    }
+    session.set_view(WorkspaceView::Principal);
 }
 
 fn task_list_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<String> {
@@ -168,12 +454,17 @@ fn task_list_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<St
 
 impl App {
     pub(crate) fn in_task_list(&self) -> bool {
-        self.session
-            .active_workspace()
-            .is_some_and(|w| w.view == WorkspaceView::List)
+        self.session.dashboard
+            || self
+                .session
+                .active_workspace()
+                .is_some_and(|w| w.view == WorkspaceView::List)
     }
 
     pub(crate) fn empty_task_view(&self) -> Option<TaskId> {
+        if self.session.dashboard {
+            return None;
+        }
         let ws = self.session.active_workspace()?;
         match ws.view {
             WorkspaceView::Task(id) if ws.active_tab().is_none() => Some(id),
@@ -188,8 +479,34 @@ impl App {
         key: Option<&str>,
         text: Option<&str>,
     ) {
-        if let Some(with_prompt) = task_detail_launch(mods, key, text) {
-            self.launch_task(id, with_prompt);
+        let with_prompt = match task_detail_key(mods, key, text) {
+            Some(DetailKey::Launch { with_prompt }) => with_prompt,
+            Some(DetailKey::Finish) => {
+                self.request_finish_task(id, CloseKind::Close.repeat_key());
+                return;
+            }
+            Some(DetailKey::OpenPr) => {
+                self.open_task_pr(id);
+                return;
+            }
+            None => return,
+        };
+        let busy = self.task_busy(id);
+        let missing = self.task_list.is_missing(id);
+        let Some(task) = self.session.task(id) else {
+            return;
+        };
+        match decide_task_detail_action(task, busy, missing, with_prompt) {
+            TaskDetailAction::Launch { with_prompt } => {
+                self.launch_task(id, with_prompt);
+            }
+            TaskDetailAction::Relaunch => {
+                self.relaunch_task(id);
+            }
+            TaskDetailAction::OpenAgent => {
+                self.open_task_agent(id);
+            }
+            TaskDetailAction::Ignore => {}
         }
     }
 
@@ -204,17 +521,58 @@ impl App {
         )
     }
 
-    pub(crate) fn visible_tasks(&self) -> Vec<(&Task, Option<AgentStatus>)> {
-        let Some(ws) = self.session.active_workspace() else {
-            return Vec::new();
-        };
-        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, self.task_live_status(t))))
+    pub(crate) fn task_groups(&self) -> Vec<TaskGroup<'_>> {
+        session_task_groups(&self.session, self.task_list.show_finished, |t| {
+            self.task_live_status(t)
+        })
+    }
+
+    pub(crate) fn visible_tasks(&self) -> Vec<VisibleTask<'_>> {
+        self.task_groups()
+            .into_iter()
+            .flat_map(|(_, tasks)| tasks)
+            .collect()
+    }
+
+    pub(crate) fn toggle_finished_tasks(&mut self) {
+        if !self.in_task_list() {
+            return;
+        }
+        self.task_list
+            .set_show_finished(!self.task_list.show_finished);
+        let first = self.visible_tasks().first().map(|(t, _)| t.id);
+        self.task_list.select(first);
+        self.after_layout_change();
     }
 
     pub(crate) fn prune_task_list(&mut self) {
-        let ws_id = self.session.active_workspace().map(|w| w.id);
-        let in_list = self.in_task_list();
-        self.task_list.sync_context(ws_id, in_list);
+        let (scope, view) = if self.session.dashboard {
+            (Some(ListScope::Dashboard), Some(WorkspaceView::List))
+        } else {
+            match self.session.active_workspace() {
+                Some(ws) => (Some(ListScope::Project(ws.id)), Some(ws.view)),
+                None => (None, None),
+            }
+        };
+        let viewing_finished = self
+            .viewed_task()
+            .and_then(|id| self.session.task(id))
+            .is_some_and(Task::is_closed);
+        if self.task_list.sync_context(scope, view, viewing_finished) {
+            let launches = &self.launches;
+            let close_ops = &self.close_ops;
+            let skip = |id| launches.is_launching(id) || close_ops.is_closing(id);
+            if self.session.dashboard {
+                self.task_list.refresh_missing_worktrees(
+                    self.session.workspaces.iter().flat_map(|w| &w.tasks),
+                    skip,
+                    Path::is_dir,
+                );
+            } else if let Some(ws) = self.session.active_workspace() {
+                self.task_list
+                    .refresh_missing_worktrees(&ws.tasks, skip, Path::is_dir);
+            }
+        }
     }
 
     pub(crate) fn toggle_task_list(&mut self) {
@@ -223,16 +581,30 @@ impl App {
         }
     }
 
+    pub(crate) fn open_dashboard(&mut self) {
+        if !self.session.dashboard && self.session.toggle_dashboard() {
+            self.after_layout_change();
+        }
+    }
+
+    pub(crate) fn open_dashboard_project(&mut self, i: usize) {
+        if i < self.session.workspaces.len() {
+            self.session.activate_workspace(i);
+            self.session.set_view(WorkspaceView::List);
+            self.after_layout_change();
+        }
+    }
+
     pub(crate) fn open_task(&mut self, id: TaskId) {
-        if self.visible_tasks().iter().any(|(t, _)| t.id == id) {
-            self.task_list.selected = Some(id);
-            self.session.set_view(WorkspaceView::Task(id));
+        if self.session.open_task_view(id) {
+            self.task_list.select(Some(id));
             self.after_layout_change();
         }
     }
 
     pub(crate) fn open_principal(&mut self) {
-        self.session.set_view(WorkspaceView::Principal);
+        let selected = self.selected_visible_task();
+        open_principal_in_session(&mut self.session, selected);
         self.after_layout_change();
     }
 
@@ -249,7 +621,14 @@ impl App {
         let Some(token) = token else {
             return;
         };
+        if self.task_list.show_finished && matches!(token.as_str(), "l" | "r" | "v" | "c" | "x") {
+            if self.selected_visible_task().is_some() {
+                self.toast(ALREADY_FINISHED);
+            }
+            return;
+        }
         match token.as_str() {
+            "h" => self.toggle_finished_tasks(),
             "up" | "k" => {
                 let ids: Vec<TaskId> = self
                     .visible_tasks()
@@ -273,8 +652,8 @@ impl App {
             "enter" => {
                 if let Some(id) = self.task_list.selected
                     && self.visible_tasks().iter().any(|(t, _)| t.id == id)
+                    && self.session.open_task_view(id)
                 {
-                    self.session.set_view(WorkspaceView::Task(id));
                     self.after_layout_change();
                 }
             }
@@ -295,10 +674,7 @@ impl App {
                 }
             }
             "n" => self.open_task_modal(),
-            "p" => {
-                self.session.set_view(WorkspaceView::Principal);
-                self.after_layout_change();
-            }
+            "p" => self.open_principal(),
             "backspace" | "d" => self.delete_selected_task(),
             "c" | "x" => {
                 if let Some(kind) = close_kind {
@@ -309,7 +685,7 @@ impl App {
         }
     }
 
-    fn selected_visible_task(&self) -> Option<TaskId> {
+    pub(crate) fn selected_visible_task(&self) -> Option<TaskId> {
         let id = self.task_list.selected?;
         self.visible_tasks()
             .iter()
@@ -324,13 +700,17 @@ impl App {
         if !self.visible_tasks().iter().any(|(t, _)| t.id == id) {
             return;
         }
-        let launching = self.is_launching(id);
+        let busy = self.task_busy(id);
+        let missing = self.task_list.is_missing(id);
         let Some(task) = self.session.task(id) else {
             return;
         };
-        match decide_launch(task, launching) {
+        match decide_launch(task, busy, missing) {
             LaunchAction::Launch => {
                 self.launch_task(id, true);
+            }
+            LaunchAction::Relaunch => {
+                self.relaunch_task(id);
             }
             LaunchAction::AlreadyLaunched => {
                 self.toast("La tarea ya está lanzada");
@@ -350,7 +730,8 @@ impl App {
                 self.task_list.cancel_close();
                 return;
             };
-            self.task_list.request_close(task, kind, busy)
+            let main_agent = self.main_agent_status(task);
+            self.task_list.request_close(task, kind, busy, main_agent)
         };
         match step {
             CloseStep::NotAllowed(msg) => self.toast(msg),
@@ -372,10 +753,10 @@ impl App {
             .into_iter()
             .map(|(t, _)| t.id)
             .collect();
-        let Some(idx) = ids.iter().position(|&id| id == sel) else {
+        if !ids.contains(&sel) {
             self.task_list.cancel_delete();
             return;
-        };
+        }
         let step = {
             let Some(task) = self.session.task(sel) else {
                 self.task_list.cancel_delete();
@@ -385,20 +766,18 @@ impl App {
         };
         match step {
             DeleteStep::NotDeletable => {
-                self.toast("Por ahora solo se pueden borrar tareas pendientes");
+                self.toast("Solo se pueden borrar tareas pendientes o terminadas");
             }
             DeleteStep::Arm(msg) => {
                 self.toast(msg);
             }
             DeleteStep::Confirm(id) => {
                 if self.session.remove_task(id).is_some() {
-                    self.task_list.selected = ids
-                        .get(idx + 1)
-                        .or_else(|| idx.checked_sub(1).and_then(|i| ids.get(i)))
-                        .copied();
+                    self.task_list.clear_missing(id);
+                    self.task_list.select(neighbor_after_removal(&ids, id));
                     self.toast = None;
-                    self.schedule_save();
-                    self.needs_redraw = true;
+                    self.places.forget_task(id);
+                    self.after_layout_change();
                 }
             }
         }
@@ -492,62 +871,529 @@ mod tests {
         let mut st = TaskListState::new(Some(ws1));
 
         st.pending_delete = Some(TaskId(7));
-        st.sync_context(Some(ws1), true);
+        st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false,
+        );
         assert_eq!(st.pending_delete, Some(TaskId(7)));
 
-        st.sync_context(Some(ws2), true);
+        st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::List),
+            false,
+        );
         assert_eq!(st.pending_delete, None);
 
         st.pending_delete = Some(TaskId(8));
-        st.sync_context(Some(ws2), false);
+        st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::Principal),
+            false,
+        );
         assert_eq!(st.pending_delete, None);
     }
 
     #[test]
-    fn lanzar_con_l_segun_estado_worktree_y_en_curso() {
+    fn sync_context_detecta_apertura_y_cambio_de_proyecto() {
+        let ws1 = WorkspaceId(1);
+        let ws2 = WorkspaceId(2);
+        let mut st = TaskListState::new(Some(ws1));
+
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Principal),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Principal),
+            false
+        ));
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::List),
+            false
+        ));
+
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Principal),
+            false
+        ));
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+
+        assert!(!st.sync_context(None, None, false));
+        assert!(!st.sync_context(None, Some(WorkspaceView::List), false));
+    }
+
+    #[test]
+    fn las_terminadas_se_ven_al_volver_de_su_ficha_y_no_al_abrir_la_lista() {
+        let ws1 = Some(ListScope::Project(WorkspaceId(1)));
+        let ws2 = Some(ListScope::Project(WorkspaceId(2)));
+        let list = Some(WorkspaceView::List);
+        let task = Some(WorkspaceView::Task(TaskId(9)));
+        let mut st = TaskListState::new(Some(WorkspaceId(1)));
+        st.sync_context(ws1, list, false);
+        assert!(!st.show_finished());
+
+        st.set_show_finished(true);
+        st.sync_context(ws1, list, false);
+        assert!(st.show_finished());
+
+        st.sync_context(ws1, task, true);
+        assert!(st.sync_context(ws1, list, false));
+        assert!(st.show_finished());
+        assert_eq!(st.selected, Some(TaskId(9)));
+
+        st.sync_context(ws1, Some(WorkspaceView::Principal), false);
+        st.sync_context(ws1, list, false);
+        assert!(!st.show_finished());
+
+        st.set_show_finished(true);
+        st.sync_context(ws2, list, false);
+        assert!(!st.show_finished());
+
+        st.sync_context(ws2, task, true);
+        st.sync_context(ws1, list, false);
+        assert!(!st.show_finished());
+    }
+
+    #[test]
+    fn una_terminada_se_borra_del_historial_en_dos_pasos() {
+        let closed = launched(7, "Hecha", TaskStatus::Closed);
+        let mut st = TaskListState::default();
+        assert_eq!(
+            st.request_delete(&closed),
+            DeleteStep::Arm("⌫ otra vez para borrar «Hecha» del historial".into())
+        );
+        assert_eq!(st.request_delete(&closed), DeleteStep::Confirm(TaskId(7)));
+    }
+
+    #[test]
+    fn la_fila_visible_solo_se_mueve_lo_necesario() {
+        assert_eq!(first_visible_row(4, 3, None), 3);
+        assert_eq!(first_visible_row(4, 3, Some((5, 5))), 3);
+        assert_eq!(first_visible_row(4, 3, Some((1, 1))), 1);
+        assert_eq!(first_visible_row(4, 3, Some((7, 7))), 4);
+        assert_eq!(first_visible_row(4, 6, Some((4, 5))), 4);
+        assert_eq!(first_visible_row(1, 0, Some((4, 5))), 4);
+        assert_eq!(first_visible_row(0, 2, Some((7, 7))), 2);
+    }
+
+    #[test]
+    fn la_rueda_desplaza_y_la_seleccion_se_revela_una_vez() {
+        let mut st = TaskListState::default();
+        assert_eq!(st.visible_rows(10, 4, None), 0..4);
+        assert!(!st.scroll_by(0.6));
+        assert!(st.scroll_by(0.6));
+        assert_eq!(st.visible_rows(10, 4, None), 1..5);
+        assert!(st.scroll_by(50.0));
+        assert_eq!(st.visible_rows(10, 4, None), 6..10);
+        assert!(!st.scroll_by(3.0));
+
+        let ids: Vec<TaskId> = (0..10).map(TaskId).collect();
+        st.move_selection(&ids, 1);
+        assert_eq!(st.visible_rows(10, 4, Some((0, 0))), 0..4);
+        assert!(st.scroll_by(5.0));
+        assert_eq!(st.visible_rows(10, 4, Some((0, 0))), 5..9);
+        assert_eq!(st.visible_rows(2, 4, Some((0, 0))), 0..2);
+        assert_eq!(st.visible_rows(5, 0, Some((2, 2))).len(), 0);
+
+        st.visible_rows(10, 4, None);
+        st.scroll_by(9.0);
+        st.set_show_finished(true);
+        assert_eq!(st.visible_rows(10, 4, None), 0..4);
+    }
+
+    #[test]
+    fn sync_context_actualiza_seleccion_al_entrar_a_tarea_y_al_cambiar_proyecto() {
+        let ws1 = WorkspaceId(1);
+        let ws2 = WorkspaceId(2);
+        let mut st = TaskListState::new(Some(ws1));
+        st.selected = Some(TaskId(10));
+        st.pending_delete = Some(TaskId(10));
+        st.pending_close = Some((TaskId(10), CloseKind::Close));
+
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Task(TaskId(20))),
+            false
+        ));
+        assert_eq!(st.selected, Some(TaskId(20)));
+        assert_eq!(st.pending_delete, None);
+        assert_eq!(st.pending_close, None);
+
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert_eq!(st.selected, Some(TaskId(20)));
+
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::Task(TaskId(30))),
+            false
+        ));
+        assert_eq!(st.selected, Some(TaskId(30)));
+
+        assert!(st.sync_context(
+            Some(ListScope::Project(ws2)),
+            Some(WorkspaceView::List),
+            false
+        ));
+        assert_eq!(st.selected, Some(TaskId(30)));
+
+        assert!(!st.sync_context(
+            Some(ListScope::Project(ws1)),
+            Some(WorkspaceView::Principal),
+            false
+        ));
+        assert_eq!(st.selected, None);
+    }
+
+    #[test]
+    fn sync_context_entre_sin_lista_proyecto_y_vista_global() {
+        let p1 = Some(ListScope::Project(WorkspaceId(1)));
+        let p2 = Some(ListScope::Project(WorkspaceId(2)));
+        let dash = Some(ListScope::Dashboard);
+        let list = Some(WorkspaceView::List);
+        let principal = Some(WorkspaceView::Principal);
+        let mut st = TaskListState::new(Some(WorkspaceId(1)));
+
+        assert!(st.sync_context(p1, list, false));
+        st.selected = Some(TaskId(10));
+        st.pending_delete = Some(TaskId(10));
+        st.pending_close = Some((TaskId(10), CloseKind::Close));
+
+        assert!(st.sync_context(dash, list, false));
+        assert_eq!(st.selected, Some(TaskId(10)));
+        assert_eq!(st.pending_delete, None);
+        assert_eq!(st.pending_close, None);
+
+        st.set_show_finished(true);
+        st.pending_delete = Some(TaskId(10));
+        assert!(!st.sync_context(dash, list, false));
+        assert_eq!(st.selected, Some(TaskId(10)));
+        assert_eq!(st.pending_delete, Some(TaskId(10)));
+        assert!(st.show_finished());
+
+        assert!(!st.sync_context(p2, Some(WorkspaceView::Task(TaskId(25))), false));
+        assert_eq!(st.selected, Some(TaskId(25)));
+        assert_eq!(st.pending_delete, None);
+
+        assert!(st.sync_context(dash, list, false));
+        assert_eq!(st.selected, Some(TaskId(25)));
+        assert!(!st.show_finished());
+
+        assert!(st.sync_context(p1, list, false));
+        assert_eq!(st.selected, None);
+
+        st.selected = Some(TaskId(11));
+        assert!(!st.sync_context(p1, principal, false));
+        assert!(st.sync_context(dash, list, false));
+        assert_eq!(st.selected, Some(TaskId(11)));
+
+        assert!(!st.sync_context(None, None, false));
+        assert_eq!(st.selected, None);
+        assert!(st.sync_context(dash, list, false));
+    }
+
+    #[test]
+    fn grupos_de_tareas_por_proyecto_y_vista_global() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/a"));
+        session.add_workspace(PathBuf::from("/tmp/b"));
+        session.add_workspace(PathBuf::from("/tmp/c"));
+
+        let t_a = session
+            .add_task_to(session.workspaces[0].id, "A".into(), String::new(), 10)
+            .unwrap();
+        let t_c_open = session
+            .add_task_to(session.workspaces[2].id, "C1".into(), String::new(), 20)
+            .unwrap();
+        let t_c_closed = session
+            .add_task_to(session.workspaces[2].id, "C2".into(), String::new(), 30)
+            .unwrap();
+        session.task_mut(t_c_closed).unwrap().status = TaskStatus::Closed;
+
+        session.activate_workspace(0);
+        let groups = session_task_groups(&session, false, |_| None);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, 0);
+        assert_eq!(
+            groups[0].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
+            vec![t_a]
+        );
+
+        session.activate_workspace(1);
+        assert!(session_task_groups(&session, false, |_| None).is_empty());
+
+        assert!(session.toggle_dashboard());
+        let groups = session_task_groups(&session, false, |_| None);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, 0);
+        assert_eq!(
+            groups[0].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
+            vec![t_a]
+        );
+        assert_eq!(groups[1].0, 2);
+        assert_eq!(
+            groups[1].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
+            vec![t_c_open]
+        );
+
+        let finished = session_task_groups(&session, true, |_| None);
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].0, 2);
+        assert_eq!(
+            finished[0].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
+            vec![t_c_closed]
+        );
+    }
+
+    #[test]
+    fn abrir_principal_en_vista_global_usa_proyecto_de_la_seleccion_o_activo() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/a"));
+        session.add_workspace(PathBuf::from("/tmp/b"));
+        let t_b = session
+            .add_task_to(session.workspaces[1].id, "B".into(), String::new(), 10)
+            .unwrap();
+        session.activate_workspace(0);
+        session.set_view(WorkspaceView::List);
+        assert!(session.toggle_dashboard());
+
+        open_principal_in_session(&mut session, Some(t_b));
+        assert!(!session.dashboard);
+        assert_eq!(session.active, 1);
+        assert_eq!(
+            session.active_workspace().unwrap().view,
+            WorkspaceView::Principal
+        );
+
+        session.activate_workspace(0);
+        session.set_view(WorkspaceView::List);
+        assert!(session.toggle_dashboard());
+        open_principal_in_session(&mut session, None);
+        assert!(!session.dashboard);
+        assert_eq!(session.active, 0);
+        assert_eq!(
+            session.active_workspace().unwrap().view,
+            WorkspaceView::Principal
+        );
+    }
+
+    #[test]
+    fn seleccion_y_actualizacion_de_worktrees_faltantes() {
+        let mut active_ok = Task::new(TaskId(1), "Activa ok".into(), String::new(), 10);
+        active_ok.status = TaskStatus::Active;
+        active_ok.worktree = Some(PathBuf::from("/tmp/wt/ok"));
+
+        let mut active_missing = Task::new(TaskId(2), "Activa falta".into(), String::new(), 20);
+        active_missing.status = TaskStatus::Active;
+        active_missing.worktree = Some(PathBuf::from("/tmp/wt/missing-active"));
+
+        let mut with_pr_missing = Task::new(TaskId(3), "PR falta".into(), String::new(), 30);
+        with_pr_missing.status = TaskStatus::WithPr;
+        with_pr_missing.worktree = Some(PathBuf::from("/tmp/wt/missing-pr"));
+
+        let mut pending_with_wt = Task::new(TaskId(4), "Pendiente".into(), String::new(), 40);
+        pending_with_wt.worktree = Some(PathBuf::from("/tmp/wt/pending"));
+
+        let mut closed_with_wt = Task::new(TaskId(5), "Cerrada".into(), String::new(), 50);
+        closed_with_wt.status = TaskStatus::Closed;
+        closed_with_wt.worktree = Some(PathBuf::from("/tmp/wt/closed"));
+
+        let mut active_no_wt = Task::new(TaskId(6), "Sin ruta".into(), String::new(), 60);
+        active_no_wt.status = TaskStatus::Active;
+
+        let mut launching_missing = Task::new(TaskId(7), "Lanzando".into(), String::new(), 70);
+        launching_missing.status = TaskStatus::Active;
+        launching_missing.worktree = Some(PathBuf::from("/tmp/wt/launching"));
+
+        let mut closing_missing = Task::new(TaskId(8), "Cerrando".into(), String::new(), 80);
+        closing_missing.status = TaskStatus::WithPr;
+        closing_missing.worktree = Some(PathBuf::from("/tmp/wt/closing"));
+
+        assert_eq!(
+            worktree_to_check(&active_ok, false),
+            Some(Path::new("/tmp/wt/ok"))
+        );
+        assert_eq!(worktree_to_check(&active_ok, true), None);
+        assert_eq!(
+            worktree_to_check(&with_pr_missing, false),
+            Some(Path::new("/tmp/wt/missing-pr"))
+        );
+        assert_eq!(worktree_to_check(&pending_with_wt, false), None);
+        assert_eq!(worktree_to_check(&closed_with_wt, false), None);
+        assert_eq!(worktree_to_check(&active_no_wt, false), None);
+
+        let tasks = [
+            active_ok,
+            active_missing,
+            with_pr_missing,
+            pending_with_wt,
+            closed_with_wt,
+            active_no_wt,
+            launching_missing,
+            closing_missing,
+        ];
+
+        let mut st = TaskListState::default();
+        st.mark_missing(TaskId(1));
+        st.mark_missing(TaskId(5));
+        st.mark_missing(TaskId(7));
+        st.mark_missing(TaskId(99));
+
+        let mut checked = Vec::new();
+        st.refresh_missing_worktrees(
+            &tasks,
+            |id| matches!(id, TaskId(7) | TaskId(8)),
+            |path| {
+                checked.push(path.to_path_buf());
+                path == Path::new("/tmp/wt/ok")
+            },
+        );
+
+        assert_eq!(
+            checked,
+            vec![
+                PathBuf::from("/tmp/wt/ok"),
+                PathBuf::from("/tmp/wt/missing-active"),
+                PathBuf::from("/tmp/wt/missing-pr"),
+            ]
+        );
+        assert!(!st.is_missing(TaskId(1)));
+        assert!(st.is_missing(TaskId(2)));
+        assert!(st.is_missing(TaskId(3)));
+        assert!(!st.is_missing(TaskId(4)));
+        assert!(!st.is_missing(TaskId(5)));
+        assert!(!st.is_missing(TaskId(6)));
+        assert!(st.is_missing(TaskId(7)));
+        assert!(!st.is_missing(TaskId(8)));
+        assert!(st.is_missing(TaskId(99)));
+    }
+
+    #[test]
+    fn lanzar_con_l_segun_estado_worktree_marca_y_en_curso() {
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         let mut active = Task::new(TaskId(2), "Activa".into(), String::new(), 20);
         active.status = TaskStatus::Active;
+        active.worktree = Some(PathBuf::from("/tmp/wt/active"));
+        active.branch = Some("hw/activa".into());
         let mut with_pr = Task::new(TaskId(3), "Con PR".into(), String::new(), 30);
         with_pr.status = TaskStatus::WithPr;
+        with_pr.worktree = Some(PathBuf::from("/tmp/wt/pr"));
+        with_pr.branch = Some("hw/con-pr".into());
         let mut closed = Task::new(TaskId(4), "Cerrada".into(), String::new(), 40);
         closed.status = TaskStatus::Closed;
+        closed.worktree = Some(PathBuf::from("/tmp/wt/closed"));
+        closed.branch = Some("hw/cerrada".into());
         let mut with_wt = Task::new(TaskId(5), "Con worktree".into(), String::new(), 50);
         with_wt.worktree = Some(PathBuf::from("/tmp/wt"));
+        with_wt.branch = Some("hw/wt".into());
+        let mut active_no_branch = Task::new(TaskId(6), "Sin rama".into(), String::new(), 60);
+        active_no_branch.status = TaskStatus::Active;
+        active_no_branch.worktree = Some(PathBuf::from("/tmp/wt/no-branch"));
+        let mut active_no_wt = Task::new(TaskId(7), "Sin wt".into(), String::new(), 70);
+        active_no_wt.status = TaskStatus::Active;
+        active_no_wt.branch = Some("hw/sin-wt".into());
 
-        assert_eq!(decide_launch(&pending, false), LaunchAction::Launch);
-        assert_eq!(decide_launch(&pending, true), LaunchAction::Ignore);
-        assert_eq!(decide_launch(&active, false), LaunchAction::AlreadyLaunched);
-        assert_eq!(decide_launch(&active, true), LaunchAction::Ignore);
+        assert_eq!(decide_launch(&pending, false, false), LaunchAction::Launch);
+        assert_eq!(decide_launch(&pending, false, true), LaunchAction::Launch);
+        assert_eq!(decide_launch(&pending, true, false), LaunchAction::Ignore);
         assert_eq!(
-            decide_launch(&with_pr, false),
+            decide_launch(&active, false, false),
             LaunchAction::AlreadyLaunched
         );
-        assert_eq!(decide_launch(&closed, false), LaunchAction::AlreadyLaunched);
+        assert_eq!(decide_launch(&active, false, true), LaunchAction::Relaunch);
+        assert_eq!(decide_launch(&active, true, false), LaunchAction::Ignore);
+        assert_eq!(decide_launch(&active, true, true), LaunchAction::Ignore);
         assert_eq!(
-            decide_launch(&with_wt, false),
+            decide_launch(&with_pr, false, false),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(decide_launch(&with_pr, false, true), LaunchAction::Relaunch);
+        assert_eq!(
+            decide_launch(&closed, false, false),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&closed, false, true),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&with_wt, false, false),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&with_wt, false, true),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&active_no_branch, false, true),
+            LaunchAction::AlreadyLaunched
+        );
+        assert_eq!(
+            decide_launch(&active_no_wt, false, true),
             LaunchAction::AlreadyLaunched
         );
     }
 
     #[test]
     fn teclas_en_tarea_sin_tabs() {
-        assert_eq!(task_detail_launch(0, Some("l"), Some("l")), Some(true));
-        assert_eq!(task_detail_launch(0, Some("a"), Some("a")), Some(false));
+        let launch = |with_prompt| Some(DetailKey::Launch { with_prompt });
+        assert_eq!(task_detail_key(0, Some("l"), Some("l")), launch(true));
+        assert_eq!(task_detail_key(0, Some("a"), Some("a")), launch(false));
         assert_eq!(
-            task_detail_launch(keys::MOD_SHIFT, Some("l"), Some("L")),
-            None
+            task_detail_key(0, Some("c"), Some("c")),
+            Some(DetailKey::Finish)
         );
         assert_eq!(
-            task_detail_launch(keys::MOD_CMD, Some("l"), Some("l")),
-            None
+            task_detail_key(0, Some("o"), Some("o")),
+            Some(DetailKey::OpenPr)
         );
-        assert_eq!(
-            task_detail_launch(keys::MOD_CTRL, Some("a"), Some("a")),
-            None
-        );
-        assert_eq!(task_detail_launch(0, Some("x"), Some("x")), None);
-        assert_eq!(task_detail_launch(0, Some("enter"), None), None);
+        for (mods, key, text) in [
+            (keys::MOD_SHIFT, "l", Some("L")),
+            (keys::MOD_CMD, "l", Some("l")),
+            (keys::MOD_CTRL, "a", Some("a")),
+            (0, "x", Some("x")),
+            (0, "enter", None),
+        ] {
+            assert_eq!(task_detail_key(mods, Some(key), text), None);
+        }
     }
 
     #[test]
@@ -559,9 +1405,9 @@ mod tests {
 
     #[test]
     fn tabla_de_teclas_incluye_cerrar_y_descartar() {
-        assert!(TASK_LIST_KEYS.contains(&("c", "Cerrar la tarea (quita el worktree)")));
+        assert!(TASK_LIST_KEYS.contains(&("c", "Terminar la tarea")));
         assert!(TASK_LIST_KEYS.contains(&("x", "Descartar la tarea y sus cambios")));
-        assert_eq!(TASK_LIST_KEYS.len(), 11);
+        assert_eq!(TASK_LIST_KEYS.len(), 12);
     }
 
     #[test]
@@ -577,6 +1423,7 @@ mod tests {
         let mut task = Task::new(TaskId(id), title.into(), String::new(), 10);
         task.status = status;
         task.worktree = Some(PathBuf::from("/tmp/wt"));
+        task.branch = Some("hw/tarea".into());
         task
     }
 
@@ -586,8 +1433,11 @@ mod tests {
         let mut st = TaskListState::default();
 
         assert_eq!(
-            st.request_close(&active, CloseKind::Close, false),
-            CloseStep::Arm("c otra vez para cerrar «Arreglar login» (quita el worktree)".into())
+            st.request_close(&active, CloseKind::Close, false, None),
+            CloseStep::Arm(
+                "c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
+                    .into()
+            )
         );
         assert_eq!(st.pending_close, Some((TaskId(1), CloseKind::Close)));
 
@@ -596,11 +1446,11 @@ mod tests {
         assert!(!st.cancel_close());
 
         assert!(matches!(
-            st.request_close(&active, CloseKind::Close, false),
+            st.request_close(&active, CloseKind::Close, false, None),
             CloseStep::Arm(_)
         ));
         assert_eq!(
-            st.request_close(&active, CloseKind::Close, false),
+            st.request_close(&active, CloseKind::Close, false, None),
             CloseStep::Confirm(TaskId(1), CloseKind::Close)
         );
         assert_eq!(st.pending_close, None);
@@ -613,11 +1463,11 @@ mod tests {
         let mut st = TaskListState::default();
 
         assert!(matches!(
-            st.request_close(&with_pr, CloseKind::Close, false),
+            st.request_close(&with_pr, CloseKind::Close, false, None),
             CloseStep::Arm(_)
         ));
         assert_eq!(
-            st.request_close(&with_pr, CloseKind::Discard, false),
+            st.request_close(&with_pr, CloseKind::Discard, false, None),
             CloseStep::Arm(
                 "x otra vez para descartar «Con PR» (quita el worktree y sus cambios)".into()
             )
@@ -625,13 +1475,13 @@ mod tests {
         assert_eq!(st.pending_close, Some((TaskId(2), CloseKind::Discard)));
 
         assert!(matches!(
-            st.request_close(&other, CloseKind::Discard, false),
+            st.request_close(&other, CloseKind::Discard, false, None),
             CloseStep::Arm(_)
         ));
         assert_eq!(st.pending_close, Some((TaskId(3), CloseKind::Discard)));
 
         assert_eq!(
-            st.request_close(&other, CloseKind::Discard, false),
+            st.request_close(&other, CloseKind::Discard, false, None),
             CloseStep::Confirm(TaskId(3), CloseKind::Discard)
         );
     }
@@ -643,38 +1493,201 @@ mod tests {
         let mut st = TaskListState::default();
 
         assert!(matches!(
-            st.request_close(&active, CloseKind::Close, false),
+            st.request_close(&active, CloseKind::Close, false, None),
             CloseStep::Arm(_)
         ));
         assert_eq!(
-            st.request_close(&pending, CloseKind::Close, false),
-            CloseStep::NotAllowed("Solo se pueden cerrar tareas lanzadas")
+            st.request_close(&pending, CloseKind::Discard, false, None),
+            CloseStep::NotAllowed("Usa ⌫ para borrar una tarea pendiente")
         );
         assert_eq!(st.pending_close, None);
 
         assert_eq!(
-            st.request_close(&pending, CloseKind::Discard, false),
-            CloseStep::NotAllowed("Usa ⌫ para borrar una tarea pendiente")
+            st.request_close(&pending, CloseKind::Close, false, None),
+            CloseStep::Arm("c otra vez para terminar «Pendiente»".into())
+        );
+        assert_eq!(
+            st.request_close(&pending, CloseKind::Close, false, None),
+            CloseStep::Confirm(TaskId(2), CloseKind::Close)
         );
 
         assert!(matches!(
-            st.request_close(&active, CloseKind::Discard, false),
+            st.request_close(&active, CloseKind::Discard, false, None),
             CloseStep::Arm(_)
         ));
         assert_eq!(
-            st.request_close(&active, CloseKind::Discard, true),
+            st.request_close(&active, CloseKind::Discard, true, None),
             CloseStep::NotAllowed("La tarea tiene una operación en curso")
         );
         assert_eq!(st.pending_close, None);
     }
 
     #[test]
+    fn cierre_avisa_si_agente_principal_trabaja_o_espera_input() {
+        let active = launched(1, "Arreglar login", TaskStatus::Active);
+        let mut st = TaskListState::default();
+
+        assert_eq!(
+            st.request_close(
+                &active,
+                CloseKind::Close,
+                false,
+                Some(AgentStatus::Working)
+            ),
+            CloseStep::Arm(
+                "El agente está trabajando: c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            st.request_close(&active, CloseKind::Close, false, Some(AgentStatus::Working)),
+            CloseStep::Confirm(TaskId(1), CloseKind::Close)
+        );
+
+        assert_eq!(
+            st.request_close(
+                &active,
+                CloseKind::Discard,
+                false,
+                Some(AgentStatus::Working)
+            ),
+            CloseStep::Arm(
+                "El agente está trabajando: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
+                    .into()
+            )
+        );
+        st.cancel_close();
+
+        assert_eq!(
+            st.request_close(
+                &active,
+                CloseKind::Close,
+                false,
+                Some(AgentStatus::Blocked)
+            ),
+            CloseStep::Arm(
+                "El agente necesita input: c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            st.request_close(&active, CloseKind::Close, false, Some(AgentStatus::Blocked)),
+            CloseStep::Confirm(TaskId(1), CloseKind::Close)
+        );
+
+        assert_eq!(
+            st.request_close(
+                &active,
+                CloseKind::Discard,
+                false,
+                Some(AgentStatus::Blocked)
+            ),
+            CloseStep::Arm(
+                "El agente necesita input: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
+                    .into()
+            )
+        );
+        st.cancel_close();
+
+        assert_eq!(
+            st.request_close(&active, CloseKind::Close, false, Some(AgentStatus::Idle)),
+            CloseStep::Arm(
+                "c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
+                    .into()
+            )
+        );
+        st.cancel_close();
+
+        assert_eq!(
+            st.request_close(
+                &active,
+                CloseKind::Discard,
+                false,
+                Some(AgentStatus::DoneUnseen)
+            ),
+            CloseStep::Arm(
+                "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn estado_de_agente_de_tab_principal_ignora_otras_tabs_y_maneja_sin_tab_principal() {
+        use std::collections::{BTreeMap, HashMap};
+
+        use hw_core::{PaneTree, SplitDir, Tab, TabId};
+
+        let main_tab = Tab {
+            id: TabId(10),
+            name: None,
+            tree: PaneTree::Split {
+                dir: SplitDir::Horizontal,
+                ratio: 0.5,
+                a: Box::new(PaneTree::Leaf(PaneId(1))),
+                b: Box::new(PaneTree::Leaf(PaneId(2))),
+            },
+            focused: PaneId(1),
+            zoomed: false,
+            panes: BTreeMap::new(),
+        };
+        let extra_tab = Tab {
+            id: TabId(20),
+            name: None,
+            tree: PaneTree::Leaf(PaneId(3)),
+            focused: PaneId(3),
+            zoomed: false,
+            panes: BTreeMap::new(),
+        };
+
+        let mut task = launched(1, "Tarea", TaskStatus::Active);
+        task.tabs = vec![main_tab, extra_tab];
+
+        let mut statuses = HashMap::from([(PaneId(3), AgentStatus::Working)]);
+        assert_eq!(
+            main_tab_agent_status(&task, |p| statuses.get(&p).copied()),
+            None
+        );
+
+        task.main_tab = Some(TabId(99));
+        assert_eq!(
+            main_tab_agent_status(&task, |p| statuses.get(&p).copied()),
+            None
+        );
+
+        task.main_tab = Some(TabId(10));
+        assert_eq!(
+            main_tab_agent_status(&task, |p| statuses.get(&p).copied()),
+            None
+        );
+
+        statuses.insert(PaneId(1), AgentStatus::Idle);
+        assert_eq!(
+            main_tab_agent_status(&task, |p| statuses.get(&p).copied()),
+            Some(AgentStatus::Idle)
+        );
+
+        statuses.insert(PaneId(2), AgentStatus::Working);
+        assert_eq!(
+            main_tab_agent_status(&task, |p| statuses.get(&p).copied()),
+            Some(AgentStatus::Working)
+        );
+
+        statuses.insert(PaneId(1), AgentStatus::Blocked);
+        assert_eq!(
+            main_tab_agent_status(&task, |p| statuses.get(&p).copied()),
+            Some(AgentStatus::Blocked)
+        );
+    }
+
+    #[test]
     fn sync_context_descarta_cierre_pendiente() {
+        let scope = Some(ListScope::Project(WorkspaceId(1)));
         let mut st = TaskListState::new(Some(WorkspaceId(1)));
         st.pending_close = Some((TaskId(4), CloseKind::Close));
-        st.sync_context(Some(WorkspaceId(1)), true);
+        st.sync_context(scope, Some(WorkspaceView::List), false);
         assert_eq!(st.pending_close, Some((TaskId(4), CloseKind::Close)));
-        st.sync_context(Some(WorkspaceId(1)), false);
+        st.sync_context(scope, Some(WorkspaceView::Principal), false);
         assert_eq!(st.pending_close, None);
     }
 
@@ -686,5 +1699,168 @@ mod tests {
         assert_eq!(neighbor_after_removal(&ids, TaskId(3)), Some(TaskId(2)));
         assert_eq!(neighbor_after_removal(&[TaskId(1)], TaskId(1)), None);
         assert_eq!(neighbor_after_removal(&ids, TaskId(9)), None);
+    }
+
+    #[test]
+    fn tarea_sin_worktree_lanzada_nunca_se_marca_ni_se_relanza() {
+        let mut task = Task::new(TaskId(1), "En el proyecto".into(), String::new(), 10);
+        task.use_worktree = false;
+        assert_eq!(decide_launch(&task, false, false), LaunchAction::Launch);
+        assert_eq!(
+            decide_task_detail_action(&task, false, false, false),
+            TaskDetailAction::Launch { with_prompt: false }
+        );
+
+        for status in [TaskStatus::Active, TaskStatus::WithPr] {
+            task.status = status;
+            assert_eq!(worktree_to_check(&task, false), None);
+            assert!(!can_relaunch(&task, true));
+            assert_eq!(
+                decide_launch(&task, false, true),
+                LaunchAction::AlreadyLaunched
+            );
+            assert_eq!(
+                decide_task_detail_action(&task, false, false, false),
+                TaskDetailAction::OpenAgent
+            );
+            assert_eq!(
+                decide_task_detail_action(&task, false, false, true),
+                TaskDetailAction::Ignore
+            );
+        }
+    }
+
+    #[test]
+    fn accion_en_detalle_sin_tabs_segun_estado_y_tecla() {
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        let active_with_wt = launched(2, "Activa", TaskStatus::Active);
+        let with_pr = launched(3, "Con PR", TaskStatus::WithPr);
+        let closed_with_wt = launched(4, "Cerrada", TaskStatus::Closed);
+        let mut closed_without_wt =
+            Task::new(TaskId(5), "Cerrada sin wt".into(), String::new(), 10);
+        closed_without_wt.status = TaskStatus::Closed;
+        let mut active_without_wt = Task::new(TaskId(6), "Sin wt".into(), String::new(), 10);
+        active_without_wt.status = TaskStatus::Active;
+        let mut active_without_branch = launched(7, "Sin rama", TaskStatus::Active);
+        active_without_branch.branch = None;
+
+        assert_eq!(
+            decide_task_detail_action(&pending, false, false, true),
+            TaskDetailAction::Launch { with_prompt: true }
+        );
+        assert_eq!(
+            decide_task_detail_action(&pending, false, false, false),
+            TaskDetailAction::Launch { with_prompt: false }
+        );
+        assert_eq!(
+            decide_task_detail_action(&pending, true, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&pending, true, false, false),
+            TaskDetailAction::Ignore
+        );
+
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, false, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, false, false, false),
+            TaskDetailAction::OpenAgent
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, true, false, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, false, true, true),
+            TaskDetailAction::Relaunch
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, false, true, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_with_wt, true, true, true),
+            TaskDetailAction::Ignore
+        );
+
+        assert_eq!(
+            decide_task_detail_action(&with_pr, false, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&with_pr, false, false, false),
+            TaskDetailAction::OpenAgent
+        );
+        assert_eq!(
+            decide_task_detail_action(&with_pr, false, true, true),
+            TaskDetailAction::Relaunch
+        );
+        assert_eq!(
+            decide_task_detail_action(&with_pr, false, true, false),
+            TaskDetailAction::Ignore
+        );
+
+        assert_eq!(
+            decide_task_detail_action(&closed_with_wt, false, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&closed_with_wt, false, true, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&closed_with_wt, false, false, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&closed_without_wt, false, false, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_wt, false, false, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_wt, false, true, true),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_wt, false, false, false),
+            TaskDetailAction::Ignore
+        );
+        assert_eq!(
+            decide_task_detail_action(&active_without_branch, false, true, true),
+            TaskDetailAction::Ignore
+        );
+    }
+
+    #[test]
+    fn open_next_in_aplica_al_abrir_y_con_lista_ya_abierta() {
+        let scope = Some(ListScope::Project(WorkspaceId(1)));
+        let mut st = TaskListState::new(Some(WorkspaceId(1)));
+
+        st.open_next_in(true);
+        assert!(st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(st.show_finished());
+
+        st.open_next_in(false);
+        assert!(!st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(!st.show_finished());
+
+        st.open_next_in(true);
+        assert!(!st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(st.show_finished());
+
+        assert!(!st.sync_context(scope, Some(WorkspaceView::Task(TaskId(1))), true));
+        st.open_next_in(false);
+        assert!(st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(!st.show_finished());
+
+        assert!(!st.sync_context(scope, Some(WorkspaceView::Principal), false));
+        assert!(st.sync_context(scope, Some(WorkspaceView::List), false));
+        assert!(!st.show_finished());
     }
 }

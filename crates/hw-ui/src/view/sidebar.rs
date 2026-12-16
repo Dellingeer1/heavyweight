@@ -2,11 +2,71 @@
 
 use std::time::Instant;
 
-use hw_core::{AgentStatus, PaneId, Rect, WorkspaceId};
-use hw_render::{FontStyle, Layer};
+use hw_core::{AgentStatus, PaneId, Rect, Session, WorkspaceId};
+use hw_render::{FontStyle, Layer, Rgba};
 
-use super::{Hit, HitBox, c, ca, elapsed, spinner, status_color};
+use super::{
+    AgentRow, DASHBOARD_GAP, Hit, HitBox, SIDEBAR_ITEM_H, c, ca, elapsed, spinner, status_color,
+};
 use crate::App;
+use crate::keys::Action;
+
+fn dashboard_tooltip(shortcut: Option<&str>) -> String {
+    match shortcut {
+        Some(s) if !s.is_empty() => format!("Todas las tareas ({s})"),
+        _ => "Todas las tareas".to_string(),
+    }
+}
+
+fn open_tasks_count(session: &Session) -> usize {
+    session
+        .workspaces
+        .iter()
+        .flat_map(|w| &w.tasks)
+        .filter(|t| !t.is_closed())
+        .count()
+}
+
+fn draw_list_icon(l: &mut Layer, r: Rect, s: f32, color: Rgba) {
+    let dot = (2.0 * s).round().max(1.0);
+    let gap = (2.0 * s).round().max(1.0);
+    let bar_w = (8.0 * s).round().max(2.0);
+    let bar_h = (1.5 * s).round().max(1.0);
+    let step = (4.0 * s).round().max(2.0);
+    let iw = dot + gap + bar_w;
+    let ih = 2.0 * step + dot;
+    let x0 = (r.x + (r.w - iw) / 2.0).round();
+    let y0 = (r.y + (r.h - ih) / 2.0).round();
+    let bar_dy = ((dot - bar_h) / 2.0).floor();
+    for i in 0..3 {
+        let ry = y0 + i as f32 * step;
+        l.rect(x0, ry, dot, dot, color);
+        l.rect(x0 + dot + gap, ry + bar_dy, bar_w, bar_h, color);
+    }
+}
+
+fn sidebar_agent_tooltip(a: &AgentRow, title: &str) -> String {
+    format!("{} · {title}", a.name)
+}
+
+fn rail_agent_tooltip(a: &AgentRow) -> String {
+    match a.display_title() {
+        Some(title) => format!(
+            "{} · {title} ({} {} — {})",
+            a.name,
+            a.workspace,
+            a.tab + 1,
+            a.status.label()
+        ),
+        None => format!(
+            "{} · {} {} — {}",
+            a.name,
+            a.workspace,
+            a.tab + 1,
+            a.status.label()
+        ),
+    }
+}
 
 struct WsItem {
     id: WorkspaceId,
@@ -18,6 +78,104 @@ struct WsItem {
 }
 
 impl App {
+    fn draw_dashboard_row(&mut self, l: &mut Layer, r: Rect, allow_hover: bool) {
+        let s = self.scale;
+        let t = self.theme.clone();
+        let active = self.session.dashboard;
+        if active && self.nav.is_some() {
+            l.bordered(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                7.0 * s,
+                c(t.active_bg),
+                1.5 * s,
+                ca(t.accent, 0.9),
+            );
+        } else if active {
+            l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.active_bg));
+        } else if allow_hover && self.hovered(r) {
+            l.rounded(r.x, r.y, r.w, r.h, 7.0 * s, c(t.hover_bg));
+        }
+        let av = 22.0 * s;
+        let ax = r.x + 8.0 * s;
+        let ay = r.y + (r.h - av) / 2.0;
+        let icon_box = Rect::new(ax, ay, av, av);
+        l.rounded(
+            icon_box.x,
+            icon_box.y,
+            icon_box.w,
+            icon_box.h,
+            6.0 * s,
+            ca(t.accent, 0.14),
+        );
+        draw_list_icon(l, icon_box, s, c(t.accent));
+        let open = open_tasks_count(&self.session);
+        let cnt = (open > 0).then(|| format!("{open}"));
+        let cw = cnt
+            .as_deref()
+            .map_or(0.0, |text| self.ts().measure(text, FontStyle::UiSmall));
+        let right_w = if open == 0 { 0.0 } else { cw + 10.0 * s };
+        let (ua, uh) = self.ts().ui_line(FontStyle::Ui);
+        let fg = if active { c(t.text_bright) } else { c(t.text) };
+        let base = (r.y + (r.h - uh) / 2.0 + ua).round();
+        let ts = self.ts();
+        l.text(
+            ts,
+            "Todas las tareas",
+            ax + av + 10.0 * s,
+            base,
+            FontStyle::Ui,
+            fg,
+            (r.w - av - 26.0 * s - right_w).max(0.0),
+        );
+        if let Some(cnt) = cnt {
+            let ts = self.ts();
+            let (sa2, sh2) = ts.ui_line(FontStyle::UiSmall);
+            l.text(
+                ts,
+                &cnt,
+                r.right() - 10.0 * s - cw,
+                (r.y + (r.h - sh2) / 2.0 + sa2).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                cw + 4.0 * s,
+            );
+        }
+    }
+
+    fn draw_rail_dashboard(&mut self, l: &mut Layer, sb_x: f32, r: Rect, allow_hover: bool) {
+        let s = self.scale;
+        let t = self.theme.clone();
+        let active = self.session.dashboard;
+        let hover = allow_hover && self.hovered(r);
+        let bg_alpha = if active {
+            0.32
+        } else if hover {
+            0.26
+        } else {
+            0.14
+        };
+        l.rounded(r.x, r.y, r.w, r.h, 8.0 * s, ca(t.accent, bg_alpha));
+        if active {
+            l.rounded(
+                sb_x + 2.0 * s,
+                r.y + 6.0 * s,
+                3.0 * s,
+                r.h - 12.0 * s,
+                1.5 * s,
+                c(t.accent),
+            );
+            if self.nav.is_some() {
+                l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.5 * s, ca(t.accent, 0.9));
+            } else {
+                l.bordered(r.x, r.y, r.w, r.h, 8.0 * s, 0, 1.0 * s, ca(t.accent, 0.7));
+            }
+        }
+        draw_list_icon(l, r, s, c(t.accent));
+    }
+
     fn draw_workspace_row(
         &mut self,
         l: &mut Layer,
@@ -28,7 +186,7 @@ impl App {
     ) {
         let s = self.scale;
         let t = self.theme.clone();
-        let active = item.idx == self.session.active;
+        let active = !self.session.dashboard && item.idx == self.session.active;
         let empty = item.ntabs == 0;
         if floating {
             l.bordered(
@@ -140,7 +298,7 @@ impl App {
     ) {
         let s = self.scale;
         let t = self.theme.clone();
-        let active = item.idx == self.session.active;
+        let active = !self.session.dashboard && item.idx == self.session.active;
         let empty = item.ntabs == 0;
         let col = t.avatar_color(&item.name);
         let hover = allow_hover && self.hovered(r);
@@ -226,7 +384,29 @@ impl App {
         let t = self.theme.clone();
         let x = sb.x;
         let inner_w = sb.w;
-        let y = sb.y + 12.0 * s;
+        let drag = self.workspace_drag();
+        let allow_hover = drag.is_none();
+
+        if !self.session.workspaces.is_empty() {
+            let dr = Rect::new(
+                x + 6.0 * s,
+                sb.y + 12.0 * s,
+                inner_w - 12.0 * s,
+                SIDEBAR_ITEM_H * s,
+            );
+            self.draw_dashboard_row(l, dr, allow_hover);
+            let shortcut = self
+                .keymap
+                .chord_for(Action::Dashboard)
+                .map(|ch| ch.to_symbols());
+            hits.push(HitBox {
+                rect: dr,
+                hit: Hit::Dashboard,
+                tooltip: Some(dashboard_tooltip(shortcut.as_deref())),
+            });
+        }
+
+        let y = sb.y + 12.0 * s + (SIDEBAR_ITEM_H + DASHBOARD_GAP) * s;
 
         // Encabezado PROYECTOS + botón.
         let (ha, hh) = self.ts().ui_line(FontStyle::UiSmallBold);
@@ -241,8 +421,6 @@ impl App {
             inner_w,
         );
         let pr = Rect::new(sb.right() - 30.0 * s, y - 5.0 * s, 22.0 * s, 22.0 * s);
-        let drag = self.workspace_drag();
-        let allow_hover = drag.is_none();
         if allow_hover && self.hovered(pr) {
             l.rounded(pr.x, pr.y, pr.w, pr.h, 5.0 * s, c(t.hover_bg));
         }
@@ -356,7 +534,8 @@ impl App {
             return;
         }
         for a in agents {
-            let rh = if a.title.is_some() {
+            let row_title = a.display_title();
+            let rh = if row_title.is_some() {
                 row_h_titled
             } else {
                 row_h_plain
@@ -376,7 +555,7 @@ impl App {
             self.dot(l, r.x + 14.0 * s, top_line + bh / 2.0, 8.0 * s, col, None);
             let tx = r.x + 26.0 * s;
             let max_w = (r.right() - tx - 8.0 * s).max(20.0 * s);
-            let (status_y, tooltip) = if let Some(title) = &a.title {
+            let (status_y, tooltip) = if let Some(title) = row_title {
                 let ts = self.ts();
                 let natural_w = ts.measure(title, FontStyle::UiBold);
                 l.text(
@@ -400,7 +579,7 @@ impl App {
                     c(t.text_dim),
                     max_w,
                 );
-                let tip = (natural_w > max_w).then(|| format!("{} · {title}", a.name));
+                let tip = (natural_w > max_w).then(|| sidebar_agent_tooltip(&a, title));
                 (meta_line + sh + 2.0 * s, tip)
             } else {
                 let ts = self.ts();
@@ -479,6 +658,20 @@ impl App {
         let drag = self.workspace_drag();
         let allow_hover = drag.is_none();
         let mut dragged_item: Option<(WsItem, f32)> = None;
+
+        if !self.session.workspaces.is_empty() {
+            let dr = Rect::new(cx - av / 2.0, sb.y + 10.0 * s, av, av);
+            self.draw_rail_dashboard(l, sb.x, dr, allow_hover);
+            let shortcut = self
+                .keymap
+                .chord_for(Action::Dashboard)
+                .map(|ch| ch.to_symbols());
+            hits.push(HitBox {
+                rect: dr,
+                hit: Hit::Dashboard,
+                tooltip: Some(dashboard_tooltip(shortcut.as_deref())),
+            });
+        }
 
         for item in ws_list {
             let iy = layout.list_top + item.idx as f32 * layout.pitch;
@@ -588,28 +781,94 @@ impl App {
                 col,
                 Some(t.sidebar_bg),
             );
-            let tip = match &a.title {
-                Some(title) => format!(
-                    "{} · {title} ({} {} — {})",
-                    a.name,
-                    a.workspace,
-                    a.tab + 1,
-                    a.status.label()
-                ),
-                None => format!(
-                    "{} · {} {} — {}",
-                    a.name,
-                    a.workspace,
-                    a.tab + 1,
-                    a.status.label()
-                ),
-            };
             hits.push(HitBox {
                 rect: r,
                 hit: Hit::Agent(a.pane),
-                tooltip: Some(tip),
+                tooltip: Some(rail_agent_tooltip(&a)),
             });
             ay += box_sz + 10.0 * s;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    use hw_core::{AgentStatus, PaneId, Session, TaskStatus};
+
+    use super::{dashboard_tooltip, open_tasks_count, rail_agent_tooltip, sidebar_agent_tooltip};
+    use crate::view::AgentRow;
+
+    fn sample_row(task: Option<&str>, title: Option<&str>) -> AgentRow {
+        AgentRow {
+            pane: PaneId(7),
+            name: "Claude".into(),
+            title: title.map(str::to_string),
+            task: task.map(str::to_string),
+            status: AgentStatus::Working,
+            workspace: "heavyweight".into(),
+            tab: 1,
+            since: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn tooltips_de_sidebar_y_rail_usan_titulo_de_tarea() {
+        let task_row = sample_row(Some("Arreglar login"), Some("Chat interno"));
+        let display = task_row.display_title().unwrap();
+        assert_eq!(
+            sidebar_agent_tooltip(&task_row, display),
+            "Claude · Arreglar login"
+        );
+        assert_eq!(
+            rail_agent_tooltip(&task_row),
+            format!(
+                "Claude · Arreglar login (heavyweight 2 — {})",
+                AgentStatus::Working.label()
+            )
+        );
+
+        let empty_task_row = sample_row(Some(""), Some("Chat interno"));
+        assert_eq!(
+            rail_agent_tooltip(&empty_task_row),
+            format!(
+                "Claude · Chat interno (heavyweight 2 — {})",
+                AgentStatus::Working.label()
+            )
+        );
+
+        let plain_row = sample_row(None, None);
+        assert_eq!(
+            rail_agent_tooltip(&plain_row),
+            format!("Claude · heavyweight 2 — {}", AgentStatus::Working.label())
+        );
+    }
+
+    #[test]
+    fn tooltip_del_dashboard_incluye_atajo_si_existe() {
+        assert_eq!(dashboard_tooltip(Some("⌘⇧L")), "Todas las tareas (⌘⇧L)");
+        assert_eq!(dashboard_tooltip(None), "Todas las tareas");
+        assert_eq!(dashboard_tooltip(Some("")), "Todas las tareas");
+    }
+
+    #[test]
+    fn conteo_de_tareas_abiertas_excluye_cerradas_en_todos_los_proyectos() {
+        let mut session = Session::new();
+        assert_eq!(open_tasks_count(&session), 0);
+
+        session.add_workspace(PathBuf::from("/tmp/uno"));
+        let _t1 = session.add_task("A".into(), String::new(), 1).unwrap();
+        let _t2 = session.add_task("B".into(), String::new(), 2).unwrap();
+        session.workspaces[0].tasks[0].status = TaskStatus::Active;
+        session.workspaces[0].tasks[1].status = TaskStatus::Closed;
+
+        session.add_workspace(PathBuf::from("/tmp/dos"));
+        let _t3 = session.add_task("C".into(), String::new(), 3).unwrap();
+        let _t4 = session.add_task("D".into(), String::new(), 4).unwrap();
+        session.workspaces[1].tasks[1].status = TaskStatus::Closed;
+
+        assert_eq!(open_tasks_count(&session), 2);
     }
 }

@@ -16,6 +16,7 @@ pub(crate) struct SettingsModal {
 
 /// Definición de un interruptor booleano mostrado en el modal.
 pub(crate) struct Toggle {
+    pub section: Option<&'static str>,
     pub key: &'static str,
     pub label: &'static str,
     pub help: &'static str,
@@ -23,8 +24,9 @@ pub(crate) struct Toggle {
     pub set: fn(&mut Config, bool),
 }
 
-pub(crate) const TOGGLES: [Toggle; 8] = [
+pub(crate) const TOGGLES: [Toggle; 9] = [
     Toggle {
+        section: None,
         key: "resume_agents",
         label: "Reanudar chats de Claude",
         help: "Al abrir. Requiere hw integration install claude",
@@ -32,6 +34,7 @@ pub(crate) const TOGGLES: [Toggle; 8] = [
         set: |c, v| c.resume_agents = v,
     },
     Toggle {
+        section: None,
         key: "confirm_quit",
         label: "Confirmar al salir",
         help: "Si hay agentes o procesos abiertos",
@@ -39,6 +42,7 @@ pub(crate) const TOGGLES: [Toggle; 8] = [
         set: |c, v| c.confirm_quit = v,
     },
     Toggle {
+        section: None,
         key: "confirm_close_working",
         label: "Confirmar al cerrar un agente",
         help: "Al cerrar un pane con un agente trabajando",
@@ -46,6 +50,7 @@ pub(crate) const TOGGLES: [Toggle; 8] = [
         set: |c, v| c.confirm_close_working = v,
     },
     Toggle {
+        section: None,
         key: "copy_on_select",
         label: "Copiar al seleccionar",
         help: "Al soltar una selección hecha con el mouse",
@@ -53,6 +58,7 @@ pub(crate) const TOGGLES: [Toggle; 8] = [
         set: |c, v| c.copy_on_select = v,
     },
     Toggle {
+        section: None,
         key: "notify_sound",
         label: "Sonido de aviso",
         help: "Cuando un agente en segundo plano termina o se bloquea",
@@ -60,6 +66,7 @@ pub(crate) const TOGGLES: [Toggle; 8] = [
         set: |c, v| c.notify_sound = v,
     },
     Toggle {
+        section: None,
         key: "notify_bounce",
         label: "Rebote en el Dock",
         help: "Si la ventana no está activa y un agente te necesita",
@@ -67,6 +74,7 @@ pub(crate) const TOGGLES: [Toggle; 8] = [
         set: |c, v| c.notify_bounce = v,
     },
     Toggle {
+        section: None,
         key: "animations",
         label: "Animaciones",
         help: "Panel lateral y spinner de los agentes",
@@ -74,18 +82,27 @@ pub(crate) const TOGGLES: [Toggle; 8] = [
         set: |c, v| c.animations = v,
     },
     Toggle {
+        section: None,
         key: "check_updates",
         label: "Buscar actualizaciones",
         help: "Al abrir y una vez al día, en GitHub",
         get: |c| c.check_updates,
         set: |c, v| c.check_updates = v,
     },
+    Toggle {
+        section: Some("tasks"),
+        key: "worktree",
+        label: "Worktree en tareas nuevas",
+        help: "Valor inicial de «Crear worktree» en el modal de tarea",
+        get: |c| c.tasks.worktree,
+        set: |c, v| c.tasks.worktree = v,
+    },
 ];
 
-/// Índice de foco del botón "Abrir config.toml" (después de los 7 interruptores).
+/// Índice de foco del botón "Abrir config.toml" (después de los interruptores).
 pub(crate) const FOCUS_OPEN_CONFIG: usize = TOGGLES.len();
 
-/// Total de elementos enfocables en el modal (7 interruptores + botón).
+/// Total de elementos enfocables en el modal (interruptores + botón).
 const FOCUS_COUNT: usize = TOGGLES.len() + 1;
 
 /// Desplaza el foco con vuelta en los extremos.
@@ -127,7 +144,7 @@ impl App {
             self.toast("Config inválida: arregla config.toml antes de cambiar opciones");
             return;
         }
-        let nuevo = match config::set_bool(&texto, toggle.key, value) {
+        let nuevo = match config::set_bool_in(&texto, toggle.section, toggle.key, value) {
             Ok(s) => s,
             Err(e) => {
                 self.toast(e);
@@ -195,10 +212,10 @@ mod tests {
     #[test]
     fn step_focus_da_la_vuelta_en_ambos_extremos() {
         assert_eq!(step_focus(0, 1), 1);
-        assert_eq!(step_focus(7, 1), 8);
-        assert_eq!(step_focus(8, 1), 0);
-        assert_eq!(step_focus(0, -1), 8);
-        assert_eq!(step_focus(8, -1), 7);
+        assert_eq!(step_focus(8, 1), FOCUS_OPEN_CONFIG);
+        assert_eq!(step_focus(FOCUS_OPEN_CONFIG, 1), 0);
+        assert_eq!(step_focus(0, -1), FOCUS_OPEN_CONFIG);
+        assert_eq!(step_focus(FOCUS_OPEN_CONFIG, -1), 8);
         assert_eq!(step_focus(1, -1), 0);
     }
 
@@ -217,7 +234,7 @@ mod tests {
     fn toggles_coinciden_con_claves_reales_del_template() {
         for t in &TOGGLES {
             for v in [true, false] {
-                let nuevo = config::set_bool(Config::TEMPLATE, t.key, v)
+                let nuevo = config::set_bool_in(Config::TEMPLATE, t.section, t.key, v)
                     .unwrap_or_else(|e| panic!("set_bool falló para {} = {v}: {e}", t.key));
                 let parsed = Config::parse(&nuevo)
                     .unwrap_or_else(|e| panic!("Config::parse falló para {} = {v}: {e}", t.key));

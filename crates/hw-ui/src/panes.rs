@@ -172,27 +172,25 @@ impl App {
                 ReactorEvent::Exited { pane, .. } => self.pane_exited(pane),
                 ReactorEvent::Title { pane, title } => {
                     let loc = self.session.locate(pane);
-                    let before = loc.and_then(|l| {
-                        let ws = &self.session.workspaces[l.workspace];
-                        let tab = self.session.tab_at(l)?;
-                        Some((
-                            self.tab_label_for(tab, Some(&ws.name)),
-                            self.agent_title_for(pane, tab, Some(&ws.name)),
-                        ))
-                    });
+                    let visible_labels = |app: &Self, l: hw_core::PaneLoc| {
+                        let ws = &app.session.workspaces[l.workspace];
+                        let tab = app.session.tab_at(l)?;
+                        let task_title = match l.ctx {
+                            hw_core::PaneCtx::Principal => None,
+                            hw_core::PaneCtx::Task(ki) => {
+                                ws.tasks.get(ki).map(|t| t.title.as_str())
+                            }
+                        };
+                        let agent_title = app.agent_title_for(pane, tab, Some(&ws.name));
+                        let row_title = view::agent_row_title(task_title, agent_title.as_deref())
+                            .map(str::to_string);
+                        Some((app.tab_label_for(tab, Some(&ws.name)), row_title))
+                    };
+                    let before = loc.and_then(|l| visible_labels(self, l));
                     if let Some(pu) = self.panes.get_mut(&pane) {
                         pu.title = title;
                     }
-                    let after = loc.and_then(|l| {
-                        let ws = &self.session.workspaces[l.workspace];
-                        let tab = self.session.tab_at(l)?;
-                        Some((
-                            self.tab_label_for(tab, Some(&ws.name)),
-                            self.agent_title_for(pane, tab, Some(&ws.name)),
-                        ))
-                    });
-                    // Solo redibujar si cambió la etiqueta visible (evita redraws por
-                    // spinners OSC de agentes en tabs ocultos o sin cambio de texto).
+                    let after = loc.and_then(|l| visible_labels(self, l));
                     if before != after {
                         self.needs_redraw = true;
                     }
@@ -407,6 +405,7 @@ impl App {
         self.prune_tab_edit();
         self.prune_find();
         self.prune_task_list();
+        self.record_place();
         self.refresh_projects();
         self.mark_seen_visible();
         self.invalidate_all();

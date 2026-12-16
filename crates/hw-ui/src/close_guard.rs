@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use hw_core::{PaneId, TabId, WorkspaceId};
+use hw_core::{PaneId, TabId, TaskId, WorkspaceId};
 
 const CLOSE_CONFIRM: Duration = Duration::from_secs(3);
 
@@ -13,6 +13,7 @@ pub(crate) enum PendingClose {
     Pane(PaneId),
     Tab(TabId),
     Project(WorkspaceId),
+    Task(TaskId),
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,6 +57,24 @@ impl CloseGuard {
         CloseCheck::Close
     }
 
+    pub(crate) fn confirm(&mut self, target: PendingClose, now: Instant) -> bool {
+        let confirmed = self.is_armed(target, now);
+        self.pending = (!confirmed).then_some((target, now + CLOSE_CONFIRM));
+        confirmed
+    }
+
+    pub(crate) fn is_armed(&self, target: PendingClose, now: Instant) -> bool {
+        self.pending
+            .is_some_and(|(t, until)| t == target && until > now)
+    }
+
+    pub(crate) fn task_deadline(&self) -> Option<Instant> {
+        match self.pending {
+            Some((PendingClose::Task(_), until)) => Some(until),
+            _ => None,
+        }
+    }
+
     /// Cualquier otra acción cancela el aviso pendiente.
     pub(crate) fn cancel(&mut self) {
         self.pending = None;
@@ -96,6 +115,26 @@ mod tests {
         let t1 = t0 + Duration::from_secs(2);
         assert_eq!(g.check(PANE, 1, "⌘W otra vez", t1), CloseCheck::Close);
         assert!(g.pending.is_none());
+    }
+
+    #[test]
+    fn terminar_una_tarea_pide_repetir_dentro_de_la_ventana() {
+        let task = PendingClose::Task(TaskId(3));
+        let t0 = Instant::now();
+        let mut g = CloseGuard::default();
+        assert!(!g.confirm(task, t0));
+        assert!(g.is_armed(task, t0));
+        assert_eq!(g.task_deadline(), Some(t0 + CLOSE_CONFIRM));
+        assert!(g.confirm(task, t0 + Duration::from_secs(1)));
+        assert!(!g.is_armed(task, t0));
+        assert_eq!(g.task_deadline(), None);
+
+        assert!(!g.confirm(task, t0));
+        assert!(!g.confirm(task, t0 + CLOSE_CONFIRM));
+        assert!(!g.confirm(PendingClose::Task(TaskId(4)), t0 + CLOSE_CONFIRM));
+
+        g.check(PANE, 1, "x", t0);
+        assert_eq!(g.task_deadline(), None);
     }
 
     #[test]

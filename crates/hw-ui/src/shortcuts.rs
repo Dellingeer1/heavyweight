@@ -61,7 +61,11 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
     (
         "Proyectos y agentes",
         &[
+            Item::One(Action::GoBack),
+            Item::One(Action::GoForward),
+            Item::One(Action::Dashboard),
             Item::One(Action::TaskList),
+            Item::One(Action::FinishTask),
             Item::One(Action::NewProject),
             Item::One(Action::CloseProject),
             Item::One(Action::NextProject),
@@ -187,7 +191,7 @@ pub(crate) fn sections(keymap: &Keymap) -> Vec<ShortcutSection> {
             .collect(),
     });
     out.push(ShortcutSection {
-        title: "Tarea sin lanzar".to_string(),
+        title: "Tarea sin terminales".to_string(),
         rows: TASK_DETAIL_KEYS
             .iter()
             .map(|(k, l)| ShortcutRow {
@@ -309,12 +313,19 @@ mod tests {
                 "Ventana y configuración",
                 "Lista de tareas ⌘L",
                 "Nueva tarea",
-                "Tarea sin lanzar",
+                "Tarea sin terminales",
                 "Modo navegación ⌘J",
                 "Hints",
             ]
         );
         assert_eq!(find(&s, "Atajos de teclado").unwrap().keys, "⌘?");
+        assert_eq!(find(&s, "Atrás").unwrap().keys, "⌘←");
+        assert_eq!(find(&s, "Adelante").unwrap().keys, "⌘→");
+        assert_eq!(find(&s, "Todas las tareas").unwrap().keys, "⌘⇧L");
+        assert_eq!(s[2].rows[0].label, "Atrás");
+        assert_eq!(s[2].rows[1].label, "Adelante");
+        assert_eq!(s[2].rows[2].label, "Todas las tareas");
+        assert_eq!(s[2].rows[3].label, "Lista de tareas");
         assert_eq!(find(&s, "Lista de tareas").unwrap().keys, "⌘L");
         assert_eq!(find(&s, "Modo navegación").unwrap().keys, "⌘J");
         assert_eq!(find(&s, "Tab N (9 = último)").unwrap().keys, "⌘1…9");
@@ -343,10 +354,10 @@ mod tests {
         assert_eq!(detail.rows[0].keys, "l");
         assert_eq!(
             detail.rows[0].label,
-            "Lanzar la tarea con su descripción como prompt"
+            "Lanzar la tarea pendiente con su descripción como prompt"
         );
         assert_eq!(detail.rows[1].keys, "a");
-        assert_eq!(detail.rows[1].label, "Abrir sin prompt");
+        assert_eq!(detail.rows[1].label, "Iniciar el agente sin prompt");
         let nav = &s[9];
         assert_eq!(nav.rows.len(), NAV_KEYS.len());
         assert_eq!(nav.rows[0].keys, "j");

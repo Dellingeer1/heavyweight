@@ -75,6 +75,8 @@ impl ApplicationHandler<UserEvent> for App {
             let paths = std::mem::take(&mut self.pending_open);
             self.open_folders(paths);
         }
+        self.prune_task_list();
+        self.record_place();
         log::info!("ventana lista en {:?}", self.startup.elapsed());
         self.sync_pending_restart_on_startup();
         self.maybe_auto_check_updates(AutoCheckTrigger::Startup);
@@ -277,6 +279,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.needs_redraw = true;
             } else {
                 at(toast.until);
+            }
+        }
+        if let Some(until) = self.close_guard.task_deadline() {
+            if until <= now {
+                self.needs_redraw = true;
+            } else {
+                at(until);
             }
         }
         self.close_guard.expire(now);

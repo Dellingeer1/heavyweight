@@ -34,6 +34,7 @@ pub enum NewTabCwd {
 pub struct TasksConfig {
     pub agent: String,
     pub agent_args: String,
+    pub worktree: bool,
     pub worktrees_dir: String,
     pub base: String,
     pub remote: String,
@@ -44,6 +45,7 @@ impl Default for TasksConfig {
         Self {
             agent: "claude".into(),
             agent_args: "--model opus".into(),
+            worktree: true,
             worktrees_dir: "~/heavyweight-worktrees".into(),
             base: "origin/main".into(),
             remote: "origin".into(),
@@ -215,9 +217,10 @@ check_updates = true       # buscar actualizaciones al abrir y una vez al día
 [tasks]
 agent = "claude"
 agent_args = "--model opus"
+worktree = true                            # «Crear worktree» viene activado al crear una tarea
 worktrees_dir = "~/heavyweight-worktrees"  # ~ se expande al directorio personal
-base = "origin/main"                       # rama base para crear el worktree
-remote = "origin"
+base = "origin/main"                       # rama base del worktree; el fetch usa su remoto
+remote = "origin"                          # remoto para el push del PR y para detectar GitHub
 "##;
 }
 
@@ -233,92 +236,127 @@ fn is_kv_line(content: &str) -> bool {
         .is_some_and(|(k, _)| !k.trim().is_empty())
 }
 
+fn is_header(line: &str) -> bool {
+    line.trim_start().starts_with('[')
+}
+
+fn table_header(line: &str) -> Option<&str> {
+    let inner = line.trim_start().strip_prefix('[')?;
+    if inner.starts_with('[') {
+        return None;
+    }
+    inner.split_once(']').map(|(name, _)| name.trim())
+}
+
+fn section_span(text: &str, section: Option<&str>) -> Option<(usize, usize)> {
+    let mut start = section.is_none().then_some(0);
+    let mut pos = 0usize;
+    for line in text.split_inclusive('\n') {
+        let line_start = pos;
+        pos += line.len();
+        if !is_header(line) {
+            continue;
+        }
+        if let Some(start) = start {
+            return Some((start, line_start));
+        }
+        if table_header(line) == section {
+            start = Some(pos);
+        }
+    }
+    start.map(|start| (start, text.len()))
+}
+
 /// Cambia una clave booleana de primer nivel en `config.toml` conservando todo
 /// lo demás (comentarios, espacios, otras secciones) byte a byte.
 pub fn set_bool(text: &str, key: &str, value: bool) -> Result<String, String> {
+    set_bool_in(text, None, key, value)
+}
+
+pub fn set_bool_in(
+    text: &str,
+    section: Option<&str>,
+    key: &str,
+    value: bool,
+) -> Result<String, String> {
     if key.is_empty() {
         return Err("la clave de configuración no puede estar vacía".into());
     }
     let val_str = if value { "true" } else { "false" };
+    let new_line = format!("{key} = {val_str}\n");
+    let mut nuevo = String::with_capacity(text.len() + new_line.len() + 16);
 
-    let mut pos = 0usize;
-    let mut found_range: Option<(usize, usize)> = None;
-    let mut last_kv_end: Option<usize> = None;
-    let mut first_header_start: Option<usize> = None;
+    if let Some((span_start, span_end)) = section_span(text, section) {
+        let mut pos = span_start;
+        let mut found_range: Option<(usize, usize)> = None;
+        let mut last_kv_end: Option<usize> = None;
+        for raw in text[span_start..span_end].split_inclusive('\n') {
+            let line_start = pos;
+            pos += raw.len();
+            let content = raw.strip_suffix('\n').unwrap_or(raw);
+            let content = content.strip_suffix('\r').unwrap_or(content);
+            let trimmed = content.trim_start();
+            if trimmed.starts_with('#') {
+                continue;
+            }
 
-    for raw in text.split_inclusive('\n') {
-        let line_start = pos;
-        pos += raw.len();
-        let content = raw.strip_suffix('\n').unwrap_or(raw);
-        let content = content.strip_suffix('\r').unwrap_or(content);
-        let trimmed = content.trim_start();
+            if let Some(rest) = trimmed.strip_prefix(key)
+                && rest.trim_start().starts_with('=')
+            {
+                let leading_ws = content.len() - trimmed.len();
+                let after_key = leading_ws + key.len();
+                let eq_rel = content[after_key..].find('=').expect("verificado arriba");
+                let eq_pos = after_key + eq_rel;
+                let after_eq = &content[eq_pos + 1..];
+                let val_ws = after_eq.len() - after_eq.trim_start_matches([' ', '\t']).len();
+                let val_start = eq_pos + 1 + val_ws;
+                let rest_val = &content[val_start..];
+                let val_len = rest_val.find([' ', '\t', '#']).unwrap_or(rest_val.len());
+                found_range = Some((line_start + val_start, line_start + val_start + val_len));
+                break;
+            }
 
-        if trimmed.starts_with('[') {
-            first_header_start = Some(line_start);
-            break;
+            if is_kv_line(content) {
+                last_kv_end = Some(pos);
+            }
         }
-        if trimmed.starts_with('#') {
-            continue;
-        }
 
-        if let Some(rest) = trimmed.strip_prefix(key)
-            && rest.trim_start().starts_with('=')
-        {
-            let leading_ws = content.len() - trimmed.len();
-            let after_key = leading_ws + key.len();
-            let eq_rel = content[after_key..].find('=').expect("verificado arriba");
-            let eq_pos = after_key + eq_rel;
-            let after_eq = &content[eq_pos + 1..];
-            let val_ws = after_eq.len() - after_eq.trim_start_matches([' ', '\t']).len();
-            let val_start = eq_pos + 1 + val_ws;
-            let rest_val = &content[val_start..];
-            let val_len = rest_val.find([' ', '\t', '#']).unwrap_or(rest_val.len());
-            found_range = Some((line_start + val_start, line_start + val_start + val_len));
-            break;
+        if let Some((start, end)) = found_range {
+            nuevo.push_str(&text[..start]);
+            nuevo.push_str(val_str);
+            nuevo.push_str(&text[end..]);
+        } else {
+            let insert_at = last_kv_end.unwrap_or(if section.is_some() {
+                span_start
+            } else {
+                span_end
+            });
+            nuevo.push_str(&text[..insert_at]);
+            if !nuevo.is_empty() && !nuevo.ends_with('\n') {
+                nuevo.push('\n');
+            }
+            nuevo.push_str(&new_line);
+            nuevo.push_str(&text[insert_at..]);
         }
-
-        if is_kv_line(content) {
-            last_kv_end = Some(pos);
+    } else if let Some(name) = section {
+        nuevo.push_str(text);
+        if !nuevo.is_empty() {
+            if !nuevo.ends_with('\n') {
+                nuevo.push('\n');
+            }
+            nuevo.push('\n');
         }
+        nuevo.push_str(&format!("[{name}]\n{new_line}"));
     }
 
-    let nuevo = if let Some((start, end)) = found_range {
-        let mut out = String::with_capacity(text.len() + 5);
-        out.push_str(&text[..start]);
-        out.push_str(val_str);
-        out.push_str(&text[end..]);
-        out
-    } else {
-        let line = format!("{key} = {val_str}");
-        let mut out = String::with_capacity(text.len() + line.len() + 2);
-        if let Some(insert_at) = last_kv_end {
-            out.push_str(&text[..insert_at]);
-            if !text[..insert_at].ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str(&line);
-            out.push('\n');
-            out.push_str(&text[insert_at..]);
-        } else if let Some(header_at) = first_header_start {
-            out.push_str(&text[..header_at]);
-            out.push_str(&line);
-            out.push('\n');
-            out.push_str(&text[header_at..]);
-        } else {
-            out.push_str(text);
-            if !text.is_empty() && !text.ends_with('\n') {
-                out.push('\n');
-            }
-            out.push_str(&line);
-            out.push('\n');
-        }
-        out
-    };
-
-    let table = nuevo
+    let root = nuevo
         .parse::<toml::Table>()
         .map_err(|e| format!("no se pudo verificar config.toml: {e}"))?;
-    if table.get(key) != Some(&toml::Value::Boolean(value)) {
+    let table = match section {
+        Some(name) => root.get(name).and_then(toml::Value::as_table),
+        None => Some(&root),
+    };
+    if table.and_then(|t| t.get(key)) != Some(&toml::Value::Boolean(value)) {
         return Err(format!("la opción `{key}` no quedó con el valor esperado"));
     }
     Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
@@ -365,6 +403,7 @@ mod tests {
         assert!(c.check_updates);
         assert_eq!(c.tasks.agent, "claude");
         assert_eq!(c.tasks.agent_args, "--model opus");
+        assert!(c.tasks.worktree);
         assert_eq!(c.tasks.worktrees_dir, "~/heavyweight-worktrees");
         assert_eq!(c.tasks.base, "origin/main");
         assert_eq!(c.tasks.remote, "origin");
@@ -509,6 +548,75 @@ mod tests {
         let nuevo2 = set_bool(vacio, "notify_bounce", false).unwrap();
         assert_eq!(nuevo2, "notify_bounce = false\n");
         assert!(!Config::parse(&nuevo2).unwrap().notify_bounce);
+    }
+
+    fn set_task_worktree(src: &str, value: bool) -> String {
+        let nuevo = set_bool_in(src, Some("tasks"), "worktree", value).unwrap();
+        assert_eq!(Config::parse(&nuevo).unwrap().tasks.worktree, value);
+        nuevo
+    }
+
+    #[test]
+    fn set_bool_in_cambia_la_clave_de_su_seccion_y_conserva_el_resto() {
+        let nuevo = set_task_worktree(Config::TEMPLATE, false);
+        let changed: Vec<(&str, &str)> = Config::TEMPLATE
+            .lines()
+            .zip(nuevo.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(changed.len(), 1);
+        assert!(changed[0].0.starts_with("worktree = true "));
+        assert!(changed[0].1.starts_with("worktree = false "));
+        assert_eq!(set_task_worktree(&nuevo, true), Config::TEMPLATE);
+    }
+
+    #[test]
+    fn set_bool_in_agrega_la_clave_o_la_seccion_si_faltan() {
+        assert_eq!(
+            set_task_worktree(
+                "[tasks] # nota\nbase = \"a/b\"\nworktrees_dir = \"~/w\"\n\n[colors]\n",
+                false
+            ),
+            "[tasks] # nota\nbase = \"a/b\"\nworktrees_dir = \"~/w\"\nworktree = false\n\n[colors]\n"
+        );
+        assert_eq!(
+            set_task_worktree("[ tasks ]\n\n[colors]\n", false),
+            "[ tasks ]\nworktree = false\n\n[colors]\n"
+        );
+        assert_eq!(
+            set_task_worktree("[tasks]", false),
+            "[tasks]\nworktree = false\n"
+        );
+        assert_eq!(
+            set_task_worktree("animations = true\n[keys]\n\"cmd+j\" = \"new_tab\"", false),
+            "animations = true\n[keys]\n\"cmd+j\" = \"new_tab\"\n\n[tasks]\nworktree = false\n"
+        );
+        assert_eq!(set_task_worktree("", false), "[tasks]\nworktree = false\n");
+    }
+
+    #[test]
+    fn set_bool_in_no_confunde_otras_secciones_ni_claves() {
+        let src = "worktree = 1\n[otra]\nworktree = true\n[tasks.extra]\nworktree = true\n";
+        let nuevo = set_task_worktree(src, false);
+        assert_eq!(nuevo, format!("{src}\n[tasks]\nworktree = false\n"));
+
+        let src =
+            "[tasks]\n# worktree = true\nworktrees_dir = \"~/w\"\n[tasks.extra]\nworktree = true\n";
+        assert_eq!(
+            set_task_worktree(src, false),
+            "[tasks]\n# worktree = true\nworktrees_dir = \"~/w\"\nworktree = false\n[tasks.extra]\nworktree = true\n"
+        );
+
+        assert!(set_bool_in("[[tasks]]\n", Some("tasks"), "worktree", true).is_err());
+        assert!(
+            set_bool_in(
+                "tasks = { base = \"a/b\" }\n",
+                Some("tasks"),
+                "worktree",
+                true
+            )
+            .is_err()
+        );
     }
 
     #[test]

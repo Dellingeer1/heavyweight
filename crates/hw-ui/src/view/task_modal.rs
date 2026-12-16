@@ -17,6 +17,7 @@ const PAD: f32 = 20.0;
 const FIELD_PAD_X: f32 = 10.0;
 const FIELD_PAD_Y: f32 = 8.0;
 const TITLE_FIELD_H: f32 = 34.0;
+const DESC_FIT_ROWS: usize = 2;
 const DESC_MIN_ROWS: usize = 6;
 const DESC_MAX_ROWS: usize = 10;
 const LABEL_GAP: f32 = 6.0;
@@ -43,17 +44,143 @@ const TITLE_PLACEHOLDER: &str = "Título de la tarea";
 const DESC_LABEL: &str = "Descripción";
 const DESC_PLACEHOLDER: &str = "Descripción o prompt para el agente (opcional)";
 const LAUNCH_LABEL: &str = "Lanzar ahora";
-const LAUNCH_HELP: &str = "Crea el worktree y abre el agente con la descripción como prompt";
+const LAUNCH_HELP: &str = "Abre el agente con la descripción como prompt";
+const WORKTREE_LABEL: &str = "Crear worktree";
+const WORKTREE_ON_HELP: &str = "En su propia carpeta y rama";
+const WORKTREE_OFF_HELP: &str = "En la carpeta del proyecto, en la rama actual";
 const CANCEL_LABEL: &str = "Cancelar";
 const CREATE_LABEL: &str = "Crear";
 
+struct ToggleRow {
+    which: ModalFocus,
+    label: &'static str,
+    help: &'static str,
+    on: bool,
+}
+
 impl App {
+    fn draw_modal_toggle(
+        &mut self,
+        l: &mut Layer,
+        hits: &mut Vec<HitBox>,
+        row: Rect,
+        toggle: &ToggleRow,
+        focused: bool,
+    ) {
+        let s = self.scale;
+        let t = self.theme.clone();
+        let (ui_a, ui_lh, small_a, small_lh) = {
+            let ts = self.ts();
+            let (ua, ulh) = ts.ui_line(FontStyle::Ui);
+            let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
+            (ua, ulh, sa, slh)
+        };
+        let inner = TOGGLE_INNER_PAD * s;
+        let hover = self.hovered(row);
+        if focused {
+            l.bordered(
+                row.x,
+                row.y,
+                row.w,
+                row.h,
+                8.0 * s,
+                c(t.hover_bg),
+                1.0 * s,
+                c(t.accent),
+            );
+        } else if hover {
+            l.rounded(row.x, row.y, row.w, row.h, 8.0 * s, c(t.hover_bg));
+        }
+
+        let sw_w = SW_W * s;
+        let sw_h = SW_H * s;
+        let knob_d = KNOB_D * s;
+        let knob_m = KNOB_MARGIN * s;
+        let sw_x = (row.right() - inner - sw_w).round();
+        let sw_y = (row.y + (row.h - sw_h) / 2.0).round();
+        l.rounded(
+            sw_x,
+            sw_y,
+            sw_w,
+            sw_h,
+            10.0 * s,
+            if toggle.on {
+                c(t.accent)
+            } else {
+                ca(t.text_dim, 0.4)
+            },
+        );
+        let knob_x = if toggle.on {
+            sw_x + sw_w - knob_m - knob_d
+        } else {
+            sw_x + knob_m
+        };
+        l.rounded(
+            knob_x,
+            sw_y + knob_m,
+            knob_d,
+            knob_d,
+            8.0 * s,
+            c(t.text_bright),
+        );
+
+        let text_x = row.x + inner;
+        let text_max_w = (sw_x - 12.0 * s - text_x).max(0.0);
+        let text_gap = 2.0 * s;
+        let block_h = ui_lh + text_gap + small_lh;
+        let top_y = row.y + (row.h - block_h) / 2.0;
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                toggle.label,
+                text_x,
+                (top_y + ui_a).round(),
+                FontStyle::Ui,
+                c(t.text_bright),
+                text_max_w,
+            );
+            l.text(
+                ts,
+                toggle.help,
+                text_x,
+                (top_y + ui_lh + text_gap + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                text_max_w,
+            );
+        }
+        hits.push(HitBox {
+            rect: row,
+            hit: Hit::TaskModalToggle(toggle.which),
+            tooltip: None,
+        });
+    }
+
     pub(super) fn draw_task_modal(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>) {
         let Some(modal) = self.task_modal.as_ref() else {
             return;
         };
         let focus = modal.focus;
-        let launch_now = modal.launch_now;
+        let target_ws = modal.workspace;
+        let toggles = [
+            ToggleRow {
+                which: ModalFocus::Worktree,
+                label: WORKTREE_LABEL,
+                help: if modal.use_worktree {
+                    WORKTREE_ON_HELP
+                } else {
+                    WORKTREE_OFF_HELP
+                },
+                on: modal.use_worktree,
+            },
+            ToggleRow {
+                which: ModalFocus::Launch,
+                label: LAUNCH_LABEL,
+                help: LAUNCH_HELP,
+                on: modal.launch_now,
+            },
+        ];
         let title_text = modal.title.text().to_string();
         let title_cursor = modal.title.cursor();
         let title_all_selected = modal.title.is_all_selected();
@@ -63,11 +190,16 @@ impl App {
         let s = self.scale;
         let (win_w, win_h) = (self.size.0 as f32, self.size.1 as f32);
         let t = self.theme.clone();
-        let project_name = self
-            .session
-            .active_workspace()
-            .map(|w| w.name.clone())
-            .unwrap_or_default();
+        let project_name = match target_ws {
+            Some(id) => self
+                .session
+                .workspaces
+                .iter()
+                .find(|w| w.id == id)
+                .map(|w| w.name.clone()),
+            None => self.session.active_workspace().map(|w| w.name.clone()),
+        }
+        .unwrap_or_default();
         let title_preedit = if focus == ModalFocus::Title {
             self.preedit.clone()
         } else {
@@ -126,7 +258,20 @@ impl App {
             let (crow, cx) = desc.cursor_position(&rows, measure);
             (rows, crow, cx)
         };
-        let visible_desc_rows = description_rows(desc_rows.len());
+        let fixed_h = header_h
+            + small_lh
+            + label_gap
+            + title_h
+            + section_gap
+            + small_lh
+            + label_gap
+            + 2.0 * field_pad_y
+            + section_gap
+            + toggles.len() as f32 * toggle_h
+            + footer_h;
+        let max_h = win_h - 2.0 * CARD_MARGIN_Y * s;
+        let visible_desc_rows =
+            description_rows(desc_rows.len()).min(rows_that_fit(max_h - fixed_h, ui_lh));
         let desc_scroll = scroll_top(
             desc_rows.len(),
             visible_desc_rows,
@@ -139,19 +284,7 @@ impl App {
         }
         let desc_h = (visible_desc_rows as f32 * ui_lh + 2.0 * field_pad_y).round();
 
-        let card_h = (header_h
-            + small_lh
-            + label_gap
-            + title_h
-            + section_gap
-            + small_lh
-            + label_gap
-            + desc_h
-            + section_gap
-            + toggle_h
-            + footer_h)
-            .round();
-        let max_h = win_h - 2.0 * CARD_MARGIN_Y * s;
+        let card_h = (fixed_h + visible_desc_rows as f32 * ui_lh).round();
         let card_x = ((win_w - card_w) / 2.0).round();
         let card_y = if card_h <= max_h {
             ((win_h - card_h) / 2.0).round()
@@ -428,91 +561,14 @@ impl App {
 
         y = (desc_r.bottom() + section_gap).round();
 
-        let toggle_inner = TOGGLE_INNER_PAD * s;
-        let row_inset = (pad - toggle_inner).max(0.0);
-        let row = Rect::new(card.x + row_inset, y, card.w - 2.0 * row_inset, toggle_h);
-        let launch_focused = focus == ModalFocus::Launch;
-        let launch_hover = self.hovered(row);
-        if launch_focused {
-            l.bordered(
-                row.x,
-                row.y,
-                row.w,
-                row.h,
-                8.0 * s,
-                c(t.hover_bg),
-                1.0 * s,
-                c(t.accent),
-            );
-        } else if launch_hover {
-            l.rounded(row.x, row.y, row.w, row.h, 8.0 * s, c(t.hover_bg));
+        let row_inset = (pad - TOGGLE_INNER_PAD * s).max(0.0);
+        for toggle in &toggles {
+            let row = Rect::new(card.x + row_inset, y, card.w - 2.0 * row_inset, toggle_h);
+            self.draw_modal_toggle(l, hits, row, toggle, focus == toggle.which);
+            y = row.bottom();
         }
 
-        let sw_w = SW_W * s;
-        let sw_h = SW_H * s;
-        let knob_d = KNOB_D * s;
-        let knob_m = KNOB_MARGIN * s;
-        let sw_x = (row.right() - toggle_inner - sw_w).round();
-        let sw_y = (row.y + (row.h - sw_h) / 2.0).round();
-        l.rounded(
-            sw_x,
-            sw_y,
-            sw_w,
-            sw_h,
-            10.0 * s,
-            if launch_now {
-                c(t.accent)
-            } else {
-                ca(t.text_dim, 0.4)
-            },
-        );
-        let knob_x = if launch_now {
-            sw_x + sw_w - knob_m - knob_d
-        } else {
-            sw_x + knob_m
-        };
-        l.rounded(
-            knob_x,
-            sw_y + knob_m,
-            knob_d,
-            knob_d,
-            8.0 * s,
-            c(t.text_bright),
-        );
-
-        let toggle_text_x = row.x + toggle_inner;
-        let toggle_text_max_w = (sw_x - 12.0 * s - toggle_text_x).max(0.0);
-        let text_gap = 2.0 * s;
-        let block_h = ui_lh + text_gap + small_lh;
-        let top_y = row.y + (row.h - block_h) / 2.0;
-        {
-            let ts = self.ts();
-            l.text(
-                ts,
-                LAUNCH_LABEL,
-                toggle_text_x,
-                (top_y + ui_a).round(),
-                FontStyle::Ui,
-                c(t.text_bright),
-                toggle_text_max_w,
-            );
-            l.text(
-                ts,
-                LAUNCH_HELP,
-                toggle_text_x,
-                (top_y + ui_lh + text_gap + small_a).round(),
-                FontStyle::UiSmall,
-                c(t.text_dim),
-                toggle_text_max_w,
-            );
-        }
-        hits.push(HitBox {
-            rect: row,
-            hit: Hit::TaskModalToggle,
-            tooltip: None,
-        });
-
-        let sep_y = (row.bottom() + FOOTER_GAP_TOP * s).round();
+        let sep_y = (y + FOOTER_GAP_TOP * s).round();
         l.rect(
             card.x + 1.0 * s,
             sep_y,
@@ -621,6 +677,10 @@ impl App {
     }
 }
 
+fn rows_that_fit(room: f32, row_h: f32) -> usize {
+    ((room / row_h.max(1.0)).floor().max(0.0) as usize).max(DESC_FIT_ROWS)
+}
+
 fn description_rows(rows: usize) -> usize {
     rows.clamp(DESC_MIN_ROWS, DESC_MAX_ROWS)
 }
@@ -656,6 +716,14 @@ mod tests {
         assert_eq!(description_rows(8), 8);
         assert_eq!(description_rows(10), 10);
         assert_eq!(description_rows(30), 10);
+    }
+
+    #[test]
+    fn la_descripcion_cede_filas_si_la_ventana_es_baja() {
+        assert_eq!(rows_that_fit(200.0, 18.0), 11);
+        assert_eq!(rows_that_fit(80.0, 18.0), 4);
+        assert_eq!(rows_that_fit(10.0, 18.0), 2);
+        assert_eq!(rows_that_fit(-50.0, 18.0), 2);
     }
 
     #[test]

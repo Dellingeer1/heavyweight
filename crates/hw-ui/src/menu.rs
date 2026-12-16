@@ -24,9 +24,17 @@ fn item(keymap: &Keymap, actions: &mut HashMap<MenuId, Action>, action: Action) 
     it
 }
 
+fn item_no_accel(actions: &mut HashMap<MenuId, Action>, action: Action) -> MenuItem {
+    let it = MenuItem::new(action.label(), true, None);
+    actions.insert(it.id().clone(), action);
+    it
+}
+
 pub fn build(keymap: &Keymap) -> AppMenu {
     let mut actions = HashMap::new();
     let menu = Menu::new();
+    let go_back = item_no_accel(&mut actions, Action::GoBack);
+    let go_forward = item_no_accel(&mut actions, Action::GoForward);
     let mut a = |x: Action| item(keymap, &mut actions, x);
 
     let app = Submenu::new("Heavyweight", true);
@@ -68,6 +76,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &PredefinedMenuItem::separator(),
         &a(Action::Close),
         &a(Action::CloseProject),
+        &a(Action::FinishTask),
     ]);
 
     let edit = Submenu::new("Editar", true);
@@ -97,6 +106,10 @@ pub fn build(keymap: &Keymap) -> AppMenu {
 
     let go = Submenu::new("Ir", true);
     let _ = go.append_items(&[
+        &go_back,
+        &go_forward,
+        &PredefinedMenuItem::separator(),
+        &a(Action::Dashboard),
         &a(Action::TaskList),
         &a(Action::NavMode),
         &PredefinedMenuItem::separator(),

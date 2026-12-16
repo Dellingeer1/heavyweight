@@ -1,17 +1,37 @@
 //! Barra de título: tabs del proyecto activo y sus nombres.
 
 use hw_core::agent::display_name;
-use hw_core::{AgentStatus, Rect, WorkspaceView};
+use hw_core::{AgentStatus, Rect, Session, TaskId, Workspace, WorkspaceView};
 use hw_render::{FontStyle, Layer};
 
 use super::overlays::slice_around_cursor;
+use super::task_list::{FINISH_TIP, finish_label};
 use super::titles::{agent_chat_title, clean_title};
 use super::{GAP, Hit, HitBox, TITLE_H, c, ca, status_color};
 use crate::App;
+use crate::actions::viewed_task_tab_block;
 use crate::keys::{Action, Keymap};
 use crate::update::update_indicator;
 
 const BACK_TO_LIST_LABEL: &str = "← Tareas";
+
+pub(crate) fn show_new_tab_button(session: &Session) -> bool {
+    !session.dashboard
+        && session
+            .active_workspace()
+            .is_some_and(|ws| ws.view != WorkspaceView::List)
+        && viewed_task_tab_block(session).is_none()
+}
+
+fn finishable_task(ws: &Workspace) -> Option<TaskId> {
+    let WorkspaceView::Task(id) = ws.view else {
+        return None;
+    };
+    ws.tasks
+        .iter()
+        .any(|t| t.id == id && !t.is_closed() && !t.tabs.is_empty())
+        .then_some(id)
+}
 
 pub(crate) fn back_to_list_tooltip(keymap: &Keymap) -> String {
     match keymap.chord_for(Action::TaskList) {
@@ -44,8 +64,13 @@ impl App {
         let close_w = 18.0 * s;
         let base_max_label_w = 150.0 * s;
 
-        let content_right = if ws.view == WorkspaceView::List {
-            let label = format!("Tareas · {}", ws.name);
+        let dashboard = self.session.dashboard;
+        let content_right = if dashboard || ws.view == WorkspaceView::List {
+            let label = if dashboard {
+                "Todas las tareas".to_string()
+            } else {
+                format!("Tareas · {}", ws.name)
+            };
             let avail = (max_right - x0).max(0.0);
             let ts = self.ts();
             let drawn = l.text(ts, &label, x0, baseline, FontStyle::Ui, c(t.text), avail);
@@ -92,53 +117,8 @@ impl App {
 
             let current_tabs = ws.current_tabs();
             let active_idx = ws.current_active_index();
-
-            if let WorkspaceView::Task(task_id) = ws.view
-                && let Some(title) = ws
-                    .tasks
-                    .iter()
-                    .find(|task| task.id == task_id)
-                    .map(|task| task.title.as_str())
-                    .filter(|title| !title.is_empty())
-            {
-                let avail_after_back = (max_right - x - pill_h - 16.0 * s).max(0.0);
-                let title_cap = if current_tabs.is_empty() {
-                    220.0 * s
-                } else {
-                    (160.0 * s).min(avail_after_back * 0.35)
-                }
-                .min(avail_after_back);
-                if title_cap > 16.0 * s {
-                    l.rect(
-                        x,
-                        y + 6.0 * s,
-                        (1.0 * s).max(1.0),
-                        pill_h - 12.0 * s,
-                        c(t.border),
-                    );
-                    x += 8.0 * s;
-                    let ts = self.ts();
-                    let drawn = l.text(
-                        ts,
-                        title,
-                        x,
-                        baseline,
-                        FontStyle::Ui,
-                        c(t.text_dim),
-                        title_cap,
-                    );
-                    x += drawn.min(title_cap) + 8.0 * s;
-                }
-            }
-
-            l.rect(
-                x,
-                y + 6.0 * s,
-                (1.0 * s).max(1.0),
-                pill_h - 12.0 * s,
-                c(t.border),
-            );
-            x += 8.0 * s;
+            let show_new_tab = show_new_tab_button(&self.session);
+            let plus_w = if show_new_tab { pill_h } else { 0.0 };
 
             struct TabItem {
                 label: String,
@@ -190,7 +170,96 @@ impl App {
                 });
             }
 
-            let avail_tabs_w = (max_right - x - pill_h - 6.0 * s).max(120.0 * s);
+            let new_tab_reserve = if show_new_tab { pill_h + 6.0 * s } else { 0.0 };
+
+            if let WorkspaceView::Task(task_id) = ws.view
+                && let Some(title) = ws
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == task_id)
+                    .map(|task| task.title.as_str())
+                    .filter(|title| !title.is_empty())
+            {
+                let avail_after_back = (max_right - x - plus_w - 16.0 * s).max(0.0);
+                let title_cap = if current_tabs.is_empty() {
+                    220.0 * s
+                } else {
+                    (160.0 * s).min(avail_after_back * 0.35)
+                }
+                .min(avail_after_back);
+                if title_cap > 16.0 * s {
+                    l.rect(
+                        x,
+                        y + 6.0 * s,
+                        (1.0 * s).max(1.0),
+                        pill_h - 12.0 * s,
+                        c(t.border),
+                    );
+                    x += 8.0 * s;
+                    let ts = self.ts();
+                    let drawn = l.text(
+                        ts,
+                        title,
+                        x,
+                        baseline,
+                        FontStyle::Ui,
+                        c(t.text_dim),
+                        title_cap,
+                    );
+                    x += drawn.min(title_cap) + 8.0 * s;
+                }
+            }
+
+            if let Some(id) = finishable_task(&ws).filter(|&id| !self.task_busy(id)) {
+                let armed = self.finish_armed(id);
+                let label = finish_label(armed);
+                let pad_x = 8.0 * s;
+                let text_w = self.ts().measure(label, FontStyle::Ui);
+                let w = (text_w + 2.0 * pad_x).round();
+                let tabs_w = total_natural_w + new_tab_reserve + 8.0 * s;
+                if x + w + 8.0 * s + tabs_w <= max_right {
+                    let rect = Rect::new(x, y + 2.0 * s, w, pill_h - 4.0 * s);
+                    let hover =
+                        self.settings.is_none() && self.shortcuts.is_none() && self.hovered(rect);
+                    let (bg, border, fg) = if armed {
+                        (ca(t.blocked, 0.14), ca(t.blocked, 0.55), t.blocked)
+                    } else if hover {
+                        (c(t.hover_bg), ca(t.text_dim, 0.45), t.text_bright)
+                    } else {
+                        (ca(t.active_bg, 0.7), ca(t.text_dim, 0.25), t.text)
+                    };
+                    l.bordered(rect.x, rect.y, rect.w, rect.h, 6.0 * s, bg, 1.0 * s, border);
+                    let ts = self.ts();
+                    l.text(
+                        ts,
+                        label,
+                        rect.x + pad_x,
+                        baseline,
+                        FontStyle::Ui,
+                        c(fg),
+                        text_w + 2.0,
+                    );
+                    hits.push(HitBox {
+                        rect,
+                        hit: Hit::TaskFinish(id),
+                        tooltip: Some(FINISH_TIP.into()),
+                    });
+                    x = rect.right() + 8.0 * s;
+                }
+            }
+
+            if !current_tabs.is_empty() || show_new_tab {
+                l.rect(
+                    x,
+                    y + 6.0 * s,
+                    (1.0 * s).max(1.0),
+                    pill_h - 12.0 * s,
+                    c(t.border),
+                );
+                x += 8.0 * s;
+            }
+
+            let avail_tabs_w = (max_right - x - new_tab_reserve).max(120.0 * s);
             let max_label_w = if total_natural_w > avail_tabs_w && !items.is_empty() {
                 ((avail_tabs_w - total_fixed_w) / items.len() as f32)
                     .clamp(56.0 * s, base_max_label_w)
@@ -382,25 +451,29 @@ impl App {
                 }
                 x += pw + 4.0 * s;
             }
-            let pr = Rect::new(x + 2.0 * s, y, pill_h, pill_h);
-            if self.hovered(pr) {
-                l.rounded(pr.x, pr.y, pr.w, pr.h, 7.0 * s, c(t.hover_bg));
-            }
-            self.draw_plus(
-                l,
-                pr,
+            if show_new_tab {
+                let pr = Rect::new(x + 2.0 * s, y, pill_h, pill_h);
                 if self.hovered(pr) {
-                    c(t.text_bright)
-                } else {
-                    c(t.text_dim)
-                },
-            );
-            hits.push(HitBox {
-                rect: pr,
-                hit: Hit::NewTab,
-                tooltip: Some("Nueva terminal (⌘T)".into()),
-            });
-            pr.right()
+                    l.rounded(pr.x, pr.y, pr.w, pr.h, 7.0 * s, c(t.hover_bg));
+                }
+                self.draw_plus(
+                    l,
+                    pr,
+                    if self.hovered(pr) {
+                        c(t.text_bright)
+                    } else {
+                        c(t.text_dim)
+                    },
+                );
+                hits.push(HitBox {
+                    rect: pr,
+                    hit: Hit::NewTab,
+                    tooltip: Some("Nueva terminal (⌘T)".into()),
+                });
+                pr.right()
+            } else {
+                x
+            }
         };
 
         let nav = self.nav.is_some();
@@ -473,7 +546,7 @@ impl App {
                         tooltip: Some(ind.tooltip),
                     });
                 }
-            } else {
+            } else if !dashboard {
                 let path = hw_core::paths::tildify(&ws.root);
                 let ts = self.ts();
                 let (sa, sh) = ts.ui_line(FontStyle::UiSmall);
@@ -532,8 +605,11 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
-    use super::back_to_list_tooltip;
+    use hw_core::{Session, WorkspaceView};
+
+    use super::{back_to_list_tooltip, finishable_task, show_new_tab_button};
     use crate::keys::Keymap;
 
     #[test]
@@ -551,5 +627,66 @@ mod tests {
         unbound.insert("cmd+l".into(), "none".into());
         let unbound_km = Keymap::new(&unbound);
         assert_eq!(back_to_list_tooltip(&unbound_km), "Lista de tareas");
+    }
+
+    #[test]
+    fn boton_nueva_terminal_se_oculta_en_tarea_pendiente_y_en_lista() {
+        let mut session = Session::new();
+        assert!(!show_new_tab_button(&session));
+
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session
+            .add_task("pendiente".into(), String::new(), 1)
+            .unwrap();
+
+        assert!(show_new_tab_button(&session));
+
+        session.set_view(WorkspaceView::List);
+        assert!(!show_new_tab_button(&session));
+
+        session.set_view(WorkspaceView::Task(tid));
+        assert!(!show_new_tab_button(&session));
+
+        session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
+        assert!(show_new_tab_button(&session));
+
+        let task = session.task_mut(tid).unwrap();
+        task.worktree = None;
+        task.use_worktree = false;
+        assert!(!show_new_tab_button(&session));
+        session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Active;
+        assert!(show_new_tab_button(&session));
+
+        session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Closed;
+        assert!(!show_new_tab_button(&session));
+    }
+
+    #[test]
+    fn boton_nueva_terminal_se_oculta_en_vista_global() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        assert!(show_new_tab_button(&session));
+
+        assert!(session.toggle_dashboard());
+        assert!(!show_new_tab_button(&session));
+
+        assert!(session.toggle_dashboard());
+        assert!(show_new_tab_button(&session));
+    }
+
+    #[test]
+    fn boton_terminar_solo_dentro_de_una_tarea_abierta() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session.add_task("t".into(), String::new(), 1).unwrap();
+        assert_eq!(finishable_task(&session.workspaces[0]), None);
+        session.set_view(WorkspaceView::List);
+        assert_eq!(finishable_task(&session.workspaces[0]), None);
+        session.set_view(WorkspaceView::Task(tid));
+        assert_eq!(finishable_task(&session.workspaces[0]), None);
+        session.add_task_tab(tid, PathBuf::from("/tmp/wt"));
+        assert_eq!(finishable_task(&session.workspaces[0]), Some(tid));
+        session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Closed;
+        assert_eq!(finishable_task(&session.workspaces[0]), None);
     }
 }

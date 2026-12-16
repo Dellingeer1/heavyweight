@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use hw_core::PaneId;
 use hw_core::ipc::{AgentEntry, PaneEntry, Request, Response};
 
-use crate::actions::viewing_unlaunched_task;
+use crate::actions::viewed_task_tab_block;
 use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::{App, UpdateStatus, keys, png};
@@ -87,9 +87,9 @@ impl App {
                 }
             }
             Request::NewTab { cwd, command } => {
-                if viewing_unlaunched_task(&self.session) {
-                    self.toast("Lanza la tarea para abrir terminales");
-                    return Response::error("Lanza la tarea para abrir terminales");
+                if let Some(reason) = viewed_task_tab_block(&self.session) {
+                    self.toast(reason);
+                    return Response::error(reason);
                 }
                 let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| self.new_cwd());
                 let Some(pane) = self.session.add_tab(cwd.clone()) else {

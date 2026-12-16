@@ -3,6 +3,7 @@ use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
 use crate::keys::{self, Action};
+use crate::task_close::REPEAT_CLICK;
 use crate::view::{Hit, HitBox};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,18 +271,28 @@ pub(crate) fn nav_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Opti
 
 pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
     let mut targets = Vec::new();
-    for want in 0..8 {
+    for want in 0..12 {
         for h in hits {
             let ok = matches!(
                 (&h.hit, want),
-                (Hit::Workspace(_), 0)
-                    | (Hit::Agent(_), 1)
-                    | (Hit::Tab(_), 2)
-                    | (Hit::TaskRow(_), 3)
-                    | (Hit::TaskNew, 4)
-                    | (Hit::TaskPrincipal, 5)
-                    | (Hit::TaskLaunch { .. }, 6)
-                    | (Hit::BackToList, 7)
+                (Hit::Dashboard, 0)
+                    | (Hit::Workspace(_), 1)
+                    | (Hit::Agent(_), 2)
+                    | (Hit::Tab(_), 3)
+                    | (Hit::DashboardProject(_), 4)
+                    | (Hit::TaskRow(_), 5)
+                    | (Hit::TaskNew, 6)
+                    | (Hit::TaskPrincipal, 7)
+                    | (
+                        Hit::TaskLaunch { .. }
+                            | Hit::TaskRelaunch(_)
+                            | Hit::TaskOpenAgent(_)
+                            | Hit::TaskOpenPr(_),
+                        8,
+                    )
+                    | (Hit::BackToList, 9)
+                    | (Hit::TaskFinish(_), 10)
+                    | (Hit::TaskListMode, 11)
             );
             if ok && !targets.contains(&h.hit) {
                 targets.push(h.hit.clone());
@@ -424,8 +435,7 @@ impl App {
     }
 
     fn goto_project(&mut self, i: usize) {
-        if i < self.session.workspaces.len() && self.session.active != i {
-            self.session.active = i;
+        if self.session.activate_workspace(i) {
             self.after_layout_change();
         }
     }
@@ -500,9 +510,10 @@ impl App {
 
     fn activate_hint(&mut self, hit: Hit) {
         match hit {
+            Hit::Dashboard => self.open_dashboard(),
+            Hit::DashboardProject(i) => self.open_dashboard_project(i),
             Hit::Workspace(i) => {
-                if i < self.session.workspaces.len() {
-                    self.session.active = i;
+                if self.session.activate_workspace(i) {
                     self.after_layout_change();
                 }
             }
@@ -524,6 +535,15 @@ impl App {
             Hit::TaskLaunch { id, prompt } => {
                 self.launch_task(id, prompt);
             }
+            Hit::TaskRelaunch(id) => {
+                self.relaunch_task(id);
+            }
+            Hit::TaskOpenAgent(id) => {
+                self.open_task_agent(id);
+            }
+            Hit::TaskFinish(id) => self.request_finish_task(id, REPEAT_CLICK),
+            Hit::TaskOpenPr(id) => self.open_task_pr(id),
+            Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::BackToList => self.toggle_task_list(),
             _ => {}
         }
@@ -689,9 +709,14 @@ mod tests {
             hb(Hit::TaskPrincipal),
             hb(Hit::TaskNew),
             hb(Hit::TaskRow(TaskId(2))),
+            hb(Hit::DashboardProject(1)),
             hb(Hit::Tab(1)),
             hb(Hit::Agent(PaneId(9))),
             hb(Hit::Workspace(0)),
+            hb(Hit::Dashboard),
+            hb(Hit::Dashboard),
+            hb(Hit::DashboardProject(0)),
+            hb(Hit::DashboardProject(1)),
             hb(Hit::TaskRow(TaskId(5))),
             hb(Hit::TaskRow(TaskId(2))),
             hb(Hit::TaskLaunch {
@@ -702,15 +727,22 @@ mod tests {
                 id: TaskId(2),
                 prompt: true,
             }),
+            hb(Hit::TaskRelaunch(TaskId(2))),
+            hb(Hit::TaskRelaunch(TaskId(2))),
+            hb(Hit::TaskOpenAgent(TaskId(2))),
+            hb(Hit::TaskOpenAgent(TaskId(2))),
             hb(Hit::NewTab),
             hb(Hit::Pane(PaneId(2))),
         ];
         assert_eq!(
             collect_hint_targets(&hits),
             vec![
+                Hit::Dashboard,
                 Hit::Workspace(0),
                 Hit::Agent(PaneId(9)),
                 Hit::Tab(1),
+                Hit::DashboardProject(1),
+                Hit::DashboardProject(0),
                 Hit::TaskRow(TaskId(2)),
                 Hit::TaskRow(TaskId(5)),
                 Hit::TaskNew,
@@ -723,6 +755,8 @@ mod tests {
                     id: TaskId(2),
                     prompt: false,
                 },
+                Hit::TaskRelaunch(TaskId(2)),
+                Hit::TaskOpenAgent(TaskId(2)),
                 Hit::BackToList,
                 Hit::Pane(PaneId(1)),
                 Hit::Pane(PaneId(2)),

@@ -18,6 +18,7 @@ mod menu;
 mod mouse;
 mod nav;
 mod panes;
+mod places;
 mod png;
 mod session_io;
 mod settings;
@@ -60,6 +61,7 @@ use crate::keyboard::PendingInput;
 use crate::keys::{AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
 use crate::nav::NavMode;
+use crate::places::Places;
 use crate::session_io::mtime;
 use crate::settings::SettingsModal;
 use crate::shortcuts::ShortcutsPanel;
@@ -183,6 +185,7 @@ pub struct App {
     pub(crate) nav: Option<NavMode>,
     pub(crate) shortcuts: Option<ShortcutsPanel>,
     pub(crate) task_list: TaskListState,
+    pub(crate) places: Places,
     pub(crate) next_cmd_id: u64,
     pub(crate) launches: Launches,
     pub(crate) pr_ops: PrOps,
@@ -308,6 +311,7 @@ pub fn run(
         nav: None,
         shortcuts: None,
         task_list: TaskListState::new(initial_ws),
+        places: Places::default(),
         next_cmd_id: 0,
         launches: Launches::default(),
         pr_ops: PrOps::default(),

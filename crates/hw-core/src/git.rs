@@ -200,6 +200,15 @@ pub fn worktree_add_args(branch: &str, path: &Path, base: &str) -> Vec<String> {
     ]
 }
 
+pub fn worktree_add_existing_args(path: &Path, branch: &str) -> Vec<String> {
+    vec![
+        "worktree".into(),
+        "add".into(),
+        path.to_string_lossy().into_owned(),
+        branch.into(),
+    ]
+}
+
 pub fn worktree_remove_args(path: &Path, force: bool) -> Vec<String> {
     let mut args = vec!["worktree".into(), "remove".into()];
     if force {
@@ -542,6 +551,10 @@ mod tests {
                 "/tmp/wt/fix",
                 "origin/main",
             ]
+        );
+        assert_eq!(
+            worktree_add_existing_args(Path::new("/tmp/wt/fix"), "hw/fix"),
+            ["worktree", "add", "/tmp/wt/fix", "hw/fix"]
         );
         assert_eq!(
             worktree_remove_args(Path::new("/tmp/wt/fix"), false),

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hw_core::{Session, TaskId, WorkspaceId};
 use hw_render::FontStyle;
 use winit::event_loop::ActiveEventLoop;
 
@@ -19,10 +20,7 @@ pub(crate) const TASK_MODAL_KEYS: &[(&str, &str)] = &[
     ("↩", "Crear la tarea desde el título o la descripción"),
     ("⇧↩", "Salto de línea en la descripción"),
     ("⌘↩", "Crear la tarea desde cualquier campo"),
-    (
-        "↩  Espacio",
-        "Alternar «Lanzar ahora» (con foco en el interruptor)",
-    ),
+    ("↩  Espacio", "Alternar el interruptor con foco"),
     (
         "↩  Espacio",
         "Activar Crear o Cancelar (con foco en el botón)",
@@ -34,6 +32,7 @@ pub(crate) const TASK_MODAL_KEYS: &[(&str, &str)] = &[
 pub enum ModalFocus {
     Title,
     Description,
+    Worktree,
     Launch,
     Create,
     Cancel,
@@ -43,7 +42,8 @@ impl ModalFocus {
     pub fn next(self) -> Self {
         match self {
             Self::Title => Self::Description,
-            Self::Description => Self::Launch,
+            Self::Description => Self::Worktree,
+            Self::Worktree => Self::Launch,
             Self::Launch => Self::Create,
             Self::Create => Self::Cancel,
             Self::Cancel => Self::Title,
@@ -54,7 +54,8 @@ impl ModalFocus {
         match self {
             Self::Title => Self::Cancel,
             Self::Description => Self::Title,
-            Self::Launch => Self::Description,
+            Self::Worktree => Self::Description,
+            Self::Launch => Self::Worktree,
             Self::Create => Self::Launch,
             Self::Cancel => Self::Create,
         }
@@ -69,6 +70,7 @@ pub enum ModalOutcome {
     Submit {
         title: String,
         description: String,
+        use_worktree: bool,
         launch_now: bool,
     },
     EmptyTitle,
@@ -78,8 +80,10 @@ pub enum ModalOutcome {
 
 #[derive(Debug, Clone)]
 pub struct TaskModal {
+    pub workspace: Option<WorkspaceId>,
     pub title: LineEdit,
     pub description: TextArea,
+    pub use_worktree: bool,
     pub launch_now: bool,
     pub focus: ModalFocus,
     pub description_width: f32,
@@ -95,8 +99,10 @@ impl Default for TaskModal {
 impl TaskModal {
     pub fn new() -> Self {
         Self {
+            workspace: None,
             title: LineEdit::new("", MAX_TASK_TITLE_CHARS),
             description: TextArea::new("", MAX_TASK_DESCRIPTION_CHARS),
+            use_worktree: true,
             launch_now: false,
             focus: ModalFocus::Title,
             description_width: DEFAULT_DESCRIPTION_WIDTH,
@@ -112,7 +118,9 @@ impl TaskModal {
         match self.focus {
             ModalFocus::Title => self.title.insert(text),
             ModalFocus::Description => self.description.insert(text),
-            ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => false,
+            ModalFocus::Worktree | ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => {
+                false
+            }
         }
     }
 
@@ -132,7 +140,9 @@ impl TaskModal {
                 self.description.select_all();
                 true
             }
-            ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => false,
+            ModalFocus::Worktree | ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => {
+                false
+            }
         }
     }
 
@@ -143,8 +153,20 @@ impl TaskModal {
             ModalFocus::Description => (self.description.is_all_selected()
                 && !self.description.text().is_empty())
             .then_some(self.description.text()),
-            ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => None,
+            ModalFocus::Worktree | ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => {
+                None
+            }
         }
+    }
+
+    pub fn toggle(&mut self, which: ModalFocus) -> bool {
+        match which {
+            ModalFocus::Worktree => self.use_worktree = !self.use_worktree,
+            ModalFocus::Launch => self.launch_now = !self.launch_now,
+            _ => return false,
+        }
+        self.focus = which;
+        true
     }
 
     pub fn try_submit(&mut self) -> ModalOutcome {
@@ -156,6 +178,7 @@ impl TaskModal {
         ModalOutcome::Submit {
             title: title.to_string(),
             description: self.description.text().trim().to_string(),
+            use_worktree: self.use_worktree,
             launch_now: self.launch_now,
         }
     }
@@ -237,9 +260,8 @@ impl TaskModal {
                     AreaOutcome::Unchanged => ModalOutcome::Unchanged,
                 }
             }
-            ModalFocus::Launch => {
-                if is_space || is_plain_enter {
-                    self.launch_now = !self.launch_now;
+            ModalFocus::Worktree | ModalFocus::Launch => {
+                if (is_space || is_plain_enter) && self.toggle(self.focus) {
                     ModalOutcome::Changed
                 } else {
                     ModalOutcome::Unchanged
@@ -267,24 +289,46 @@ fn fallback_measure(s: &str, scale: f32) -> f32 {
     s.chars().count() as f32 * 8.0 * scale.max(1.0)
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
+pub(crate) fn target_workspace_for_new_task(
+    session: &Session,
+    selected: Option<TaskId>,
+) -> Option<WorkspaceId> {
+    if session.dashboard
+        && let Some(id) = selected
+        && let Some(ws) = session
+            .workspaces
+            .iter()
+            .find(|w| w.tasks.iter().any(|t| t.id == id))
+    {
+        return Some(ws.id);
+    }
+    session.active_workspace().map(|w| w.id)
+}
+
 impl App {
     pub(crate) fn open_task_modal(&mut self) {
-        if self.session.active_workspace().is_none() {
+        let Some(workspace) =
+            target_workspace_for_new_task(&self.session, self.selected_visible_task())
+        else {
             return;
-        }
+        };
         self.task_list.cancel_delete();
         self.press = None;
         self.link_hover = None;
         self.preedit = None;
         self.nav = None;
         self.shortcuts = None;
-        self.task_modal = Some(TaskModal::new());
+        self.task_modal = Some(TaskModal {
+            workspace: Some(workspace),
+            use_worktree: self.config.tasks.worktree,
+            ..TaskModal::new()
+        });
         self.needs_redraw = true;
     }
 
@@ -349,16 +393,29 @@ impl App {
             ModalOutcome::Submit {
                 title,
                 description,
+                use_worktree,
                 launch_now,
             } => {
                 self.preedit = None;
-                self.task_modal = None;
-                if let Some(id) = self.session.add_task(title, description, unix_now()) {
-                    self.task_list.selected = Some(id);
+                let workspace = self.task_modal.take().and_then(|m| m.workspace);
+                let created = match workspace {
+                    Some(ws_id) => self
+                        .session
+                        .add_task_to(ws_id, title, description, unix_now()),
+                    None => self.session.add_task(title, description, unix_now()),
+                };
+                if let Some(id) = created {
+                    if let Some(task) = self.session.task_mut(id) {
+                        task.use_worktree = use_worktree;
+                    }
+                    self.task_list.set_show_finished(false);
+                    self.task_list.select(Some(id));
                     self.schedule_save();
                     if launch_now {
                         self.launch_task(id, true);
                     }
+                } else {
+                    self.toast("El proyecto ya no está abierto");
                 }
                 self.needs_redraw = true;
             }
@@ -410,6 +467,7 @@ mod tests {
 
         let forward = [
             ModalFocus::Description,
+            ModalFocus::Worktree,
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
@@ -424,6 +482,7 @@ mod tests {
             ModalFocus::Cancel,
             ModalFocus::Create,
             ModalFocus::Launch,
+            ModalFocus::Worktree,
             ModalFocus::Description,
             ModalFocus::Title,
         ];
@@ -451,6 +510,7 @@ mod tests {
             ModalOutcome::Submit {
                 title: "Arreglar bug".into(),
                 description: "Detalle".into(),
+                use_worktree: true,
                 launch_now: false,
             }
         );
@@ -461,6 +521,7 @@ mod tests {
             ModalOutcome::Submit {
                 title: "Arreglar bug".into(),
                 description: "Detalle".into(),
+                use_worktree: true,
                 launch_now: false,
             }
         );
@@ -475,6 +536,7 @@ mod tests {
             ModalOutcome::Submit {
                 title: "Arreglar bug".into(),
                 description: "Detalle".into(),
+                use_worktree: true,
                 launch_now: true,
             }
         );
@@ -483,6 +545,7 @@ mod tests {
             ModalOutcome::Submit {
                 title: "Arreglar bug".into(),
                 description: "Detalle".into(),
+                use_worktree: true,
                 launch_now: true,
             }
         );
@@ -521,6 +584,7 @@ mod tests {
         let foci = [
             ModalFocus::Title,
             ModalFocus::Description,
+            ModalFocus::Worktree,
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
@@ -536,6 +600,7 @@ mod tests {
                 ModalOutcome::Submit {
                     title: "Tarea".into(),
                     description: String::new(),
+                    use_worktree: true,
                     launch_now: false,
                 }
             );
@@ -563,6 +628,7 @@ mod tests {
         for focus in [
             ModalFocus::Title,
             ModalFocus::Description,
+            ModalFocus::Worktree,
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
@@ -588,7 +654,12 @@ mod tests {
         assert_eq!(m.title.text(), "Titulo");
         assert_eq!(m.description.text(), "Cuerpo");
 
-        for focus in [ModalFocus::Launch, ModalFocus::Create, ModalFocus::Cancel] {
+        for focus in [
+            ModalFocus::Worktree,
+            ModalFocus::Launch,
+            ModalFocus::Create,
+            ModalFocus::Cancel,
+        ] {
             m.focus = focus;
             assert!(!m.insert("ignorado"));
             assert_eq!(key(&mut m, 0, "a", Some("a")), ModalOutcome::Unchanged);
@@ -632,6 +703,36 @@ mod tests {
     }
 
     #[test]
+    fn interruptor_de_worktree_se_alterna_y_viaja_al_crear() {
+        let mut m = TaskModal::new();
+        m.insert("Tarea");
+        assert!(m.use_worktree);
+
+        m.focus = ModalFocus::Worktree;
+        assert_eq!(key(&mut m, 0, "space", Some(" ")), ModalOutcome::Changed);
+        assert!(!m.use_worktree);
+        assert!(!m.launch_now);
+        assert_eq!(
+            key(&mut m, MOD_CMD, "enter", None),
+            ModalOutcome::Submit {
+                title: "Tarea".into(),
+                description: String::new(),
+                use_worktree: false,
+                launch_now: false,
+            }
+        );
+        assert_eq!(key(&mut m, 0, "enter", None), ModalOutcome::Changed);
+        assert!(m.use_worktree);
+
+        m.focus = ModalFocus::Title;
+        assert!(m.toggle(ModalFocus::Launch));
+        assert_eq!(m.focus, ModalFocus::Launch);
+        assert!(m.launch_now);
+        assert!(!m.toggle(ModalFocus::Create));
+        assert_eq!(m.focus, ModalFocus::Launch);
+    }
+
+    #[test]
     fn limites_de_caracteres_en_titulo_y_descripcion() {
         let mut m = TaskModal::new();
         assert!(m.insert(&"a".repeat(MAX_TASK_TITLE_CHARS + 50)));
@@ -642,6 +743,39 @@ mod tests {
         assert_eq!(
             m.description.text().chars().count(),
             MAX_TASK_DESCRIPTION_CHARS
+        );
+    }
+
+    #[test]
+    fn proyecto_destino_de_nueva_tarea_segun_vista_global_y_seleccion() {
+        use std::path::PathBuf;
+
+        let mut session = Session::new();
+        assert_eq!(target_workspace_for_new_task(&session, None), None);
+
+        session.add_workspace(PathBuf::from("/tmp/a"));
+        session.add_workspace(PathBuf::from("/tmp/b"));
+        let ws_a = session.workspaces[0].id;
+        let ws_b = session.workspaces[1].id;
+        let t_b = session
+            .add_task_to(ws_b, "En B".into(), String::new(), 10)
+            .unwrap();
+        session.activate_workspace(0);
+
+        assert_eq!(
+            target_workspace_for_new_task(&session, Some(t_b)),
+            Some(ws_a)
+        );
+
+        assert!(session.toggle_dashboard());
+        assert_eq!(
+            target_workspace_for_new_task(&session, Some(t_b)),
+            Some(ws_b)
+        );
+        assert_eq!(target_workspace_for_new_task(&session, None), Some(ws_a));
+        assert_eq!(
+            target_workspace_for_new_task(&session, Some(TaskId(999))),
+            Some(ws_a)
         );
     }
 }

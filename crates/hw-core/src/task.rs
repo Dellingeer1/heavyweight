@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,13 @@ pub enum TaskStatus {
     Closed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Done,
+    Discarded,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrInfo {
     pub number: u64,
@@ -29,6 +36,10 @@ pub struct PrInfo {
 
 fn default_base() -> String {
     DEFAULT_BASE.into()
+}
+
+fn default_use_worktree() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +51,8 @@ pub struct Task {
     pub description: String,
     #[serde(default)]
     pub status: TaskStatus,
+    #[serde(default = "default_use_worktree")]
+    pub use_worktree: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,6 +71,10 @@ pub struct Task {
     pub created: u64,
     #[serde(default)]
     pub prompt_sent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TaskOutcome>,
 }
 
 impl Task {
@@ -67,6 +84,7 @@ impl Task {
             title,
             description,
             status: TaskStatus::Pending,
+            use_worktree: true,
             branch: None,
             worktree: None,
             base: default_base(),
@@ -76,7 +94,33 @@ impl Task {
             pr: None,
             created,
             prompt_sent: false,
+            finished: None,
+            outcome: None,
         }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.status == TaskStatus::Closed
+    }
+
+    pub fn finished_at(&self) -> u64 {
+        self.finished.unwrap_or(self.created)
+    }
+
+    pub fn is_launched(&self) -> bool {
+        matches!(self.status, TaskStatus::Active | TaskStatus::WithPr)
+    }
+
+    pub fn workdir<'a>(&'a self, project_root: &'a Path) -> Option<&'a Path> {
+        if self.use_worktree {
+            self.worktree.as_deref()
+        } else {
+            self.is_launched().then_some(project_root)
+        }
+    }
+
+    pub fn has_workdir(&self) -> bool {
+        self.workdir(Path::new("")).is_some()
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
@@ -166,6 +210,12 @@ pub fn sort_for_list<'a>(
         .collect()
 }
 
+pub fn sort_finished<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> Vec<&'a Task> {
+    let mut finished: Vec<&Task> = tasks.into_iter().filter(|t| t.is_closed()).collect();
+    finished.sort_by_key(|t| std::cmp::Reverse((t.finished_at(), t.id)));
+    finished
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +224,76 @@ mod tests {
         let mut t = Task::new(TaskId(id), format!("t{id}"), String::new(), created);
         t.status = status;
         t
+    }
+
+    #[test]
+    fn carpeta_de_trabajo_con_y_sin_worktree() {
+        let root = Path::new("/tmp/proyecto");
+        let wt = PathBuf::from("/tmp/wt/a");
+        for (status, launched) in [
+            (TaskStatus::Pending, false),
+            (TaskStatus::Active, true),
+            (TaskStatus::WithPr, true),
+            (TaskStatus::Closed, false),
+        ] {
+            let mut t = make_task(1, status, 1);
+            assert_eq!(t.is_launched(), launched);
+            assert_eq!(t.workdir(root), None);
+            assert!(!t.has_workdir());
+
+            t.worktree = Some(wt.clone());
+            assert_eq!(t.workdir(root), Some(wt.as_path()));
+            assert!(t.has_workdir());
+
+            t.worktree = None;
+            t.use_worktree = false;
+            assert_eq!(t.workdir(root), launched.then_some(root));
+            assert_eq!(t.has_workdir(), launched);
+        }
+    }
+
+    #[test]
+    fn use_worktree_es_true_en_tareas_guardadas_por_versiones_anteriores() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert!(old.use_worktree);
+
+        let mut t = make_task(8, TaskStatus::Active, 1);
+        t.use_worktree = false;
+        let back: Task = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+    }
+
+    #[test]
+    fn las_terminadas_van_de_la_mas_reciente_a_la_mas_antigua() {
+        let finished = |id, created, finished| {
+            let mut t = make_task(id, TaskStatus::Closed, created);
+            t.finished = finished;
+            t
+        };
+        let tasks = [
+            finished(1, 10, Some(500)),
+            make_task(2, TaskStatus::Active, 999),
+            finished(3, 700, None),
+            finished(4, 20, Some(500)),
+            make_task(5, TaskStatus::Pending, 999),
+        ];
+        let ids: Vec<u64> = sort_finished(&tasks).iter().map(|t| t.id.0).collect();
+        assert_eq!(ids, vec![3, 4, 1]);
+    }
+
+    #[test]
+    fn cierre_con_fecha_y_resultado_es_opcional_al_leer() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"status":"closed","created":42}"#).unwrap();
+        assert_eq!((old.finished, old.outcome), (None, None));
+        assert_eq!(old.finished_at(), 42);
+        assert!(!serde_json::to_string(&old).unwrap().contains("outcome"));
+
+        let mut t = old;
+        t.finished = Some(99);
+        t.outcome = Some(TaskOutcome::Discarded);
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""outcome":"discarded""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
     }
 
     #[test]

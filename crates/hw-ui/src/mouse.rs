@@ -16,6 +16,7 @@ use winit::window::CursorIcon;
 use crate::close_guard::PendingClose;
 use crate::keys::Action;
 use crate::settings::FOCUS_OPEN_CONFIG;
+use crate::task_close::REPEAT_CLICK;
 use crate::task_modal::ModalFocus;
 use crate::view::Hit;
 use crate::{App, links, macos, view};
@@ -474,10 +475,10 @@ impl App {
                             self.needs_redraw = true;
                         }
                     }
-                    Some(Hit::TaskModalToggle) => {
-                        if let Some(m) = &mut self.task_modal {
-                            m.focus = ModalFocus::Launch;
-                            m.launch_now = !m.launch_now;
+                    Some(Hit::TaskModalToggle(which)) => {
+                        if let Some(m) = &mut self.task_modal
+                            && m.toggle(which)
+                        {
                             self.preedit = None;
                             self.needs_redraw = true;
                         }
@@ -586,7 +587,7 @@ impl App {
             }
             self.commit_tab_edit();
         }
-        if !matches!(hit, Some(Hit::CloseTab(_))) {
+        if !matches!(hit, Some(Hit::CloseTab(_) | Hit::TaskFinish(_))) {
             self.close_guard.cancel();
         }
         self.task_list.cancel_delete();
@@ -610,13 +611,23 @@ impl App {
             Some(Hit::TaskLaunch { id, prompt }) => {
                 self.launch_task(id, prompt);
             }
+            Some(Hit::TaskRelaunch(id)) => {
+                self.relaunch_task(id);
+            }
+            Some(Hit::TaskOpenAgent(id)) => {
+                self.open_task_agent(id);
+            }
+            Some(Hit::TaskFinish(id)) => self.request_finish_task(id, REPEAT_CLICK),
+            Some(Hit::TaskOpenPr(id)) => self.open_task_pr(id),
+            Some(Hit::TaskListMode) => self.toggle_finished_tasks(),
             Some(Hit::BackToList) => self.toggle_task_list(),
+            Some(Hit::Dashboard) => self.open_dashboard(),
+            Some(Hit::DashboardProject(i)) => self.open_dashboard_project(i),
             Some(Hit::Workspace(i)) => {
                 if let Some(ws) = self.session.workspaces.get(i) {
                     let id = ws.id;
                     let rect = self.hit_rect_for(&Hit::Workspace(i));
-                    if self.session.active != i {
-                        self.session.active = i;
+                    if self.session.activate_workspace(i) {
                         self.after_layout_change();
                     }
                     if self.session.workspaces.len() > 1
@@ -726,7 +737,7 @@ impl App {
                 | Hit::TaskModalBackdrop
                 | Hit::TaskModalCard
                 | Hit::TaskModalField(_)
-                | Hit::TaskModalToggle
+                | Hit::TaskModalToggle(_)
                 | Hit::TaskModalCreate
                 | Hit::TaskModalCancel,
             )
@@ -808,6 +819,24 @@ impl App {
                 MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale,
             };
             self.scroll_shortcuts(pt);
+            return;
+        }
+        if self.settings.is_some() || self.task_modal.is_some() {
+            return;
+        }
+        if self.in_task_list() {
+            let (x, y) = self.mouse;
+            if self.main_rect().contains(x, y) {
+                let rows = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y,
+                    MouseScrollDelta::PixelDelta(pos) => {
+                        -(pos.y as f32) / view::task_row_pitch(self.scale)
+                    }
+                };
+                if self.task_list.scroll_by(rows) {
+                    self.needs_redraw = true;
+                }
+            }
             return;
         }
         // La rueda sobre la barra de búsqueda desplaza su pane.

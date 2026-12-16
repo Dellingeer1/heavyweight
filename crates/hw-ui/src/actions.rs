@@ -18,7 +18,7 @@ use crate::close_guard::{CloseCheck, PendingClose};
 use crate::find::Dir;
 use crate::keys::Action;
 use crate::mouse::Press;
-use crate::task_close::NO_ACTIVE_WORKTREE;
+use crate::task_close::{ALREADY_FINISHED, REPEAT_CLICK};
 use crate::{App, macos};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,30 +82,45 @@ fn exits_nav(a: Action) -> bool {
             | Action::Paste
             | Action::Settings
             | Action::OpenConfig
+            | Action::Dashboard
             | Action::TaskList
     )
 }
 
-pub(crate) fn viewing_unlaunched_task(session: &Session) -> bool {
-    let Some(ws) = session.active_workspace() else {
-        return false;
-    };
+pub(crate) fn viewed_task_tab_block(session: &Session) -> Option<&'static str> {
+    if session.dashboard {
+        return None;
+    }
+    let ws = session.active_workspace()?;
     let WorkspaceView::Task(id) = ws.view else {
-        return false;
+        return None;
     };
-    ws.tasks
-        .iter()
-        .find(|t| t.id == id)
-        .is_some_and(|t| t.worktree.is_none())
+    let task = ws.tasks.iter().find(|t| t.id == id)?;
+    if task.is_closed() {
+        Some(ALREADY_FINISHED)
+    } else if !task.has_workdir() {
+        Some("Lanza la tarea para abrir terminales")
+    } else {
+        None
+    }
+}
+
+fn default_new_cwd(session: &Session) -> PathBuf {
+    session
+        .active_workspace()
+        .map(|w| {
+            if session.dashboard {
+                w.root.clone()
+            } else {
+                w.current_root().to_path_buf()
+            }
+        })
+        .unwrap_or_else(paths::home)
 }
 
 impl App {
     pub(crate) fn new_cwd(&self) -> PathBuf {
-        let root = self
-            .session
-            .active_workspace()
-            .map(|w| w.current_root().to_path_buf())
-            .unwrap_or_else(paths::home);
+        let root = default_new_cwd(&self.session);
         match self.config.new_tab_cwd {
             NewTabCwd::Project => root,
             NewTabCwd::Pane => {
@@ -133,12 +148,12 @@ impl App {
     }
 
     pub(crate) fn new_tab(&mut self) {
-        if viewing_unlaunched_task(&self.session) {
-            self.toast("Lanza la tarea para abrir terminales");
+        if let Some(reason) = viewed_task_tab_block(&self.session) {
+            self.toast(reason);
             return;
         }
-        if self.viewing_task_without_active_worktree() {
-            self.toast(NO_ACTIVE_WORKTREE);
+        if let Some(reason) = self.viewed_task_workdir_problem() {
+            self.toast(reason);
             return;
         }
         let cwd = self.new_cwd();
@@ -179,7 +194,7 @@ impl App {
     }
 
     pub(crate) fn action(&mut self, a: Action, el: &ActiveEventLoop) {
-        if !matches!(a, Action::Close | Action::CloseProject) {
+        if !matches!(a, Action::Close | Action::CloseProject | Action::FinishTask) {
             self.close_guard.cancel();
         }
         self.task_list.cancel_delete();
@@ -223,15 +238,19 @@ impl App {
         }
         match a {
             Action::NewTab => self.new_tab(),
-            Action::RenameTab => self.start_tab_rename_active(),
+            Action::RenameTab => {
+                if !self.session.dashboard {
+                    self.start_tab_rename_active();
+                }
+            }
             Action::SplitRight | Action::SplitDown => {
                 let dir = if a == Action::SplitRight {
                     SplitDir::Horizontal
                 } else {
                     SplitDir::Vertical
                 };
-                if self.viewing_task_without_active_worktree() {
-                    self.toast(NO_ACTIVE_WORKTREE);
+                if let Some(reason) = self.viewed_task_workdir_problem() {
+                    self.toast(reason);
                 } else {
                     let cwd = self.new_cwd();
                     if self.session.split_focused(dir, cwd).is_some() {
@@ -245,7 +264,9 @@ impl App {
                 }
             }
             Action::CloseProject => {
-                if let Some(ws) = self.session.active_workspace() {
+                if !self.session.dashboard
+                    && let Some(ws) = self.session.active_workspace()
+                {
                     let ws_id = ws.id;
                     let panes: Vec<PaneId> = ws.all_tabs().flat_map(|t| t.tree.leaves()).collect();
                     if self.close_panes(PendingClose::Project(ws_id), &panes, "⌘⇧W otra vez") {
@@ -267,7 +288,9 @@ impl App {
                 }
             }
             Action::Tab(n) => {
-                if let Some(ws) = self.session.active_workspace_mut() {
+                if !self.session.dashboard
+                    && let Some(ws) = self.session.active_workspace_mut()
+                {
                     let i = if n == 9 {
                         ws.current_tabs().len().saturating_sub(1)
                     } else {
@@ -286,8 +309,7 @@ impl App {
             }
             Action::Project(n) => {
                 let i = n as usize - 1;
-                if i < self.session.workspaces.len() {
-                    self.session.active = i;
+                if self.session.activate_workspace(i) {
                     self.after_layout_change();
                 }
             }
@@ -401,7 +423,19 @@ impl App {
                     self.needs_redraw = true;
                 }
             }
+            Action::GoBack => self.go_back(),
+            Action::GoForward => self.go_forward(),
+            Action::Dashboard => {
+                if self.session.toggle_dashboard() {
+                    self.after_layout_change();
+                }
+            }
             Action::TaskList => self.toggle_task_list(),
+            Action::FinishTask => {
+                if let Some(id) = self.viewed_task() {
+                    self.request_finish_task(id, REPEAT_CLICK);
+                }
+            }
             Action::NavMode => self.toggle_nav(),
             Action::Shortcuts => {
                 if self.shortcuts.is_some() {
@@ -693,15 +727,54 @@ mod tests {
             .add_task("pendiente".into(), String::new(), 1)
             .unwrap();
 
-        assert!(!viewing_unlaunched_task(&session));
+        assert_eq!(viewed_task_tab_block(&session), None);
 
         session.set_view(WorkspaceView::List);
-        assert!(!viewing_unlaunched_task(&session));
+        assert_eq!(viewed_task_tab_block(&session), None);
 
         session.set_view(WorkspaceView::Task(tid));
-        assert!(viewing_unlaunched_task(&session));
+        assert_eq!(
+            viewed_task_tab_block(&session),
+            Some("Lanza la tarea para abrir terminales")
+        );
 
         session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
-        assert!(!viewing_unlaunched_task(&session));
+        assert_eq!(viewed_task_tab_block(&session), None);
+
+        let task = session.task_mut(tid).unwrap();
+        task.worktree = None;
+        task.use_worktree = false;
+        assert_eq!(
+            viewed_task_tab_block(&session),
+            Some("Lanza la tarea para abrir terminales")
+        );
+        session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Active;
+        assert_eq!(viewed_task_tab_block(&session), None);
+
+        let task = session.task_mut(tid).unwrap();
+        task.status = hw_core::TaskStatus::Closed;
+        task.use_worktree = true;
+        task.worktree = Some(PathBuf::from("/tmp/wt"));
+        assert_eq!(viewed_task_tab_block(&session), Some(ALREADY_FINISHED));
+
+        assert!(session.toggle_dashboard());
+        assert_eq!(viewed_task_tab_block(&session), None);
+        assert!(exits_nav(Action::Dashboard));
+        assert!(!exits_nav(Action::GoBack));
+        assert!(!exits_nav(Action::GoForward));
+    }
+
+    #[test]
+    fn new_cwd_en_vista_global_usa_raiz_del_proyecto_activo() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session.add_task("t".into(), String::new(), 1).unwrap();
+        session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
+        session.set_view(WorkspaceView::Task(tid));
+
+        assert_eq!(default_new_cwd(&session), PathBuf::from("/tmp/wt"));
+
+        assert!(session.toggle_dashboard());
+        assert_eq!(default_new_cwd(&session), PathBuf::from("/tmp/repo"));
     }
 }

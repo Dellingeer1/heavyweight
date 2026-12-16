@@ -48,50 +48,82 @@ un tema:
   modal de configuración (`settings`) → modal de nueva tarea (`task_modal`) →
   teclado capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) →
   campo de texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) →
-  lista de tareas (`task_list`, cuando la vista activa es `WorkspaceView::List`)
-  → pantalla de tarea sin tabs (`empty_task_view` / `task_detail_input`, donde
-  `l` y `a` lanzan la tarea y el resto se descarta) → `agent_keys` → pane. `hw
-  key` y `hw type` encolan su entrada (`PendingInput`) y siguen el mismo orden
-  tras atender el socket, salvo que nunca llegan a `agent_keys` ni al pane.
-- `task_list` (`task_list.rs`): estado y teclado de la lista de tareas del
-  proyecto activo (`TaskListState`: selección por `TaskId`, borrado de tareas
-  pendientes y cierre o descarte de tareas lanzadas en dos pasos sin timers),
-  ordenamiento con `hw_core::sort_for_list`
-  y `view::most_urgent`, decisión de lanzamiento (`decide_launch` y
-  `task_detail_launch`) y tablas fijas `TASK_LIST_KEYS` y `TASK_DETAIL_KEYS`
-  para el panel de atajos.
+  lista de tareas (`task_list`, cuando `in_task_list()`, es decir, vista
+  global o proyecto en `WorkspaceView::List`) → pantalla de tarea sin tabs
+  (`empty_task_view` / `task_detail_input`, donde `decide_task_detail_action` y
+  `task_detail_key` lanzan con o sin prompt en una tarea pendiente, abren el
+  agente sin prompt con `a` en una lanzada sin tabs —`l` no hace nada ahí—,
+  relanzan con `l` si falta el worktree y descartan el resto) → `agent_keys` →
+  pane. `hw key` y `hw type` encolan su entrada (`PendingInput`) y siguen el
+  mismo orden tras atender el socket, salvo que nunca llegan a `agent_keys` ni
+  al pane.
+- `task_list` (`task_list.rs`): estado y teclado de la lista de tareas (`TaskListState`:
+  ámbito `ListScope::Project | Dashboard`, selección por `TaskId`, modo
+  `show_finished` para el historial, desplazamiento con rueda/trackpad vía
+  `scroll_by`, `visible_rows` y `first_visible_row`, conjunto
+  `missing_worktrees`, borrado de tareas pendientes o del historial y cierre o
+  descarte en dos pasos sin timers), comprobación sin timers de worktrees
+  faltantes al abrir la lista (`prune_task_list`, `sync_context` y
+  `refresh_missing_worktrees`), agrupación y ordenamiento con
+  `session_task_groups` / `task_groups`, `hw_core::sort_for_list`,
+  `hw_core::sort_finished` y `view::most_urgent`, navegación desde la vista
+  global (`open_dashboard`, `open_dashboard_project`), decisiones de lanzamiento
+  y detalle (`decide_launch`, `decide_task_detail_action`, `can_relaunch` y
+  `task_detail_key`) y tablas fijas `TASK_LIST_KEYS` y `TASK_DETAIL_KEYS` para
+  el panel de atajos.
 - `task_modal` (`task_modal.rs`): estado y teclado del modal de nueva tarea
-  (`TaskModal`: título con `LineEdit` de hasta 200 caracteres, descripción con
-  `TextArea` de hasta 4000 caracteres y último ancho `description_width`,
-  interruptor `launch_now` y foco circular `ModalFocus`: `Title`, `Description`,
-  `Launch`, `Create`, `Cancel`), enrutamiento exclusivo (solo pasa
-  `Action::Quit`, ⌘C/⌘V/⌘A/⌘X al campo con foco y ⌘↩ desde cualquier foco),
-  creación con lanzamiento opcional (`launch_task(id, true)`) y tabla fija
-  `TASK_MODAL_KEYS` para el panel de atajos.
-- `task_launch` (`task_launch.rs`): lanzamiento asíncrono de tareas (worktree y
-  agente) apoyado en comandos en segundo plano del reactor (ver **Lanzar una
-  tarea**).
+  (`TaskModal`: proyecto destino `workspace` para crear desde la vista global
+  con `Session::add_task_to`, título con `LineEdit` de hasta 200 caracteres,
+  descripción con `TextArea` de hasta 4000 caracteres y último ancho
+  `description_width`, interruptores `use_worktree` —inicializado desde
+  `config.tasks.worktree`— y `launch_now`, y foco circular `ModalFocus`:
+  `Title`, `Description`, `Worktree`, `Launch`, `Create`, `Cancel`),
+  enrutamiento exclusivo (solo pasa `Action::Quit`, ⌘C/⌘V/⌘A/⌘X al campo con
+  foco y ⌘↩ desde cualquier foco), creación con lanzamiento opcional
+  (`launch_task(id, true)`) y tabla fija `TASK_MODAL_KEYS` para el panel de
+  atajos.
+- `task_launch` (`task_launch.rs`): lanzamiento asíncrono de tareas (con
+  worktree y rama, o directo en la carpeta del proyecto cuando `use_worktree` es
+  `false`), relanzamiento de worktrees faltantes (`relaunch_task`) y apertura del
+  agente sin prompt en tareas lanzadas sin tabs (`open_task_agent`, comprobando
+  `task_active_workdir` y `Task::workdir`), apoyados en comandos en segundo
+  plano del reactor (ver **Lanzar una tarea**).
 - `task_close` (`task_close.rs`): creación asíncrona de PRs (`PrOps`,
-  `create_pr`, `pr_command_done`), vista de cambios (`show_task_diff`), apertura
-  del PR en el navegador (`open_task_pr`) y cierre o descarte asíncrono de
-  tareas (`CloseOps`, `close_task`, `close_command_done`; ver **Crear el PR** y
-  **Cerrar o descartar**).
+  `create_pr`, `pr_command_done`), vista de cambios (`show_task_diff` usando
+  `task_active_workdir`), apertura del PR en el navegador (`open_task_pr`),
+  confirmación del botón `Terminar` (`request_finish_task` con `CloseGuard`) y
+  terminación o descarte asíncrono de tareas (`CloseOps`, `close_task`,
+  `close_command_done`, guardando `finished` y `TaskOutcome`; ver **Crear el PR**
+  y **Terminar o descartar**).
+- `close_guard` (`close_guard.rs`): confirmación en dos pasos con ventana de 3 s
+  para cerrar panes, tabs o proyectos con agentes trabajando (`CloseGuard::check`)
+  y para el botón `Terminar` de una tarea (`PendingClose::Task`, `confirm`,
+  `is_armed`, `task_deadline`).
+- `places` (`places.rs`): historial en memoria de hasta 50 lugares visitados
+  (`Places`, `Place::Dashboard | Project`), actualizado en
+  `App::after_layout_change` (`record_place`). `go_back` (⌘←) y `go_forward`
+  (⌘→) recorren proyectos, listas, tareas y la vista global (sin contar tabs),
+  olvidan tareas terminadas o borradas (`forget_task`) y, sin historial dentro
+  de una tarea, `go_back` sube a la lista de su proyecto.
 - `nav` (`nav.rs`): modo navegación (⌘J) y hints (`f`). No usa timers (ni para
   `pending_g` en `gg` ni para hints); las teclas sueltas sin función se
   descartan y el clic del mouse sale del modo. Al pulsar `f`, `start_hints`
   reconstruye la escena una vez (`build_scene`) para tomar los objetivos
-  (`hint_targets`: proyectos, agentes, tabs, filas/botones de tareas —incluidos
-  `Hit::TaskLaunch` después de `Hit::TaskPrincipal` y `Hit::BackToList`— y
-  panes si hay más de uno visible) desde los hitboxes (`hits`).
+  (`hint_targets`: vista global `Hit::Dashboard`, proyectos, agentes, tabs,
+  proyectos de la vista global `Hit::DashboardProject`, filas/botones de tareas
+  —incluidos `Hit::TaskLaunch`, `Hit::TaskRelaunch`, `Hit::TaskOpenAgent`,
+  `Hit::TaskOpenPr`, `Hit::TaskFinish` y `Hit::TaskListMode`— y panes si hay
+  más de uno visible) desde los hitboxes (`hits`).
 - `shortcuts` (`shortcuts.rs`): panel modal de atajos (⌘?, `?` en el modo o
   menú Ayuda). Genera sus secciones dinámicamente desde el `Keymap` efectivo y
   las tablas fijas `TASK_LIST_KEYS`, `TASK_MODAL_KEYS`, `TASK_DETAIL_KEYS`, `NAV_KEYS` y
   `HINT_KEYS`; al cerrarse conserva el estado de `nav` si estaba activo.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
-- `settings` (estado del modal ⌘,, tabla de los 7 interruptores, guardado
-  atómico en `config.toml` con `config::set_bool` y navegación por teclado; con
-  el modal abierto ninguna tecla llega al pane).
+- `settings` (estado del modal ⌘,, tabla `TOGGLES` de los 9 interruptores —incluido
+  `[tasks] worktree`—, guardado atómico en `config.toml` con
+  `config::set_bool_in` y navegación por teclado; con el modal abierto ninguna
+  tecla llega al pane).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -99,35 +131,56 @@ un tema:
   vencimiento de 2 min, reintento automático cada 1 h, diálogo de confirmación
   (`UserEvent::UpdateInstallConfirm`), indicador en la barra de título y
   ayudante de reinicio (ver **Actualizaciones**).
-- `view/`: la escena (`view/tabs` para la barra de tabs: `Tareas · <proyecto>`
-  sin `+` en vista `List`, y botón `← Tareas` —`Hit::BackToList` con tooltip
+- `view/`: la escena (`view/tabs` para la barra de tabs: `Todas las tareas` con
+  `Session::dashboard`, `Tareas · <proyecto>` sin `+` en vista `List`, ni en
+  tareas pendientes o terminadas mediante `show_new_tab_button` y
+  `viewed_task_tab_block`, botón `← Tareas` —`Hit::BackToList` con tooltip
   resuelto desde `Action::TaskList`— al inicio en `Principal` y `Task`, más el
-  título recortado de la tarea en `Task`; panel lateral; panes; pantalla de
-  proyecto vacío `draw_empty_workspace` cuando `Principal` tiene 0 tabs;
-  `view/task_list` para la lista de tareas (etiqueta `"preparando…"` mientras
-  se crea el worktree, `"creando PR…"` mientras se crea el PR y `"cerrando…"`
-  mientras se cierra o descarta) y la pantalla de detalle de una tarea sin tabs
-  `draw_task_detail` (botones `Hit::TaskLaunch { id, prompt }` en tareas
-  pendientes o `"Preparando el worktree…"` mientras se lanza); barra de
-  búsqueda; `view/nav` para la píldora del modo e insignias de hints;
-  `view/settings`, `view/task_modal` y `view/shortcuts` para los modales; y overlays) y las
+  título recortado de la tarea y el botón `Terminar` —`Hit::TaskFinish`,
+  `finish_label`— en `Task` cuando hay al menos una tab; `view/sidebar` para el
+  panel lateral y el rail de iconos, con la fila `Todas las tareas`
+  —`Hit::Dashboard` y `dashboard_tooltip`— encima de `PROYECTOS` y la sección
+  `AGENTES` —`AgentRow::task` y `agent_row_title` en `view/mod`—, donde el clic
+  llama a `Session::focus_pane` para entrar en la tarea seleccionándola en la
+  lista; panes; pantalla de proyecto vacío `draw_empty_workspace` cuando
+  `Principal` tiene 0 tabs; `view/task_list` para la lista de tareas, el
+  historial —`Hit::TaskListMode`— y la vista global agrupada por proyecto
+  —`Hit::DashboardProject` y `dashboard_summary`—, con etiquetas
+  `"preparando…"`, `"creando PR…"`, `"cerrando…"`, `"en el proyecto"` si no usa
+  worktree y `"falta el worktree"` en color `blocked` si falta la carpeta, y la
+  pantalla de detalle de una tarea sin tabs o terminada `draw_task_detail`, que
+  usa `task_detail_buttons` y `task_new_tab_tooltip` para mostrar `Lanzar` /
+  `Lanzar sin prompt` (`Hit::TaskLaunch`) en pendientes, `Iniciar agente`
+  (`Hit::TaskOpenAgent`), `Nueva terminal` (`Hit::NewTab`) y `Terminar`
+  (`Hit::TaskFinish`) en lanzadas sin tabs, `Relanzar` (`Hit::TaskRelaunch`) si
+  falta el worktree, `"Preparando el worktree…"` mientras se lanza, o la ficha y
+  `Abrir PR` (`Hit::TaskOpenPr`) en terminadas; barra de búsqueda; `view/nav`
+  para la píldora del modo e insignias de hints; `view/settings`,
+  `view/task_modal` y `view/shortcuts` para los modales; y overlays) y las
   heurísticas de títulos. `term_view` arma las filas de un pane con caché.
-- Lógica pura con tests, sin ventana: `close_guard` (confirmación al
-  cerrar), `view::hit_test`, `view::most_urgent`, `view::workspace_drag_target`,
-  `view/tabs::back_to_list_tooltip`, `view/task_list::{format_age,
-  task_status_badge, task_row_status, visible_range, wrap_words}`, `view/titles`,
-  `view/find_bar::{bar_rect, covered_cells}`, `find`, las reglas de `find_bar`
-  (`should_close`, `status_text`, `step_index`), `settings` (`step_focus` y la
-  tabla de interruptores `TOGGLES`), `task_list` (`TaskListState` con
-  `request_delete` y `request_close`, `decide_launch`, `task_detail_launch`,
-  `close_kind_for`, `neighbor_after_removal`, `TASK_LIST_KEYS` y
-  `TASK_DETAIL_KEYS`), `task_close` (`pr_next`, `pr_body`, `base_branch`,
-  `diff_command`, `pr_step_command`, `pr_step_timeout`, `can_start_pr`,
-  `close_args`, `close_outcome`, `close_block_reason`, `close_done_message`,
-  `active_worktree`,
-  `confirm_message`), `panes::command_owner`,
-  `task_modal` (`TaskModal`, `ModalFocus`, `ModalOutcome` y
-  `TASK_MODAL_KEYS`), `text_area` (`TextArea`, `AreaKey`, `AreaOutcome`), `nav` (`nav_step`, `nav_token`, `hint_labels`, `Hints`,
+- Lógica pura con tests, sin ventana: `close_guard` (`CloseGuard`,
+  `PendingClose`, `CloseCheck`), `places` (`Places`, `Place`), `actions::viewed_task_tab_block`,
+  `view::hit_test`, `view::most_urgent`, `view::agent_row_title`,
+  `view::workspace_drag_target`, `view/sidebar::{dashboard_tooltip,
+  open_tasks_count, rail_agent_tooltip, sidebar_agent_tooltip}`,
+  `view/tabs::{back_to_list_tooltip, show_new_tab_button}`,
+  `view/task_list::{format_age, finish_label, task_detail_buttons,
+  task_new_tab_tooltip, task_status_badge, task_row_status, wrap_words}`,
+  `view/titles`, `view/find_bar::{bar_rect, covered_cells}`, `find`, las reglas
+  de `find_bar` (`should_close`, `status_text`, `step_index`), `settings`
+  (`step_focus` y la tabla de interruptores `TOGGLES`), `task_list`
+  (`TaskListState` con `ListScope`, `visible_rows`, `first_visible_row`,
+  `request_delete`, `request_close`, `refresh_missing_worktrees` y
+  `sync_context`, `session_task_groups`, `decide_launch`,
+  `decide_task_detail_action`, `can_relaunch`, `task_detail_key`,
+  `close_kind_for`, `neighbor_after_removal`, `main_tab_agent_status`,
+  `TASK_LIST_KEYS` y `TASK_DETAIL_KEYS`), `task_close` (`pr_next`, `pr_body`,
+  `base_branch`, `diff_command`, `pr_step_command`, `pr_step_timeout`,
+  `can_start_pr`, `close_args`, `close_outcome`, `close_block_reason`,
+  `close_done_message`, `active_workdir`, `confirm_message`),
+  `panes::command_owner`, `task_modal` (`TaskModal`, `ModalFocus`,
+  `ModalOutcome` y `TASK_MODAL_KEYS`), `text_area` (`TextArea`, `AreaKey`,
+  `AreaOutcome`), `nav` (`nav_step`, `nav_token`, `hint_labels`, `Hints`,
   `adjacent`), `shortcuts` (`sections`) y `view/shortcuts` (`columns_for`,
   `distribute`).
 
@@ -243,9 +296,7 @@ trayendo la ventana al frente (`raise_window`).
 
 ### Lanzar una tarea
 
-`App::launch_task` (`hw-ui/src/task_launch.rs`) prepara una tarea `Pending` sin
-worktree y sin otro lanzamiento en curso encadenando comandos en segundo plano
-en el reactor, sin timers ni hilos extra:
+`App::launch_task` (`hw-ui/src/task_launch.rs`) prepara una tarea `Pending` (`!Task::is_launched`) sin otro lanzamiento en curso. Si `use_worktree` es `false`, no corre comandos git ni crea rama y pasa directo a abrir la tab principal en la raíz del proyecto; con `use_worktree = true`, encadena comandos en segundo plano en el reactor, sin timers ni hilos extra:
 
 - **Caché del `PATH` del shell de login** (`ResolvePath`, timeout 10 s): la
   primera vez que se lanza una tarea se consulta el `PATH` con
@@ -271,14 +322,39 @@ en el reactor, sin timers ni hilos extra:
      resultado, se descarta sin error.
 - **Al finalizar y primer comando pendiente**: la tarea pasa a `Active` (con
   `branch`, `worktree`, `base` y `prompt_sent`), se agrega su tab en el
-  worktree (`Session::add_task_tab`) y se guarda en `Launches.pending_first` el
+  worktree (`Session::add_task_tab`, que asigna `main_tab` también si la
+  referencia previa ya no existe) y se guarda en `Launches.pending_first` el
   comando del agente (`git::agent_command`, con `task_prompt` cuando se pidió
   enviar prompt; si el agente no está soportado se muestra un toast). Si el
-  proyecto de la tarea es el activo y está en vista `List` o `Task(id)` cambia
-  a `Task(id)`; si no, avisa con un toast `"Tarea lista: <título>"`. Cuando
+  proyecto de la tarea es el activo, no está `Session::dashboard` y está en
+  vista `List` o `Task(id)`, cambia a `Task(id)`; si no, avisa con un toast
+  `"Tarea lista: <título>"`. Cuando
   `App::ensure_spawned` (`hw-ui/src/panes.rs`) lanza el pane por primera vez,
   `Launches::take_first_command` (vía `choose_first_command`) consume
   `pending_first` con prioridad sobre `resume`.
+- **Worktrees faltantes, relanzamiento y apertura sin prompt**:
+  `App::prune_task_list` (llamado al arrancar en `resumed` y en
+  `after_layout_change`) sincroniza el contexto con `TaskListState::sync_context`
+  y, una vez cada vez que se abre la lista o se cambia a un proyecto en vista
+  `List` (sin timers), cuando `Task::use_worktree` es `true`, comprueba
+  `Path::is_dir` sobre las tareas `Active` y `WithPr` que no estén lanzándose
+  ni cerrándose (`refresh_missing_worktrees`), marcándolas en
+  `missing_worktrees`. También se marca o limpia al comprobar la carpeta en
+  `task_active_workdir` (`a`, `⌘T`, splits y `v`) y se limpia al relanzar,
+  terminar, descartar o borrar. `App::relaunch_task` (`LaunchKind::Relaunch`)
+  recrea el worktree faltante sobre su rama existente pasando por
+  `start_launch_flow` (usa el `login_path` en caché o, si todavía no se
+  resolvió, corre antes `ResolvePath` dejando la tarea en `waiting_path`,
+  igual que el lanzamiento normal): corre `PruneWorktree` (`git worktree prune`,
+  60 s; si falla solo deja un `WARN` en el log) y `AddExistingWorktree`
+  (`git worktree add <ruta> <rama>` sin `-b` vía `git::worktree_add_existing_args`,
+  120 s). Al
+  terminar (`finish_relaunch`), limpia la marca de faltante, conserva estado,
+  rama y PR, y si la tarea no tenía tabs abre una con `add_task_tab` y
+  `agent_command` sin prompt; si no pasa a `Task(id)` avisa `"Worktree recreado:
+  <título>"` (o `"No se pudo recrear el worktree: <detalle>"` si falla). En una
+  tarea lanzada sin tabs cuyo worktree existe, `App::open_task_agent` abre la
+  tab principal con `add_task_tab` y `agent_command` sin prompt.
 
 ### Crear el PR
 
@@ -288,7 +364,7 @@ comandos en segundo plano del reactor. Comparte el contador único
 `App::next_command_id()` con `task_launch` y el cierre de tareas; al llegar
 `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`, `command_owner` elige
 primero `Launches`, luego `PrOps` y por último `CloseOps`. No arranca si la
-tarea se está cerrando.
+tarea está ocupada (`task_busy`: lanzándose, creando PR o cerrándose).
 
 - **Entorno y configuración**: todos los pasos corren con `cwd` en el worktree
   de la tarea, `git_env` sobre `Launches::effective_path()` (`login_path` en
@@ -308,42 +384,52 @@ tarea se está cerrando.
      pasa a `WithPr` con `PrInfo { number, url }`, guarda la sesión y avisa
      `"PR #<n> creado"`. Si `gh` falla o falta, abre `compare_url` en GitHub con
      `macos::open_url` dejando la tarea `Active`.
-- **Ver cambios y abrir el PR**: `App::show_task_diff` abre una tab nueva en el
-  worktree (`Session::add_task_tab`), solo si `active_worktree` lo da por
-  activo (la tarea no está `Closed` ni cerrándose y la carpeta existe; si no,
-  avisa `"La tarea no tiene un worktree activo"`, igual que ⌘T y dividir en la
-  vista de una tarea lanzada), con primer comando pendiente
-  `diff_command(base)` vía `Launches::set_first_command` y cambia a la vista de
-  la tarea. `App::open_task_pr` abre `pr.url` con `macos::open_url` o avisa
-  `"La tarea no tiene PR"`.
+- **Ver cambios y abrir el PR**: `App::show_task_diff` abre una tab nueva en la
+  carpeta de trabajo (`Session::add_task_tab`), solo si `task_active_workdir`
+  (apoyada en `active_workdir`) la da por activa (la tarea no está `Closed` ni
+  cerrándose y, si usa worktree, la carpeta existe; si no, avisa `"La tarea no
+  tiene un worktree activo"`, igual que ⌘T y dividir en la vista de una tarea
+  lanzada), con primer comando pendiente `diff_command(task, base)` (`git diff
+  <base>...HEAD` con worktree, o `git diff HEAD` sin worktree) vía
+  `Launches::set_first_command` y cambia a la vista de la tarea.
+  `App::open_task_pr` abre `pr.url` con `macos::open_url` o avisa `"La tarea no
+  tiene PR"`.
 
-### Cerrar o descartar
+### Terminar o descartar
 
-En la lista de tareas, `c` cierra y `x` descarta la tarea seleccionada en dos
+En la lista de tareas, `c` termina y `x` descarta la tarea seleccionada en dos
 pasos: la primera pulsación arma `TaskListState::pending_close` y muestra el
-toast de `confirm_message`; la segunda llama a `App::close_task(id, kind)`
+toast de `confirm_message` (que antepone `"El agente está trabajando: "` o
+`"El agente necesita input: "` según `main_tab_agent_status`); la segunda llama a `App::close_task(id, kind)`
 (`hw-ui/src/task_close.rs`) y cualquier otra tecla, o salir de la lista o del
-proyecto, cancela. `close_block_reason` decide qué se puede hacer: cerrar
-(`CloseKind::Close`) exige una tarea `Active` o `WithPr` con `worktree`;
-descartar (`CloseKind::Discard`) exige `worktree` y que no esté `Closed` (a una
-pendiente sin worktree se le indica usar `⌫`); y ninguna de las dos arranca si
-la tarea tiene un lanzamiento, un PR o un cierre en curso.
+proyecto, cancela. El botón `Terminar` (y `Action::FinishTask`) usa
+`request_finish_task` con `CloseGuard::confirm(PendingClose::Task(id))` (3 s).
+`close_block_reason` decide qué se puede hacer: terminar (`CloseKind::Close`)
+vale para cualquier tarea abierta; descartar (`CloseKind::Discard`) exige
+además que tenga carpeta de trabajo (`Task::has_workdir`; si está pendiente
+avisa `"Usa ⌫ para borrar una tarea pendiente"`, y si no tiene carpeta avisa
+`"Solo se pueden descartar tareas lanzadas"`). Ambas se rechazan con `"La tarea
+tiene una operación en curso"` si se está lanzando, creando su PR o cerrándose.
 
-- **Comando**: `git worktree remove <worktree>` (con `--force` al descartar),
-  con `cwd` en la raíz del proyecto de la tarea, `git_env` sobre
-  `Launches::effective_path()` y timeout 60 s (`CLOSE_TIMEOUT`). Mientras corre,
-  la tarea figura en `CloseOps` y la lista la marca con `"cerrando…"`.
-- **Orden**: al cerrar, primero corre `git` y solo si sale bien se matan los
-  panes de todas las tabs de la tarea (`kill_pane`); al descartar, primero se
-  matan los panes y luego corre `git`.
-- **Resultado** (`close_outcome`): si sale bien, la tarea pasa a `Closed` sin
-  tabs y con `main_tab = None` (sale de la lista), la selección pasa a la fila
-  vecina, la vista del proyecto vuelve a `List` si estaba en esa tarea, se
-  guarda la sesión y se avisa `"Tarea cerrada: <título>"` o `"Tarea
-  descartada: <título>"`. Si `git` falla, solo se muestra el error en un toast
-  (al cerrar con cambios sin commitear sugiere descartar). Si la falla es que
-  el worktree ya no existe (`git::worktree_missing_error`), cuenta como éxito y
-  además corre `git worktree prune` en la raíz, cuyo resultado solo va al log.
+- **Comando**: si tiene worktree, corre `git worktree remove <worktree>` (con
+  `--force` al descartar), con `cwd` en la raíz del proyecto de la tarea,
+  `git_env` sobre `Launches::effective_path()` y timeout 60 s (`CLOSE_TIMEOUT`).
+  Mientras corre, la tarea figura en `CloseOps` y la lista la marca con
+  `"cerrando…"`. Si no tiene worktree (pendiente o `use_worktree = false`), no
+  ejecuta `git` ni toca archivos.
+- **Orden**: al terminar con worktree, primero corre `git` y solo si sale bien
+  se matan los panes de todas las tabs de la tarea (`kill_pane`); al descartar
+  (o sin worktree), primero se matan los panes y luego corre `git` si aplica.
+- **Resultado** (`close_outcome`): si sale bien, la tarea pasa a `Closed` con
+  `finished = Some(now)` y `outcome = Some(TaskOutcome::Done | Discarded)`, sin
+  tabs y con `main_tab = None` (sale de la lista abierta y pasa al historial), se
+  olvida en `Places::forget_task`, la selección pasa a la fila vecina, la vista
+  del proyecto vuelve a `List` si estaba en esa tarea, se guarda la sesión y se
+  avisa `"Tarea terminada: <título>"` o `"Tarea descartada: <título>"`. Si `git`
+  falla, solo se muestra el error en un toast (al terminar con cambios sin
+  commitear sugiere descartar). Si la falla es que el worktree ya no existe
+  (`git::worktree_missing_error`), cuenta como éxito y además corre `git
+  worktree prune` en la raíz, cuyo resultado solo va al log.
 - **Ramas**: nunca se borran; tras un squash merge la rama local se borra a mano
   con `git branch -D`.
 - Si la tarea o su proyecto desaparecen antes de recibir el resultado, se
@@ -532,9 +618,13 @@ de 2 s.
 Las tareas y la vista activa de cada proyecto se guardan aparte en
 `~/.config/heavyweight/tasks.json` (`paths::tasks_file()`,
 `persist::{load_tasks, save_tasks}`, también con escritura atómica tmp +
-`sync_data` + rename junto a `session.json`), porque `Workspace.tasks`,
-`Workspace.view` y `Session.detached_tasks` llevan `#[serde(skip)]`: así una
-versión anterior que lea y reescriba `session.json` no borra las tareas. Al
+`sync_data` + rename junto a `session.json`), porque `Workspace.tasks`, `Workspace.view`, `Session.dashboard` y
+`Session.detached_tasks` llevan `#[serde(skip)]`: así una versión anterior que
+lea y reescriba `session.json` no borra las tareas, y la vista global
+(`dashboard`, alternada con `Session::toggle_dashboard` y desactivada por
+`Session::activate_workspace` y `Session::open_task_view`) tampoco se guarda en
+disco. Mientras `dashboard` está activa, `Session::active_tab()` devuelve
+`None`, así que ningún pane se lanza ni recibe teclas. Al
 arrancar (`Session::attach_tasks`), cada entrada se asocia por `WorkspaceId` o,
 si no coincide, por la raíz del proyecto (`root`); si dos entradas apuntan al
 mismo proyecto se concatenan sus tareas conservando la vista de la primera. Las

@@ -6,6 +6,14 @@ use hw_core::{PaneId, TaskId, TaskStatus, WorkspaceId, WorkspaceView, git};
 use hw_term::CommandSpec;
 
 use crate::App;
+use crate::task_close::NO_PROJECT_DIR;
+use crate::task_list::can_relaunch;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchKind {
+    Create,
+    Relaunch,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchStep {
@@ -13,6 +21,8 @@ pub(crate) enum LaunchStep {
     Fetch,
     ListBranches,
     AddWorktree,
+    PruneWorktree,
+    AddExistingWorktree,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,17 +51,41 @@ const DEFAULT_FALLBACK_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const EXTRA_PATH_ENTRIES: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 const OFFLINE_FETCH_TOAST: &str = "Sin conexión: se usa la última copia de la rama base";
 
+fn step_error_detail(result: &StepResult) -> &str {
+    if result.timed_out {
+        return "tiempo agotado";
+    }
+    result
+        .stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("error desconocido")
+}
+
+fn worktree_step_outcome(verb: &str, result: &StepResult) -> NextAction {
+    if result.ok() {
+        NextAction::Finish
+    } else {
+        NextAction::Fail(format!(
+            "No se pudo {verb} el worktree: {}",
+            step_error_detail(result)
+        ))
+    }
+}
+
 pub(crate) fn next_after(
+    kind: LaunchKind,
     step: LaunchStep,
     result: &StepResult,
     has_fetch: bool,
 ) -> (NextAction, Option<String>) {
     match step {
         LaunchStep::ResolvePath => {
-            let next = if has_fetch {
-                LaunchStep::Fetch
-            } else {
-                LaunchStep::ListBranches
+            let next = match kind {
+                LaunchKind::Create if has_fetch => LaunchStep::Fetch,
+                LaunchKind::Create => LaunchStep::ListBranches,
+                LaunchKind::Relaunch => LaunchStep::PruneWorktree,
             };
             (NextAction::Run(next), None)
         }
@@ -64,27 +98,9 @@ pub(crate) fn next_after(
             (NextAction::Run(LaunchStep::ListBranches), toast)
         }
         LaunchStep::ListBranches => (NextAction::Run(LaunchStep::AddWorktree), None),
-        LaunchStep::AddWorktree => {
-            if result.ok() {
-                (NextAction::Finish, None)
-            } else if result.timed_out {
-                (
-                    NextAction::Fail("No se pudo crear el worktree: tiempo agotado".to_string()),
-                    None,
-                )
-            } else {
-                let detail = result
-                    .stderr
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .unwrap_or("error desconocido");
-                (
-                    NextAction::Fail(format!("No se pudo crear el worktree: {detail}")),
-                    None,
-                )
-            }
-        }
+        LaunchStep::AddWorktree => (worktree_step_outcome("crear", result), None),
+        LaunchStep::PruneWorktree => (NextAction::Run(LaunchStep::AddExistingWorktree), None),
+        LaunchStep::AddExistingWorktree => (worktree_step_outcome("recrear", result), None),
     }
 }
 
@@ -173,6 +189,8 @@ pub(crate) fn step_timeout(step: LaunchStep) -> Duration {
         LaunchStep::Fetch => Duration::from_secs(60),
         LaunchStep::ListBranches => Duration::from_secs(15),
         LaunchStep::AddWorktree => Duration::from_secs(120),
+        LaunchStep::PruneWorktree => Duration::from_secs(60),
+        LaunchStep::AddExistingWorktree => Duration::from_secs(120),
     }
 }
 
@@ -188,6 +206,7 @@ pub(crate) fn should_open_task_view(
 }
 
 struct TaskLaunchState {
+    kind: LaunchKind,
     with_prompt: bool,
     branch: Option<String>,
     worktree: Option<PathBuf>,
@@ -206,6 +225,10 @@ pub(crate) struct Launches {
 impl Launches {
     pub(crate) fn has_command(&self, id: u64) -> bool {
         self.in_flight.contains_key(&id)
+    }
+
+    pub(crate) fn is_launching(&self, id: TaskId) -> bool {
+        self.tasks.contains_key(&id)
     }
 
     pub(crate) fn effective_path(&self) -> String {
@@ -238,26 +261,10 @@ struct TaskWorkspaceInfo {
 
 impl App {
     pub(crate) fn is_launching(&self, id: TaskId) -> bool {
-        self.launches.tasks.contains_key(&id)
+        self.launches.is_launching(id)
     }
 
-    pub(crate) fn launch_task(&mut self, id: TaskId, with_prompt: bool) -> bool {
-        let Some(task) = self.session.task(id) else {
-            return false;
-        };
-        if task.status != TaskStatus::Pending || task.worktree.is_some() || self.is_launching(id) {
-            return false;
-        }
-        self.launches.tasks.insert(
-            id,
-            TaskLaunchState {
-                with_prompt,
-                branch: None,
-                worktree: None,
-            },
-        );
-        self.needs_redraw = true;
-
+    fn start_launch_flow(&mut self, id: TaskId, first: LaunchStep) {
         if self.launches.login_path.is_none() {
             self.launches.waiting_path.push(id);
             if !self.launches.resolving_path {
@@ -279,15 +286,106 @@ impl App {
                     },
                 );
             }
-            return true;
+            return;
         }
+        self.run_launch_step(id, first);
+    }
+
+    pub(crate) fn launch_task(&mut self, id: TaskId, with_prompt: bool) -> bool {
+        let Some(task) = self.session.task(id) else {
+            return false;
+        };
+        if task.status != TaskStatus::Pending || task.worktree.is_some() || self.is_launching(id) {
+            return false;
+        }
+        if !task.use_worktree {
+            return self.launch_in_project(id, with_prompt);
+        }
+        self.launches.tasks.insert(
+            id,
+            TaskLaunchState {
+                kind: LaunchKind::Create,
+                with_prompt,
+                branch: None,
+                worktree: None,
+            },
+        );
+        self.needs_redraw = true;
 
         let first = if split_base(&self.config.tasks.base).is_some() {
             LaunchStep::Fetch
         } else {
             LaunchStep::ListBranches
         };
-        self.run_launch_step(id, first);
+        self.start_launch_flow(id, first);
+        true
+    }
+
+    fn launch_in_project(&mut self, id: TaskId, with_prompt: bool) -> bool {
+        let Some(info) = self.task_workspace_info(id) else {
+            return false;
+        };
+        if !info.project_root.is_dir() {
+            self.toast(NO_PROJECT_DIR);
+            return false;
+        }
+        let Some(task) = self.session.task_mut(id) else {
+            return false;
+        };
+        task.status = TaskStatus::Active;
+        let root = info.project_root.clone();
+        self.start_task_session(id, root, with_prompt, info);
+        true
+    }
+
+    pub(crate) fn relaunch_task(&mut self, id: TaskId) -> bool {
+        if self.task_busy(id) || !self.task_list.is_missing(id) {
+            return false;
+        }
+        let Some(task) = self.session.task(id) else {
+            return false;
+        };
+        if !can_relaunch(task, true) {
+            return false;
+        }
+        let (Some(branch), Some(worktree)) = (task.branch.clone(), task.worktree.clone()) else {
+            return false;
+        };
+        self.launches.tasks.insert(
+            id,
+            TaskLaunchState {
+                kind: LaunchKind::Relaunch,
+                with_prompt: false,
+                branch: Some(branch),
+                worktree: Some(worktree),
+            },
+        );
+        self.needs_redraw = true;
+        self.start_launch_flow(id, LaunchStep::PruneWorktree);
+        true
+    }
+
+    pub(crate) fn open_task_agent(&mut self, id: TaskId) -> bool {
+        let workdir = match self.task_active_workdir(id) {
+            Ok(dir) => dir,
+            Err(reason) => {
+                self.toast(reason);
+                return false;
+            }
+        };
+        let Some(pane) = self.session.add_task_tab(id, workdir) else {
+            return false;
+        };
+        match git::agent_command(
+            &self.config.tasks.agent,
+            &self.config.tasks.agent_args,
+            None,
+        ) {
+            Some(cmd) => self.launches.set_first_command(pane, cmd),
+            None => self.toast(format!("Agente no soportado: {}", self.config.tasks.agent)),
+        }
+        self.schedule_save();
+        self.after_layout_change();
         true
     }
 
@@ -408,6 +506,28 @@ impl App {
                 }
                 git::worktree_add_args(&branch, &worktree, &self.config.tasks.base)
             }
+            LaunchStep::PruneWorktree => git::worktree_prune_args(),
+            LaunchStep::AddExistingWorktree => {
+                let Some((branch, worktree)) = self
+                    .launches
+                    .tasks
+                    .get(&task_id)
+                    .and_then(|s| Some((s.branch.clone()?, s.worktree.clone()?)))
+                else {
+                    self.launches.tasks.remove(&task_id);
+                    self.needs_redraw = true;
+                    return;
+                };
+                if let Some(parent) = worktree.parent()
+                    && !parent.as_os_str().is_empty()
+                    && let Err(e) = std::fs::create_dir_all(parent)
+                {
+                    self.launches.tasks.remove(&task_id);
+                    self.toast(format!("No se pudo crear la carpeta del worktree: {e}"));
+                    return;
+                }
+                git::worktree_add_existing_args(&worktree, &branch)
+            }
         };
 
         let cmd_id = self.next_command_id();
@@ -425,9 +545,9 @@ impl App {
     }
 
     fn handle_launch_step_done(&mut self, task_id: TaskId, step: LaunchStep, result: &StepResult) {
-        if !self.launches.tasks.contains_key(&task_id) {
+        let Some(kind) = self.launches.tasks.get(&task_id).map(|s| s.kind) else {
             return;
-        }
+        };
         let Some(info) = self.task_workspace_info(task_id) else {
             self.launches.tasks.remove(&task_id);
             self.needs_redraw = true;
@@ -442,9 +562,12 @@ impl App {
                 state.branch = Some(branch);
             }
         }
+        if step == LaunchStep::PruneWorktree && !result.ok() {
+            log::warn!("git worktree prune falló: {}", step_error_detail(result));
+        }
 
         let has_fetch = split_base(&self.config.tasks.base).is_some();
-        let (action, notice) = next_after(step, result, has_fetch);
+        let (action, notice) = next_after(kind, step, result, has_fetch);
         if let Some(msg) = notice {
             self.toast(msg);
         }
@@ -459,53 +582,129 @@ impl App {
                 let Some(state) = self.launches.tasks.remove(&task_id) else {
                     return;
                 };
-                let (Some(branch), Some(worktree)) = (state.branch, state.worktree) else {
-                    self.needs_redraw = true;
-                    return;
-                };
-                let Some(task) = self.session.task_mut(task_id) else {
-                    self.needs_redraw = true;
-                    return;
-                };
-                task.status = TaskStatus::Active;
-                task.branch = Some(branch);
-                task.worktree = Some(worktree.clone());
-                task.base = self.config.tasks.base.clone();
-                task.prompt_sent = state.with_prompt;
-
-                let Some(pane) = self.session.add_task_tab(task_id, worktree) else {
-                    self.needs_redraw = true;
-                    return;
-                };
-                let prompt = state
-                    .with_prompt
-                    .then(|| git::task_prompt(&info.title, &info.description));
-                let unsupported_agent = match git::agent_command(
-                    &self.config.tasks.agent,
-                    &self.config.tasks.agent_args,
-                    prompt.as_deref(),
-                ) {
-                    Some(cmd) => {
-                        self.launches.pending_first.insert(pane, cmd);
-                        false
-                    }
-                    None => {
-                        self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
-                        true
-                    }
-                };
-
-                let active = self.session.active_workspace().map(|ws| (ws.id, ws.view));
-                if should_open_task_view(active, info.workspace_id, task_id) {
-                    self.session.set_view(WorkspaceView::Task(task_id));
-                } else if !unsupported_agent {
-                    self.toast(format!("Tarea lista: {}", info.title));
+                match state.kind {
+                    LaunchKind::Create => self.finish_create_launch(task_id, state, info),
+                    LaunchKind::Relaunch => self.finish_relaunch(task_id, state, info),
                 }
-
-                self.schedule_save();
-                self.after_layout_change();
             }
         }
+    }
+
+    fn finish_create_launch(
+        &mut self,
+        task_id: TaskId,
+        state: TaskLaunchState,
+        info: TaskWorkspaceInfo,
+    ) {
+        let (Some(branch), Some(worktree)) = (state.branch, state.worktree) else {
+            self.needs_redraw = true;
+            return;
+        };
+        let Some(task) = self.session.task_mut(task_id) else {
+            self.needs_redraw = true;
+            return;
+        };
+        task.status = TaskStatus::Active;
+        task.branch = Some(branch);
+        task.worktree = Some(worktree.clone());
+        task.base = self.config.tasks.base.clone();
+        self.start_task_session(task_id, worktree, state.with_prompt, info);
+    }
+
+    fn start_task_session(
+        &mut self,
+        task_id: TaskId,
+        workdir: PathBuf,
+        with_prompt: bool,
+        info: TaskWorkspaceInfo,
+    ) {
+        if let Some(task) = self.session.task_mut(task_id) {
+            task.prompt_sent = with_prompt;
+        }
+        let Some(pane) = self.session.add_task_tab(task_id, workdir) else {
+            self.needs_redraw = true;
+            return;
+        };
+        let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
+        let unsupported_agent = match git::agent_command(
+            &self.config.tasks.agent,
+            &self.config.tasks.agent_args,
+            prompt.as_deref(),
+        ) {
+            Some(cmd) => {
+                self.launches.pending_first.insert(pane, cmd);
+                false
+            }
+            None => {
+                self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
+                true
+            }
+        };
+
+        let active = (!self.session.dashboard)
+            .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
+            .flatten();
+        if should_open_task_view(active, info.workspace_id, task_id) {
+            self.session.set_view(WorkspaceView::Task(task_id));
+        } else if !unsupported_agent {
+            self.toast(format!("Tarea lista: {}", info.title));
+        }
+
+        self.schedule_save();
+        self.after_layout_change();
+    }
+
+    fn finish_relaunch(
+        &mut self,
+        task_id: TaskId,
+        state: TaskLaunchState,
+        info: TaskWorkspaceInfo,
+    ) {
+        let Some(worktree) = state.worktree else {
+            self.needs_redraw = true;
+            return;
+        };
+        let Some(has_tabs) = self.session.task(task_id).map(|t| !t.tabs.is_empty()) else {
+            self.task_list.clear_missing(task_id);
+            self.needs_redraw = true;
+            return;
+        };
+        self.task_list.clear_missing(task_id);
+
+        let unsupported_agent = if !has_tabs {
+            let Some(pane) = self.session.add_task_tab(task_id, worktree) else {
+                self.needs_redraw = true;
+                return;
+            };
+            match git::agent_command(
+                &self.config.tasks.agent,
+                &self.config.tasks.agent_args,
+                None,
+            ) {
+                Some(cmd) => {
+                    self.launches.pending_first.insert(pane, cmd);
+                    false
+                }
+                None => {
+                    self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
+                    true
+                }
+            }
+        } else {
+            false
+        };
+
+        let active = (!self.session.dashboard)
+            .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
+            .flatten();
+        if should_open_task_view(active, info.workspace_id, task_id) {
+            self.session.set_view(WorkspaceView::Task(task_id));
+        } else if !unsupported_agent {
+            self.toast(format!("Worktree recreado: {}", info.title));
+        }
+
+        self.schedule_save();
+        self.after_layout_change();
     }
 }
 
@@ -560,19 +759,19 @@ mod tests {
         let fail = failed_result(Some(1), "boom");
 
         assert_eq!(
-            next_after(LaunchStep::ResolvePath, &ok, true),
+            next_after(LaunchKind::Create, LaunchStep::ResolvePath, &ok, true),
             (NextAction::Run(LaunchStep::Fetch), None)
         );
         assert_eq!(
-            next_after(LaunchStep::ResolvePath, &ok, false),
+            next_after(LaunchKind::Create, LaunchStep::ResolvePath, &ok, false),
             (NextAction::Run(LaunchStep::ListBranches), None)
         );
         assert_eq!(
-            next_after(LaunchStep::ResolvePath, &fail, true),
+            next_after(LaunchKind::Create, LaunchStep::ResolvePath, &fail, true),
             (NextAction::Run(LaunchStep::Fetch), None)
         );
         assert_eq!(
-            next_after(LaunchStep::ResolvePath, &fail, false),
+            next_after(LaunchKind::Create, LaunchStep::ResolvePath, &fail, false),
             (NextAction::Run(LaunchStep::ListBranches), None)
         );
     }
@@ -580,11 +779,12 @@ mod tests {
     #[test]
     fn next_after_fetch_avisa_solo_cuando_falla() {
         assert_eq!(
-            next_after(LaunchStep::Fetch, &ok_result(""), true),
+            next_after(LaunchKind::Create, LaunchStep::Fetch, &ok_result(""), true),
             (NextAction::Run(LaunchStep::ListBranches), None)
         );
         assert_eq!(
             next_after(
+                LaunchKind::Create,
                 LaunchStep::Fetch,
                 &failed_result(Some(128), "Could not resolve host"),
                 true,
@@ -599,7 +799,7 @@ mod tests {
             ..ok_result("")
         };
         assert_eq!(
-            next_after(LaunchStep::Fetch, &timeout, true),
+            next_after(LaunchKind::Create, LaunchStep::Fetch, &timeout, true),
             (
                 NextAction::Run(LaunchStep::ListBranches),
                 Some("Sin conexión: se usa la última copia de la rama base".to_string()),
@@ -610,11 +810,17 @@ mod tests {
     #[test]
     fn next_after_list_branches_siempre_pasa_a_add_worktree() {
         assert_eq!(
-            next_after(LaunchStep::ListBranches, &ok_result("main\n"), true),
+            next_after(
+                LaunchKind::Create,
+                LaunchStep::ListBranches,
+                &ok_result("main\n"),
+                true
+            ),
             (NextAction::Run(LaunchStep::AddWorktree), None)
         );
         assert_eq!(
             next_after(
+                LaunchKind::Create,
                 LaunchStep::ListBranches,
                 &failed_result(Some(128), "not a git repo"),
                 false,
@@ -626,7 +832,12 @@ mod tests {
     #[test]
     fn next_after_add_worktree_termina_o_reporta_detalle() {
         assert_eq!(
-            next_after(LaunchStep::AddWorktree, &ok_result(""), true),
+            next_after(
+                LaunchKind::Create,
+                LaunchStep::AddWorktree,
+                &ok_result(""),
+                true
+            ),
             (NextAction::Finish, None)
         );
 
@@ -638,7 +849,7 @@ mod tests {
             cancelled: false,
         };
         assert_eq!(
-            next_after(LaunchStep::AddWorktree, &timeout, true),
+            next_after(LaunchKind::Create, LaunchStep::AddWorktree, &timeout, true),
             (
                 NextAction::Fail("No se pudo crear el worktree: tiempo agotado".to_string()),
                 None,
@@ -650,7 +861,12 @@ mod tests {
             "\n   \n  fatal: invalid reference: origin/main  \nsegunda linea\n",
         );
         assert_eq!(
-            next_after(LaunchStep::AddWorktree, &con_stderr, true),
+            next_after(
+                LaunchKind::Create,
+                LaunchStep::AddWorktree,
+                &con_stderr,
+                true
+            ),
             (
                 NextAction::Fail(
                     "No se pudo crear el worktree: fatal: invalid reference: origin/main"
@@ -662,9 +878,106 @@ mod tests {
 
         let sin_stderr = failed_result(Some(1), "   \n\t\n");
         assert_eq!(
-            next_after(LaunchStep::AddWorktree, &sin_stderr, true),
+            next_after(
+                LaunchKind::Create,
+                LaunchStep::AddWorktree,
+                &sin_stderr,
+                true
+            ),
             (
                 NextAction::Fail("No se pudo crear el worktree: error desconocido".to_string()),
+                None,
+            )
+        );
+    }
+
+    #[test]
+    fn secuencia_de_pasos_del_relanzamiento_y_errores() {
+        let ok = ok_result("");
+        let fail = failed_result(
+            Some(128),
+            "\n  fatal: invalid reference: hw/fix  \nsegunda\n",
+        );
+        let empty_fail = failed_result(Some(1), "  \n\t\n");
+        let timeout = StepResult {
+            code: None,
+            stdout: String::new(),
+            stderr: "detalle ignorado por timeout".to_string(),
+            timed_out: true,
+            cancelled: false,
+        };
+
+        assert_eq!(
+            next_after(LaunchKind::Relaunch, LaunchStep::ResolvePath, &ok, true),
+            (NextAction::Run(LaunchStep::PruneWorktree), None)
+        );
+        assert_eq!(
+            next_after(LaunchKind::Relaunch, LaunchStep::ResolvePath, &fail, false),
+            (NextAction::Run(LaunchStep::PruneWorktree), None)
+        );
+
+        assert_eq!(
+            next_after(LaunchKind::Relaunch, LaunchStep::PruneWorktree, &ok, true),
+            (NextAction::Run(LaunchStep::AddExistingWorktree), None)
+        );
+        assert_eq!(
+            next_after(LaunchKind::Relaunch, LaunchStep::PruneWorktree, &fail, true),
+            (NextAction::Run(LaunchStep::AddExistingWorktree), None)
+        );
+        assert_eq!(
+            next_after(
+                LaunchKind::Relaunch,
+                LaunchStep::PruneWorktree,
+                &timeout,
+                false
+            ),
+            (NextAction::Run(LaunchStep::AddExistingWorktree), None)
+        );
+
+        assert_eq!(
+            next_after(
+                LaunchKind::Relaunch,
+                LaunchStep::AddExistingWorktree,
+                &ok,
+                true
+            ),
+            (NextAction::Finish, None)
+        );
+        assert_eq!(
+            next_after(
+                LaunchKind::Relaunch,
+                LaunchStep::AddExistingWorktree,
+                &timeout,
+                true
+            ),
+            (
+                NextAction::Fail("No se pudo recrear el worktree: tiempo agotado".to_string()),
+                None,
+            )
+        );
+        assert_eq!(
+            next_after(
+                LaunchKind::Relaunch,
+                LaunchStep::AddExistingWorktree,
+                &fail,
+                true
+            ),
+            (
+                NextAction::Fail(
+                    "No se pudo recrear el worktree: fatal: invalid reference: hw/fix".to_string(),
+                ),
+                None,
+            )
+        );
+        assert_eq!(
+            next_after(
+                LaunchKind::Relaunch,
+                LaunchStep::AddExistingWorktree,
+                &empty_fail,
+                false
+            ),
+            (
+                NextAction::Fail("No se pudo recrear el worktree: error desconocido".to_string()),
                 None,
             )
         );
@@ -839,6 +1152,14 @@ mod tests {
         );
         assert_eq!(
             step_timeout(LaunchStep::AddWorktree),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            step_timeout(LaunchStep::PruneWorktree),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            step_timeout(LaunchStep::AddExistingWorktree),
             Duration::from_secs(120)
         );
     }

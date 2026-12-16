@@ -24,6 +24,7 @@ mod task_list;
 mod task_modal;
 mod titles;
 
+pub(crate) use task_list::task_row_pitch;
 use titles::agent_chat_title;
 pub use titles::is_agent_like_title;
 
@@ -34,11 +35,15 @@ pub const RAIL_W: f32 = 52.0;
 pub const PAD_X: f32 = 10.0;
 pub const PAD_Y: f32 = 6.0;
 const TRAFFIC_W: f32 = 78.0;
+pub(super) const SIDEBAR_ITEM_H: f32 = 30.0;
+pub(super) const DASHBOARD_GAP: f32 = 14.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Hit {
     ToggleSidebar,
     NewProject,
+    Dashboard,
+    DashboardProject(usize),
     Workspace(usize),
     Agent(PaneId),
     Tab(usize),
@@ -69,7 +74,7 @@ pub enum Hit {
     TaskModalBackdrop,
     TaskModalCard,
     TaskModalField(ModalFocus),
-    TaskModalToggle,
+    TaskModalToggle(ModalFocus),
     TaskModalCreate,
     TaskModalCancel,
     UpdateIndicator,
@@ -80,6 +85,11 @@ pub enum Hit {
         id: TaskId,
         prompt: bool,
     },
+    TaskRelaunch(TaskId),
+    TaskOpenAgent(TaskId),
+    TaskFinish(TaskId),
+    TaskOpenPr(TaskId),
+    TaskListMode,
     BackToList,
 }
 
@@ -117,7 +127,7 @@ impl Hit {
             Hit::SettingsToggle(_)
             | Hit::SettingsOpenConfig
             | Hit::TaskModalField(_)
-            | Hit::TaskModalToggle
+            | Hit::TaskModalToggle(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
             _ => 4,
@@ -174,16 +184,81 @@ pub(crate) fn workspace_drag_target(
     Some(idx)
 }
 
-/// Fila de la lista de agentes.
 pub struct AgentRow {
     pub pane: PaneId,
     pub name: String,
-    /// Título del chat (vía OSC 0/2) o nombre manual del tab, si existe.
     pub title: Option<String>,
+    pub task: Option<String>,
     pub status: AgentStatus,
     pub workspace: String,
     pub tab: usize,
     pub since: Instant,
+}
+
+impl AgentRow {
+    pub fn display_title(&self) -> Option<&str> {
+        agent_row_title(self.task.as_deref(), self.title.as_deref())
+    }
+}
+
+pub(crate) fn agent_row_title<'a>(
+    task: Option<&'a str>,
+    title: Option<&'a str>,
+) -> Option<&'a str> {
+    task.map(str::trim)
+        .filter(|t| !t.is_empty())
+        .or_else(|| title.map(str::trim).filter(|t| !t.is_empty()))
+}
+
+fn agent_title_from(
+    agent_kind: &str,
+    raw_title: Option<&str>,
+    pane: PaneId,
+    tab: &hw_core::Tab,
+    ws_name: Option<&str>,
+) -> Option<String> {
+    let harness_name = display_name(agent_kind);
+    let custom = tab
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&harness_name));
+    let cwd = tab.panes.get(&pane).map(|m| m.cwd.as_path());
+    let chat = raw_title.and_then(|t| agent_chat_title(agent_kind, t, cwd, ws_name));
+    if tab.tree.leaves().len() == 1 {
+        custom.map(str::to_string).or(chat)
+    } else {
+        chat.or_else(|| custom.map(str::to_string))
+    }
+}
+
+pub(crate) fn collect_agent_rows<'a>(
+    session: &hw_core::Session,
+    mut pane_agent: impl FnMut(PaneId) -> Option<(&'a crate::AgentUi, Option<&'a str>)>,
+) -> Vec<AgentRow> {
+    let mut rows = Vec::new();
+    for w in &session.workspaces {
+        for (task, ti, t) in w.all_tabs_with_context() {
+            let task_title = task
+                .map(|tk| tk.title.trim())
+                .filter(|title| !title.is_empty());
+            for p in t.tree.leaves() {
+                if let Some((a, raw_title)) = pane_agent(p) {
+                    rows.push(AgentRow {
+                        pane: p,
+                        name: display_name(&a.kind),
+                        title: agent_title_from(&a.kind, raw_title, p, t, Some(&w.name)),
+                        task: task_title.map(str::to_string),
+                        status: a.status(),
+                        workspace: w.name.clone(),
+                        tab: ti,
+                        since: a.since,
+                    });
+                }
+            }
+        }
+    }
+    rows
 }
 
 fn c(color: Color) -> Rgba {
@@ -264,9 +339,10 @@ impl App {
     pub fn projects_layout(&self, has_agents: bool) -> ProjectsLayout {
         let s = self.scale;
         let sb = self.sidebar_rect();
+        let dash_offset = (SIDEBAR_ITEM_H + DASHBOARD_GAP) * s;
         if self.sidebar_is_rail() {
-            let av = 30.0 * s;
-            let list_top = sb.y + 10.0 * s;
+            let av = SIDEBAR_ITEM_H * s;
+            let list_top = sb.y + 10.0 * s + dash_offset;
             let pitch = av + 10.0 * s;
             let bottom_reserve = if has_agents {
                 av + 12.0 * s + 10.0 * s + 28.0 * s + 4.0 * s
@@ -286,9 +362,9 @@ impl App {
                 .renderer
                 .as_ref()
                 .map_or(14.0 * s, |r| r.text.ui_line(FontStyle::UiSmallBold).1);
-            let list_top = sb.y + 12.0 * s + hh + 10.0 * s;
-            let pitch = 34.0 * s;
-            let item_h = pitch - 4.0 * s;
+            let list_top = sb.y + 12.0 * s + dash_offset + hh + 10.0 * s;
+            let item_h = SIDEBAR_ITEM_H * s;
+            let pitch = item_h + 4.0 * s;
             let max_bottom = (sb.bottom() - 60.0 * s - 8.0 * s).max(list_top);
             let max_fit = ((max_bottom - list_top) / pitch).floor().max(0.0) as usize;
             ProjectsLayout {
@@ -346,9 +422,6 @@ impl App {
         )
     }
 
-    /// Título útil para un pane con agente: nombre manual del tab (prioritario
-    /// si el tab tiene un solo pane) o título de chat emitido por el harness vía
-    /// OSC 0/2. Devuelve `None` si no hay título propio (p. ej. Antigravity).
     pub fn agent_title_for(
         &self,
         pane: PaneId,
@@ -357,44 +430,15 @@ impl App {
     ) -> Option<String> {
         let pu = self.panes.get(&pane)?;
         let a = pu.agent.as_ref()?;
-        let harness_name = display_name(&a.kind);
-        let custom = tab
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&harness_name));
-        let cwd = tab.panes.get(&pane).map(|m| m.cwd.as_path());
-        let chat = pu
-            .title
-            .as_deref()
-            .and_then(|t| agent_chat_title(&a.kind, t, cwd, ws_name));
-        if tab.tree.leaves().len() == 1 {
-            custom.map(str::to_string).or(chat)
-        } else {
-            chat.or_else(|| custom.map(str::to_string))
-        }
+        agent_title_from(&a.kind, pu.title.as_deref(), pane, tab, ws_name)
     }
 
     pub fn agent_rows(&self) -> Vec<AgentRow> {
-        let mut rows = Vec::new();
-        for w in &self.session.workspaces {
-            for (_, ti, t) in w.all_tabs_with_context() {
-                for p in t.tree.leaves() {
-                    if let Some(a) = self.panes.get(&p).and_then(|pu| pu.agent.as_ref()) {
-                        rows.push(AgentRow {
-                            pane: p,
-                            name: display_name(&a.kind),
-                            title: self.agent_title_for(p, t, Some(&w.name)),
-                            status: a.status(),
-                            workspace: w.name.clone(),
-                            tab: ti,
-                            since: a.since,
-                        });
-                    }
-                }
-            }
-        }
-        rows
+        collect_agent_rows(&self.session, |p| {
+            let pu = self.panes.get(&p)?;
+            let a = pu.agent.as_ref()?;
+            Some((a, pu.title.as_deref()))
+        })
     }
 
     /// Estado agregado de los agentes de un conjunto de panes.
@@ -511,6 +555,8 @@ impl App {
         }
         if self.session.workspaces.is_empty() {
             self.draw_empty(&mut base, main);
+        } else if self.session.dashboard {
+            self.draw_task_list(&mut base, &mut hits, main);
         } else if let Some(ws) = self.session.active_workspace() {
             match ws.view {
                 WorkspaceView::List => self.draw_task_list(&mut base, &mut hits, main),
@@ -981,7 +1027,13 @@ mod tests {
                 30.0,
                 Hit::TaskModalField(ModalFocus::Description),
             ),
-            hb(30.0, 90.0, 140.0, 16.0, Hit::TaskModalToggle),
+            hb(
+                30.0,
+                90.0,
+                140.0,
+                16.0,
+                Hit::TaskModalToggle(ModalFocus::Launch),
+            ),
             hb(80.0, 110.0, 40.0, 16.0, Hit::TaskModalCancel),
             hb(125.0, 110.0, 45.0, 16.0, Hit::TaskModalCreate),
         ];
@@ -995,14 +1047,17 @@ mod tests {
             hit_test(&hits, 50.0, 70.0),
             Some(Hit::TaskModalField(ModalFocus::Description))
         );
-        assert_eq!(hit_test(&hits, 50.0, 95.0), Some(Hit::TaskModalToggle));
+        assert_eq!(
+            hit_test(&hits, 50.0, 95.0),
+            Some(Hit::TaskModalToggle(ModalFocus::Launch))
+        );
         assert_eq!(hit_test(&hits, 90.0, 115.0), Some(Hit::TaskModalCancel));
         assert_eq!(hit_test(&hits, 140.0, 115.0), Some(Hit::TaskModalCreate));
         assert!(!Hit::TaskModalBackdrop.is_button());
         assert!(!Hit::TaskModalCard.is_button());
         assert!(!Hit::TaskModalField(ModalFocus::Title).is_button());
         assert!(!Hit::TaskModalField(ModalFocus::Description).is_button());
-        assert!(Hit::TaskModalToggle.is_button());
+        assert!(Hit::TaskModalToggle(ModalFocus::Launch).is_button());
         assert!(Hit::TaskModalCancel.is_button());
         assert!(Hit::TaskModalCreate.is_button());
     }
@@ -1046,5 +1101,138 @@ mod tests {
             ..layout
         };
         assert_eq!(workspace_drag_target(115.0, 15.0, single), None);
+    }
+
+    #[test]
+    fn agent_row_title_prioriza_titulo_de_tarea_no_vacio() {
+        use super::agent_row_title;
+
+        assert_eq!(
+            agent_row_title(Some("Arreglar login"), Some("Refactor auth")),
+            Some("Arreglar login")
+        );
+        assert_eq!(
+            agent_row_title(Some("  Arreglar login  "), None),
+            Some("Arreglar login")
+        );
+        assert_eq!(
+            agent_row_title(Some(""), Some("Refactor auth")),
+            Some("Refactor auth")
+        );
+        assert_eq!(
+            agent_row_title(Some("   "), Some("Refactor auth")),
+            Some("Refactor auth")
+        );
+        assert_eq!(agent_row_title(Some(""), None), None);
+        assert_eq!(
+            agent_row_title(None, Some("Refactor auth")),
+            Some("Refactor auth")
+        );
+        assert_eq!(agent_row_title(None, Some("  ")), None);
+        assert_eq!(agent_row_title(None, None), None);
+    }
+
+    #[test]
+    fn collect_agent_rows_distingue_principal_y_tareas() {
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+        use std::time::Instant;
+
+        use hw_core::{AgentState, Session};
+
+        use super::collect_agent_rows;
+        use crate::AgentUi;
+
+        let mut session = Session::new();
+        let p_principal_chat = session.add_workspace(PathBuf::from("/tmp/repo"));
+        let p_principal_plain = session.add_tab(PathBuf::from("/tmp/repo")).unwrap();
+        let _p_shell = session.add_tab(PathBuf::from("/tmp/repo")).unwrap();
+
+        let t_named = session
+            .add_task("Arreglar login".into(), String::new(), 10)
+            .unwrap();
+        let p_task_named_0 = session
+            .add_task_tab(t_named, PathBuf::from("/tmp/wt/login"))
+            .unwrap();
+        let p_task_named_1 = session
+            .add_task_tab(t_named, PathBuf::from("/tmp/wt/login"))
+            .unwrap();
+        let loc = session.locate(p_task_named_0).unwrap();
+        session.tab_at_mut(loc).unwrap().name = Some("API".into());
+
+        let t_empty = session.add_task("   ".into(), String::new(), 20).unwrap();
+        let p_task_empty_chat = session
+            .add_task_tab(t_empty, PathBuf::from("/tmp/wt/empty"))
+            .unwrap();
+        let p_task_empty_plain = session
+            .add_task_tab(t_empty, PathBuf::from("/tmp/wt/empty"))
+            .unwrap();
+
+        let now = Instant::now();
+        let mk = |kind: &str, state: AgentState| AgentUi {
+            kind: kind.into(),
+            state,
+            reported: true,
+            since: now,
+            unseen: false,
+        };
+        let agents: HashMap<PaneId, (AgentUi, Option<&str>)> = HashMap::from([
+            (
+                p_principal_chat,
+                (mk("claude", AgentState::Working), Some("✳ Revisar tests")),
+            ),
+            (p_principal_plain, (mk("codex", AgentState::Idle), None)),
+            (
+                p_task_named_0,
+                (mk("claude", AgentState::Working), Some("✳ Chat interno")),
+            ),
+            (p_task_named_1, (mk("claude", AgentState::Blocked), None)),
+            (
+                p_task_empty_chat,
+                (mk("claude", AgentState::Idle), Some("✳ Fallback chat")),
+            ),
+            (p_task_empty_plain, (mk("claude", AgentState::Idle), None)),
+        ]);
+
+        let rows = collect_agent_rows(&session, |p| agents.get(&p).map(|(a, raw)| (a, *raw)));
+
+        assert_eq!(rows.len(), 6);
+
+        assert_eq!(rows[0].pane, p_principal_chat);
+        assert_eq!(rows[0].workspace, "repo");
+        assert_eq!(rows[0].tab, 0);
+        assert_eq!(rows[0].task, None);
+        assert_eq!(rows[0].title.as_deref(), Some("Revisar tests"));
+        assert_eq!(rows[0].display_title(), Some("Revisar tests"));
+
+        assert_eq!(rows[1].pane, p_principal_plain);
+        assert_eq!(rows[1].tab, 1);
+        assert_eq!(rows[1].task, None);
+        assert_eq!(rows[1].title, None);
+        assert_eq!(rows[1].display_title(), None);
+
+        assert_eq!(rows[2].pane, p_task_named_0);
+        assert_eq!(rows[2].tab, 0);
+        assert_eq!(rows[2].task.as_deref(), Some("Arreglar login"));
+        assert_eq!(rows[2].title.as_deref(), Some("API"));
+        assert_eq!(rows[2].display_title(), Some("Arreglar login"));
+
+        assert_eq!(rows[3].pane, p_task_named_1);
+        assert_eq!(rows[3].tab, 1);
+        assert_eq!(rows[3].task.as_deref(), Some("Arreglar login"));
+        assert_eq!(rows[3].title, None);
+        assert_eq!(rows[3].display_title(), Some("Arreglar login"));
+
+        assert_eq!(rows[4].pane, p_task_empty_chat);
+        assert_eq!(rows[4].tab, 0);
+        assert_eq!(rows[4].task, None);
+        assert_eq!(rows[4].title.as_deref(), Some("Fallback chat"));
+        assert_eq!(rows[4].display_title(), Some("Fallback chat"));
+
+        assert_eq!(rows[5].pane, p_task_empty_plain);
+        assert_eq!(rows[5].tab, 1);
+        assert_eq!(rows[5].task, None);
+        assert_eq!(rows[5].title, None);
+        assert_eq!(rows[5].display_title(), None);
     }
 }
