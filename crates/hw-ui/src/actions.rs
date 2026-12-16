@@ -221,6 +221,21 @@ impl App {
             }
             return;
         }
+        if self.note_editor.is_some() {
+            if a == Action::Quit {
+                self.quit(el);
+            } else if self.text_field_action(a) {
+                return;
+            } else if a == Action::Zoom
+                && self
+                    .keymap
+                    .chord_for(Action::Zoom)
+                    .is_some_and(|c| c.mods == crate::keys::MOD_CMD && c.key == "enter")
+            {
+                self.submit_note_editor();
+            }
+            return;
+        }
         // Con un campo de texto activo, ⌘C, ⌘V y ⌘A son del campo; las demás
         // acciones (salvo volver a renombrar) confirman el renombre. La barra
         // de búsqueda sigue abierta: se cierra sola si cambia el pane enfocado.

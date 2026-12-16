@@ -387,6 +387,9 @@ impl App {
         if settled {
             self.review_pane_settled(pane);
         }
+        if !self.notes_queue.is_empty() {
+            self.notes_agent_changed(pane);
+        }
     }
 
     pub(crate) fn update_badge(&mut self) {

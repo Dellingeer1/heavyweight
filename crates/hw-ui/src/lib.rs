@@ -17,6 +17,9 @@ mod macos;
 mod menu;
 mod mouse;
 mod nav;
+mod note_editor;
+#[allow(dead_code)]
+mod note_send;
 mod panes;
 mod places;
 mod png;
@@ -44,7 +47,7 @@ use std::time::{Instant, SystemTime};
 use alacritty_terminal::event::WindowSize;
 use hw_core::config::{Config, OptionAsAlt};
 use hw_core::theme::Theme;
-use hw_core::{AgentState, AgentStatus, PaneId, Session, paths};
+use hw_core::{AgentState, AgentStatus, PaneId, Session, TaskId, paths};
 use hw_render::Renderer;
 use hw_term::agents::Registry;
 use hw_term::palette::Palette;
@@ -63,6 +66,7 @@ use crate::keyboard::PendingInput;
 use crate::keys::{AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
 use crate::nav::NavMode;
+use crate::note_editor::NoteEditor;
 use crate::places::Places;
 use crate::review::ReviewState;
 use crate::session_io::mtime;
@@ -185,6 +189,7 @@ pub struct App {
     /// Modal de configuración (⌘,) abierto.
     pub(crate) settings: Option<SettingsModal>,
     pub(crate) task_modal: Option<TaskModal>,
+    pub(crate) note_editor: Option<NoteEditor>,
     pub(crate) nav: Option<NavMode>,
     pub(crate) shortcuts: Option<ShortcutsPanel>,
     pub(crate) task_list: TaskListState,
@@ -194,6 +199,7 @@ pub struct App {
     pub(crate) pr_ops: PrOps,
     pub(crate) close_ops: CloseOps,
     pub(crate) review: Option<ReviewState>,
+    pub(crate) notes_queue: Vec<TaskId>,
     last_ime_area: Option<(i32, i32, i32, i32)>,
     pub started: Instant,
     last_tick: Option<Instant>,
@@ -312,6 +318,7 @@ pub fn run(
         find_memory: FindMemory::default(),
         settings: None,
         task_modal: None,
+        note_editor: None,
         nav: None,
         shortcuts: None,
         task_list: TaskListState::new(initial_ws),
@@ -321,6 +328,7 @@ pub fn run(
         pr_ops: PrOps::default(),
         close_ops: CloseOps::default(),
         review: None,
+        notes_queue: Vec::new(),
         last_ime_area: None,
         started: Instant::now(),
         last_tick: None,

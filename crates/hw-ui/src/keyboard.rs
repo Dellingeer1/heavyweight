@@ -30,7 +30,10 @@ impl App {
     /// la barra de búsqueda (si están los dos, manda el renombre). Mientras
     /// tanto ninguna tecla llega al pane.
     pub(crate) fn text_field_active(&self) -> bool {
-        self.task_modal.is_some() || self.tab_edit.is_some() || self.find.is_some()
+        self.task_modal.is_some()
+            || self.note_editor.is_some()
+            || self.tab_edit.is_some()
+            || self.find.is_some()
     }
 
     /// Tecla de edición para el campo de texto activo.
@@ -46,6 +49,10 @@ impl App {
     pub(crate) fn text_field_insert(&mut self, text: &str) {
         if let Some(modal) = &mut self.task_modal {
             if modal.insert(text) {
+                self.needs_redraw = true;
+            }
+        } else if let Some(editor) = &mut self.note_editor {
+            if editor.insert(text) {
                 self.needs_redraw = true;
             }
         } else if let Some(edit) = &mut self.tab_edit {
@@ -72,6 +79,29 @@ impl App {
                 }
                 Action::Copy => {
                     if let Some(text) = modal.copy_text() {
+                        macos::clipboard_set(text);
+                    }
+                    return true;
+                }
+                Action::Paste => {
+                    if let Some(clip) = macos::clipboard_get() {
+                        self.text_field_insert(&clip);
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+        if let Some(editor) = &mut self.note_editor {
+            match a {
+                Action::SelectAll => {
+                    if editor.select_all() {
+                        self.needs_redraw = true;
+                    }
+                    return true;
+                }
+                Action::Copy => {
+                    if let Some(text) = editor.copy_text() {
                         macos::clipboard_set(text);
                     }
                     return true;
@@ -132,6 +162,16 @@ impl App {
                     PendingInput::Chord(c) => {
                         let text = keys::chord_text(&c);
                         self.task_modal_input(c.mods, Some(&c.key), text.as_deref(), el);
+                    }
+                    PendingInput::Text(t) => self.text_field_insert(&t),
+                }
+                continue;
+            }
+            if self.note_editor.is_some() {
+                match input {
+                    PendingInput::Chord(c) => {
+                        let text = keys::chord_text(&c);
+                        self.note_input(c.mods, Some(&c.key), text.as_deref(), el);
                     }
                     PendingInput::Text(t) => self.text_field_insert(&t),
                 }
@@ -215,6 +255,17 @@ impl App {
         if self.task_modal.is_some() {
             if event.state == ElementState::Pressed {
                 self.task_modal_input(
+                    keys::mods_bits(self.modifiers),
+                    keys::chord_key(&event).as_deref(),
+                    event.text.as_deref(),
+                    el,
+                );
+            }
+            return;
+        }
+        if self.note_editor.is_some() {
+            if event.state == ElementState::Pressed {
+                self.note_input(
                     keys::mods_bits(self.modifiers),
                     keys::chord_key(&event).as_deref(),
                     event.text.as_deref(),

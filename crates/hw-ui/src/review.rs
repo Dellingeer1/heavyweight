@@ -8,9 +8,10 @@ use hw_core::git::{
     ChangeKind, ChangedFile, DiffTarget, changed_files_args, file_diff_args, parse_changed_files,
     parse_untracked_files, untracked_files_args,
 };
-use hw_core::{PaneId, Task, TaskId};
+use hw_core::{NoteSide, PaneId, ReviewNote, Task, TaskId};
 use hw_term::CommandSpec;
 
+use crate::note_editor::note_anchor;
 use crate::review_rows::{RowKind, RowScroll, VisualRow, number_digits, visual_rows};
 use crate::task_launch::{StepResult, git_env};
 use crate::{App, keys};
@@ -22,6 +23,8 @@ pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("←→  pn", "Archivo anterior o siguiente"),
     ("Espacio  ⇧Espacio", "Página siguiente o anterior"),
     ("g  G", "Ir al inicio o al final"),
+    ("↩  c", "Comentar la línea actual"),
+    ("⌫  d", "Borrar el comentario pendiente de la línea"),
     ("r", "Actualizar los cambios"),
     ("Esc  q", "Cerrar el visor"),
 ];
@@ -35,6 +38,40 @@ pub(crate) enum ReviewKey {
     Top,
     Bottom,
     Refresh,
+    Comment,
+    DeleteNote,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoteDeleteStep {
+    None,
+    Confirm(u64),
+    Delete(u64),
+}
+
+pub(crate) fn step_note_delete(
+    pending_delete: &mut Option<u64>,
+    notes: &[&ReviewNote],
+    path: &str,
+    side: NoteSide,
+    line: u32,
+) -> NoteDeleteStep {
+    let target = notes
+        .iter()
+        .rev()
+        .find(|n| n.path == path && n.side == side && n.line == line)
+        .map(|n| n.id);
+    let Some(id) = target else {
+        *pending_delete = None;
+        return NoteDeleteStep::None;
+    };
+    if *pending_delete == Some(id) {
+        *pending_delete = None;
+        NoteDeleteStep::Delete(id)
+    } else {
+        *pending_delete = Some(id);
+        NoteDeleteStep::Confirm(id)
+    }
 }
 
 pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<ReviewKey> {
@@ -52,6 +89,8 @@ pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Opt
             "pagedown" if mods == 0 => return Some(ReviewKey::Page(1)),
             "home" if mods == 0 => return Some(ReviewKey::Top),
             "end" if mods == 0 => return Some(ReviewKey::Bottom),
+            "enter" if mods == 0 => return Some(ReviewKey::Comment),
+            "backspace" if mods == 0 => return Some(ReviewKey::DeleteNote),
             "space" => {
                 return Some(if mods & keys::MOD_SHIFT != 0 {
                     ReviewKey::Page(-1)
@@ -71,6 +110,8 @@ pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Opt
         Some("g") => Some(ReviewKey::Top),
         Some("G") => Some(ReviewKey::Bottom),
         Some("r") => Some(ReviewKey::Refresh),
+        Some("c") => Some(ReviewKey::Comment),
+        Some("d") => Some(ReviewKey::DeleteNote),
         _ => None,
     }
 }
@@ -108,6 +149,7 @@ pub(crate) struct ReviewState {
     rows: Vec<VisualRow>,
     rows_cols: Option<usize>,
     digits: usize,
+    pub pending_delete: Option<u64>,
     in_flight: HashMap<u64, ReviewCmd>,
     changed: Option<Vec<ChangedFile>>,
     untracked: Option<Vec<ChangedFile>>,
@@ -133,6 +175,7 @@ impl ReviewState {
             rows: Vec::new(),
             rows_cols: None,
             digits: 3,
+            pending_delete: None,
             in_flight: HashMap::new(),
             changed: None,
             untracked: None,
@@ -220,7 +263,6 @@ impl ReviewState {
         Some((h, l))
     }
 
-    #[allow(dead_code)]
     pub(crate) fn cursor_line(&self) -> Option<&DiffLine> {
         let diff = self.current_diff()?;
         let (h, l) = self.cursor?;
@@ -745,6 +787,9 @@ impl App {
             }
             self.review = None;
         }
+        if self.review.as_ref().map(|r| r.task) != self.note_editor.as_ref().map(|e| e.task) {
+            self.note_editor = None;
+        }
     }
 
     pub(crate) fn review_pane_settled(&mut self, pane: PaneId) {
@@ -762,8 +807,16 @@ impl App {
 
     pub(crate) fn review_input(&mut self, mods: u8, key: Option<&str>, text: Option<&str>) {
         let Some(action) = review_key(mods, key, text) else {
+            if let Some(review) = self.review.as_mut() {
+                review.pending_delete = None;
+            }
             return;
         };
+        if action != ReviewKey::DeleteNote
+            && let Some(review) = self.review.as_mut()
+        {
+            review.pending_delete = None;
+        }
         match action {
             ReviewKey::Close => self.close_review(),
             ReviewKey::File(delta) => self.review_move(delta),
@@ -804,6 +857,48 @@ impl App {
                 }
             }
             ReviewKey::Refresh => self.refresh_review(),
+            ReviewKey::Comment => self.open_note_editor(),
+            ReviewKey::DeleteNote => self.review_delete_note(),
+        }
+    }
+
+    fn review_delete_note(&mut self) {
+        let Some((task_id, path, side, line)) = self.review.as_ref().and_then(|review| {
+            let file = review.current()?;
+            let diff_line = review.cursor_line()?;
+            let (side, line) = note_anchor(diff_line)?;
+            Some((review.task, file.path.clone(), side, line))
+        }) else {
+            if let Some(review) = self.review.as_mut() {
+                review.pending_delete = None;
+            }
+            return;
+        };
+        let step = {
+            let Some(task) = self.session.task(task_id) else {
+                return;
+            };
+            let pending = task.pending_notes();
+            let Some(review) = self.review.as_mut() else {
+                return;
+            };
+            step_note_delete(&mut review.pending_delete, &pending, &path, side, line)
+        };
+        match step {
+            NoteDeleteStep::None => {}
+            NoteDeleteStep::Confirm(_) => {
+                self.toast("Pulsa otra vez para borrar el comentario");
+            }
+            NoteDeleteStep::Delete(id) => {
+                if self
+                    .session
+                    .task_mut(task_id)
+                    .is_some_and(|task| task.remove_note(id))
+                {
+                    self.schedule_save();
+                    self.needs_redraw = true;
+                }
+            }
         }
     }
 
@@ -1660,5 +1755,116 @@ mod tests {
         assert_eq!(state.cursor(), Some((0, 0)));
         assert!(state.cursor_to_row(5));
         assert_eq!(state.cursor(), Some((0, 2)));
+    }
+
+    #[test]
+    fn teclas_de_comentarios_en_el_visor() {
+        assert_eq!(review_key(0, Some("enter"), None), Some(ReviewKey::Comment));
+        assert_eq!(
+            review_key(0, Some("c"), Some("c")),
+            Some(ReviewKey::Comment)
+        );
+        assert_eq!(
+            review_key(0, Some("backspace"), None),
+            Some(ReviewKey::DeleteNote)
+        );
+        assert_eq!(
+            review_key(0, Some("d"), Some("d")),
+            Some(ReviewKey::DeleteNote)
+        );
+
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("enter"), None), None);
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("backspace"), None), None);
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("c"), Some("C")), None);
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("d"), Some("D")), None);
+
+        for mods in [keys::MOD_CMD, keys::MOD_CTRL, keys::MOD_ALT] {
+            assert_eq!(review_key(mods, Some("enter"), None), None);
+            assert_eq!(review_key(mods, Some("backspace"), None), None);
+            assert_eq!(review_key(mods, Some("c"), Some("c")), None);
+            assert_eq!(review_key(mods, Some("d"), Some("d")), None);
+        }
+    }
+
+    #[test]
+    fn borrado_de_comentario_en_dos_pasos() {
+        let mut task = Task::new(TaskId(1), "t".into(), String::new(), 0);
+        let id1 = task
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                10,
+                "a".into(),
+                "primero".into(),
+                1,
+            )
+            .unwrap();
+        let id2 = task
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                10,
+                "a".into(),
+                "segundo".into(),
+                2,
+            )
+            .unwrap();
+        let id_old = task
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::Old,
+                10,
+                "vieja".into(),
+                "en vieja".into(),
+                3,
+            )
+            .unwrap();
+        let pending = task.pending_notes();
+        let mut pending_delete = None;
+
+        assert_eq!(
+            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 99),
+            NoteDeleteStep::None
+        );
+        assert_eq!(pending_delete, None);
+
+        assert_eq!(
+            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 10),
+            NoteDeleteStep::Confirm(id2)
+        );
+        assert_eq!(pending_delete, Some(id2));
+
+        assert_eq!(
+            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::Old, 10),
+            NoteDeleteStep::Confirm(id_old)
+        );
+        assert_eq!(pending_delete, Some(id_old));
+
+        assert_eq!(
+            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::Old, 10),
+            NoteDeleteStep::Delete(id_old)
+        );
+        assert_eq!(pending_delete, None);
+
+        assert_eq!(
+            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 10),
+            NoteDeleteStep::Confirm(id2)
+        );
+        assert_eq!(
+            step_note_delete(&mut pending_delete, &pending, "src/b.rs", NoteSide::New, 10),
+            NoteDeleteStep::None
+        );
+        assert_eq!(pending_delete, None);
+
+        assert_eq!(
+            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 10),
+            NoteDeleteStep::Confirm(id2)
+        );
+        assert_eq!(
+            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 10),
+            NoteDeleteStep::Delete(id2)
+        );
+        assert_eq!(pending_delete, None);
+        assert_ne!(id1, id2);
     }
 }
