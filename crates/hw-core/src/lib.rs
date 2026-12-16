@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod config;
+pub mod diff;
 pub mod env;
 pub mod git;
 pub mod ipc;
