@@ -16,6 +16,7 @@ use crate::term_view::{self, Ctx};
 mod find_bar;
 mod nav;
 mod overlays;
+mod review;
 mod settings;
 mod shortcuts;
 mod sidebar;
@@ -91,6 +92,10 @@ pub enum Hit {
     TaskOpenPr(TaskId),
     TaskListMode,
     BackToList,
+    ReviewFile(usize),
+    ReviewList,
+    ReviewDiff,
+    ReviewClose,
 }
 
 impl Hit {
@@ -108,6 +113,8 @@ impl Hit {
                 | Hit::TaskModalBackdrop
                 | Hit::TaskModalCard
                 | Hit::TaskModalField(_)
+                | Hit::ReviewList
+                | Hit::ReviewDiff
         )
     }
 
@@ -118,7 +125,7 @@ impl Hit {
     fn priority(&self) -> u8 {
         match self {
             Hit::Titlebar => 0,
-            Hit::Pane(_) => 1,
+            Hit::Pane(_) | Hit::ReviewList | Hit::ReviewDiff => 1,
             Hit::Divider { .. } => 2,
             Hit::Tab(_) => 3,
             Hit::FindRegex => 5,
@@ -555,6 +562,8 @@ impl App {
         }
         if self.session.workspaces.is_empty() {
             self.draw_empty(&mut base, main);
+        } else if self.session.review.is_some() {
+            self.draw_review(&mut base, &mut hits, main);
         } else if self.session.dashboard {
             self.draw_task_list(&mut base, &mut hits, main);
         } else if let Some(ws) = self.session.active_workspace() {

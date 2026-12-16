@@ -727,6 +727,8 @@ impl App {
                     });
                 }
             }
+            Some(Hit::ReviewFile(i)) => self.review_select(i),
+            Some(Hit::ReviewClose) => self.close_review(),
             Some(
                 Hit::SettingsBackdrop
                 | Hit::SettingsCard
@@ -739,7 +741,9 @@ impl App {
                 | Hit::TaskModalField(_)
                 | Hit::TaskModalToggle(_)
                 | Hit::TaskModalCreate
-                | Hit::TaskModalCancel,
+                | Hit::TaskModalCancel
+                | Hit::ReviewList
+                | Hit::ReviewDiff,
             )
             | None => {}
         }
@@ -822,6 +826,32 @@ impl App {
             return;
         }
         if self.settings.is_some() || self.task_modal.is_some() {
+            return;
+        }
+        if self.session.review.is_some() {
+            let over_list = match self.hit_at(self.mouse.0, self.mouse.1) {
+                Some(Hit::ReviewList | Hit::ReviewFile(_)) => true,
+                Some(Hit::ReviewDiff) => false,
+                _ => return,
+            };
+            let rows = match delta {
+                MouseScrollDelta::LineDelta(_, y) => {
+                    if over_list {
+                        -y
+                    } else {
+                        -y * 3.0
+                    }
+                }
+                MouseScrollDelta::PixelDelta(pos) => {
+                    let row_h = if over_list {
+                        24.0 * self.scale
+                    } else {
+                        self.cell_metrics().1
+                    };
+                    -(pos.y as f32) / row_h
+                }
+            };
+            self.review_wheel(over_list, rows);
             return;
         }
         if self.in_task_list() {

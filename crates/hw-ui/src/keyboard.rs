@@ -154,11 +154,16 @@ impl App {
                             &c,
                             &self.keymap,
                             self.text_field_active(),
+                            self.session.review.is_some(),
                             self.in_task_list(),
                             self.empty_task_view(),
                         ) {
                             PendingChordRoute::TextField(k) => self.text_field_key(&k),
                             PendingChordRoute::Action(a) => self.action(a, el),
+                            PendingChordRoute::Review => {
+                                let text = keys::chord_text(&c);
+                                self.review_input(c.mods, Some(&c.key), text.as_deref());
+                            }
                             PendingChordRoute::TaskList => {
                                 let text = keys::chord_text(&c);
                                 self.task_list_input(c.mods, Some(&c.key), text.as_deref());
@@ -257,6 +262,11 @@ impl App {
                 self.action(a, el);
                 return;
             }
+            if self.session.review.is_some() {
+                let text = keys::produced_text(&event);
+                self.review_input(mods, keys::chord_key(&event).as_deref(), text.as_deref());
+                return;
+            }
             if self.in_task_list() {
                 let text = keys::produced_text(&event);
                 self.task_list_input(mods, keys::chord_key(&event).as_deref(), text.as_deref());
@@ -287,7 +297,8 @@ impl App {
                 return;
             }
         }
-        if self.in_task_list() || self.empty_task_view().is_some() {
+        if self.session.review.is_some() || self.in_task_list() || self.empty_task_view().is_some()
+        {
             return;
         }
         if self.preedit.is_some() {
@@ -396,6 +407,7 @@ fn decide_find_chord(
 enum PendingChordRoute {
     TextField(EditKey),
     Action(Action),
+    Review,
     TaskList,
     TaskDetail(TaskId),
     Ignore,
@@ -405,6 +417,7 @@ fn route_pending_chord(
     chord: &Chord,
     keymap: &Keymap,
     text_field_active: bool,
+    in_review: bool,
     in_task_list: bool,
     empty_task_view: Option<TaskId>,
 ) -> PendingChordRoute {
@@ -418,6 +431,9 @@ fn route_pending_chord(
     }
     if text_field_active {
         return PendingChordRoute::Ignore;
+    }
+    if in_review {
+        return PendingChordRoute::Review;
     }
     if in_task_list {
         return PendingChordRoute::TaskList;
@@ -448,36 +464,61 @@ mod tests {
         let up = Chord::parse("up").unwrap();
 
         assert_eq!(
-            route_pending_chord(&paste, &keymap, true, true, Some(TaskId(1))),
+            route_pending_chord(&paste, &keymap, true, false, true, Some(TaskId(1))),
             PendingChordRoute::Action(Action::Paste)
         );
         assert_eq!(
-            route_pending_chord(&copy, &keymap, true, true, Some(TaskId(1))),
+            route_pending_chord(&copy, &keymap, true, false, true, Some(TaskId(1))),
             PendingChordRoute::Action(Action::Copy)
         );
         assert_eq!(
-            route_pending_chord(&select_all, &keymap, true, true, Some(TaskId(1))),
+            route_pending_chord(&select_all, &keymap, true, false, true, Some(TaskId(1))),
             PendingChordRoute::Action(Action::SelectAll)
         );
         assert_eq!(
-            route_pending_chord(&enter, &keymap, true, true, Some(TaskId(1))),
+            route_pending_chord(&enter, &keymap, true, false, true, Some(TaskId(1))),
             PendingChordRoute::TextField(EditKey::Submit { shift: false })
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, true, true, None),
+            route_pending_chord(&up, &keymap, true, false, true, None),
             PendingChordRoute::Ignore
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, true, false, Some(TaskId(1))),
+            route_pending_chord(&up, &keymap, true, false, false, Some(TaskId(1))),
             PendingChordRoute::Ignore
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, false, true, None),
+            route_pending_chord(&up, &keymap, false, false, true, None),
             PendingChordRoute::TaskList
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, false, false, Some(TaskId(1))),
+            route_pending_chord(&up, &keymap, false, false, false, Some(TaskId(1))),
             PendingChordRoute::TaskDetail(TaskId(1))
+        );
+    }
+
+    #[test]
+    fn visor_de_diffs_tiene_prioridad_sobre_lista_y_detalle() {
+        let keymap = Keymap::new(&BTreeMap::new());
+        let up = Chord::parse("up").unwrap();
+        let copy = Chord::parse("cmd+c").unwrap();
+        let enter = Chord::parse("enter").unwrap();
+
+        assert_eq!(
+            route_pending_chord(&up, &keymap, false, true, true, Some(TaskId(1))),
+            PendingChordRoute::Review
+        );
+        assert_eq!(
+            route_pending_chord(&copy, &keymap, false, true, true, Some(TaskId(1))),
+            PendingChordRoute::Action(Action::Copy)
+        );
+        assert_eq!(
+            route_pending_chord(&up, &keymap, true, true, true, Some(TaskId(1))),
+            PendingChordRoute::Ignore
+        );
+        assert_eq!(
+            route_pending_chord(&enter, &keymap, true, true, true, Some(TaskId(1))),
+            PendingChordRoute::TextField(EditKey::Submit { shift: false })
         );
     }
 
@@ -488,19 +529,19 @@ mod tests {
         let cmd_right = Chord::parse("cmd+right").unwrap();
 
         assert_eq!(
-            route_pending_chord(&cmd_left, &keymap, true, true, None),
+            route_pending_chord(&cmd_left, &keymap, true, false, true, None),
             PendingChordRoute::TextField(EditKey::Left { to_start: true })
         );
         assert_eq!(
-            route_pending_chord(&cmd_right, &keymap, true, true, None),
+            route_pending_chord(&cmd_right, &keymap, true, false, true, None),
             PendingChordRoute::TextField(EditKey::Right { to_end: true })
         );
         assert_eq!(
-            route_pending_chord(&cmd_left, &keymap, false, true, None),
+            route_pending_chord(&cmd_left, &keymap, false, false, true, None),
             PendingChordRoute::Action(Action::GoBack)
         );
         assert_eq!(
-            route_pending_chord(&cmd_right, &keymap, false, false, None),
+            route_pending_chord(&cmd_right, &keymap, false, false, false, None),
             PendingChordRoute::Action(Action::GoForward)
         );
     }

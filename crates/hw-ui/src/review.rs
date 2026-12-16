@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -10,10 +11,69 @@ use hw_core::git::{
 use hw_core::{PaneId, Task, TaskId};
 use hw_term::CommandSpec;
 
-use crate::App;
+use crate::review_rows::{RowScroll, VisualRow, number_digits, visual_rows};
 use crate::task_launch::{StepResult, git_env};
+use crate::{App, keys};
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
+    ("↑↓  jk", "Desplazar el diff"),
+    ("←→  pn", "Archivo anterior o siguiente"),
+    ("Espacio  ⇧Espacio", "Página siguiente o anterior"),
+    ("g  G", "Ir al inicio o al final"),
+    ("r", "Actualizar los cambios"),
+    ("Esc  q", "Cerrar el visor"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewKey {
+    Close,
+    File(isize),
+    Rows(isize),
+    Page(isize),
+    Top,
+    Bottom,
+    Refresh,
+}
+
+pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<ReviewKey> {
+    if mods & (keys::MOD_CMD | keys::MOD_CTRL | keys::MOD_ALT) != 0 {
+        return None;
+    }
+    if let Some(k) = key {
+        match k {
+            "escape" if mods == 0 => return Some(ReviewKey::Close),
+            "up" if mods == 0 => return Some(ReviewKey::Rows(-1)),
+            "down" if mods == 0 => return Some(ReviewKey::Rows(1)),
+            "left" if mods == 0 => return Some(ReviewKey::File(-1)),
+            "right" if mods == 0 => return Some(ReviewKey::File(1)),
+            "pageup" if mods == 0 => return Some(ReviewKey::Page(-1)),
+            "pagedown" if mods == 0 => return Some(ReviewKey::Page(1)),
+            "home" if mods == 0 => return Some(ReviewKey::Top),
+            "end" if mods == 0 => return Some(ReviewKey::Bottom),
+            "space" => {
+                return Some(if mods & keys::MOD_SHIFT != 0 {
+                    ReviewKey::Page(-1)
+                } else {
+                    ReviewKey::Page(1)
+                });
+            }
+            _ => {}
+        }
+    }
+    match text {
+        Some("q") => Some(ReviewKey::Close),
+        Some("k") => Some(ReviewKey::Rows(-1)),
+        Some("j") => Some(ReviewKey::Rows(1)),
+        Some("p") => Some(ReviewKey::File(-1)),
+        Some("n") => Some(ReviewKey::File(1)),
+        Some("g") => Some(ReviewKey::Top),
+        Some("G") => Some(ReviewKey::Bottom),
+        Some("r") => Some(ReviewKey::Refresh),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReviewCmd {
@@ -39,6 +99,12 @@ pub(crate) struct ReviewState {
     pub diff: Option<(String, FileDiff)>,
     pub loaded: bool,
     pub error: Option<String>,
+    pub scroll: RowScroll,
+    pub list_scroll: RowScroll,
+    reveal: bool,
+    rows: Vec<VisualRow>,
+    rows_cols: Option<usize>,
+    digits: usize,
     in_flight: HashMap<u64, ReviewCmd>,
     changed: Option<Vec<ChangedFile>>,
     untracked: Option<Vec<ChangedFile>>,
@@ -55,6 +121,12 @@ impl ReviewState {
             diff: None,
             loaded: false,
             error: None,
+            scroll: RowScroll::default(),
+            list_scroll: RowScroll::default(),
+            reveal: true,
+            rows: Vec::new(),
+            rows_cols: None,
+            digits: 3,
             in_flight: HashMap::new(),
             changed: None,
             untracked: None,
@@ -105,11 +177,75 @@ impl ReviewState {
         self.files.get(self.selected)
     }
 
+    pub(crate) fn current_diff(&self) -> Option<&FileDiff> {
+        let selected = self.current()?;
+        let (path, diff) = self.diff.as_ref()?;
+        (path == &selected.path).then_some(diff)
+    }
+
+    pub(crate) fn prepare_rows(&mut self, cols: usize) {
+        let Some(diff) = self.current_diff() else {
+            self.rows.clear();
+            self.rows_cols = None;
+            return;
+        };
+        if self.rows_cols == Some(cols) {
+            return;
+        }
+        let rows = visual_rows(diff, cols);
+        let digits = number_digits(diff);
+        self.rows = rows;
+        self.digits = digits;
+        self.rows_cols = Some(cols);
+    }
+
+    pub(crate) fn rows(&self) -> &[VisualRow] {
+        &self.rows
+    }
+
+    pub(crate) fn digits(&self) -> usize {
+        self.digits
+    }
+
+    pub(crate) fn list_window(&mut self, capacity: usize) -> Range<usize> {
+        let total = self.files.len();
+        let window = self.list_scroll.window(total, capacity);
+        if !self.reveal || capacity == 0 {
+            return window;
+        }
+        self.reveal = false;
+        if total == 0 {
+            return window;
+        }
+        let target = if self.selected < window.start {
+            self.selected
+        } else if self.selected >= window.end {
+            self.selected.saturating_add(1).saturating_sub(capacity)
+        } else {
+            return window;
+        };
+        self.list_scroll.to(target);
+        self.list_scroll.window(total, capacity)
+    }
+
+    pub(crate) fn totals(&self) -> (u64, u64) {
+        self.files
+            .iter()
+            .fold((0u64, 0u64), |(added, removed), file| {
+                (
+                    added + u64::from(file.added.unwrap_or(0)),
+                    removed + u64::from(file.removed.unwrap_or(0)),
+                )
+            })
+    }
+
     pub(crate) fn select(&mut self, index: usize) -> Option<ChangedFile> {
         if index >= self.files.len() || index == self.selected {
             return None;
         }
         self.selected = index;
+        self.reveal = true;
+        self.scroll.reset();
         self.files.get(index).cloned()
     }
 
@@ -161,6 +297,7 @@ impl ReviewState {
                         && !r.cancelled);
                 if accepted {
                     self.diff = Some((file.path, parse_file_diff(&r.stdout, truncated)));
+                    self.rows_cols = None;
                     self.error = None;
                 } else {
                     self.error = Some(format!("No se pudo leer el diff: {}", error_detail(&r)));
@@ -185,14 +322,22 @@ impl ReviewState {
         if self.files.is_empty() {
             self.selected = 0;
             self.diff = None;
+            if prev_path.is_some() {
+                self.reveal = true;
+                self.scroll.reset();
+            }
             return ReviewStep::Updated;
         }
-        if let Some(path) = prev_path
-            && let Some(idx) = self.files.iter().position(|f| f.path == path)
+        if let Some(ref path) = prev_path
+            && let Some(idx) = self.files.iter().position(|f| f.path == *path)
         {
             self.selected = idx;
         } else {
             self.selected = self.selected.min(self.files.len() - 1);
+        }
+        if prev_path.as_deref() != self.current().map(|f| f.path.as_str()) {
+            self.reveal = true;
+            self.scroll.reset();
         }
         ReviewStep::Load(self.files[self.selected].clone())
     }
@@ -362,6 +507,65 @@ impl App {
             .is_some_and(|task| task.tabs.iter().any(|tab| tab.tree.contains(pane)));
         if in_task {
             self.refresh_review();
+        }
+    }
+
+    pub(crate) fn review_input(&mut self, mods: u8, key: Option<&str>, text: Option<&str>) {
+        let Some(action) = review_key(mods, key, text) else {
+            return;
+        };
+        match action {
+            ReviewKey::Close => self.close_review(),
+            ReviewKey::File(delta) => self.review_move(delta),
+            ReviewKey::Rows(delta) => {
+                if self
+                    .review
+                    .as_mut()
+                    .is_some_and(|review| review.scroll.by(delta as f32))
+                {
+                    self.needs_redraw = true;
+                }
+            }
+            ReviewKey::Page(delta) => {
+                if self.review.as_mut().is_some_and(|review| {
+                    let step = review.scroll.page() as f32;
+                    review.scroll.by(delta as f32 * step)
+                }) {
+                    self.needs_redraw = true;
+                }
+            }
+            ReviewKey::Top => {
+                if self
+                    .review
+                    .as_mut()
+                    .is_some_and(|review| review.scroll.to(0))
+                {
+                    self.needs_redraw = true;
+                }
+            }
+            ReviewKey::Bottom => {
+                if self
+                    .review
+                    .as_mut()
+                    .is_some_and(|review| review.scroll.to(usize::MAX))
+                {
+                    self.needs_redraw = true;
+                }
+            }
+            ReviewKey::Refresh => self.refresh_review(),
+        }
+    }
+
+    pub(crate) fn review_wheel(&mut self, over_list: bool, rows: f32) {
+        let changed = self.review.as_mut().is_some_and(|review| {
+            if over_list {
+                review.list_scroll.by(rows)
+            } else {
+                review.scroll.by(rows)
+            }
+        });
+        if changed {
+            self.needs_redraw = true;
         }
     }
 }
@@ -739,5 +943,257 @@ mod tests {
             state.finish(3, ok_result("@@ -1 +1 @@\n-a\n+b\n"), false),
             ReviewStep::Ignored
         );
+    }
+
+    #[test]
+    fn current_diff_es_none_si_corresponde_a_otro_archivo() {
+        let mut state = make_state(None);
+        assert!(state.current_diff().is_none());
+
+        state.begin(1, ReviewCmd::Changed);
+        state.begin(2, ReviewCmd::Untracked);
+        state.finish(1, ok_result(&changed_raw(&["a.rs", "b.rs"])), false);
+        let ReviewStep::Load(primero) = state.finish(2, ok_result(""), false) else {
+            panic!("se esperaba Load");
+        };
+        assert!(state.current_diff().is_none());
+
+        state.begin(3, ReviewCmd::File(primero));
+        state.finish(3, ok_result("@@ -1 +1 @@\n-viejo\n+nuevo\n"), false);
+        assert!(state.current_diff().is_some());
+
+        let segundo = state.select(1).unwrap();
+        assert_eq!(segundo.path, "b.rs");
+        assert!(state.current_diff().is_none());
+
+        state.begin(4, ReviewCmd::File(segundo));
+        state.finish(4, ok_result("@@ -1 +1 @@\n-x\n+y\n"), false);
+        assert!(state.current_diff().is_some());
+    }
+
+    #[test]
+    fn prepare_rows_recalcula_con_cols_o_diff_nuevo_y_vacia_si_no_corresponde() {
+        let mut state = make_state(None);
+        assert_eq!(state.digits(), 3);
+        assert!(state.rows().is_empty());
+
+        state.begin(1, ReviewCmd::Changed);
+        state.begin(2, ReviewCmd::Untracked);
+        state.finish(1, ok_result(&changed_raw(&["a.rs", "b.rs"])), false);
+        let ReviewStep::Load(primero) = state.finish(2, ok_result(""), false) else {
+            panic!("se esperaba Load");
+        };
+
+        state.begin(3, ReviewCmd::File(primero.clone()));
+        state.finish(3, ok_result("@@ -1,1 +1,1 @@\n+0123456789abcdef\n"), false);
+        state.prepare_rows(8);
+        assert_eq!(state.rows().len(), 3);
+        assert_eq!(state.digits(), 3);
+
+        state.prepare_rows(20);
+        assert_eq!(state.rows().len(), 2);
+        assert_eq!(state.digits(), 3);
+
+        state.begin(4, ReviewCmd::File(primero));
+        state.finish(
+            4,
+            ok_result("@@ -1200,1 +1200,2 @@\n+linea uno\n+linea dos\n"),
+            false,
+        );
+        state.prepare_rows(20);
+        assert_eq!(state.rows().len(), 3);
+        assert_eq!(state.digits(), 4);
+
+        state.select(1).unwrap();
+        state.prepare_rows(20);
+        assert!(state.rows().is_empty());
+    }
+
+    #[test]
+    fn actualizar_mismo_archivo_conserva_desplazamiento_y_cambiar_lo_reinicia() {
+        let mut state = make_state(None);
+        state.begin(1, ReviewCmd::Changed);
+        state.begin(2, ReviewCmd::Untracked);
+        state.finish(1, ok_result(&changed_raw(&["b.rs", "c.rs"])), false);
+        state.finish(2, ok_result(""), false);
+
+        let elegido = state.select(1).unwrap();
+        assert_eq!(elegido.path, "c.rs");
+        state.begin(3, ReviewCmd::File(elegido.clone()));
+        state.finish(3, ok_result("@@ -1 +1 @@\n-a\n+b\n"), false);
+
+        state.scroll.window(20, 5);
+        state.scroll.to(6);
+        assert_eq!(state.scroll.top(), 6);
+
+        state.begin(4, ReviewCmd::Changed);
+        state.begin(5, ReviewCmd::Untracked);
+        state.finish(4, ok_result(&changed_raw(&["a.rs", "b.rs", "c.rs"])), false);
+        let ReviewStep::Load(actualizado) = state.finish(5, ok_result(""), false) else {
+            panic!("se esperaba Load");
+        };
+        assert_eq!(actualizado.path, "c.rs");
+        assert_eq!(state.selected, 2);
+        assert_eq!(state.scroll.top(), 6);
+
+        state.begin(6, ReviewCmd::File(actualizado));
+        state.finish(6, ok_result("@@ -1 +1 @@\n-a\n+c\n"), false);
+        assert_eq!(state.scroll.top(), 6);
+
+        state.select(0).unwrap();
+        assert_eq!(state.scroll.top(), 0);
+
+        state.scroll.window(20, 5);
+        state.scroll.to(4);
+        assert_eq!(state.scroll.top(), 4);
+
+        state.begin(7, ReviewCmd::Changed);
+        state.begin(8, ReviewCmd::Untracked);
+        state.finish(7, ok_result(&changed_raw(&["b.rs", "c.rs"])), false);
+        state.finish(8, ok_result(""), false);
+        assert_eq!(state.current().unwrap().path, "b.rs");
+        assert_eq!(state.scroll.top(), 0);
+    }
+
+    #[test]
+    fn list_window_revela_hacia_abajo_y_arriba_sin_revertir_desplazamiento_manual() {
+        let mut state = make_state(None);
+        state.begin(1, ReviewCmd::Changed);
+        state.begin(2, ReviewCmd::Untracked);
+        state.finish(
+            1,
+            ok_result(&changed_raw(&[
+                "a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "h.rs",
+            ])),
+            false,
+        );
+        state.finish(2, ok_result(""), false);
+
+        assert_eq!(state.list_window(3), 0..3);
+
+        state.select(5).unwrap();
+        assert_eq!(state.list_window(3), 3..6);
+
+        state.select(1).unwrap();
+        assert_eq!(state.list_window(3), 1..4);
+
+        assert!(state.list_scroll.by(4.0));
+        assert_eq!(state.list_window(3), 5..8);
+        assert_eq!(state.list_window(3), 5..8);
+
+        state.select(0).unwrap();
+        assert_eq!(state.list_window(0), 5..5);
+        assert_eq!(state.list_window(3), 0..3);
+    }
+
+    #[test]
+    fn totales_suma_lineas_y_trata_binarios_como_cero() {
+        let mut state = make_state(None);
+        assert_eq!(state.totals(), (0, 0));
+
+        state.files = vec![
+            ChangedFile {
+                path: "a.rs".to_string(),
+                old_path: None,
+                kind: ChangeKind::Modified,
+                added: Some(12),
+                removed: Some(3),
+                binary: false,
+            },
+            ChangedFile {
+                path: "imagen.png".to_string(),
+                old_path: None,
+                kind: ChangeKind::Added,
+                added: None,
+                removed: None,
+                binary: true,
+            },
+            ChangedFile {
+                path: "nuevo.txt".to_string(),
+                old_path: None,
+                kind: ChangeKind::Untracked,
+                added: None,
+                removed: None,
+                binary: false,
+            },
+            ChangedFile {
+                path: "b.rs".to_string(),
+                old_path: None,
+                kind: ChangeKind::Modified,
+                added: Some(5),
+                removed: Some(7),
+                binary: false,
+            },
+        ];
+
+        assert_eq!(state.totals(), (17, 10));
+    }
+
+    #[test]
+    fn teclas_del_visor_de_diffs() {
+        assert_eq!(review_key(0, Some("escape"), None), Some(ReviewKey::Close));
+        assert_eq!(review_key(0, Some("up"), None), Some(ReviewKey::Rows(-1)));
+        assert_eq!(review_key(0, Some("down"), None), Some(ReviewKey::Rows(1)));
+        assert_eq!(review_key(0, Some("left"), None), Some(ReviewKey::File(-1)));
+        assert_eq!(review_key(0, Some("right"), None), Some(ReviewKey::File(1)));
+        assert_eq!(
+            review_key(0, Some("pageup"), None),
+            Some(ReviewKey::Page(-1))
+        );
+        assert_eq!(
+            review_key(0, Some("pagedown"), None),
+            Some(ReviewKey::Page(1))
+        );
+        assert_eq!(review_key(0, Some("home"), None), Some(ReviewKey::Top));
+        assert_eq!(review_key(0, Some("end"), None), Some(ReviewKey::Bottom));
+        assert_eq!(
+            review_key(0, Some("space"), Some(" ")),
+            Some(ReviewKey::Page(1))
+        );
+        assert_eq!(
+            review_key(keys::MOD_SHIFT, Some("space"), Some(" ")),
+            Some(ReviewKey::Page(-1))
+        );
+
+        assert_eq!(review_key(0, Some("q"), Some("q")), Some(ReviewKey::Close));
+        assert_eq!(
+            review_key(0, Some("k"), Some("k")),
+            Some(ReviewKey::Rows(-1))
+        );
+        assert_eq!(
+            review_key(0, Some("j"), Some("j")),
+            Some(ReviewKey::Rows(1))
+        );
+        assert_eq!(
+            review_key(0, Some("p"), Some("p")),
+            Some(ReviewKey::File(-1))
+        );
+        assert_eq!(
+            review_key(0, Some("n"), Some("n")),
+            Some(ReviewKey::File(1))
+        );
+        assert_eq!(review_key(0, Some("g"), Some("g")), Some(ReviewKey::Top));
+        assert_eq!(
+            review_key(keys::MOD_SHIFT, Some("g"), Some("G")),
+            Some(ReviewKey::Bottom)
+        );
+        assert_eq!(
+            review_key(0, Some("r"), Some("r")),
+            Some(ReviewKey::Refresh)
+        );
+
+        for mods in [keys::MOD_CMD, keys::MOD_CTRL, keys::MOD_ALT] {
+            assert_eq!(review_key(mods, Some("escape"), None), None);
+            assert_eq!(review_key(mods, Some("space"), Some(" ")), None);
+            assert_eq!(review_key(mods, Some("j"), Some("j")), None);
+            assert_eq!(
+                review_key(mods | keys::MOD_SHIFT, Some("g"), Some("G")),
+                None
+            );
+        }
+
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("up"), None), None);
+        assert_eq!(review_key(0, Some("x"), Some("x")), None);
+        assert_eq!(review_key(0, None, None), None);
     }
 }

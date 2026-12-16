@@ -665,7 +665,7 @@ impl App {
             }
             "v" => {
                 if let Some(id) = self.selected_visible_task() {
-                    self.show_task_diff(id);
+                    self.open_review(id);
                 }
             }
             "o" => {

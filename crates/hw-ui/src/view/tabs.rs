@@ -17,6 +17,7 @@ const BACK_TO_LIST_LABEL: &str = "← Tareas";
 
 pub(crate) fn show_new_tab_button(session: &Session) -> bool {
     !session.dashboard
+        && session.review.is_none()
         && session
             .active_workspace()
             .is_some_and(|ws| ws.view != WorkspaceView::List)
@@ -64,9 +65,20 @@ impl App {
         let close_w = 18.0 * s;
         let base_max_label_w = 150.0 * s;
 
-        let dashboard = self.session.dashboard;
-        let content_right = if dashboard || ws.view == WorkspaceView::List {
-            let label = if dashboard {
+        let review = self.session.review;
+        let global = self.session.dashboard || review.is_some();
+        let content_right = if global || ws.view == WorkspaceView::List {
+            let label = if let Some(id) = review {
+                match self
+                    .session
+                    .task(id)
+                    .map(|task| task.title.trim())
+                    .filter(|title| !title.is_empty())
+                {
+                    Some(title) => format!("Cambios · {title}"),
+                    None => "Cambios".to_string(),
+                }
+            } else if self.session.dashboard {
                 "Todas las tareas".to_string()
             } else {
                 format!("Tareas · {}", ws.name)
@@ -546,7 +558,7 @@ impl App {
                         tooltip: Some(ind.tooltip),
                     });
                 }
-            } else if !dashboard {
+            } else if !global {
                 let path = hw_core::paths::tildify(&ws.root);
                 let ts = self.ts();
                 let (sa, sh) = ts.ui_line(FontStyle::UiSmall);

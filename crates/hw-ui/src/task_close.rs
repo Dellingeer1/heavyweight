@@ -155,18 +155,6 @@ pub(crate) fn base_branch(base: &str) -> &str {
     }
 }
 
-pub(crate) fn diff_command(task: &Task, default_base: &str) -> String {
-    if !task.use_worktree {
-        return "git diff HEAD".to_string();
-    }
-    let base = if task.base.trim().is_empty() {
-        default_base
-    } else {
-        &task.base
-    };
-    format!("git diff {}...HEAD", git::shell_quote(base))
-}
-
 pub(crate) fn close_args(kind: CloseKind, worktree: &Path) -> Vec<String> {
     let force = matches!(kind, CloseKind::Discard);
     git::worktree_remove_args(worktree, force)
@@ -745,30 +733,6 @@ impl App {
         true
     }
 
-    pub(crate) fn show_task_diff(&mut self, id: TaskId) -> bool {
-        let Some(command) = self
-            .session
-            .task(id)
-            .map(|task| diff_command(task, &self.config.tasks.base))
-        else {
-            return false;
-        };
-        let workdir = match self.task_active_workdir(id) {
-            Ok(dir) => dir,
-            Err(reason) => {
-                self.toast(reason);
-                return false;
-            }
-        };
-        let Some(pane) = self.session.add_task_tab(id, workdir) else {
-            return false;
-        };
-        self.launches.set_first_command(pane, command);
-        self.session.open_task_view(id);
-        self.after_layout_change();
-        true
-    }
-
     pub(crate) fn open_task_pr(&mut self, id: TaskId) {
         let url = self
             .session
@@ -1011,25 +975,6 @@ mod tests {
         assert_eq!(base_branch("  origin/develop  "), "develop");
         assert_eq!(base_branch("origin/"), "origin/");
         assert_eq!(base_branch("/main"), "/main");
-    }
-
-    #[test]
-    fn diff_command_cita_base_incluso_con_comillas() {
-        let mut task = Task::new(TaskId(1), "Arreglar".into(), String::new(), 10);
-        assert_eq!(
-            diff_command(&task, "origin/otra"),
-            "git diff 'origin/main'...HEAD"
-        );
-        task.base = "origin/feat's".into();
-        assert_eq!(
-            diff_command(&task, "origin/otra"),
-            "git diff 'origin/feat'\\''s'...HEAD"
-        );
-        task.base = " ".into();
-        assert_eq!(
-            diff_command(&task, "origin/otra"),
-            "git diff 'origin/otra'...HEAD"
-        );
     }
 
     #[test]
@@ -1345,7 +1290,6 @@ mod tests {
             None
         );
         assert!(!can_start_pr(&task, false));
-        assert_eq!(diff_command(&task, "origin/main"), "git diff HEAD");
     }
 
     #[test]
