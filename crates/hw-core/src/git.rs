@@ -164,9 +164,9 @@ const TASK_INSTRUCTIONS_OWN_BRANCH: &str = concat!(
     "Trabajas en una tarea de Heavyweight, la app desde la que la persona lanza agentes y revisa su trabajo. Tienes un worktree y una rama propios. Al lanzar la tarea, la persona te autoriza a hacer commits en esta rama y a abrir su PR en borrador.\n\n",
     "Cuando el trabajo esté terminado y verificado, en este orden:\n",
     "1. Haz commit de todo, sin dejar cambios sueltos.\n",
-    "2. Ejecuta `hw task pr --title '<título>' --body '<qué cambia, por qué y cómo lo verificaste>'`. Sube la rama y abre el PR en borrador; si ya existe, solo sube los commits nuevos. Si falla, explica el motivo en tu respuesta.\n",
+    "2. Ejecuta `hw task pr --title '<título>' --body '<qué cambia, por qué y cómo lo verificaste>'`. Sube la rama y abre el PR en borrador; si ya existe, solo sube los commits nuevos. Si falla por algo que puedes corregir, corrígelo y repítelo; si no puedes (por ejemplo, el remoto no es de GitHub), sigue con el paso 3 y di el motivo en el resumen.\n",
     "3. Ejecuta `hw task done --summary '<resumen de una a tres frases>'`.\n\n",
-    "Si después te piden cambios, repite los tres pasos al terminar. Si quedó algo sin resolver o necesitas una decisión, pregunta en lugar de usar `hw task done`. No quites el borrador, no mergees el PR y no borres la rama ni el worktree: eso lo hace la persona.",
+    "Si después te piden cambios, repite los tres pasos al terminar. Si el trabajo en sí quedó incompleto o necesitas una decisión, pregunta en lugar de usar `hw task done`. No quites el borrador, no mergees el PR y no borres la rama ni el worktree: eso lo hace la persona.",
 );
 
 const TASK_INSTRUCTIONS_NO_BRANCH: &str = concat!(
@@ -830,6 +830,7 @@ mod tests {
         let con_rama = task_instructions(true);
         assert!(con_rama.contains("hw task pr"));
         assert!(con_rama.contains("hw task done"));
+        assert!(con_rama.contains("di el motivo en el resumen"));
 
         let sin_rama = task_instructions(false);
         assert!(sin_rama.contains("hw task done"));

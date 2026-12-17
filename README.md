@@ -344,9 +344,10 @@ la rueda o el trackpad.
 Cada fila muestra el punto de estado, el título, la etiqueta (`necesita input`,
 `para revisar`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
 `mergeado`, `listo`, `trabajando`, `en reposo`, `con PR`, `PR cerrado`,
-`falta el worktree` o `pendiente`), la rama (`en el proyecto` si no usa
-worktree, o `sin lanzar`), el PR (`#12`, `borrador` y `✓`/`✗`/`…` según los
-checks mientras esté abierto) y la antigüedad. Dentro de la lista:
+`falta el worktree` o `pendiente`; con `de un agente` junto al estado si la creó
+un agente, y `creada por un agente` en la ficha), la rama (`en el proyecto` si
+no usa worktree, o `sin lanzar`), el PR (`#12`, `borrador` y `✓`/`✗`/`…` según
+los checks mientras esté abierto) y la antigüedad. Dentro de la lista:
 
 | Tecla | Acción |
 |---|---|
@@ -375,7 +376,8 @@ y `Lanzar sin prompt` (`a`; la barra de tabs oculta el `+`, y `⌘T` avisa
 `Iniciar agente` (`a`, abre la terminal principal con el agente por defecto y
 sin prompt; `l` no hace nada ahí), `Nueva terminal` (`⌘T`, con el atajo
 configurado), `Ver cambios` (`v`), `Aprobar y mergear` (`M`, si tiene un PR
-abierto) y `Terminar`, o `Relanzar` (`l`) si falta la carpeta del worktree.
+abierto) y `Terminar`, o `Relanzar` (`l`) si falta la carpeta del worktree. Si
+la tarea tiene un enlace, su ficha incluye el botón `Abrir enlace`.
 
 ### Todas las tareas
 
@@ -399,9 +401,9 @@ ordenadas de la más reciente a la más antigua, con la etiqueta `terminada` o
 `descartada` y la antigüedad desde que acabó (las cerradas por versiones
 anteriores salen como `terminada`).
 
-`↩` abre su ficha (título, rama, descripción y `Abrir PR` si tiene; `← Tareas`
-vuelve al historial), `o` abre el PR en el navegador y `⌫` o `d` dos veces la
-borra del historial sin borrar la rama. `l`, `r`, `v`, `c` y `x` avisan `La tarea ya está
+`↩` abre su ficha (título, rama, descripción, `Abrir PR` si tiene y `Abrir
+enlace` si tiene enlace; `← Tareas` vuelve al historial), `o` abre el PR en el
+navegador y `⌫` o `d` dos veces la borra del historial sin borrar la rama. `l`, `r`, `v`, `c` y `x` avisan `La tarea ya está
 terminada`. No se guarda en disco en qué modo estaba la lista.
 
 ### Nueva tarea
@@ -450,6 +452,7 @@ la tarea sin prompt.
 ### Ver los cambios y comentar
 
 Se abre con `v` en la lista de tareas o en una tarea lanzada sin terminales, con
+el botón `Cambios` en la barra de la tarea (a la izquierda de `Terminar`), con
 `⌘⇧V` (`review_task` en `[keys]`) desde dentro de la tarea o la lista, o en
 **Archivo → Ver cambios de la tarea**; se cierra con `Esc`, `q`, `⌘W`, `⌘←`,
 `⌘⇧V` o el botón `Cerrar` y vuelve a donde estabas. Compara la carpeta de
@@ -532,8 +535,9 @@ trabajo:
 1. Commitee todo sin dejar cambios sueltos.
 2. Si la tarea tiene rama propia, ejecute `hw task pr` para subir la rama y
    abrir el PR en borrador con el título y el cuerpo que redacte (si la tarea ya
-   tiene PR, solo sube los commits nuevos). Si falla, te lo explica en su
-   respuesta; no se abre el navegador.
+   tiene PR, solo sube los commits nuevos). Si el PR no se puede abrir, igual
+   marca la tarea `para revisar` y el motivo va en el resumen; no se abre el
+   navegador.
 3. Ejecute `hw task done --summary "…"`, que marca la tarea como `para revisar`
    (justo después de `necesita input` en la lista, y contada en «Todas las
    tareas») y guarda un resumen de hasta 2000 caracteres visible al pie de la
@@ -565,8 +569,8 @@ pane (`--pane` es opcional dentro de Heavyweight):
   input, pasa a reposo tras haber trabajado o termina (código `3` si vence el
   plazo, 24 h por defecto). Todos aceptan `--json`.
 
-Las tareas creadas por un agente aparecen en la lista como las demás (quedan
-marcadas internamente con `by_agent` y nunca cambian tu vista actual). El límite
+Las tareas creadas por un agente aparecen en la lista como las demás y nunca
+cambian tu vista actual. El límite
 de tareas abiertas lanzadas por agentes se ajusta en `[tasks] max_agent_tasks`
 (`3` por defecto; `0` impide lanzar): al superarlo, `--launch` falla sin crear
 nada. Aprobar, mergear, descartar y borrar siguen siendo solo de la persona (no
@@ -595,10 +599,11 @@ agente a crear y lanzar otros agentes por su cuenta.
   terminar, o descarta la tarea con x`). Sin worktree solo cierra sus terminales
   y nunca toca archivos. Al acabar avisa `Tarea terminada: <título>`.
 - También puedes terminar la tarea abierta desde dentro con el botón `Terminar`
-  (en la barra de tabs junto al título cuando tiene terminales, o en su pantalla
-  sin terminales; el primer clic cambia el texto a `¿Terminar?` durante 3
-  segundos para confirmar), desde el menú **Archivo** o con la acción
-  `finish_task` de `[keys]` (sin atajo por defecto).
+  (en la barra de tabs junto al título cuando tiene terminales —con el botón
+  `Cambios` a su izquierda—, o en su pantalla sin terminales; el primer clic
+  cambia el texto a `¿Terminar?` durante 3 segundos para confirmar), desde el
+  menú **Archivo** o con la acción `finish_task` de `[keys]` (sin atajo por
+  defecto).
 - `x` descarta la tarea: cierra sus terminales y, si tiene worktree, lo quita
   aunque tenga cambios (`git worktree remove --force`); sin worktree tampoco toca
   archivos.
