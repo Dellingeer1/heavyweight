@@ -627,7 +627,11 @@ impl App {
             self.needs_redraw = true;
             return;
         };
-        let use_worktree = self.session.task(task_id).is_none_or(|t| t.use_worktree);
+        let (use_worktree, by_agent) = self
+            .session
+            .task(task_id)
+            .map(|t| (t.use_worktree, t.by_agent))
+            .unwrap_or((true, false));
         let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
         let unsupported_agent = match git::agent_command(
             &self.config.tasks.agent,
@@ -644,11 +648,13 @@ impl App {
                 true
             }
         };
+        let content = self.content_rect(self.main_rect());
+        self.ensure_spawned(pane, content);
 
         let active = (!self.session.dashboard && self.session.review.is_none())
             .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
             .flatten();
-        if should_open_task_view(active, info.workspace_id, task_id) {
+        if !by_agent && should_open_task_view(active, info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
         } else if !unsupported_agent {
             self.toast(format!("Tarea lista: {}", info.title));
@@ -681,7 +687,7 @@ impl App {
                 return;
             };
             let use_worktree = self.session.task(task_id).is_none_or(|t| t.use_worktree);
-            match git::agent_command(
+            let unsupported = match git::agent_command(
                 &self.config.tasks.agent,
                 &self.config.tasks.agent_args,
                 Some(git::task_instructions(use_worktree)),
@@ -695,7 +701,10 @@ impl App {
                     self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
                     true
                 }
-            }
+            };
+            let content = self.content_rect(self.main_rect());
+            self.ensure_spawned(pane, content);
+            unsupported
         } else {
             false
         };

@@ -32,6 +32,7 @@ mod shortcuts;
 mod stats;
 mod tab_edit;
 mod task_close;
+mod task_ipc;
 mod task_launch;
 mod task_list;
 mod task_modal;
@@ -79,6 +80,7 @@ use crate::shortcuts::ShortcutsPanel;
 use crate::stats::{InputProbe, UiStats};
 use crate::tab_edit::TabEdit;
 use crate::task_close::{CloseOps, PrOps};
+use crate::task_ipc::TaskWaiter;
 use crate::task_launch::Launches;
 use crate::task_list::TaskListState;
 use crate::task_modal::TaskModal;
@@ -104,6 +106,7 @@ pub struct AgentUi {
     pub reported: bool,
     pub since: Instant,
     pub unseen: bool,
+    pub worked: bool,
     pub subagents: HashSet<String>,
 }
 
@@ -205,6 +208,7 @@ pub struct App {
     pub(crate) pr_states: PrStates,
     pub(crate) merge_ops: MergeOps,
     pub(crate) close_ops: CloseOps,
+    pub(crate) task_waiters: Vec<TaskWaiter>,
     pub(crate) review: Option<ReviewState>,
     pub(crate) review_seen: HashMap<TaskId, SeenFiles>,
     pub(crate) notes_queue: Vec<TaskId>,
@@ -339,6 +343,7 @@ pub fn run(
         pr_states: PrStates::default(),
         merge_ops: MergeOps::default(),
         close_ops: CloseOps::default(),
+        task_waiters: Vec::new(),
         review: None,
         review_seen: HashMap::new(),
         notes_queue: Vec::new(),

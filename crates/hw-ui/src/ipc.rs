@@ -37,16 +37,23 @@ fn ipc_chord(token: &str) -> Option<keys::Chord> {
 
 impl App {
     pub(crate) fn ipc(&mut self, client: u64, req: Request) -> Option<Response> {
-        if let Request::TaskPr { pane, title, body } = req {
-            let Some(id) = self.task_of_pane(PaneId(pane)) else {
-                return Some(Response::error("este pane no pertenece a una tarea"));
-            };
-            return self
-                .request_pr(id, title, body, client)
-                .err()
-                .map(Response::error);
+        match req {
+            Request::TaskPr { pane, title, body } => {
+                let Some(id) = self.task_of_pane(PaneId(pane)) else {
+                    return Some(Response::error("este pane no pertenece a una tarea"));
+                };
+                self.request_pr(id, title, body, client)
+                    .err()
+                    .map(Response::error)
+            }
+            Request::TaskWait { id } => self.task_wait(client, id),
+            Request::TaskDone { pane, summary } => {
+                let resp = self.task_done(PaneId(pane), summary);
+                self.check_task_waiters();
+                Some(resp)
+            }
+            other => Some(self.ipc_now(other)),
         }
-        Some(self.ipc_now(req))
     }
 
     fn ipc_now(&mut self, req: Request) -> Response {
@@ -228,7 +235,16 @@ impl App {
                 });
                 Response::ok()
             }
-            Request::TaskDone { pane, summary } => self.task_done(PaneId(pane), summary),
+            Request::TaskNew {
+                pane,
+                title,
+                description,
+                launch,
+                worktree,
+                link,
+            } => self.task_new(PaneId(pane), title, description, launch, worktree, link),
+            Request::TaskList { pane, all } => self.task_list_entries(pane.map(PaneId), all),
+            Request::TaskShow { id } => self.task_show(id),
             Request::Subagent { pane, id, active } => {
                 if let Some(agent) = self
                     .panes

@@ -1229,6 +1229,7 @@ mod tests {
             reported: true,
             since: now,
             unseen: false,
+            worked: state == AgentState::Working,
             subagents: std::collections::HashSet::new(),
         };
         let agents: HashMap<PaneId, (AgentUi, Option<&str>)> = HashMap::from([

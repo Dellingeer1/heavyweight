@@ -1,0 +1,470 @@
+use hw_core::ipc::{Response, TaskEntry};
+use hw_core::task::{agent_task_count, valid_link};
+use hw_core::{AgentStatus, PaneId, Task, TaskId, TaskOutcome, TaskStatus, Workspace};
+
+use crate::App;
+use crate::task_modal::{MAX_TASK_TITLE_CHARS, unix_now};
+
+const MAX_DESCRIPTION_CHARS: usize = 20_000;
+const MAX_TASK_WAITERS: usize = 32;
+
+pub(crate) struct TaskWaiter {
+    client: u64,
+    id: TaskId,
+    seen_agent: bool,
+}
+
+pub(crate) fn task_state(task: &Task, live: Option<AgentStatus>, launching: bool) -> &'static str {
+    if task.is_closed() {
+        return if task.outcome == Some(TaskOutcome::Discarded) {
+            "descartada"
+        } else {
+            "terminada"
+        };
+    }
+    if launching {
+        return "preparando";
+    }
+    if live == Some(AgentStatus::Blocked) {
+        return "necesita input";
+    }
+    if live == Some(AgentStatus::Working) {
+        return "trabajando";
+    }
+    if task.ready.is_some() {
+        return "para revisar";
+    }
+    if task.status == TaskStatus::Pending {
+        return "pendiente";
+    }
+    match live {
+        Some(AgentStatus::Idle | AgentStatus::DoneUnseen) => "en reposo",
+        None => match task.status {
+            TaskStatus::WithPr => "con PR",
+            TaskStatus::Active => "sin agente",
+            TaskStatus::Pending | TaskStatus::Closed => unreachable!(),
+        },
+        Some(AgentStatus::Blocked | AgentStatus::Working) => unreachable!(),
+    }
+}
+
+fn launch_limit_error(open: usize, max: usize) -> Option<String> {
+    (open >= max).then(|| {
+        format!(
+            "ya hay {open} tareas abiertas lanzadas por agentes (máximo {max}): espera a que la persona las revise"
+        )
+    })
+}
+
+fn wait_settled(
+    task: &Task,
+    live: Option<AgentStatus>,
+    launching: bool,
+    worked: bool,
+    seen_agent: bool,
+) -> bool {
+    if task.is_closed() {
+        return true;
+    }
+    if launching {
+        return false;
+    }
+    match live {
+        Some(AgentStatus::Blocked) => true,
+        Some(AgentStatus::Working) => false,
+        _ if task.ready.is_some() => true,
+        Some(AgentStatus::Idle | AgentStatus::DoneUnseen) => worked,
+        None => seen_agent || task.status == TaskStatus::Pending,
+    }
+}
+
+impl App {
+    fn entry_for(&self, project: &str, task: &Task) -> TaskEntry {
+        let live = self.main_agent_status(task);
+        TaskEntry {
+            id: task.id.0,
+            project: project.to_string(),
+            title: task.title.clone(),
+            state: task_state(task, live, self.is_launching(task.id)).to_string(),
+            description: task.description.clone(),
+            branch: task.branch.clone(),
+            worktree: task.worktree.as_ref().map(|p| p.display().to_string()),
+            pr: task.pr.as_ref().map(|p| p.number),
+            pr_url: task.pr.as_ref().map(|p| p.url.clone()),
+            summary: task.summary.clone(),
+            link: task.link.clone(),
+            by_agent: task.by_agent,
+        }
+    }
+
+    fn task_entry(&self, id: TaskId) -> Option<TaskEntry> {
+        self.session.workspaces.iter().find_map(|ws| {
+            ws.tasks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|task| self.entry_for(&ws.name, task))
+        })
+    }
+
+    fn main_agent_worked(&self, task: &Task) -> bool {
+        task.tabs
+            .iter()
+            .find(|t| Some(t.id) == task.main_tab)
+            .is_some_and(|tab| {
+                tab.tree.leaves().into_iter().any(|p| {
+                    self.panes
+                        .get(&p)
+                        .and_then(|pu| pu.agent.as_ref())
+                        .is_some_and(|a| a.worked)
+                })
+            })
+    }
+
+    pub(crate) fn task_new(
+        &mut self,
+        pane: PaneId,
+        title: String,
+        description: String,
+        launch: bool,
+        worktree: Option<bool>,
+        link: Option<String>,
+    ) -> Response {
+        let Some(loc) = self.session.locate(pane) else {
+            return Response::error("pane inexistente");
+        };
+        let workspace_id = self.session.workspaces[loc.workspace].id;
+
+        let title: String = title
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(MAX_TASK_TITLE_CHARS)
+            .collect();
+        if title.is_empty() {
+            return Response::error("la tarea necesita un título");
+        }
+
+        let description = description.trim();
+        if description.chars().count() > MAX_DESCRIPTION_CHARS {
+            return Response::error("la descripción es demasiado larga (máximo 20000 caracteres)");
+        }
+        let description = description.to_string();
+
+        let link = match link {
+            Some(raw) => match valid_link(&raw) {
+                Some(valid) => Some(valid),
+                None => return Response::error("el enlace debe empezar con http:// o https://"),
+            },
+            None => None,
+        };
+
+        if launch {
+            let open =
+                agent_task_count(self.session.workspaces.iter().flat_map(|w| w.tasks.iter()));
+            if let Some(msg) = launch_limit_error(open, self.config.tasks.max_agent_tasks) {
+                return Response::error(msg);
+            }
+        }
+
+        let Some(id) =
+            self.session
+                .add_task_to(workspace_id, title.clone(), description, unix_now())
+        else {
+            return Response::error("pane inexistente");
+        };
+        if let Some(task) = self.session.task_mut(id) {
+            task.by_agent = true;
+            task.link = link;
+            task.use_worktree = worktree.unwrap_or(self.config.tasks.worktree);
+        }
+
+        if launch && !self.launch_task(id, true) {
+            self.schedule_save();
+            self.needs_redraw = true;
+            return Response::error("la tarea se creó, pero no se pudo lanzar");
+        }
+
+        self.schedule_save();
+        self.needs_redraw = true;
+        self.toast(format!("Un agente creó la tarea: {title}"));
+        self.task_show(id.0)
+    }
+
+    pub(crate) fn task_list_entries(&self, pane: Option<PaneId>, all: bool) -> Response {
+        let workspaces: &[Workspace] = if all {
+            &self.session.workspaces
+        } else if let Some(pane) = pane {
+            let Some(loc) = self.session.locate(pane) else {
+                return Response::error("pane inexistente");
+            };
+            &self.session.workspaces[loc.workspace..=loc.workspace]
+        } else {
+            &self.session.workspaces
+        };
+        let mut tasks = Vec::new();
+        for ws in workspaces {
+            for task in &ws.tasks {
+                if task.is_closed() {
+                    continue;
+                }
+                let mut entry = self.entry_for(&ws.name, task);
+                entry.description.clear();
+                tasks.push(entry);
+            }
+        }
+        Response::Tasks { ok: true, tasks }
+    }
+
+    pub(crate) fn task_show(&self, id: u64) -> Response {
+        match self.task_entry(TaskId(id)) {
+            Some(task) => Response::Task {
+                ok: true,
+                task: Box::new(task),
+            },
+            None => Response::error(format!("no existe la tarea {id}")),
+        }
+    }
+
+    pub(crate) fn task_wait(&mut self, client: u64, id: u64) -> Option<Response> {
+        let task_id = TaskId(id);
+        let Some(task) = self.session.task(task_id) else {
+            return Some(Response::error(format!("no existe la tarea {id}")));
+        };
+        let live = self.main_agent_status(task);
+        let launching = self.is_launching(task_id);
+        let worked = self.main_agent_worked(task);
+        let seen_agent = live.is_some();
+        if wait_settled(task, live, launching, worked, seen_agent) {
+            return Some(self.task_show(id));
+        }
+        if self.task_waiters.len() >= MAX_TASK_WAITERS {
+            return Some(Response::error("demasiadas esperas a la vez"));
+        }
+        self.task_waiters.push(TaskWaiter {
+            client,
+            id: task_id,
+            seen_agent,
+        });
+        None
+    }
+
+    pub(crate) fn check_task_waiters(&mut self) {
+        if self.task_waiters.is_empty() {
+            return;
+        }
+        let mut pending = Vec::new();
+        let mut replies = Vec::new();
+        for mut waiter in std::mem::take(&mut self.task_waiters) {
+            let Some(task) = self.session.task(waiter.id) else {
+                replies.push((waiter.client, Response::error("la tarea ya no existe")));
+                continue;
+            };
+            let live = self.main_agent_status(task);
+            if live.is_some() {
+                waiter.seen_agent = true;
+            }
+            let launching = self.is_launching(waiter.id);
+            let worked = self.main_agent_worked(task);
+            if wait_settled(task, live, launching, worked, waiter.seen_agent) {
+                replies.push((waiter.client, self.task_show(waiter.id.0)));
+            } else {
+                pending.push(waiter);
+            }
+        }
+        self.task_waiters = pending;
+        for (client, resp) in replies {
+            self.reactor.ipc_reply(client, resp);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tarea(status: TaskStatus) -> Task {
+        let mut task = Task::new(TaskId(1), "t".into(), String::new(), 10);
+        task.status = status;
+        task
+    }
+
+    #[test]
+    fn task_state_cubre_todos_los_casos() {
+        let mut descartada = tarea(TaskStatus::Closed);
+        descartada.outcome = Some(TaskOutcome::Discarded);
+        assert_eq!(
+            task_state(&descartada, Some(AgentStatus::Working), true),
+            "descartada"
+        );
+
+        let mut terminada = tarea(TaskStatus::Closed);
+        terminada.outcome = Some(TaskOutcome::Done);
+        assert_eq!(task_state(&terminada, None, false), "terminada");
+        assert_eq!(
+            task_state(&tarea(TaskStatus::Closed), None, false),
+            "terminada"
+        );
+
+        let activa = tarea(TaskStatus::Active);
+        assert_eq!(
+            task_state(&activa, Some(AgentStatus::Blocked), true),
+            "preparando"
+        );
+        assert_eq!(
+            task_state(&activa, Some(AgentStatus::Blocked), false),
+            "necesita input"
+        );
+        assert_eq!(
+            task_state(&activa, Some(AgentStatus::Working), false),
+            "trabajando"
+        );
+
+        let mut lista = tarea(TaskStatus::Active);
+        lista.ready = Some(100);
+        assert_eq!(
+            task_state(&lista, Some(AgentStatus::Blocked), false),
+            "necesita input"
+        );
+        assert_eq!(
+            task_state(&lista, Some(AgentStatus::Working), false),
+            "trabajando"
+        );
+        assert_eq!(
+            task_state(&lista, Some(AgentStatus::Idle), false),
+            "para revisar"
+        );
+        assert_eq!(task_state(&lista, None, false), "para revisar");
+
+        let pendiente = tarea(TaskStatus::Pending);
+        assert_eq!(task_state(&pendiente, None, false), "pendiente");
+        assert_eq!(
+            task_state(&pendiente, Some(AgentStatus::Idle), false),
+            "pendiente"
+        );
+
+        assert_eq!(
+            task_state(&activa, Some(AgentStatus::Idle), false),
+            "en reposo"
+        );
+        assert_eq!(
+            task_state(&activa, Some(AgentStatus::DoneUnseen), false),
+            "en reposo"
+        );
+
+        let con_pr = tarea(TaskStatus::WithPr);
+        assert_eq!(task_state(&con_pr, None, false), "con PR");
+        assert_eq!(task_state(&activa, None, false), "sin agente");
+    }
+
+    #[test]
+    fn wait_settled_cubre_todos_los_casos() {
+        let cerrada = tarea(TaskStatus::Closed);
+        assert!(wait_settled(
+            &cerrada,
+            Some(AgentStatus::Working),
+            true,
+            false,
+            false
+        ));
+
+        let activa = tarea(TaskStatus::Active);
+        assert!(!wait_settled(
+            &activa,
+            Some(AgentStatus::Blocked),
+            true,
+            true,
+            true
+        ));
+        assert!(wait_settled(
+            &activa,
+            Some(AgentStatus::Blocked),
+            false,
+            false,
+            false
+        ));
+        assert!(!wait_settled(
+            &activa,
+            Some(AgentStatus::Working),
+            false,
+            true,
+            true
+        ));
+
+        let mut lista = tarea(TaskStatus::Active);
+        lista.ready = Some(100);
+        assert!(!wait_settled(
+            &lista,
+            Some(AgentStatus::Working),
+            false,
+            true,
+            true
+        ));
+        assert!(wait_settled(
+            &lista,
+            Some(AgentStatus::Idle),
+            false,
+            false,
+            false
+        ));
+        assert!(wait_settled(&lista, None, false, false, false));
+
+        assert!(!wait_settled(
+            &activa,
+            Some(AgentStatus::Idle),
+            false,
+            false,
+            true
+        ));
+        assert!(wait_settled(
+            &activa,
+            Some(AgentStatus::Idle),
+            false,
+            true,
+            false
+        ));
+        assert!(!wait_settled(
+            &activa,
+            Some(AgentStatus::DoneUnseen),
+            false,
+            false,
+            true
+        ));
+        assert!(wait_settled(
+            &activa,
+            Some(AgentStatus::DoneUnseen),
+            false,
+            true,
+            false
+        ));
+
+        assert!(!wait_settled(&activa, None, false, false, false));
+        assert!(wait_settled(&activa, None, false, false, true));
+
+        let con_pr = tarea(TaskStatus::WithPr);
+        assert!(!wait_settled(&con_pr, None, false, false, false));
+        assert!(wait_settled(&con_pr, None, false, false, true));
+
+        let pendiente = tarea(TaskStatus::Pending);
+        assert!(wait_settled(&pendiente, None, false, false, false));
+        assert!(!wait_settled(&pendiente, None, true, false, false));
+    }
+
+    #[test]
+    fn launch_limit_error_respeta_el_tope() {
+        assert_eq!(launch_limit_error(0, 3), None);
+        assert_eq!(
+            launch_limit_error(3, 3).as_deref(),
+            Some(
+                "ya hay 3 tareas abiertas lanzadas por agentes (máximo 3): espera a que la persona las revise"
+            )
+        );
+        assert_eq!(
+            launch_limit_error(0, 0).as_deref(),
+            Some(
+                "ya hay 0 tareas abiertas lanzadas por agentes (máximo 0): espera a que la persona las revise"
+            )
+        );
+    }
+}

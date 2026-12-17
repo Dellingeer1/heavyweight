@@ -338,6 +338,7 @@ impl App {
                 ReactorEvent::Fatal { error } => self.reactor_error = Some(error),
             }
         }
+        self.check_task_waiters();
     }
 
     fn record_resume(&mut self, pane: PaneId, session: hw_term::AgentSession) {
@@ -421,6 +422,9 @@ impl App {
                                 a.unseen = false;
                             }
                         }
+                        if s.state == AgentState::Working {
+                            a.worked = true;
+                        }
                         if s.state == AgentState::Idle {
                             a.subagents.clear();
                         }
@@ -436,6 +440,7 @@ impl App {
                             reported: s.reported,
                             since: now,
                             unseen: false,
+                            worked: s.state == AgentState::Working,
                             subagents: HashSet::new(),
                         });
                     }
