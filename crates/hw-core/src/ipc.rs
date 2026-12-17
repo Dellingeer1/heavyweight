@@ -110,6 +110,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    TaskPr {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+    TaskDone {
+        pane: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
     Ping,
 }
 
@@ -167,6 +179,13 @@ pub enum Response {
     Stats {
         ok: bool,
         stats: serde_json::Map<String, serde_json::Value>,
+    },
+    Pr {
+        ok: bool,
+        number: u64,
+        url: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        updated: bool,
     },
     Pane {
         ok: bool,
@@ -410,5 +429,97 @@ mod tests {
         assert!(s.contains("\"task\":\"mi tarea\""));
         let back: PaneEntry = serde_json::from_str(&s).unwrap();
         assert_eq!(back, with_task);
+    }
+
+    #[test]
+    fn task_pr_y_task_done_ida_y_vuelta() {
+        let min_pr = Request::TaskPr {
+            pane: 3,
+            title: None,
+            body: None,
+        };
+        let min_pr_json = r#"{"cmd":"task_pr","pane":3}"#;
+        assert_eq!(serde_json::to_string(&min_pr).unwrap(), min_pr_json);
+        assert_eq!(
+            serde_json::from_str::<Request>(min_pr_json).unwrap(),
+            min_pr
+        );
+
+        let full_pr = Request::TaskPr {
+            pane: 3,
+            title: Some("Título".into()),
+            body: Some("Cuerpo".into()),
+        };
+        let full_pr_json = serde_json::to_string(&full_pr).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Request>(&full_pr_json).unwrap(),
+            full_pr
+        );
+
+        let min_done = Request::TaskDone {
+            pane: 3,
+            summary: None,
+        };
+        let min_done_json = r#"{"cmd":"task_done","pane":3}"#;
+        assert_eq!(serde_json::to_string(&min_done).unwrap(), min_done_json);
+        assert_eq!(
+            serde_json::from_str::<Request>(min_done_json).unwrap(),
+            min_done
+        );
+
+        let full_done = Request::TaskDone {
+            pane: 3,
+            summary: Some("Listo para revisar".into()),
+        };
+        let full_done_json = serde_json::to_string(&full_done).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Request>(&full_done_json).unwrap(),
+            full_done
+        );
+    }
+
+    #[test]
+    fn response_pr_y_desambiguacion_untagged() {
+        let created = Response::Pr {
+            ok: true,
+            number: 12,
+            url: "https://example.invalid/pr/12".into(),
+            updated: false,
+        };
+        let created_json = serde_json::to_string(&created).unwrap();
+        assert!(!created_json.contains("updated"));
+        assert_eq!(
+            serde_json::from_str::<Response>(&created_json).unwrap(),
+            created
+        );
+
+        let updated = Response::Pr {
+            ok: true,
+            number: 12,
+            url: "https://example.invalid/pr/12".into(),
+            updated: true,
+        };
+        let updated_json = serde_json::to_string(&updated).unwrap();
+        assert!(updated_json.contains(r#""updated":true"#));
+        assert_eq!(
+            serde_json::from_str::<Response>(&updated_json).unwrap(),
+            updated
+        );
+
+        assert_eq!(
+            serde_json::from_str::<Response>(r#"{"ok":true}"#).unwrap(),
+            Response::Ok { ok: true }
+        );
+        assert_eq!(
+            serde_json::from_str::<Response>(r#"{"ok":false,"error":"x"}"#).unwrap(),
+            Response::Error {
+                ok: false,
+                error: "x".into(),
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Response>(r#"{"ok":true,"pane":4}"#).unwrap(),
+            Response::Pane { ok: true, pane: 4 }
+        );
     }
 }

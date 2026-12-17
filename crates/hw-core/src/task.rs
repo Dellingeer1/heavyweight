@@ -7,6 +7,7 @@ use crate::model::{Tab, TabId, WorkspaceId};
 use crate::note::{MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NoteSide, ReviewNote};
 
 pub const DEFAULT_BASE: &str = "origin/main";
+pub const MAX_SUMMARY_CHARS: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -78,6 +79,10 @@ pub struct Task {
     pub outcome: Option<TaskOutcome>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<ReviewNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 impl Task {
@@ -100,6 +105,8 @@ impl Task {
             finished: None,
             outcome: None,
             notes: Vec::new(),
+            ready: None,
+            summary: None,
         }
     }
 
@@ -192,6 +199,17 @@ impl Task {
             }
         }
     }
+
+    pub fn mark_ready(&mut self, summary: Option<&str>, at: u64) {
+        self.ready = Some(at);
+        if let Some(trimmed) = summary.map(str::trim).filter(|s| !s.is_empty()) {
+            self.summary = Some(trimmed.chars().take(MAX_SUMMARY_CHARS).collect());
+        }
+    }
+
+    pub fn clear_ready(&mut self) -> bool {
+        self.ready.take().is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,18 +256,19 @@ impl Default for TasksStore {
     }
 }
 
-pub fn list_rank(status: TaskStatus, live: Option<AgentStatus>) -> Option<u8> {
+pub fn list_rank(status: TaskStatus, live: Option<AgentStatus>, ready: bool) -> Option<u8> {
     if status == TaskStatus::Closed {
         return None;
     }
     Some(match live {
         Some(AgentStatus::Blocked) => 0,
-        Some(AgentStatus::DoneUnseen) => 1,
-        Some(AgentStatus::Working) => 2,
+        _ if ready && live != Some(AgentStatus::Working) => 1,
+        Some(AgentStatus::DoneUnseen) => 2,
+        Some(AgentStatus::Working) => 3,
         Some(AgentStatus::Idle) | None => match status {
-            TaskStatus::Active => 3,
-            TaskStatus::WithPr => 4,
-            TaskStatus::Pending => 5,
+            TaskStatus::Active => 4,
+            TaskStatus::WithPr => 5,
+            TaskStatus::Pending => 6,
             TaskStatus::Closed => unreachable!(),
         },
     })
@@ -261,7 +280,7 @@ pub fn sort_for_list<'a>(
     let mut ranked: Vec<(u8, u64, TaskId, &'a Task, Option<AgentStatus>)> = items
         .into_iter()
         .filter_map(|(task, live)| {
-            let rank = list_rank(task.status, live)?;
+            let rank = list_rank(task.status, live, task.ready.is_some())?;
             Some((rank, task.created, task.id, task, live))
         })
         .collect();
@@ -360,42 +379,64 @@ mod tests {
 
     #[test]
     fn list_rank_por_estado_y_agente() {
-        assert_eq!(list_rank(TaskStatus::Closed, None), None);
+        assert_eq!(list_rank(TaskStatus::Closed, None, false), None);
         assert_eq!(
-            list_rank(TaskStatus::Closed, Some(AgentStatus::Blocked)),
+            list_rank(TaskStatus::Closed, Some(AgentStatus::Blocked), false),
             None
         );
         assert_eq!(
-            list_rank(TaskStatus::Closed, Some(AgentStatus::Working)),
+            list_rank(TaskStatus::Closed, Some(AgentStatus::Working), false),
+            None
+        );
+        assert_eq!(list_rank(TaskStatus::Closed, None, true), None);
+        assert_eq!(
+            list_rank(TaskStatus::Closed, Some(AgentStatus::Idle), true),
             None
         );
         assert_eq!(
-            list_rank(TaskStatus::Pending, Some(AgentStatus::Blocked)),
+            list_rank(TaskStatus::Pending, Some(AgentStatus::Blocked), false),
             Some(0)
         );
         assert_eq!(
-            list_rank(TaskStatus::WithPr, Some(AgentStatus::DoneUnseen)),
+            list_rank(TaskStatus::Active, Some(AgentStatus::Blocked), true),
+            Some(0)
+        );
+        assert_eq!(
+            list_rank(TaskStatus::Active, Some(AgentStatus::Idle), true),
+            Some(1)
+        );
+        assert_eq!(list_rank(TaskStatus::WithPr, None, true), Some(1));
+        assert_eq!(
+            list_rank(TaskStatus::Pending, Some(AgentStatus::DoneUnseen), true),
             Some(1)
         );
         assert_eq!(
-            list_rank(TaskStatus::Active, Some(AgentStatus::Working)),
+            list_rank(TaskStatus::WithPr, Some(AgentStatus::DoneUnseen), false),
             Some(2)
         );
         assert_eq!(
-            list_rank(TaskStatus::Active, Some(AgentStatus::Idle)),
+            list_rank(TaskStatus::Active, Some(AgentStatus::Working), false),
             Some(3)
         );
-        assert_eq!(list_rank(TaskStatus::Active, None), Some(3));
         assert_eq!(
-            list_rank(TaskStatus::WithPr, Some(AgentStatus::Idle)),
+            list_rank(TaskStatus::Active, Some(AgentStatus::Working), true),
+            Some(3)
+        );
+        assert_eq!(
+            list_rank(TaskStatus::Active, Some(AgentStatus::Idle), false),
             Some(4)
         );
-        assert_eq!(list_rank(TaskStatus::WithPr, None), Some(4));
+        assert_eq!(list_rank(TaskStatus::Active, None, false), Some(4));
         assert_eq!(
-            list_rank(TaskStatus::Pending, Some(AgentStatus::Idle)),
+            list_rank(TaskStatus::WithPr, Some(AgentStatus::Idle), false),
             Some(5)
         );
-        assert_eq!(list_rank(TaskStatus::Pending, None), Some(5));
+        assert_eq!(list_rank(TaskStatus::WithPr, None, false), Some(5));
+        assert_eq!(
+            list_rank(TaskStatus::Pending, Some(AgentStatus::Idle), false),
+            Some(6)
+        );
+        assert_eq!(list_rank(TaskStatus::Pending, None, false), Some(6));
     }
 
     #[test]
@@ -408,6 +449,8 @@ mod tests {
         let t_active = make_task(5, TaskStatus::Active, 10);
         let t_working = make_task(6, TaskStatus::Active, 999);
         let t_done = make_task(7, TaskStatus::Active, 999);
+        let mut t_ready = make_task(9, TaskStatus::Active, 999);
+        t_ready.mark_ready(Some("ok"), 50);
         let t_blocked = make_task(8, TaskStatus::WithPr, 999);
 
         let ordered = sort_for_list([
@@ -419,6 +462,7 @@ mod tests {
             (&t_blocked, Some(AgentStatus::Blocked)),
             (&t_active, Some(AgentStatus::Idle)),
             (&t_done, Some(AgentStatus::DoneUnseen)),
+            (&t_ready, Some(AgentStatus::Idle)),
             (&t_pending_old, None),
         ]);
 
@@ -428,6 +472,7 @@ mod tests {
             ids,
             vec![
                 (TaskId(8), Some(AgentStatus::Blocked)),
+                (TaskId(9), Some(AgentStatus::Idle)),
                 (TaskId(7), Some(AgentStatus::DoneUnseen)),
                 (TaskId(6), Some(AgentStatus::Working)),
                 (TaskId(5), Some(AgentStatus::Idle)),
@@ -642,6 +687,60 @@ mod tests {
         assert!(json.contains(r#""notes""#));
         assert!(json.contains(r#""side":"old""#));
         assert!(!json.contains(r#""sent""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+    }
+
+    #[test]
+    fn mark_ready_recorta_trunca_y_conserva_resumen_anterior() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        assert_eq!((t.ready, t.summary.as_deref()), (None, None));
+
+        t.mark_ready(Some("   resumen inicial \n\t "), 100);
+        assert_eq!(t.ready, Some(100));
+        assert_eq!(t.summary.as_deref(), Some("resumen inicial"));
+
+        t.mark_ready(Some("   \n\t  "), 200);
+        assert_eq!(t.ready, Some(200));
+        assert_eq!(t.summary.as_deref(), Some("resumen inicial"));
+
+        t.mark_ready(None, 300);
+        assert_eq!(t.ready, Some(300));
+        assert_eq!(t.summary.as_deref(), Some("resumen inicial"));
+
+        let largo = "á".repeat(MAX_SUMMARY_CHARS + 50);
+        t.mark_ready(Some(&format!("  {largo}  ")), 400);
+        assert_eq!(t.ready, Some(400));
+        let resumen = t.summary.as_deref().unwrap();
+        assert_eq!(resumen.chars().count(), MAX_SUMMARY_CHARS);
+        assert!(resumen.chars().all(|c| c == 'á'));
+    }
+
+    #[test]
+    fn clear_ready_quita_la_marca_y_conserva_el_resumen() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        assert!(!t.clear_ready());
+
+        t.mark_ready(Some("terminado"), 123);
+        assert!(t.clear_ready());
+        assert_eq!(t.ready, None);
+        assert_eq!(t.summary.as_deref(), Some("terminado"));
+        assert!(!t.clear_ready());
+    }
+
+    #[test]
+    fn tarea_sin_ready_ni_summary_se_lee_y_no_escribe_esas_claves() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.ready, None);
+        assert_eq!(old.summary, None);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("ready"));
+        assert!(!json.contains("summary"));
+
+        let mut t = old;
+        t.mark_ready(Some("resumen"), 555);
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""ready":555"#));
+        assert!(json.contains(r#""summary":"resumen""#));
         assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
     }
 }
