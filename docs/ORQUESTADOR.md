@@ -1,10 +1,10 @@
 # Heavyweight como orquestador
 
-Estado (2026-12-17): las fases 1 a 4 están implementadas (visor de diffs y
-comentarios, `hw task pr`/`done`, bandeja/PR/merge/subagentes y delegación con
-`hw task new`/`list`/`show`/`wait`); la fase 5 (perfiles) sigue en diseño
-(acordado sobre `f1352c5`). Complementa [docs/TAREAS.md](TAREAS.md), que
-describe el diseño base de las tareas.
+Estado (2026-12-17): plan terminado; las fases 1 a 4 están implementadas (visor
+de diffs y comentarios, `hw task pr`/`done`, bandeja/PR/merge/subagentes y
+delegación con `hw task new`/`list`/`show`/`wait`) y la fase 5 (perfiles) queda
+descartada (diseño acordado sobre `f1352c5`). Complementa
+[docs/TAREAS.md](TAREAS.md), que describe el diseño base de las tareas.
 
 ## 1. Qué queremos
 
@@ -275,46 +275,10 @@ reposo se vacía la cuenta. La barra lateral muestra
   `Request::Report` (`crates/hw-core/src/ipc.rs`). Solo lectura. Por verificar
   qué eventos entrega la versión instalada.
 
-## 7. Perfiles (fase 5)
+## 7. Perfiles (fase 5, descartada)
 
-Cada equipo tiene su propio `config.toml`, así que los perfiles solo hacen falta
-para separar cuentas o reglas dentro de un mismo equipo; por eso van al final.
-
-Un perfil agrupará: agente y sus argumentos, rama base, remoto, política de PR,
-comando de preparación del worktree y variables de entorno. Cada proyecto usará
-un perfil. Vivirán en `config.toml` del usuario, nunca en el repositorio del
-proyecto.
-
-Ejemplo TOML propuesto:
-
-```toml
-[profiles.trabajo]
-agent_args = "--model opus"
-base = "origin/develop"
-pr = "manual"
-setup = "./scripts/preparar.sh"
-
-[profiles.trabajo.env]
-GH_CONFIG_DIR = "~/.config/gh-trabajo"
-CLAUDE_CONFIG_DIR = "~/.claude-trabajo"
-
-[projects."~/ruta/al/proyecto"]
-profile = "trabajo"
-```
-
-- `pr = "draft"` (por defecto): el agente abre el PR en borrador al terminar.
-  `pr = "manual"`: `hw task pr` no abre nada y la persona lo crea después de
-  revisar; útil si cada PR dispara CI o avisos.
-- `setup` correrá una vez al crear el worktree; servirá para instalar
-  dependencias o preparar archivos locales ignorados por git.
-- Las variables separarán cuentas mediante carpetas de configuración.
-  Heavyweight no leerá credenciales y la configuración no deberá contener
-  tokens.
-- **Cambios necesarios en el código actual:** `SpawnOptions`
-  (`crates/hw-term/src/reactor.rs`) todavía no acepta variables de entorno
-  propias; `CommandSpec` sí tiene `env`. Además, `claude_hooks`
-  (`crates/heavyweight/src/main.rs`) instala siempre en `~/.claude` y deberá
-  poder instalar en la carpeta de cada perfil.
+**Descartada (2026-12-17):** cada equipo ya tiene su propio `config.toml` y no
+hace falta separar cuentas ni reglas dentro de un mismo equipo.
 
 ## 8. Fases
 
@@ -324,24 +288,24 @@ profile = "trabajo"
 | 2 | `hw task pr` y `hw task done`, marca «para revisar» |
 | 3 | Bandeja, estado del PR, aprobar, merge, limpieza y subagentes |
 | 4 | `hw task new`, `hw task list`, `hw task show` y `hw task wait` |
-| 5 | Perfiles |
+| 5 | Perfiles (descartada el 2026-12-17) |
 
-Cada fase debe servir por sí sola; antes de empezar la siguiente se usará la
-anterior en trabajo real.
+Cada fase sirve por sí sola; el plan concluyó tras implementar las fases 1 a 4.
 
 **Para después:** revisar PR de otras personas con el mismo visor, resaltado de
 sintaxis, otros agentes además de Claude Code y selector de modelo por tarea.
 
-## 9. Decisiones del 2026-12-16
+## 9. Decisiones
 
 | Tema | Decisión |
 |---|---|
 | Visor de diffs propio | Sí; reemplaza «no se construye un visor propio» |
-| Quién abre el PR | El agente, en borrador, configurable por perfil |
+| Quién abre el PR | El agente, en borrador |
 | Quién aprueba y mergea | La persona |
 | Tareas externas | Solo enlace (`--link`), sin sincronizar |
 | `hw task` | Entra en las fases 2 y 4 |
 | Etapas | Siguen sin modelarse |
+| Perfiles | Descartados (2026-12-17); cada equipo ya tiene su propio `config.toml` y no hace falta separar cuentas ni reglas dentro de un mismo equipo |
 
 ## 10. Por verificar
 
