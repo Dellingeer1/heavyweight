@@ -12,11 +12,12 @@ use hw_core::{NoteSide, PaneId, ReviewNote, Task, TaskId};
 use hw_term::CommandSpec;
 
 use crate::note_editor::note_anchor;
-use crate::review_rows::{RowKind, RowScroll, VisualRow, number_digits, visual_rows};
+use crate::review_rows::{RowKind, RowNote, RowScroll, VisualRow, number_digits, visual_rows};
 use crate::task_launch::{StepResult, git_env};
 use crate::{App, keys};
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
+const QUOTE_COMPARE_CHARS: usize = 300;
 
 pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("↑↓  jk", "Mover la línea actual"),
@@ -25,6 +26,7 @@ pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("g  G", "Ir al inicio o al final"),
     ("↩  c", "Comentar la línea actual"),
     ("⌫  d", "Borrar el comentario pendiente de la línea"),
+    ("s", "Enviar los comentarios al agente"),
     ("r", "Actualizar los cambios"),
     ("Esc  q", "Cerrar el visor"),
 ];
@@ -40,6 +42,7 @@ pub(crate) enum ReviewKey {
     Refresh,
     Comment,
     DeleteNote,
+    Send,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +115,7 @@ pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Opt
         Some("r") => Some(ReviewKey::Refresh),
         Some("c") => Some(ReviewKey::Comment),
         Some("d") => Some(ReviewKey::DeleteNote),
+        Some("s") => Some(ReviewKey::Send),
         _ => None,
     }
 }
@@ -149,6 +153,7 @@ pub(crate) struct ReviewState {
     rows: Vec<VisualRow>,
     rows_cols: Option<usize>,
     digits: usize,
+    notes: Vec<ReviewNote>,
     pub pending_delete: Option<u64>,
     in_flight: HashMap<u64, ReviewCmd>,
     changed: Option<Vec<ChangedFile>>,
@@ -175,6 +180,7 @@ impl ReviewState {
             rows: Vec::new(),
             rows_cols: None,
             digits: 3,
+            notes: Vec::new(),
             pending_delete: None,
             in_flight: HashMap::new(),
             changed: None,
@@ -232,8 +238,31 @@ impl ReviewState {
         (path == &selected.path).then_some(diff)
     }
 
+    pub(crate) fn set_notes(&mut self, notes: Vec<ReviewNote>) {
+        if self.notes != notes {
+            self.notes = notes;
+            self.rows_cols = None;
+        }
+    }
+
+    pub(crate) fn pending_count(&self, path: &str) -> usize {
+        self.notes
+            .iter()
+            .filter(|note| note.sent.is_none() && note.path == path)
+            .count()
+    }
+
+    pub(crate) fn pending_total(&self) -> usize {
+        self.notes.iter().filter(|note| note.sent.is_none()).count()
+    }
+
     pub(crate) fn prepare_rows(&mut self, cols: usize) {
-        let Some(diff) = self.current_diff() else {
+        let Some(path) = self.current().map(|file| file.path.as_str()) else {
+            self.rows.clear();
+            self.rows_cols = None;
+            return;
+        };
+        let Some((diff_path, diff)) = self.diff.as_ref().filter(|(p, _)| p == path) else {
             self.rows.clear();
             self.rows_cols = None;
             return;
@@ -241,7 +270,8 @@ impl ReviewState {
         if self.rows_cols == Some(cols) {
             return;
         }
-        let rows = visual_rows(diff, cols);
+        let placed = place_notes(diff, diff_path, &self.notes);
+        let rows = visual_rows(diff, cols, &placed);
         let digits = number_digits(diff);
         self.rows = rows;
         self.digits = digits;
@@ -576,12 +606,82 @@ impl ReviewState {
     }
 }
 
+pub(crate) fn place_notes(diff: &FileDiff, path: &str, notes: &[ReviewNote]) -> Vec<RowNote> {
+    let mut matching: Vec<&ReviewNote> = notes.iter().filter(|note| note.path == path).collect();
+    if matching.is_empty() {
+        return Vec::new();
+    }
+    matching.sort_by_key(|note| (note.line, note.id));
+
+    let mut anchors = HashMap::new();
+    for (h, hunk) in diff.hunks.iter().enumerate() {
+        for (l, line) in hunk.lines.iter().enumerate() {
+            if let Some((side, num)) = note_anchor(line) {
+                anchors
+                    .entry((matches!(side, NoteSide::New), num))
+                    .or_insert(((h, l), line.text.as_str()));
+            }
+        }
+    }
+
+    let mut placed = Vec::with_capacity(matching.len());
+    for note in matching {
+        let found = anchors
+            .get(&(matches!(note.side, NoteSide::New), note.line))
+            .copied();
+        let sent = note.sent.is_some();
+        match (sent, found) {
+            (false, Some((pos, line_text))) => {
+                let label = if quote_matches(line_text, &note.quote) {
+                    "Comentario".to_string()
+                } else {
+                    "Comentario · la línea cambió".to_string()
+                };
+                placed.push(RowNote {
+                    at: Some(pos),
+                    label,
+                    text: note.text.clone(),
+                    sent: false,
+                });
+            }
+            (false, None) => {
+                placed.push(RowNote {
+                    at: None,
+                    label: format!(
+                        "Comentario en la línea {} · ya no está en el diff",
+                        note.line
+                    ),
+                    text: note.text.clone(),
+                    sent: false,
+                });
+            }
+            (true, Some((pos, line_text))) if quote_matches(line_text, &note.quote) => {
+                placed.push(RowNote {
+                    at: Some(pos),
+                    label: "Enviado al agente".to_string(),
+                    text: note.text.clone(),
+                    sent: true,
+                });
+            }
+            (true, _) => {}
+        }
+    }
+    placed
+}
+
+fn quote_matches(line_text: &str, quote: &str) -> bool {
+    line_text
+        .chars()
+        .take(QUOTE_COMPARE_CHARS)
+        .eq(quote.chars().take(QUOTE_COMPARE_CHARS))
+}
+
 pub(crate) fn row_line(row: &VisualRow) -> Option<(usize, usize)> {
     match row.kind {
         RowKind::Context | RowKind::Added | RowKind::Removed => {
             row.line.map(|line| (row.hunk, line))
         }
-        RowKind::Hunk | RowKind::Note => None,
+        RowKind::Hunk | RowKind::Note | RowKind::Comment | RowKind::CommentSent => None,
     }
 }
 
@@ -687,8 +787,25 @@ impl App {
         }
         self.session.open_review(id);
         self.review = Some(ReviewState::new(id, workdir, base));
+        self.notes_confirm = None;
+        self.sync_review_notes();
         self.refresh_review();
         self.after_layout_change();
+    }
+
+    pub(crate) fn sync_review_notes(&mut self) {
+        let Some(task_id) = self.review.as_ref().map(|review| review.task) else {
+            return;
+        };
+        let notes = self
+            .session
+            .task(task_id)
+            .map(|task| task.notes.clone())
+            .unwrap_or_default();
+        if let Some(review) = self.review.as_mut() {
+            review.set_notes(notes);
+        }
+        self.needs_redraw = true;
     }
 
     pub(crate) fn refresh_review(&mut self) {
@@ -768,6 +885,7 @@ impl App {
     }
 
     pub(crate) fn close_review(&mut self) {
+        self.notes_confirm = None;
         if self.session.close_review() {
             self.after_layout_change();
         }
@@ -786,6 +904,7 @@ impl App {
                 }
             }
             self.review = None;
+            self.notes_confirm = None;
         }
         if self.review.as_ref().map(|r| r.task) != self.note_editor.as_ref().map(|e| e.task) {
             self.note_editor = None;
@@ -810,12 +929,16 @@ impl App {
             if let Some(review) = self.review.as_mut() {
                 review.pending_delete = None;
             }
+            self.notes_confirm = None;
             return;
         };
         if action != ReviewKey::DeleteNote
             && let Some(review) = self.review.as_mut()
         {
             review.pending_delete = None;
+        }
+        if action != ReviewKey::Send {
+            self.notes_confirm = None;
         }
         match action {
             ReviewKey::Close => self.close_review(),
@@ -859,6 +982,11 @@ impl App {
             ReviewKey::Refresh => self.refresh_review(),
             ReviewKey::Comment => self.open_note_editor(),
             ReviewKey::DeleteNote => self.review_delete_note(),
+            ReviewKey::Send => {
+                if let Some(task) = self.review.as_ref().map(|review| review.task) {
+                    self.request_send_notes(task);
+                }
+            }
         }
     }
 
@@ -895,6 +1023,7 @@ impl App {
                     .task_mut(task_id)
                     .is_some_and(|task| task.remove_note(id))
                 {
+                    self.sync_review_notes();
                     self.schedule_save();
                     self.needs_redraw = true;
                 }
@@ -1772,18 +1901,178 @@ mod tests {
             review_key(0, Some("d"), Some("d")),
             Some(ReviewKey::DeleteNote)
         );
+        assert_eq!(review_key(0, Some("s"), Some("s")), Some(ReviewKey::Send));
 
         assert_eq!(review_key(keys::MOD_SHIFT, Some("enter"), None), None);
         assert_eq!(review_key(keys::MOD_SHIFT, Some("backspace"), None), None);
         assert_eq!(review_key(keys::MOD_SHIFT, Some("c"), Some("C")), None);
         assert_eq!(review_key(keys::MOD_SHIFT, Some("d"), Some("D")), None);
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("s"), Some("S")), None);
 
         for mods in [keys::MOD_CMD, keys::MOD_CTRL, keys::MOD_ALT] {
             assert_eq!(review_key(mods, Some("enter"), None), None);
             assert_eq!(review_key(mods, Some("backspace"), None), None);
             assert_eq!(review_key(mods, Some("c"), Some("c")), None);
             assert_eq!(review_key(mods, Some("d"), Some("d")), None);
+            assert_eq!(review_key(mods, Some("s"), Some("s")), None);
         }
+    }
+
+    fn make_note(
+        id: u64,
+        path: &str,
+        side: NoteSide,
+        line: u32,
+        quote: &str,
+        text: &str,
+        sent: Option<u64>,
+    ) -> ReviewNote {
+        ReviewNote {
+            id,
+            path: path.to_string(),
+            side,
+            line,
+            quote: quote.to_string(),
+            text: text.to_string(),
+            created: 0,
+            sent,
+        }
+    }
+
+    #[test]
+    fn place_notes_cubre_los_cinco_casos_y_filtra_por_ruta() {
+        let larga = format!("{}EXTRA", "a".repeat(300));
+        let diff_raw = format!("@@ -1,3 +1,3 @@\n-vieja\n+{larga}\n cambio\n");
+        let diff = parse_file_diff(&diff_raw, false);
+
+        let cita_300 = "a".repeat(300);
+        let notes = vec![
+            make_note(
+                5,
+                "src/otra.rs",
+                NoteSide::New,
+                1,
+                &cita_300,
+                "de otro archivo",
+                None,
+            ),
+            make_note(
+                4,
+                "src/a.rs",
+                NoteSide::New,
+                2,
+                "texto distinto",
+                "pendiente modificada",
+                None,
+            ),
+            make_note(
+                3,
+                "src/a.rs",
+                NoteSide::New,
+                99,
+                "ausente",
+                "pendiente sin linea",
+                None,
+            ),
+            make_note(
+                2,
+                "src/a.rs",
+                NoteSide::New,
+                1,
+                &cita_300,
+                "pendiente igual",
+                None,
+            ),
+            make_note(
+                1,
+                "src/a.rs",
+                NoteSide::Old,
+                1,
+                "vieja",
+                "enviado igual",
+                Some(10),
+            ),
+            make_note(
+                6,
+                "src/a.rs",
+                NoteSide::New,
+                2,
+                "vieja cita",
+                "enviado distinto",
+                Some(11),
+            ),
+            make_note(
+                7,
+                "src/a.rs",
+                NoteSide::New,
+                50,
+                "ausente",
+                "enviado sin linea",
+                Some(12),
+            ),
+        ];
+
+        let placed = place_notes(&diff, "src/a.rs", &notes);
+        assert_eq!(
+            placed,
+            vec![
+                RowNote {
+                    at: Some((0, 0)),
+                    label: "Enviado al agente".to_string(),
+                    text: "enviado igual".to_string(),
+                    sent: true,
+                },
+                RowNote {
+                    at: Some((0, 1)),
+                    label: "Comentario".to_string(),
+                    text: "pendiente igual".to_string(),
+                    sent: false,
+                },
+                RowNote {
+                    at: Some((0, 2)),
+                    label: "Comentario · la línea cambió".to_string(),
+                    text: "pendiente modificada".to_string(),
+                    sent: false,
+                },
+                RowNote {
+                    at: None,
+                    label: "Comentario en la línea 99 · ya no está en el diff".to_string(),
+                    text: "pendiente sin linea".to_string(),
+                    sent: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn pending_count_y_pending_total_y_filas_de_comentario_no_seleccionables() {
+        let mut state = load_single_diff(&["a.rs", "b.rs"], "@@ -1,2 +1,2 @@\n uno\n+dos\n");
+        state.set_notes(vec![
+            make_note(1, "a.rs", NoteSide::New, 2, "dos", "revisar", None),
+            make_note(2, "a.rs", NoteSide::New, 1, "uno", "enviado", Some(5)),
+            make_note(3, "b.rs", NoteSide::New, 1, "x", "otro archivo", None),
+        ]);
+
+        assert_eq!(state.pending_count("a.rs"), 1);
+        assert_eq!(state.pending_count("b.rs"), 1);
+        assert_eq!(state.pending_count("c.rs"), 0);
+        assert_eq!(state.pending_total(), 2);
+
+        state.prepare_rows(40);
+        let comment_row = state
+            .rows()
+            .iter()
+            .position(|row| row.kind == RowKind::Comment)
+            .unwrap();
+        let sent_row = state
+            .rows()
+            .iter()
+            .position(|row| row.kind == RowKind::CommentSent)
+            .unwrap();
+        assert_eq!(row_line(&state.rows()[comment_row]), None);
+        assert_eq!(row_line(&state.rows()[sent_row]), None);
+        assert!(!state.cursor_to_row(comment_row));
+        assert!(!state.cursor_to_row(sent_row));
     }
 
     #[test]

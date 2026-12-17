@@ -184,6 +184,14 @@ impl Task {
             }
         }
     }
+
+    pub fn reopen_notes(&mut self, ids: &[u64]) {
+        for note in &mut self.notes {
+            if ids.contains(&note.id) {
+                note.sent = None;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -561,6 +569,57 @@ mod tests {
             Some(900)
         );
         assert_eq!(t.notes.iter().find(|n| n.id == id1).unwrap().sent, None);
+    }
+
+    #[test]
+    fn reopen_notes_solo_reabre_los_ids_indicados() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        let id1 = t
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                1,
+                "".into(),
+                "uno".into(),
+                1,
+            )
+            .unwrap();
+        let id2 = t
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                2,
+                "".into(),
+                "dos".into(),
+                2,
+            )
+            .unwrap();
+        let id3 = t
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::New,
+                3,
+                "".into(),
+                "tres".into(),
+                3,
+            )
+            .unwrap();
+
+        t.mark_notes_sent(&[id1, id2, id3], 500);
+        assert!(t.pending_notes().is_empty());
+
+        t.reopen_notes(&[id2, 999]);
+        assert_eq!(
+            t.notes.iter().find(|n| n.id == id1).unwrap().sent,
+            Some(500)
+        );
+        assert_eq!(t.notes.iter().find(|n| n.id == id2).unwrap().sent, None);
+        assert_eq!(
+            t.notes.iter().find(|n| n.id == id3).unwrap().sent,
+            Some(500)
+        );
+        let pendientes: Vec<u64> = t.pending_notes().iter().map(|n| n.id).collect();
+        assert_eq!(pendientes, vec![id2]);
     }
 
     #[test]

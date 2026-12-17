@@ -498,6 +498,25 @@ impl App {
             }
             return;
         }
+        if self.note_editor.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_at(x, y) {
+                    Some(Hit::NoteCard) => {}
+                    Some(Hit::NoteBackdrop)
+                        if self
+                            .note_editor
+                            .as_ref()
+                            .is_some_and(|ed| ed.area.text().is_empty()) =>
+                    {
+                        self.preedit = None;
+                        self.note_editor = None;
+                        self.needs_redraw = true;
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         if self.shortcuts.is_some() {
             if state == ElementState::Pressed
                 && !matches!(self.hit_at(x, y), Some(Hit::ShortcutsCard))
@@ -737,6 +756,11 @@ impl App {
                     self.needs_redraw = true;
                 }
             }
+            Some(Hit::ReviewSend) => {
+                if let Some(id) = self.session.review {
+                    self.request_send_notes(id);
+                }
+            }
             Some(Hit::ReviewClose) => self.close_review(),
             Some(
                 Hit::SettingsBackdrop
@@ -751,6 +775,8 @@ impl App {
                 | Hit::TaskModalToggle(_)
                 | Hit::TaskModalCreate
                 | Hit::TaskModalCancel
+                | Hit::NoteBackdrop
+                | Hit::NoteCard
                 | Hit::ReviewList
                 | Hit::ReviewDiff,
             )
@@ -834,7 +860,7 @@ impl App {
             self.scroll_shortcuts(pt);
             return;
         }
-        if self.settings.is_some() || self.task_modal.is_some() {
+        if self.settings.is_some() || self.task_modal.is_some() || self.note_editor.is_some() {
             return;
         }
         if self.session.review.is_some() {

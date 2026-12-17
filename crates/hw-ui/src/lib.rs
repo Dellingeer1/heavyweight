@@ -18,7 +18,6 @@ mod menu;
 mod mouse;
 mod nav;
 mod note_editor;
-#[allow(dead_code)]
 mod note_send;
 mod panes;
 mod places;
@@ -200,6 +199,8 @@ pub struct App {
     pub(crate) close_ops: CloseOps,
     pub(crate) review: Option<ReviewState>,
     pub(crate) notes_queue: Vec<TaskId>,
+    pub(crate) notes_confirm: Option<(TaskId, PaneId)>,
+    pub(crate) notes_unconfirmed: Vec<(TaskId, PaneId, Vec<u64>)>,
     last_ime_area: Option<(i32, i32, i32, i32)>,
     pub started: Instant,
     last_tick: Option<Instant>,
@@ -329,6 +330,8 @@ pub fn run(
         close_ops: CloseOps::default(),
         review: None,
         notes_queue: Vec::new(),
+        notes_confirm: None,
+        notes_unconfirmed: Vec::new(),
         last_ime_area: None,
         started: Instant::now(),
         last_tick: None,

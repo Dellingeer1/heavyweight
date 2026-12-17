@@ -34,7 +34,6 @@ pub(crate) struct NoteEditor {
     pub quote: String,
     pub area: TextArea,
     pub width: f32,
-    #[allow(dead_code)]
     pub scroll: usize,
 }
 
@@ -213,6 +212,7 @@ impl App {
                         )
                         .is_some()
                 {
+                    self.sync_review_notes();
                     self.schedule_save();
                 }
                 self.needs_redraw = true;

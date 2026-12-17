@@ -21,6 +21,14 @@ fn files_label(count: usize) -> String {
     }
 }
 
+fn send_label(count: usize) -> String {
+    if count == 1 {
+        "Enviar 1 comentario".to_string()
+    } else {
+        format!("Enviar {count} comentarios")
+    }
+}
+
 fn count_label(sign: &str, n: u64) -> Option<String> {
     (n > 0).then(|| format!("{sign}{n}"))
 }
@@ -340,6 +348,30 @@ impl App {
                 }
             }
 
+            let pending = review.pending_count(&file.path);
+            if pending > 0 {
+                let pending_text = pending.to_string();
+                let pending_w = ts.measure(&pending_text, FontStyle::UiSmall);
+                let dot_d = 6.0 * s;
+                let dot_gap = 4.0 * s;
+                let badge_w = dot_d + dot_gap + pending_w;
+                let badge_x = (right_limit - badge_w).round();
+                if badge_x > name_x + 8.0 * s {
+                    let dot_y = (rect.y + (rect.h - dot_d) / 2.0).round();
+                    l.rounded(badge_x, dot_y, dot_d, dot_d, dot_d / 2.0, c(t.blocked));
+                    l.text(
+                        ts,
+                        &pending_text,
+                        (badge_x + dot_d + dot_gap).round(),
+                        small_base,
+                        FontStyle::UiSmall,
+                        c(t.blocked),
+                        pending_w + 1.0,
+                    );
+                    right_limit = badge_x - 8.0 * s;
+                }
+            }
+
             let name_avail = (right_limit - name_x).max(0.0);
             if name_avail > 0.0 {
                 let (dir, name) = split_path(&file.path);
@@ -405,6 +437,8 @@ impl App {
             ui_lh,
             small_a,
             small_lh,
+            small_bold_a,
+            small_bold_lh,
             close_text_w,
             ellipsis_bold_w,
             ellipsis_ui_w,
@@ -414,11 +448,12 @@ impl App {
             let (ba, blh) = ts.ui_line(FontStyle::UiBold);
             let (ua, ulh) = ts.ui_line(FontStyle::Ui);
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
+            let (sba, sblh) = ts.ui_line(FontStyle::UiSmallBold);
             let close_w = ts.measure("Cerrar", FontStyle::UiSmall);
             let eb = ts.measure("…", FontStyle::UiBold);
             let eu = ts.measure("…", FontStyle::Ui);
             let es = ts.measure("…", FontStyle::UiSmall);
-            (ba, blh, ua, ulh, sa, slh, close_w, eb, eu, es)
+            (ba, blh, ua, ulh, sa, slh, sba, sblh, close_w, eb, eu, es)
         };
 
         let hdr_h = bold_lh.max(small_lh);
@@ -470,7 +505,50 @@ impl App {
                 );
             }
 
-            let title_limit = (close_x - 8.0 * s).max(x0);
+            let mut title_limit = (close_x - 8.0 * s).max(x0);
+            let pending = review.pending_total();
+            if pending > 0 && close_h > 0.0 {
+                let send_text = send_label(pending);
+                let send_text_w = self.ts().measure(&send_text, FontStyle::UiSmall);
+                let send_pad_x = 10.0 * s;
+                let send_w = (send_text_w + send_pad_x * 2.0).ceil();
+                let send_x = (close_x - 8.0 * s - send_w).round();
+                if send_x >= x0 {
+                    let send_rect = Rect::new(send_x, close_y, send_w, close_h);
+                    let send_hover = allow_hover && self.hovered(send_rect);
+                    let bg = ca(t.accent, if send_hover { 0.24 } else { 0.14 });
+                    let border = ca(t.accent, if send_hover { 0.85 } else { 0.55 });
+                    let fg = c(if send_hover { t.text_bright } else { t.accent });
+                    l.bordered(
+                        send_rect.x,
+                        send_rect.y,
+                        send_rect.w,
+                        send_rect.h,
+                        6.0 * s,
+                        bg,
+                        1.0 * s,
+                        border,
+                    );
+                    let send_base =
+                        (send_rect.y + (send_rect.h - small_lh) / 2.0 + small_a).round();
+                    let ts = self.ts();
+                    l.text(
+                        ts,
+                        &send_text,
+                        (send_rect.x + send_pad_x).round(),
+                        send_base,
+                        FontStyle::UiSmall,
+                        fg,
+                        send_text_w + 2.0,
+                    );
+                    hits.push(HitBox {
+                        rect: send_rect,
+                        hit: Hit::ReviewSend,
+                        tooltip: Some("Enviar al agente de la tarea (s)".to_string()),
+                    });
+                    title_limit = (send_x - 8.0 * s).max(x0);
+                }
+            }
             let title_avail = (title_limit - x0).max(0.0);
             if title_avail >= ellipsis_bold_w
                 && let Some(file) = review.current()
@@ -603,10 +681,20 @@ impl App {
                 RowKind::Added => Some(ca(t.done, 0.12)),
                 RowKind::Removed => Some(ca(t.ansi[1], 0.12)),
                 RowKind::Hunk => Some(ca(t.accent, 0.08)),
+                RowKind::Comment => Some(ca(t.blocked, 0.10)),
+                RowKind::CommentSent => Some(ca(t.text_dim, 0.10)),
                 RowKind::Context | RowKind::Note => None,
             };
             if let Some(bg) = bg {
                 l.rect(area.x, ry, area.w, ch, bg);
+            }
+            let bar = match row.kind {
+                RowKind::Comment => Some(c(t.blocked)),
+                RowKind::CommentSent => Some(c(t.text_dim)),
+                _ => None,
+            };
+            if let Some(bar) = bar {
+                l.rect(area.x, ry, 3.0 * s, ch, bar);
             }
             if let Some(pos) = row_line(row) {
                 hits.push(HitBox {
@@ -658,7 +746,11 @@ impl App {
                 let sign = match row.kind {
                     RowKind::Added => Some(("+", c(t.done))),
                     RowKind::Removed => Some(("-", c(t.ansi[1]))),
-                    RowKind::Hunk | RowKind::Context | RowKind::Note => None,
+                    RowKind::Hunk
+                    | RowKind::Context
+                    | RowKind::Note
+                    | RowKind::Comment
+                    | RowKind::CommentSent => None,
                 };
                 if let Some((sym, color)) = sign {
                     l.text(
@@ -674,18 +766,26 @@ impl App {
             }
 
             if !row.text.is_empty() && text_avail >= cw {
-                let text_color = match row.kind {
-                    RowKind::Hunk | RowKind::Note => c(t.text_dim),
-                    RowKind::Context | RowKind::Added | RowKind::Removed => c(t.term_fg),
+                let (style, text_base, text_color) = if row.header {
+                    let color = match row.kind {
+                        RowKind::Comment => c(t.blocked),
+                        _ => c(t.text_dim),
+                    };
+                    (
+                        FontStyle::UiSmallBold,
+                        (ry + (ch - small_bold_lh) / 2.0 + small_bold_a).round(),
+                        color,
+                    )
+                } else {
+                    let color = match row.kind {
+                        RowKind::Comment => c(t.text_bright),
+                        RowKind::Hunk | RowKind::Note | RowKind::CommentSent => c(t.text_dim),
+                        RowKind::Context | RowKind::Added | RowKind::Removed => c(t.term_fg),
+                    };
+                    (FontStyle::Regular, row_base, color)
                 };
                 l.text(
-                    ts,
-                    &row.text,
-                    text_x,
-                    row_base,
-                    FontStyle::Regular,
-                    text_color,
-                    text_avail,
+                    ts, &row.text, text_x, text_base, style, text_color, text_avail,
                 );
             }
         }
@@ -701,6 +801,12 @@ mod tests {
         assert_eq!(files_label(0), "0 archivos");
         assert_eq!(files_label(1), "1 archivo");
         assert_eq!(files_label(3), "3 archivos");
+    }
+
+    #[test]
+    fn etiqueta_de_envio_de_comentarios() {
+        assert_eq!(send_label(1), "Enviar 1 comentario");
+        assert_eq!(send_label(3), "Enviar 3 comentarios");
     }
 
     #[test]

@@ -15,6 +15,7 @@ use crate::term_view::{self, Ctx};
 
 mod find_bar;
 mod nav;
+mod note_editor;
 mod overlays;
 mod review;
 mod settings;
@@ -78,6 +79,8 @@ pub enum Hit {
     TaskModalToggle(ModalFocus),
     TaskModalCreate,
     TaskModalCancel,
+    NoteBackdrop,
+    NoteCard,
     UpdateIndicator,
     TaskRow(TaskId),
     TaskNew,
@@ -96,6 +99,7 @@ pub enum Hit {
     ReviewList,
     ReviewDiff,
     ReviewRow(usize),
+    ReviewSend,
     ReviewClose,
 }
 
@@ -114,6 +118,8 @@ impl Hit {
                 | Hit::TaskModalBackdrop
                 | Hit::TaskModalCard
                 | Hit::TaskModalField(_)
+                | Hit::NoteBackdrop
+                | Hit::NoteCard
                 | Hit::ReviewList
                 | Hit::ReviewDiff
                 | Hit::ReviewRow(_)
@@ -131,8 +137,11 @@ impl Hit {
             Hit::Divider { .. } | Hit::ReviewRow(_) => 2,
             Hit::Tab(_) => 3,
             Hit::FindRegex => 5,
-            Hit::SettingsBackdrop | Hit::ShortcutsBackdrop | Hit::TaskModalBackdrop => 10,
-            Hit::SettingsCard | Hit::ShortcutsCard | Hit::TaskModalCard => 11,
+            Hit::SettingsBackdrop
+            | Hit::ShortcutsBackdrop
+            | Hit::TaskModalBackdrop
+            | Hit::NoteBackdrop => 10,
+            Hit::SettingsCard | Hit::ShortcutsCard | Hit::TaskModalCard | Hit::NoteCard => 11,
             Hit::SettingsToggle(_)
             | Hit::SettingsOpenConfig
             | Hit::TaskModalField(_)
@@ -592,6 +601,7 @@ impl App {
         // Con un campo de texto abierto, el preedit se dibuja en el campo.
         if self.tab_edit.is_none()
             && self.task_modal.is_none()
+            && self.note_editor.is_none()
             && self.find.is_none()
             && self.settings.is_none()
             && !self.keyboard_captured()
@@ -613,6 +623,10 @@ impl App {
             let mut modal = Layer::default();
             self.draw_task_modal(&mut modal, &mut hits);
             layers.push(modal);
+        } else if self.note_editor.is_some() {
+            let mut modal = Layer::default();
+            self.draw_note_editor(&mut modal, &mut hits);
+            layers.push(modal);
         } else if self.shortcuts.is_some() {
             let mut modal = Layer::default();
             self.draw_shortcuts(&mut modal, &mut hits);
@@ -623,7 +637,11 @@ impl App {
         {
             let msg = toast.msg.clone();
             let accent = toast.accent;
-            if self.settings.is_some() || self.task_modal.is_some() || self.shortcuts.is_some() {
+            if self.settings.is_some()
+                || self.task_modal.is_some()
+                || self.note_editor.is_some()
+                || self.shortcuts.is_some()
+            {
                 let mut top = Layer::default();
                 self.draw_toast(&mut top, main, &msg, accent);
                 layers.push(top);
@@ -1071,6 +1089,19 @@ mod tests {
         assert!(Hit::TaskModalToggle(ModalFocus::Launch).is_button());
         assert!(Hit::TaskModalCancel.is_button());
         assert!(Hit::TaskModalCreate.is_button());
+    }
+
+    #[test]
+    fn hit_test_editor_de_comentarios_tapa_el_fondo() {
+        let hits = vec![
+            hb(0.0, 0.0, 200.0, 140.0, Hit::ReviewDiff),
+            hb(0.0, 0.0, 200.0, 140.0, Hit::NoteBackdrop),
+            hb(20.0, 10.0, 160.0, 120.0, Hit::NoteCard),
+        ];
+        assert_eq!(hit_test(&hits, 5.0, 5.0), Some(Hit::NoteBackdrop));
+        assert_eq!(hit_test(&hits, 40.0, 40.0), Some(Hit::NoteCard));
+        assert!(!Hit::NoteBackdrop.is_button());
+        assert!(!Hit::NoteCard.is_button());
     }
 
     #[test]

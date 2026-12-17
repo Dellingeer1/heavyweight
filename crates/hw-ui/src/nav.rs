@@ -294,7 +294,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     | (Hit::TaskFinish(_), 10)
                     | (Hit::TaskListMode, 11)
                     | (Hit::ReviewFile(_), 12)
-                    | (Hit::ReviewClose, 13)
+                    | (Hit::ReviewSend | Hit::ReviewClose, 13)
             );
             if ok && !targets.contains(&h.hit) {
                 targets.push(h.hit.clone());
@@ -548,6 +548,11 @@ impl App {
             Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::BackToList => self.toggle_task_list(),
             Hit::ReviewFile(i) => self.review_select(i),
+            Hit::ReviewSend => {
+                if let Some(id) = self.session.review {
+                    self.request_send_notes(id);
+                }
+            }
             Hit::ReviewClose => self.close_review(),
             _ => {}
         }
@@ -782,6 +787,7 @@ mod tests {
         };
         let hits = vec![
             hb(Hit::ReviewDiff),
+            hb(Hit::ReviewSend),
             hb(Hit::ReviewClose),
             hb(Hit::ReviewFile(1)),
             hb(Hit::ReviewList),
@@ -789,6 +795,7 @@ mod tests {
             hb(Hit::Workspace(0)),
             hb(Hit::ReviewFile(0)),
             hb(Hit::ReviewFile(1)),
+            hb(Hit::ReviewSend),
             hb(Hit::ReviewClose),
             hb(Hit::Pane(PaneId(2))),
         ];
@@ -798,6 +805,7 @@ mod tests {
                 Hit::Workspace(0),
                 Hit::ReviewFile(1),
                 Hit::ReviewFile(0),
+                Hit::ReviewSend,
                 Hit::ReviewClose,
                 Hit::Pane(PaneId(1)),
                 Hit::Pane(PaneId(2)),

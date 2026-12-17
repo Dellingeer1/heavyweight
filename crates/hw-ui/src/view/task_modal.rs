@@ -677,7 +677,7 @@ impl App {
     }
 }
 
-fn rows_that_fit(room: f32, row_h: f32) -> usize {
+pub(super) fn rows_that_fit(room: f32, row_h: f32) -> usize {
     ((room / row_h.max(1.0)).floor().max(0.0) as usize).max(DESC_FIT_ROWS)
 }
 
@@ -685,7 +685,7 @@ fn description_rows(rows: usize) -> usize {
     rows.clamp(DESC_MIN_ROWS, DESC_MAX_ROWS)
 }
 
-fn scroll_top(
+pub(super) fn scroll_top(
     total_rows: usize,
     visible_rows: usize,
     cursor_row: usize,

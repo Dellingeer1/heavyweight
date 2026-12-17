@@ -14,6 +14,16 @@ pub(crate) enum RowKind {
     Added,
     Removed,
     Note,
+    Comment,
+    CommentSent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RowNote {
+    pub at: Option<(usize, usize)>,
+    pub label: String,
+    pub text: String,
+    pub sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +34,7 @@ pub(crate) struct VisualRow {
     pub old: Option<u32>,
     pub new: Option<u32>,
     pub text: String,
+    pub header: bool,
 }
 
 pub(crate) fn char_cols(ch: char) -> usize {
@@ -45,14 +56,25 @@ pub(crate) fn char_cols(ch: char) -> usize {
     }
 }
 
-pub(crate) fn visual_rows(diff: &FileDiff, cols: usize) -> Vec<VisualRow> {
+pub(crate) fn visual_rows(diff: &FileDiff, cols: usize, notes: &[RowNote]) -> Vec<VisualRow> {
     let limit = cols.max(MIN_COLS);
     let mut rows = Vec::new();
+
+    for note in notes {
+        if note.at.is_none() {
+            push_note_rows(&mut rows, 0, note, limit);
+        }
+    }
 
     for (hunk_idx, hunk) in diff.hunks.iter().enumerate() {
         rows.push(hunk_header_row(hunk_idx, hunk));
         for (line_idx, line) in hunk.lines.iter().enumerate() {
             push_line_rows(&mut rows, hunk_idx, line_idx, line, limit);
+            for note in notes {
+                if note.at == Some((hunk_idx, line_idx)) {
+                    push_note_rows(&mut rows, hunk_idx, note, limit);
+                }
+            }
         }
     }
 
@@ -64,6 +86,7 @@ pub(crate) fn visual_rows(diff: &FileDiff, cols: usize) -> Vec<VisualRow> {
             old: None,
             new: None,
             text: TRUNCATED_NOTE.to_string(),
+            header: false,
         });
     }
 
@@ -173,6 +196,7 @@ fn hunk_header_row(hunk_idx: usize, hunk: &Hunk) -> VisualRow {
         old: None,
         new: None,
         text,
+        header: false,
     }
 }
 
@@ -203,6 +227,7 @@ fn push_line_rows(
             old,
             new,
             text,
+            header: false,
         });
     }
     if line.no_newline {
@@ -213,7 +238,39 @@ fn push_line_rows(
             old: None,
             new: None,
             text: NO_NEWLINE_NOTE.to_string(),
+            header: false,
         });
+    }
+}
+
+fn push_note_rows(rows: &mut Vec<VisualRow>, hunk_idx: usize, note: &RowNote, limit: usize) {
+    let kind = if note.sent {
+        RowKind::CommentSent
+    } else {
+        RowKind::Comment
+    };
+    rows.push(VisualRow {
+        kind,
+        hunk: hunk_idx,
+        line: None,
+        old: None,
+        new: None,
+        text: note.label.clone(),
+        header: true,
+    });
+    for raw_line in note.text.split('\n') {
+        let prepared = prepare_text(raw_line);
+        for chunk in wrap_text(&prepared, limit) {
+            rows.push(VisualRow {
+                kind,
+                hunk: hunk_idx,
+                line: None,
+                old: None,
+                new: None,
+                text: chunk,
+                header: false,
+            });
+        }
     }
 }
 
@@ -348,7 +405,7 @@ mod tests {
             truncated: false,
         };
 
-        let rows = visual_rows(&diff, 8);
+        let rows = visual_rows(&diff, 8, &[]);
         assert_eq!(
             rows,
             vec![
@@ -359,6 +416,7 @@ mod tests {
                     old: None,
                     new: None,
                     text: "@@ -1,2 +1,3 @@ fn ejemplo()".to_string(),
+                    header: false,
                 },
                 VisualRow {
                     kind: RowKind::Hunk,
@@ -367,6 +425,7 @@ mod tests {
                     old: None,
                     new: None,
                     text: "@@ -20,1 +21,1 @@".to_string(),
+                    header: false,
                 },
             ]
         );
@@ -386,7 +445,7 @@ mod tests {
             false,
         );
 
-        let rows = visual_rows(&diff, 8);
+        let rows = visual_rows(&diff, 8, &[]);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[1].kind, RowKind::Context);
         assert_eq!(rows[1].hunk, 0);
@@ -421,7 +480,7 @@ mod tests {
             false,
         );
 
-        let rows = visual_rows(&diff, 8);
+        let rows = visual_rows(&diff, 8, &[]);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[1].text, "12345678");
         assert_eq!(rows[1].kind, RowKind::Added);
@@ -456,7 +515,7 @@ mod tests {
             false,
         );
 
-        let rows = visual_rows(&diff, 8);
+        let rows = visual_rows(&diff, 8, &[]);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].text, "1234567");
         assert_eq!(rows[2].text, "  中x");
@@ -481,7 +540,7 @@ mod tests {
             false,
         );
 
-        let rows = visual_rows(&diff, 8);
+        let rows = visual_rows(&diff, 8, &[]);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].text, "1234567e\u{0301}");
         assert_eq!(rows[2].text, "  9");
@@ -500,7 +559,7 @@ mod tests {
             false,
         );
 
-        let rows = visual_rows(&diff, 16);
+        let rows = visual_rows(&diff, 16, &[]);
         assert_eq!(rows[1].text, "    x");
         assert_eq!(rows[2].text, "a   x");
         assert_eq!(rows[3].text, "abcd    x");
@@ -515,7 +574,7 @@ mod tests {
             false,
         );
 
-        let rows = visual_rows(&diff, 8);
+        let rows = visual_rows(&diff, 8, &[]);
         assert_eq!(rows.len(), 2);
         assert_eq!(
             rows[1],
@@ -526,6 +585,7 @@ mod tests {
                 old: Some(5),
                 new: Some(6),
                 text: String::new(),
+                header: false,
             }
         );
     }
@@ -544,7 +604,7 @@ mod tests {
             true,
         );
 
-        let rows = visual_rows(&diff, 8);
+        let rows = visual_rows(&diff, 8, &[]);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[1].text, "12345678");
         assert_eq!(rows[2].text, "  9");
@@ -557,6 +617,7 @@ mod tests {
                 old: None,
                 new: None,
                 text: NO_NEWLINE_NOTE.to_string(),
+                header: false,
             }
         );
         assert_eq!(
@@ -568,6 +629,7 @@ mod tests {
                 old: None,
                 new: None,
                 text: TRUNCATED_NOTE.to_string(),
+                header: false,
             }
         );
 
@@ -576,7 +638,7 @@ mod tests {
             binary: false,
             truncated: true,
         };
-        let rows_vacio = visual_rows(&vacio_cortado, 8);
+        let rows_vacio = visual_rows(&vacio_cortado, 8, &[]);
         assert_eq!(
             rows_vacio,
             vec![VisualRow {
@@ -586,6 +648,7 @@ mod tests {
                 old: None,
                 new: None,
                 text: TRUNCATED_NOTE.to_string(),
+                header: false,
             }]
         );
     }
@@ -604,7 +667,7 @@ mod tests {
             false,
         );
 
-        let rows = visual_rows(&diff, 0);
+        let rows = visual_rows(&diff, 0, &[]);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].text, "abcdefgh");
         assert_eq!(rows[2].text, "  ij");
@@ -784,5 +847,193 @@ mod tests {
 
         scroll.window(4, 5);
         assert_eq!(scroll.page(), 4);
+    }
+
+    #[test]
+    fn visual_rows_con_comentarios_en_linea_partida_multilinea_y_sin_linea() {
+        let diff = single_hunk_diff(
+            "",
+            vec![
+                diff_line(LineKind::Added, None, Some(12), "0123456789abcdef", true),
+                diff_line(LineKind::Context, Some(11), Some(13), "fin", false),
+            ],
+            false,
+        );
+
+        let sin_comentarios = visual_rows(&diff, 8, &[]);
+        assert_eq!(sin_comentarios.len(), 6);
+
+        let notes = vec![
+            RowNote {
+                at: None,
+                label: "Comentario en la línea 99 · ya no está en el diff".to_string(),
+                text: "Sin ancla".to_string(),
+                sent: false,
+            },
+            RowNote {
+                at: Some((0, 0)),
+                label: "Comentario".to_string(),
+                text: "uno dos tres\nsegunda".to_string(),
+                sent: false,
+            },
+            RowNote {
+                at: Some((0, 0)),
+                label: "Enviado al agente".to_string(),
+                text: "ok".to_string(),
+                sent: true,
+            },
+        ];
+
+        let rows = visual_rows(&diff, 8, &notes);
+
+        assert_eq!(
+            rows[0],
+            VisualRow {
+                kind: RowKind::Comment,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "Comentario en la línea 99 · ya no está en el diff".to_string(),
+                header: true,
+            }
+        );
+        assert_eq!(
+            rows[1],
+            VisualRow {
+                kind: RowKind::Comment,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "Sin ".to_string(),
+                header: false,
+            }
+        );
+        assert_eq!(
+            rows[2],
+            VisualRow {
+                kind: RowKind::Comment,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "  ancla".to_string(),
+                header: false,
+            }
+        );
+
+        assert_eq!(rows[3].kind, RowKind::Hunk);
+        assert_eq!(rows[4].text, "01234567");
+        assert_eq!(rows[5].text, "  89abcd");
+        assert_eq!(rows[6].text, "  ef");
+        assert_eq!(rows[7].kind, RowKind::Note);
+        assert_eq!(rows[7].text, NO_NEWLINE_NOTE);
+
+        assert_eq!(
+            rows[8],
+            VisualRow {
+                kind: RowKind::Comment,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "Comentario".to_string(),
+                header: true,
+            }
+        );
+        assert_eq!(
+            rows[9],
+            VisualRow {
+                kind: RowKind::Comment,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "uno dos ".to_string(),
+                header: false,
+            }
+        );
+        assert_eq!(
+            rows[10],
+            VisualRow {
+                kind: RowKind::Comment,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "  tres".to_string(),
+                header: false,
+            }
+        );
+        assert_eq!(
+            rows[11],
+            VisualRow {
+                kind: RowKind::Comment,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "segunda".to_string(),
+                header: false,
+            }
+        );
+        assert_eq!(
+            rows[12],
+            VisualRow {
+                kind: RowKind::CommentSent,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "Enviado al agente".to_string(),
+                header: true,
+            }
+        );
+        assert_eq!(
+            rows[13],
+            VisualRow {
+                kind: RowKind::CommentSent,
+                hunk: 0,
+                line: None,
+                old: None,
+                new: None,
+                text: "ok".to_string(),
+                header: false,
+            }
+        );
+        assert_eq!(rows[14].kind, RowKind::Context);
+        assert_eq!(rows[14].text, "fin");
+        assert_eq!(rows.len(), 15);
+    }
+
+    #[test]
+    fn header_solo_es_verdadero_en_la_etiqueta_de_cada_comentario() {
+        let diff = single_hunk_diff(
+            "",
+            vec![diff_line(LineKind::Added, None, Some(1), "codigo", false)],
+            true,
+        );
+        let notes = vec![
+            RowNote {
+                at: Some((0, 0)),
+                label: "Comentario".to_string(),
+                text: "primera\nsegunda".to_string(),
+                sent: false,
+            },
+            RowNote {
+                at: Some((0, 0)),
+                label: "Enviado al agente".to_string(),
+                text: "listo".to_string(),
+                sent: true,
+            },
+        ];
+
+        let rows = visual_rows(&diff, 20, &notes);
+        let headers: Vec<bool> = rows.iter().map(|row| row.header).collect();
+        assert_eq!(
+            headers,
+            vec![false, false, true, false, false, true, false, false]
+        );
     }
 }

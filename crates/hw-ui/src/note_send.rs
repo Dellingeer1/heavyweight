@@ -9,17 +9,33 @@ pub(crate) enum SendDecision {
     NoNotes,
     NoAgent,
     Now(PaneId),
+    Confirm(PaneId),
     Wait,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AckStep {
+    Received,
+    Lost,
+    Waiting,
+}
+
+pub(crate) fn ack_step(state: Option<AgentState>) -> AckStep {
+    match state {
+        Some(AgentState::Working) => AckStep::Received,
+        None => AckStep::Lost,
+        Some(AgentState::Idle | AgentState::Blocked) => AckStep::Waiting,
+    }
 }
 
 pub(crate) fn agent_pane(
     task: &Task,
-    state_of: impl Fn(PaneId) -> Option<AgentState>,
-) -> Option<(PaneId, AgentState)> {
+    state_of: impl Fn(PaneId) -> Option<(AgentState, bool)>,
+) -> Option<(PaneId, AgentState, bool)> {
     if let Some(main) = task.tabs.iter().find(|t| Some(t.id) == task.main_tab) {
         for pane in main.tree.leaves() {
-            if let Some(state) = state_of(pane) {
-                return Some((pane, state));
+            if let Some((state, reported)) = state_of(pane) {
+                return Some((pane, state, reported));
             }
         }
     }
@@ -28,22 +44,26 @@ pub(crate) fn agent_pane(
             continue;
         }
         for pane in tab.tree.leaves() {
-            if let Some(state) = state_of(pane) {
-                return Some((pane, state));
+            if let Some((state, reported)) = state_of(pane) {
+                return Some((pane, state, reported));
             }
         }
     }
     None
 }
 
-pub(crate) fn decide_send(pending: usize, agent: Option<(PaneId, AgentState)>) -> SendDecision {
+pub(crate) fn decide_send(
+    pending: usize,
+    agent: Option<(PaneId, AgentState, bool)>,
+) -> SendDecision {
     if pending == 0 {
         return SendDecision::NoNotes;
     }
     match agent {
         None => SendDecision::NoAgent,
-        Some((pane, AgentState::Idle)) => SendDecision::Now(pane),
-        Some((_, AgentState::Working | AgentState::Blocked)) => SendDecision::Wait,
+        Some((pane, AgentState::Idle, true)) => SendDecision::Now(pane),
+        Some((pane, AgentState::Idle, false)) => SendDecision::Confirm(pane),
+        Some((_, AgentState::Working | AgentState::Blocked, _)) => SendDecision::Wait,
     }
 }
 
@@ -61,6 +81,12 @@ pub(crate) fn sent_label(count: usize) -> String {
 }
 
 impl App {
+    pub(crate) fn has_notes_tracking(&self) -> bool {
+        !self.notes_queue.is_empty()
+            || !self.notes_unconfirmed.is_empty()
+            || self.notes_confirm.is_some()
+    }
+
     fn remove_from_notes_queue(&mut self, id: TaskId) {
         self.notes_queue.retain(|&queued| queued != id);
     }
@@ -68,11 +94,14 @@ impl App {
     fn prune_notes_queue(&mut self) {
         self.notes_queue
             .retain(|&id| self.session.task(id).is_some_and(|t| !t.is_closed()));
+        self.notes_unconfirmed
+            .retain(|(id, _, _)| self.session.task(*id).is_some_and(|t| !t.is_closed()));
     }
 
     pub(crate) fn request_send_notes(&mut self, id: TaskId) {
         self.prune_notes_queue();
         let Some(task) = self.session.task(id).filter(|t| !t.is_closed()) else {
+            self.notes_confirm = None;
             self.remove_from_notes_queue(id);
             return;
         };
@@ -81,21 +110,38 @@ impl App {
             self.panes
                 .get(&p)
                 .and_then(|pu| pu.agent.as_ref())
-                .map(|a| a.state)
+                .map(|a| (a.state, a.reported))
         });
         match decide_send(pending, agent) {
             SendDecision::NoNotes => {
+                self.notes_confirm = None;
                 self.remove_from_notes_queue(id);
                 self.toast("No hay comentarios pendientes");
             }
             SendDecision::NoAgent => {
+                self.notes_confirm = None;
                 self.remove_from_notes_queue(id);
                 self.toast(
                     "La tarea no tiene un agente activo: inícialo para enviar los comentarios",
                 );
             }
-            SendDecision::Now(pane) => self.send_notes(id, pane),
+            SendDecision::Now(pane) => {
+                self.notes_confirm = None;
+                self.send_notes(id, pane);
+            }
+            SendDecision::Confirm(pane) => {
+                if self.notes_confirm == Some((id, pane)) {
+                    self.notes_confirm = None;
+                    self.send_notes(id, pane);
+                } else {
+                    self.notes_confirm = Some((id, pane));
+                    self.toast(
+                        "No se puede confirmar que el agente esté listo. Revisa su terminal y pulsa s otra vez para enviar",
+                    );
+                }
+            }
             SendDecision::Wait => {
+                self.notes_confirm = None;
                 if !self.notes_queue.contains(&id) {
                     self.notes_queue.push(id);
                 }
@@ -107,6 +153,15 @@ impl App {
     pub(crate) fn send_notes(&mut self, id: TaskId, pane: PaneId) {
         if self.session.task(id).is_none_or(Task::is_closed) {
             self.remove_from_notes_queue(id);
+            return;
+        }
+        let has_foreground = self
+            .panes
+            .get(&pane)
+            .is_some_and(|pu| pu.handle.has_foreground_process());
+        if !has_foreground {
+            self.remove_from_notes_queue(id);
+            self.toast("La tarea no tiene un agente activo: inícialo para enviar los comentarios");
             return;
         }
         let bracketed = self.panes.get(&pane).is_some_and(|pu| {
@@ -139,6 +194,9 @@ impl App {
         if let Some(task) = self.session.task_mut(id) {
             task.mark_notes_sent(&ids, unix_now());
         }
+        self.notes_unconfirmed.retain(|(_, p, _)| *p != pane);
+        self.notes_unconfirmed.push((id, pane, ids));
+        self.sync_review_notes();
         self.remove_from_notes_queue(id);
         self.schedule_save();
         self.toast(sent_label(count));
@@ -146,6 +204,42 @@ impl App {
 
     pub(crate) fn notes_agent_changed(&mut self, pane: PaneId) {
         self.prune_notes_queue();
+        if self.notes_confirm.is_some_and(|(_, p)| p == pane) {
+            self.notes_confirm = None;
+        }
+        let state = self
+            .panes
+            .get(&pane)
+            .and_then(|pu| pu.agent.as_ref())
+            .map(|a| a.state);
+        match ack_step(state) {
+            AckStep::Received => {
+                self.notes_unconfirmed.retain(|(_, p, _)| *p != pane);
+            }
+            AckStep::Lost => {
+                if self.notes_unconfirmed.iter().any(|(_, p, _)| *p == pane) {
+                    let mut kept = Vec::with_capacity(self.notes_unconfirmed.len());
+                    let mut lost = Vec::new();
+                    for entry in self.notes_unconfirmed.drain(..) {
+                        if entry.1 == pane {
+                            lost.push((entry.0, entry.2));
+                        } else {
+                            kept.push(entry);
+                        }
+                    }
+                    self.notes_unconfirmed = kept;
+                    for (id, ids) in lost {
+                        if let Some(task) = self.session.task_mut(id) {
+                            task.reopen_notes(&ids);
+                        }
+                    }
+                    self.schedule_save();
+                    self.sync_review_notes();
+                    self.toast("El agente se cerró sin recibir los comentarios: siguen pendientes");
+                }
+            }
+            AckStep::Waiting => {}
+        }
         let Some(loc) = self.session.locate(pane) else {
             return;
         };
@@ -169,7 +263,7 @@ impl App {
             self.panes
                 .get(&p)
                 .and_then(|pu| pu.agent.as_ref())
-                .map(|a| a.state)
+                .map(|a| (a.state, a.reported))
         });
         match decide_send(pending, agent) {
             SendDecision::Now(target) => self.send_notes(id, target),
@@ -180,7 +274,7 @@ impl App {
             SendDecision::NoNotes => {
                 self.remove_from_notes_queue(id);
             }
-            SendDecision::Wait => {}
+            SendDecision::Wait | SendDecision::Confirm(_) => {}
         }
     }
 }
@@ -227,21 +321,21 @@ mod tests {
         task.main_tab = Some(TabId(2));
 
         let estados = HashMap::from([
-            (PaneId(10), AgentState::Idle),
-            (PaneId(21), AgentState::Working),
+            (PaneId(10), (AgentState::Idle, true)),
+            (PaneId(21), (AgentState::Working, true)),
         ]);
         assert_eq!(
             agent_pane(&task, |p| estados.get(&p).copied()),
-            Some((PaneId(21), AgentState::Working))
+            Some((PaneId(21), AgentState::Working, true))
         );
 
         let ambos_en_principal = HashMap::from([
-            (PaneId(20), AgentState::Idle),
-            (PaneId(21), AgentState::Working),
+            (PaneId(20), (AgentState::Idle, false)),
+            (PaneId(21), (AgentState::Working, true)),
         ]);
         assert_eq!(
             agent_pane(&task, |p| ambos_en_principal.get(&p).copied()),
-            Some((PaneId(20), AgentState::Idle))
+            Some((PaneId(20), AgentState::Idle, false))
         );
     }
 
@@ -252,18 +346,18 @@ mod tests {
         task.main_tab = Some(TabId(2));
 
         let estados = HashMap::from([
-            (PaneId(10), AgentState::Blocked),
-            (PaneId(30), AgentState::Idle),
+            (PaneId(10), (AgentState::Blocked, true)),
+            (PaneId(30), (AgentState::Idle, false)),
         ]);
         assert_eq!(
             agent_pane(&task, |p| estados.get(&p).copied()),
-            Some((PaneId(10), AgentState::Blocked))
+            Some((PaneId(10), AgentState::Blocked, true))
         );
 
-        let solo_tercera = HashMap::from([(PaneId(30), AgentState::Idle)]);
+        let solo_tercera = HashMap::from([(PaneId(30), (AgentState::Idle, true))]);
         assert_eq!(
             agent_pane(&task, |p| solo_tercera.get(&p).copied()),
-            Some((PaneId(30), AgentState::Idle))
+            Some((PaneId(30), AgentState::Idle, true))
         );
     }
 
@@ -280,23 +374,47 @@ mod tests {
     fn decide_send_cubre_todas_las_decisiones() {
         let pane = PaneId(7);
         assert_eq!(
-            decide_send(0, Some((pane, AgentState::Idle))),
+            decide_send(0, Some((pane, AgentState::Idle, true))),
+            SendDecision::NoNotes
+        );
+        assert_eq!(
+            decide_send(0, Some((pane, AgentState::Idle, false))),
             SendDecision::NoNotes
         );
         assert_eq!(decide_send(0, None), SendDecision::NoNotes);
         assert_eq!(decide_send(2, None), SendDecision::NoAgent);
         assert_eq!(
-            decide_send(1, Some((pane, AgentState::Idle))),
+            decide_send(1, Some((pane, AgentState::Idle, true))),
             SendDecision::Now(pane)
         );
         assert_eq!(
-            decide_send(1, Some((pane, AgentState::Working))),
+            decide_send(1, Some((pane, AgentState::Idle, false))),
+            SendDecision::Confirm(pane)
+        );
+        assert_eq!(
+            decide_send(1, Some((pane, AgentState::Working, true))),
             SendDecision::Wait
         );
         assert_eq!(
-            decide_send(3, Some((pane, AgentState::Blocked))),
+            decide_send(1, Some((pane, AgentState::Working, false))),
             SendDecision::Wait
         );
+        assert_eq!(
+            decide_send(3, Some((pane, AgentState::Blocked, true))),
+            SendDecision::Wait
+        );
+        assert_eq!(
+            decide_send(3, Some((pane, AgentState::Blocked, false))),
+            SendDecision::Wait
+        );
+    }
+
+    #[test]
+    fn ack_step_cubre_todos_los_estados() {
+        assert_eq!(ack_step(Some(AgentState::Working)), AckStep::Received);
+        assert_eq!(ack_step(None), AckStep::Lost);
+        assert_eq!(ack_step(Some(AgentState::Idle)), AckStep::Waiting);
+        assert_eq!(ack_step(Some(AgentState::Blocked)), AckStep::Waiting);
     }
 
     #[test]

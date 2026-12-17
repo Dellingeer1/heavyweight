@@ -387,7 +387,7 @@ impl App {
         if settled {
             self.review_pane_settled(pane);
         }
-        if !self.notes_queue.is_empty() {
+        if self.has_notes_tracking() {
             self.notes_agent_changed(pane);
         }
     }
@@ -432,6 +432,9 @@ impl App {
 
     fn pane_exited(&mut self, pane: PaneId) {
         self.panes.remove(&pane);
+        if self.has_notes_tracking() {
+            self.notes_agent_changed(pane);
+        }
         if self.session.remove_pane(pane) {
             self.after_layout_change();
         }
