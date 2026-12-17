@@ -12,6 +12,9 @@ const SPLIT_MIN_W: f32 = 560.0;
 const LIST_MIN_W: f32 = 200.0;
 const LIST_MAX_W: f32 = 360.0;
 const LIST_RATIO: f32 = 0.3;
+const SUMMARY_MAX_LINES: usize = 8;
+const SUMMARY_MAX_RATIO: f32 = 0.4;
+const SUMMARY_LABEL: &str = "Resumen del agente";
 
 fn files_label(count: usize) -> String {
     if count == 1 {
@@ -69,6 +72,39 @@ fn kind_color(kind: ChangeKind, theme: &Theme) -> Color {
         ChangeKind::Renamed | ChangeKind::Copied => theme.ansi[5],
         ChangeKind::Unmerged => theme.blocked,
     }
+}
+
+fn clip_lines(
+    mut lines: Vec<String>,
+    max: usize,
+    max_w: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> Vec<String> {
+    if max == 0 {
+        return Vec::new();
+    }
+    if lines.len() <= max {
+        return lines;
+    }
+    lines.truncate(max);
+    if let Some(last) = lines.last_mut() {
+        while last.ends_with(char::is_whitespace) {
+            last.pop();
+        }
+        while !last.is_empty() {
+            let candidate = format!("{last}…");
+            if measure(&candidate) <= max_w {
+                *last = candidate;
+                return lines;
+            }
+            last.pop();
+            while last.ends_with(char::is_whitespace) {
+                last.pop();
+            }
+        }
+        *last = "…".to_string();
+    }
+    lines
 }
 
 fn empty_message(review: &ReviewState) -> Option<&'static str> {
@@ -235,12 +271,58 @@ impl App {
         }
 
         let sep_y = (y0 + hdr_h + 8.0 * s).round();
+        let sep_h = (1.0 * s).max(1.0);
         if review.loaded && content_w > 0.0 {
-            l.rect(x0, sep_y, content_w, (1.0 * s).max(1.0), c(t.border));
+            l.rect(x0, sep_y, content_w, sep_h, c(t.border));
         }
         let list_y = sep_y + 8.0 * s;
         let row_h = (ui_lh + 10.0 * s).round();
-        let avail_h = (area.bottom() - pad - list_y).max(0.0);
+        let total_avail_h = (area.bottom() - pad - list_y).max(0.0);
+
+        let summary = self
+            .session
+            .task(review.task)
+            .and_then(|task| task.summary.clone());
+        let summary_top_gap = 8.0 * s;
+        let summary_sep_gap = 8.0 * s;
+        let summary_label_gap = 4.0 * s;
+        let summary_line_gap = 2.0 * s;
+        let summary_step = small_lh + summary_line_gap;
+        let summary_chrome =
+            summary_top_gap + sep_h + summary_sep_gap + small_bold_lh + summary_label_gap;
+        let summary_lines = if content_w > 0.0
+            && let Some(ref text) = summary
+        {
+            let max_block_h = (area.h * SUMMARY_MAX_RATIO).min(total_avail_h);
+            let avail_lines_h = (max_block_h - summary_chrome).max(0.0);
+            let max_lines = if summary_step > 0.0 {
+                ((avail_lines_h + summary_line_gap) / summary_step)
+                    .floor()
+                    .max(0.0) as usize
+            } else {
+                0
+            }
+            .min(SUMMARY_MAX_LINES);
+            if max_lines > 0 {
+                let ts = self.ts();
+                let wrapped = super::task_list::wrap_words(text, content_w, |line| {
+                    ts.measure(line, FontStyle::UiSmall)
+                });
+                clip_lines(wrapped, max_lines, content_w, |line| {
+                    ts.measure(line, FontStyle::UiSmall)
+                })
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let summary_reserve = if summary_lines.is_empty() {
+            0.0
+        } else {
+            summary_chrome + summary_lines.len() as f32 * summary_step - summary_line_gap
+        };
+        let avail_h = (total_avail_h - summary_reserve).max(0.0);
         let capacity = if row_h > 0.0 {
             (avail_h / row_h).floor().max(0.0) as usize
         } else {
@@ -439,6 +521,37 @@ impl App {
                         );
                     }
                 }
+            }
+        }
+
+        if !summary_lines.is_empty() {
+            let summary_sep_y = (area.bottom() - pad - summary_reserve + summary_top_gap).round();
+            l.rect(x0, summary_sep_y, content_w, sep_h, c(t.border));
+            let mut sy = summary_sep_y + sep_h + summary_sep_gap;
+            let ts = self.ts();
+            l.text(
+                ts,
+                SUMMARY_LABEL,
+                x0,
+                (sy + small_bold_a).round(),
+                FontStyle::UiSmallBold,
+                c(t.text_dim),
+                content_w,
+            );
+            sy += small_bold_lh + summary_label_gap;
+            for line in &summary_lines {
+                if !line.is_empty() {
+                    l.text(
+                        ts,
+                        line,
+                        x0,
+                        (sy + small_a).round(),
+                        FontStyle::UiSmall,
+                        c(t.text),
+                        content_w,
+                    );
+                }
+                sy += summary_step;
             }
         }
     }
@@ -1000,5 +1113,37 @@ mod tests {
             },
         ));
         assert_eq!(empty_message(&con_fragmentos), None);
+    }
+
+    #[test]
+    fn recorte_de_lineas_con_puntos_suspensivos() {
+        let mono = |s: &str| s.chars().count() as f32 * 10.0;
+        let lines = |xs: &[&str]| xs.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+        assert_eq!(
+            clip_lines(lines(&["uno", "dos"]), 2, 100.0, mono),
+            lines(&["uno", "dos"])
+        );
+        assert_eq!(
+            clip_lines(lines(&["uno", "dos"]), 4, 100.0, mono),
+            lines(&["uno", "dos"])
+        );
+        assert_eq!(
+            clip_lines(lines(&["uno", "dos", "tres"]), 2, 100.0, mono),
+            lines(&["uno", "dos…"])
+        );
+        assert!(clip_lines(lines(&["uno", "dos"]), 0, 100.0, mono).is_empty());
+        assert_eq!(
+            clip_lines(lines(&["uno", "abcdef", "tres"]), 2, 60.0, mono),
+            lines(&["uno", "abcde…"])
+        );
+        assert_eq!(
+            clip_lines(lines(&["uno", "ab cd", "tres"]), 2, 40.0, mono),
+            lines(&["uno", "ab…"])
+        );
+        assert_eq!(
+            clip_lines(lines(&["uno", "a", "tres"]), 2, 5.0, mono),
+            lines(&["uno", "…"])
+        );
     }
 }

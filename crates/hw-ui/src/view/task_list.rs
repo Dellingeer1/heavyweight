@@ -25,6 +25,8 @@ pub(super) const FINISH_TIP: &str = "Terminar la tarea, con o sin PR";
 const OPEN_PR_LABEL: &str = "Abrir PR";
 const OPEN_PR_TIP: &str = "Abrir el PR en el navegador (o)";
 const DISCARDED_LABEL: &str = "descartada";
+const READY_LABEL: &str = "para revisar";
+const SUMMARY_LABEL: &str = "Resumen del agente";
 const EMPTY_LIST_TEXT: &str = "Sin tareas. Pulsa n para crear una.";
 const EMPTY_DASHBOARD_TEXT: &str = "Sin tareas en ningún proyecto. Pulsa n para crear una.";
 const PENDING_DELETE_LABEL: &str = "⌫ otra vez para borrar";
@@ -70,8 +72,15 @@ pub(crate) fn format_age(created: u64, now: u64) -> String {
 pub(crate) fn task_status_badge(
     status: TaskStatus,
     live: Option<AgentStatus>,
+    ready: bool,
     theme: &Theme,
 ) -> (&'static str, Color) {
+    if ready
+        && status != TaskStatus::Closed
+        && !matches!(live, Some(AgentStatus::Blocked | AgentStatus::Working))
+    {
+        return (READY_LABEL, theme.done);
+    }
     match live {
         Some(AgentStatus::Blocked) => ("necesita input", theme.blocked),
         Some(AgentStatus::DoneUnseen) => ("listo", theme.done),
@@ -93,6 +102,7 @@ pub(crate) struct RowStatusFlags {
     pub missing_worktree: bool,
     pub pending_delete: bool,
     pub discarded: bool,
+    pub ready: bool,
 }
 
 pub(crate) fn task_row_pitch(scale: f32) -> f32 {
@@ -141,7 +151,7 @@ pub(crate) fn task_row_status(
     let (base_label, dot_color) = if flags.discarded {
         (DISCARDED_LABEL, theme.text_dim)
     } else {
-        task_status_badge(status, live, theme)
+        task_status_badge(status, live, flags.ready, theme)
     };
     if flags.pending_delete {
         (dot_color, PENDING_DELETE_LABEL, theme.blocked)
@@ -376,21 +386,32 @@ fn reveal_range<T>(rows: &[ListRow<T>], selected: impl Fn(&T) -> bool) -> Option
     Some((first, i))
 }
 
+fn split_lines(desc: usize, summary: usize, capacity: usize) -> (usize, usize) {
+    if desc.saturating_add(summary) <= capacity {
+        return (desc, summary);
+    }
+    let shown_summary = summary.min((capacity / 2).max(capacity.saturating_sub(desc)));
+    let shown_desc = desc.min(capacity - shown_summary);
+    (shown_desc, shown_summary)
+}
+
 fn dashboard_summary(
-    tasks: impl IntoIterator<Item = (TaskStatus, Option<AgentStatus>)>,
+    tasks: impl IntoIterator<Item = (TaskStatus, Option<AgentStatus>, bool)>,
 ) -> Option<String> {
     let mut blocked = 0usize;
+    let mut ready_count = 0usize;
     let mut done = 0usize;
     let mut working = 0usize;
     let mut pending = 0usize;
-    for (status, live) in tasks {
+    for (status, live, ready) in tasks {
         if status == TaskStatus::Closed {
             continue;
         }
         match live {
             Some(AgentStatus::Blocked) => blocked += 1,
-            Some(AgentStatus::DoneUnseen) => done += 1,
             Some(AgentStatus::Working) => working += 1,
+            _ if ready => ready_count += 1,
+            Some(AgentStatus::DoneUnseen) => done += 1,
             Some(AgentStatus::Idle) | None => {
                 if status == TaskStatus::Pending {
                     pending += 1;
@@ -403,6 +424,9 @@ fn dashboard_summary(
         parts.push("1 necesita input".to_string());
     } else if blocked > 1 {
         parts.push(format!("{blocked} necesitan input"));
+    }
+    if ready_count > 0 {
+        parts.push(format!("{ready_count} {READY_LABEL}"));
     }
     if done == 1 {
         parts.push("1 lista".to_string());
@@ -535,6 +559,7 @@ impl App {
                                 missing_worktree: self.task_list.is_missing(task.id),
                                 pending_delete: selected && pending_delete == Some(task.id),
                                 discarded: is_discarded(task),
+                                ready: task.ready.is_some(),
                             },
                             branch,
                             pr,
@@ -550,11 +575,9 @@ impl App {
             if show_finished {
                 None
             } else {
-                dashboard_summary(
-                    groups
-                        .iter()
-                        .flat_map(|(_, _, tasks)| tasks.iter().map(|r| (r.status, r.live))),
-                )
+                dashboard_summary(groups.iter().flat_map(|(_, _, tasks)| {
+                    tasks.iter().map(|r| (r.status, r.live, r.flags.ready))
+                }))
             }
         } else {
             ws_name
@@ -894,21 +917,29 @@ impl App {
         let missing_worktree = self.task_list.is_missing(id);
         let finish_armed = self.finish_armed(id);
         let now = unix_now();
-        let Some((title, description, status, live, discarded, meta, buttons)) = self
-            .session
-            .active_workspace()
-            .and_then(|ws| ws.tasks.iter().find(|task| task.id == id))
-            .map(|task| {
-                (
-                    task.title.clone(),
-                    task.description.clone(),
-                    task.status,
-                    self.task_live_status(task),
-                    is_discarded(task),
-                    detail_meta(task, now),
-                    task_detail_buttons(task, missing_worktree, busy, finish_armed, &self.keymap),
-                )
-            })
+        let Some((title, description, summary, status, live, discarded, ready, meta, buttons)) =
+            self.session
+                .active_workspace()
+                .and_then(|ws| ws.tasks.iter().find(|task| task.id == id))
+                .map(|task| {
+                    (
+                        task.title.clone(),
+                        task.description.clone(),
+                        task.summary.clone(),
+                        task.status,
+                        self.task_live_status(task),
+                        is_discarded(task),
+                        task.ready.is_some(),
+                        detail_meta(task, now),
+                        task_detail_buttons(
+                            task,
+                            missing_worktree,
+                            busy,
+                            finish_armed,
+                            &self.keymap,
+                        ),
+                    )
+                })
         else {
             return;
         };
@@ -923,6 +954,7 @@ impl App {
                 missing_worktree,
                 pending_delete: false,
                 discarded,
+                ready,
             },
             &t,
         );
@@ -931,23 +963,39 @@ impl App {
         let col_w = (main.w - 2.0 * pad_x).min(560.0 * s).max(1.0);
         let col_x = (main.x + (main.w - col_w) / 2.0).round();
 
-        let (bold_a, bold_lh, ui_a, ui_lh, small_a, small_lh, desc_lines, label_ws) = {
+        let (bold_a, bold_lh, ui_a, ui_lh, small_a, small_lh, desc_lines, summary_lines, label_ws) = {
             let ts = self.ts();
             let (ba, blh) = ts.ui_line(FontStyle::UiBold);
             let (ua, ulh) = ts.ui_line(FontStyle::Ui);
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
             let wrapped = wrap_words(&description, col_w, |line| ts.measure(line, FontStyle::Ui));
+            let summary_wrapped = summary
+                .as_deref()
+                .map(|text| wrap_words(text, col_w, |line| ts.measure(line, FontStyle::Ui)))
+                .unwrap_or_default();
             let label_ws: Vec<f32> = buttons
                 .iter()
                 .map(|b| ts.measure(&b.label, FontStyle::Ui))
                 .collect();
-            (ba, blh, ua, ulh, sa, slh, wrapped, label_ws)
+            (
+                ba,
+                blh,
+                ua,
+                ulh,
+                sa,
+                slh,
+                wrapped,
+                summary_wrapped,
+                label_ws,
+            )
         };
 
         let meta_gap = 8.0 * s;
         let meta_h = small_lh.max(14.0 * s);
         let desc_top_gap = 16.0 * s;
         let desc_step = ui_lh + 4.0 * s;
+        let summary_label_gap = 4.0 * s;
+        let summary_header_h = small_lh + summary_label_gap;
         let btn_h = (ui_lh + 10.0 * s).round();
         let btn_pad_x = 12.0 * s;
         let btn_gap = 10.0 * s;
@@ -966,19 +1014,34 @@ impl App {
         let footer_gap = if footer_h > 0.0 { 20.0 * s } else { 0.0 };
 
         let fixed_h = bold_lh + meta_gap + meta_h + footer_gap + footer_h;
-        let avail_desc_h = (main.h - 2.0 * pad_y - fixed_h - desc_top_gap).max(0.0);
-        let max_desc_lines = if desc_lines.is_empty() {
-            0
+        let has_desc = !desc_lines.is_empty();
+        let has_summary = !summary_lines.is_empty();
+        let text_chrome_h = if has_desc { desc_top_gap } else { 0.0 }
+            + if has_summary {
+                desc_top_gap + summary_header_h
+            } else {
+                0.0
+            };
+        let avail_text_h = (main.h - 2.0 * pad_y - fixed_h - text_chrome_h).max(0.0);
+        let line_capacity = if has_desc || has_summary {
+            (avail_text_h / desc_step).floor() as usize
         } else {
-            (avail_desc_h / desc_step).floor() as usize
+            0
         };
-        let shown_desc = &desc_lines[..desc_lines.len().min(max_desc_lines)];
+        let (desc_n, summary_n) = split_lines(desc_lines.len(), summary_lines.len(), line_capacity);
+        let shown_desc = &desc_lines[..desc_n];
+        let shown_summary = &summary_lines[..summary_n];
         let desc_block_h = if shown_desc.is_empty() {
             0.0
         } else {
             desc_top_gap + shown_desc.len() as f32 * desc_step - 4.0 * s
         };
-        let total_h = fixed_h + desc_block_h;
+        let summary_block_h = if shown_summary.is_empty() {
+            0.0
+        } else {
+            desc_top_gap + summary_header_h + shown_summary.len() as f32 * desc_step - 4.0 * s
+        };
+        let total_h = fixed_h + desc_block_h + summary_block_h;
         let mut y = (main.y + (main.h - total_h) / 2.0)
             .max(main.y + pad_y)
             .round();
@@ -1049,6 +1112,36 @@ impl App {
                         (y + ui_a).round(),
                         FontStyle::Ui,
                         c(t.text_dim),
+                        col_w,
+                    );
+                }
+                y += desc_step;
+            }
+            y -= 4.0 * s;
+        }
+
+        if !shown_summary.is_empty() {
+            y += desc_top_gap;
+            let ts = self.ts();
+            l.text(
+                ts,
+                SUMMARY_LABEL,
+                col_x,
+                (y + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                col_w,
+            );
+            y += summary_header_h;
+            for line in shown_summary {
+                if !line.is_empty() {
+                    l.text(
+                        ts,
+                        line,
+                        col_x,
+                        (y + ui_a).round(),
+                        FontStyle::Ui,
+                        c(t.text),
                         col_w,
                     );
                 }
@@ -1133,9 +1226,9 @@ mod tests {
 
     use super::{
         CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL, ListRow,
-        MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, RowStatusFlags, build_list_rows,
+        MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, READY_LABEL, RowStatusFlags, build_list_rows,
         dashboard_summary, detail_meta, flow_buttons, format_age, is_discarded,
-        list_header_buttons, reveal_range, row_place, task_age, task_detail_buttons,
+        list_header_buttons, reveal_range, row_place, split_lines, task_age, task_detail_buttons,
         task_new_tab_tooltip, task_place, task_row_status, task_status_badge, wrap_words,
     };
     use crate::keys::Keymap;
@@ -1161,40 +1254,93 @@ mod tests {
         let theme = Theme::one_dark();
 
         assert_eq!(
-            task_status_badge(TaskStatus::Pending, Some(AgentStatus::Blocked), &theme),
+            task_status_badge(
+                TaskStatus::Pending,
+                Some(AgentStatus::Blocked),
+                false,
+                &theme
+            ),
             ("necesita input", theme.blocked)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::WithPr, Some(AgentStatus::DoneUnseen), &theme),
+            task_status_badge(
+                TaskStatus::WithPr,
+                Some(AgentStatus::DoneUnseen),
+                false,
+                &theme
+            ),
             ("listo", theme.done)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Active, Some(AgentStatus::Working), &theme),
+            task_status_badge(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                false,
+                &theme
+            ),
             ("trabajando", theme.working)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Active, Some(AgentStatus::Idle), &theme),
+            task_status_badge(TaskStatus::Active, Some(AgentStatus::Idle), false, &theme),
             ("en reposo", theme.idle)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Active, None, &theme),
+            task_status_badge(TaskStatus::Active, None, false, &theme),
             ("en reposo", theme.idle)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::WithPr, Some(AgentStatus::Idle), &theme),
+            task_status_badge(TaskStatus::WithPr, Some(AgentStatus::Idle), false, &theme),
             ("con PR", theme.accent)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::WithPr, None, &theme),
+            task_status_badge(TaskStatus::WithPr, None, false, &theme),
             ("con PR", theme.accent)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Pending, Some(AgentStatus::Idle), &theme),
+            task_status_badge(TaskStatus::Pending, Some(AgentStatus::Idle), false, &theme),
             ("pendiente", theme.text_dim)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Pending, None, &theme),
+            task_status_badge(TaskStatus::Pending, None, false, &theme),
             ("pendiente", theme.text_dim)
+        );
+
+        assert_eq!(
+            task_status_badge(TaskStatus::Active, Some(AgentStatus::Blocked), true, &theme),
+            ("necesita input", theme.blocked)
+        );
+        assert_eq!(
+            task_status_badge(TaskStatus::Active, Some(AgentStatus::Working), true, &theme),
+            ("trabajando", theme.working)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                Some(AgentStatus::DoneUnseen),
+                true,
+                &theme
+            ),
+            (READY_LABEL, theme.done)
+        );
+        assert_eq!(
+            task_status_badge(TaskStatus::Active, Some(AgentStatus::Idle), true, &theme),
+            (READY_LABEL, theme.done)
+        );
+        assert_eq!(
+            task_status_badge(TaskStatus::Active, None, true, &theme),
+            (READY_LABEL, theme.done)
+        );
+        assert_eq!(
+            task_status_badge(TaskStatus::WithPr, None, true, &theme),
+            (READY_LABEL, theme.done)
+        );
+        assert_eq!(
+            task_status_badge(TaskStatus::Closed, None, true, &theme),
+            ("terminada", theme.done)
+        );
+        assert_eq!(
+            task_status_badge(TaskStatus::Closed, Some(AgentStatus::Idle), true, &theme),
+            ("terminada", theme.done)
         );
 
         assert_eq!(
@@ -1318,6 +1464,31 @@ mod tests {
                 &theme
             ),
             (theme.working, "trabajando", theme.working)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Idle),
+                RowStatusFlags {
+                    ready: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.done, READY_LABEL, theme.done)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                None,
+                RowStatusFlags {
+                    missing_worktree: true,
+                    ready: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.blocked, MISSING_WORKTREE_LABEL, theme.blocked)
         );
     }
 
@@ -1486,57 +1657,92 @@ mod tests {
         assert_eq!(dashboard_summary([]), None);
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Active, None),
-                (TaskStatus::Active, Some(AgentStatus::Idle)),
-                (TaskStatus::WithPr, None),
-                (TaskStatus::Closed, None),
-                (TaskStatus::Closed, Some(AgentStatus::Working)),
+                (TaskStatus::Active, None, false),
+                (TaskStatus::Active, Some(AgentStatus::Idle), false),
+                (TaskStatus::WithPr, None, false),
+                (TaskStatus::Closed, None, false),
+                (TaskStatus::Closed, Some(AgentStatus::Working), false),
+                (TaskStatus::Closed, None, true),
             ]),
             None
         );
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Pending, None),
-                (TaskStatus::Active, Some(AgentStatus::Working)),
-                (TaskStatus::Active, Some(AgentStatus::DoneUnseen)),
-                (TaskStatus::Active, Some(AgentStatus::Blocked)),
+                (TaskStatus::Pending, None, false),
+                (TaskStatus::Active, Some(AgentStatus::Working), false),
+                (TaskStatus::Active, Some(AgentStatus::DoneUnseen), false),
+                (TaskStatus::Active, Some(AgentStatus::Blocked), false),
             ])
             .as_deref(),
             Some("1 necesita input · 1 lista · 1 trabajando · 1 pendiente")
         );
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Active, Some(AgentStatus::Blocked)),
-                (TaskStatus::WithPr, Some(AgentStatus::Blocked)),
-                (TaskStatus::Active, Some(AgentStatus::DoneUnseen)),
-                (TaskStatus::Active, Some(AgentStatus::DoneUnseen)),
-                (TaskStatus::Active, Some(AgentStatus::Working)),
-                (TaskStatus::Active, Some(AgentStatus::Working)),
-                (TaskStatus::Active, Some(AgentStatus::Working)),
-                (TaskStatus::Pending, None),
-                (TaskStatus::Pending, Some(AgentStatus::Idle)),
-                (TaskStatus::Pending, None),
-                (TaskStatus::Pending, None),
+                (TaskStatus::Active, Some(AgentStatus::Blocked), false),
+                (TaskStatus::WithPr, Some(AgentStatus::Blocked), false),
+                (TaskStatus::Active, Some(AgentStatus::DoneUnseen), false),
+                (TaskStatus::Active, Some(AgentStatus::DoneUnseen), false),
+                (TaskStatus::Active, Some(AgentStatus::Working), false),
+                (TaskStatus::Active, Some(AgentStatus::Working), false),
+                (TaskStatus::Active, Some(AgentStatus::Working), false),
+                (TaskStatus::Pending, None, false),
+                (TaskStatus::Pending, Some(AgentStatus::Idle), false),
+                (TaskStatus::Pending, None, false),
+                (TaskStatus::Pending, None, false),
             ])
             .as_deref(),
             Some("2 necesitan input · 2 listas · 3 trabajando · 4 pendientes")
         );
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Pending, Some(AgentStatus::Blocked)),
-                (TaskStatus::Pending, None),
+                (TaskStatus::Pending, Some(AgentStatus::Blocked), false),
+                (TaskStatus::Pending, None, false),
             ])
             .as_deref(),
             Some("1 necesita input · 1 pendiente")
         );
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Active, Some(AgentStatus::Working)),
-                (TaskStatus::Active, Some(AgentStatus::Working)),
+                (TaskStatus::Active, Some(AgentStatus::Working), false),
+                (TaskStatus::Active, Some(AgentStatus::Working), false),
             ])
             .as_deref(),
             Some("2 trabajando")
         );
+        assert_eq!(
+            dashboard_summary([
+                (TaskStatus::Active, Some(AgentStatus::Blocked), true),
+                (TaskStatus::Active, Some(AgentStatus::DoneUnseen), true),
+                (TaskStatus::Active, Some(AgentStatus::DoneUnseen), false),
+                (TaskStatus::Active, Some(AgentStatus::Working), true),
+            ])
+            .as_deref(),
+            Some("1 necesita input · 1 para revisar · 1 lista · 1 trabajando")
+        );
+        assert_eq!(
+            dashboard_summary([
+                (TaskStatus::Active, None, true),
+                (TaskStatus::Pending, None, true),
+                (TaskStatus::WithPr, Some(AgentStatus::DoneUnseen), true),
+            ])
+            .as_deref(),
+            Some("3 para revisar")
+        );
+    }
+
+    #[test]
+    fn reparto_de_lineas_prioriza_el_resumen() {
+        assert_eq!(split_lines(2, 3, 10), (2, 3));
+        assert_eq!(split_lines(2, 3, 5), (2, 3));
+        assert_eq!(split_lines(2, 10, 6), (2, 4));
+        assert_eq!(split_lines(0, 10, 6), (0, 6));
+        assert_eq!(split_lines(10, 2, 6), (4, 2));
+        assert_eq!(split_lines(10, 0, 6), (6, 0));
+        assert_eq!(split_lines(10, 10, 6), (3, 3));
+        assert_eq!(split_lines(10, 10, 7), (4, 3));
+        assert_eq!(split_lines(5, 5, 0), (0, 0));
+        assert_eq!(split_lines(5, 5, 1), (1, 0));
+        assert_eq!(split_lines(0, 5, 1), (0, 1));
     }
 
     #[test]
