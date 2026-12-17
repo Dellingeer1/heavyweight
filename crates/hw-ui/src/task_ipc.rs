@@ -56,6 +56,19 @@ fn launch_limit_error(open: usize, max: usize) -> Option<String> {
     })
 }
 
+fn open_agent_tasks<'a>(
+    tasks: impl IntoIterator<Item = &'a Task>,
+    is_launching: impl Fn(TaskId) -> bool,
+) -> usize {
+    let mut preparing = 0;
+    let launched = agent_task_count(tasks.into_iter().inspect(|t| {
+        if t.by_agent && !t.is_launched() && !t.is_closed() && is_launching(t.id) {
+            preparing += 1;
+        }
+    }));
+    launched + preparing
+}
+
 fn wait_settled(
     task: &Task,
     live: Option<AgentStatus>,
@@ -161,8 +174,10 @@ impl App {
         };
 
         if launch {
-            let open =
-                agent_task_count(self.session.workspaces.iter().flat_map(|w| w.tasks.iter()));
+            let open = open_agent_tasks(
+                self.session.workspaces.iter().flat_map(|w| w.tasks.iter()),
+                |id| self.is_launching(id),
+            );
             if let Some(msg) = launch_limit_error(open, self.config.tasks.max_agent_tasks) {
                 return Response::error(msg);
             }
@@ -466,5 +481,48 @@ mod tests {
                 "ya hay 0 tareas abiertas lanzadas por agentes (máximo 0): espera a que la persona las revise"
             )
         );
+    }
+
+    #[test]
+    fn open_agent_tasks_cuenta_lanzadas_y_preparando_sin_duplicar() {
+        let mut pendiente_preparando = tarea(TaskStatus::Pending);
+        pendiente_preparando.id = TaskId(1);
+        pendiente_preparando.by_agent = true;
+
+        let mut pendiente_sin_lanzar = tarea(TaskStatus::Pending);
+        pendiente_sin_lanzar.id = TaskId(2);
+        pendiente_sin_lanzar.by_agent = true;
+
+        let mut activa_y_en_launch = tarea(TaskStatus::Active);
+        activa_y_en_launch.id = TaskId(3);
+        activa_y_en_launch.by_agent = true;
+
+        let mut con_pr = tarea(TaskStatus::WithPr);
+        con_pr.id = TaskId(4);
+        con_pr.by_agent = true;
+
+        let mut cerrada = tarea(TaskStatus::Closed);
+        cerrada.id = TaskId(5);
+        cerrada.by_agent = true;
+
+        let mut humana_preparando = tarea(TaskStatus::Pending);
+        humana_preparando.id = TaskId(6);
+
+        let mut humana_activa = tarea(TaskStatus::Active);
+        humana_activa.id = TaskId(7);
+
+        let tareas = [
+            pendiente_preparando,
+            pendiente_sin_lanzar,
+            activa_y_en_launch,
+            con_pr,
+            cerrada,
+            humana_preparando,
+            humana_activa,
+        ];
+        let count = open_agent_tasks(tareas.iter(), |id| {
+            matches!(id, TaskId(1) | TaskId(3) | TaskId(5) | TaskId(6))
+        });
+        assert_eq!(count, 3);
     }
 }

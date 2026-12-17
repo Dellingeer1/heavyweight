@@ -539,6 +539,7 @@ impl App {
         self.invalidate_all();
         self.schedule_save();
         self.refresh_pr_states();
+        self.check_task_waiters();
     }
 }
 
