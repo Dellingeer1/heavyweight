@@ -45,12 +45,18 @@ impl ResumeInfo {
 }
 
 /// Arma el comando para reanudar el chat descrito por `info`.
-pub fn command(info: &ResumeInfo) -> Option<String> {
-    if info.agent == "claude" && is_session_id(&info.session) {
-        Some(format!("claude --resume {}", info.session))
-    } else {
-        None
+pub fn command(info: &ResumeInfo, instructions: Option<&str>) -> Option<String> {
+    if info.agent != "claude" || !is_session_id(&info.session) {
+        return None;
     }
+    let mut cmd = format!("claude --resume {}", info.session);
+    if let Some(inst) = instructions
+        && !inst.trim().is_empty()
+    {
+        cmd.push_str(" --append-system-prompt ");
+        cmd.push_str(&crate::git::shell_quote(inst));
+    }
+    Some(cmd)
 }
 
 #[cfg(test)]
@@ -96,8 +102,18 @@ mod tests {
     fn arma_comando_de_reanudacion() {
         let info = ResumeInfo::new("claude", VALID_ID, PathBuf::from("/tmp/proyecto")).unwrap();
         assert_eq!(
-            command(&info).as_deref(),
+            command(&info, None).as_deref(),
             Some("claude --resume 550e8400-e29b-41d4-a716-446655440000")
+        );
+        assert_eq!(
+            command(&info, Some("")).as_deref(),
+            Some("claude --resume 550e8400-e29b-41d4-a716-446655440000")
+        );
+        assert_eq!(
+            command(&info, Some("Usa 'hw task done'\nal terminar")).as_deref(),
+            Some(
+                "claude --resume 550e8400-e29b-41d4-a716-446655440000 --append-system-prompt 'Usa '\\''hw task done'\\''\nal terminar'"
+            )
         );
 
         let otro_agente = ResumeInfo {
@@ -105,13 +121,15 @@ mod tests {
             session: VALID_ID.into(),
             cwd: PathBuf::from("/tmp/proyecto"),
         };
-        assert_eq!(command(&otro_agente), None);
+        assert_eq!(command(&otro_agente, None), None);
+        assert_eq!(command(&otro_agente, Some("Regla")), None);
 
         let id_invalido = ResumeInfo {
             agent: "claude".into(),
             session: "abc; rm -rf /".into(),
             cwd: PathBuf::from("/tmp/proyecto"),
         };
-        assert_eq!(command(&id_invalido), None);
+        assert_eq!(command(&id_invalido, None), None);
+        assert_eq!(command(&id_invalido, Some("Regla")), None);
     }
 }

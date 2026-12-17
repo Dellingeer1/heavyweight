@@ -376,9 +376,11 @@ impl App {
         let Some(pane) = self.session.add_task_tab(id, workdir) else {
             return false;
         };
+        let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
         match git::agent_command(
             &self.config.tasks.agent,
             &self.config.tasks.agent_args,
+            Some(git::task_instructions(use_worktree)),
             None,
         ) {
             Some(cmd) => self.launches.set_first_command(pane, cmd),
@@ -625,10 +627,12 @@ impl App {
             self.needs_redraw = true;
             return;
         };
+        let use_worktree = self.session.task(task_id).is_none_or(|t| t.use_worktree);
         let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
         let unsupported_agent = match git::agent_command(
             &self.config.tasks.agent,
             &self.config.tasks.agent_args,
+            Some(git::task_instructions(use_worktree)),
             prompt.as_deref(),
         ) {
             Some(cmd) => {
@@ -676,9 +680,11 @@ impl App {
                 self.needs_redraw = true;
                 return;
             };
+            let use_worktree = self.session.task(task_id).is_none_or(|t| t.use_worktree);
             match git::agent_command(
                 &self.config.tasks.agent,
                 &self.config.tasks.agent_args,
+                Some(git::task_instructions(use_worktree)),
                 None,
             ) {
                 Some(cmd) => {

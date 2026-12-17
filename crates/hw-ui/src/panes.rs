@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::term::test::TermSize;
-use hw_core::{AgentState, PaneId, Rect, paths};
+use hw_core::{AgentState, PaneCtx, PaneId, Rect, TaskId, git, paths};
 use hw_term::{ReactorEvent, SpawnOptions};
 
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
@@ -42,6 +42,17 @@ pub(crate) fn command_owner(
 }
 
 impl App {
+    pub(crate) fn task_of_pane(&self, pane: PaneId) -> Option<TaskId> {
+        let loc = self.session.locate(pane)?;
+        match loc.ctx {
+            PaneCtx::Principal => None,
+            PaneCtx::Task(i) => self.session.workspaces[loc.workspace]
+                .tasks
+                .get(i)
+                .map(|t| t.id),
+        }
+    }
+
     pub(crate) fn next_command_id(&mut self) -> u64 {
         self.next_cmd_id += 1;
         self.next_cmd_id
@@ -66,6 +77,10 @@ impl App {
             }
             return;
         }
+        let resume_instructions = self.task_of_pane(pane).map(|id| {
+            let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
+            git::task_instructions(use_worktree)
+        });
         let (cwd, resume_command) = if self.config.resume_agents
             && let Some(meta) = self.session.pane_meta_mut(pane)
             && let Some(r) = meta.resume.take()
@@ -73,7 +88,7 @@ impl App {
             let fallback = meta.cwd.clone();
             self.schedule_save();
             if r.cwd.is_dir()
-                && let Some(cmd) = hw_core::resume::command(&r)
+                && let Some(cmd) = hw_core::resume::command(&r, resume_instructions)
             {
                 (r.cwd, Some(cmd))
             } else {

@@ -279,7 +279,13 @@ pub(crate) fn pr_step_command(
         PrStep::RemoteUrl => ("git", git::remote_url_args(remote)),
         PrStep::GhCreate => (
             "gh",
-            git::gh_pr_create_args(base_branch(base), branch, title, &pr_body(description)),
+            git::gh_pr_create_args(
+                base_branch(base),
+                branch,
+                title,
+                &pr_body(description),
+                false,
+            ),
         ),
     }
 }

@@ -160,11 +160,44 @@ pub fn task_prompt(title: &str, description: &str) -> String {
     }
 }
 
-pub fn agent_command(agent: &str, extra_args: &str, prompt: Option<&str>) -> Option<String> {
+const TASK_INSTRUCTIONS_OWN_BRANCH: &str = concat!(
+    "Trabajas en una tarea de Heavyweight, la app desde la que la persona lanza agentes y revisa su trabajo. Tienes un worktree y una rama propios. Al lanzar la tarea, la persona te autoriza a hacer commits en esta rama y a abrir su PR en borrador.\n\n",
+    "Cuando el trabajo esté terminado y verificado, en este orden:\n",
+    "1. Haz commit de todo, sin dejar cambios sueltos.\n",
+    "2. Ejecuta `hw task pr --title '<título>' --body '<qué cambia, por qué y cómo lo verificaste>'`. Sube la rama y abre el PR en borrador; si ya existe, solo sube los commits nuevos. Si falla, explica el motivo en tu respuesta.\n",
+    "3. Ejecuta `hw task done --summary '<resumen de una a tres frases>'`.\n\n",
+    "Si después te piden cambios, repite los tres pasos al terminar. Si quedó algo sin resolver o necesitas una decisión, pregunta en lugar de usar `hw task done`. No quites el borrador, no mergees el PR y no borres la rama ni el worktree: eso lo hace la persona.",
+);
+
+const TASK_INSTRUCTIONS_NO_BRANCH: &str = concat!(
+    "Trabajas en una tarea de Heavyweight, la app desde la que la persona lanza agentes y revisa su trabajo. Trabajas en la carpeta del proyecto, sin rama propia, así que `hw task pr` no está disponible.\n\n",
+    "Cuando el trabajo esté terminado y verificado, ejecuta `hw task done --summary '<resumen de una a tres frases>'`. Si después te piden cambios, vuelve a ejecutarlo al terminar. Si quedó algo sin resolver o necesitas una decisión, pregunta en lugar de usarlo.",
+);
+
+pub fn task_instructions(own_branch: bool) -> &'static str {
+    if own_branch {
+        TASK_INSTRUCTIONS_OWN_BRANCH
+    } else {
+        TASK_INSTRUCTIONS_NO_BRANCH
+    }
+}
+
+pub fn agent_command(
+    agent: &str,
+    extra_args: &str,
+    instructions: Option<&str>,
+    prompt: Option<&str>,
+) -> Option<String> {
     if agent != "claude" {
         return None;
     }
     let mut cmd = String::from("claude");
+    if let Some(inst) = instructions
+        && !inst.trim().is_empty()
+    {
+        cmd.push_str(" --append-system-prompt ");
+        cmd.push_str(&shell_quote(inst));
+    }
     let extra = extra_args.trim();
     if !extra.is_empty() {
         cmd.push(' ');
@@ -455,8 +488,14 @@ pub fn parse_untracked_files(out: &str) -> Vec<ChangedFile> {
         .collect()
 }
 
-pub fn gh_pr_create_args(base: &str, head: &str, title: &str, body: &str) -> Vec<String> {
-    vec![
+pub fn gh_pr_create_args(
+    base: &str,
+    head: &str,
+    title: &str,
+    body: &str,
+    draft: bool,
+) -> Vec<String> {
+    let mut args = vec![
         "pr".into(),
         "create".into(),
         "--base".into(),
@@ -467,7 +506,11 @@ pub fn gh_pr_create_args(base: &str, head: &str, title: &str, body: &str) -> Vec
         title.into(),
         "--body".into(),
         body.into(),
-    ]
+    ];
+    if draft {
+        args.push("--draft".into());
+    }
+    args
 }
 
 pub fn has_changes(porcelain: &str) -> bool {
@@ -722,24 +765,65 @@ mod tests {
     #[test]
     fn agent_command_soporta_claude_y_cita_prompt() {
         assert_eq!(
-            agent_command("claude", "--model opus", Some("Arreglar bug")),
+            agent_command("claude", "--model opus", None, Some("Arreglar bug")),
             Some("claude --model opus 'Arreglar bug'".into())
         );
         assert_eq!(
-            agent_command("claude", "", Some("Arreglar bug")),
+            agent_command("claude", "", None, Some("Arreglar bug")),
             Some("claude 'Arreglar bug'".into())
         );
         assert_eq!(
-            agent_command("claude", "   ", Some("it's $(rm -rf /); echo ok\nlinea 2")),
+            agent_command(
+                "claude",
+                "   ",
+                None,
+                Some("it's $(rm -rf /); echo ok\nlinea 2")
+            ),
             Some("claude 'it'\\''s $(rm -rf /); echo ok\nlinea 2'".into())
         );
         assert_eq!(
-            agent_command("claude", "--model opus", None),
+            agent_command("claude", "--model opus", None, None),
             Some("claude --model opus".into())
         );
-        assert_eq!(agent_command("claude", "", None), Some("claude".into()));
-        assert_eq!(agent_command("codex", "--model o3", Some("hola")), None);
-        assert_eq!(agent_command("", "", None), None);
+        assert_eq!(
+            agent_command("claude", "", None, None),
+            Some("claude".into())
+        );
+        assert_eq!(
+            agent_command("claude", "", Some(""), Some("Arreglar bug")),
+            Some("claude 'Arreglar bug'".into())
+        );
+        assert_eq!(
+            agent_command(
+                "claude",
+                "--model opus",
+                Some("Regla 'uno'\nRegla dos"),
+                Some("Arreglar bug")
+            ),
+            Some(
+                "claude --append-system-prompt 'Regla '\\''uno'\\''\nRegla dos' --model opus 'Arreglar bug'"
+                    .into()
+            )
+        );
+        assert_eq!(
+            agent_command("claude", "", Some("Solo instrucciones"), None),
+            Some("claude --append-system-prompt 'Solo instrucciones'".into())
+        );
+        assert_eq!(
+            agent_command("codex", "--model o3", Some("Regla"), Some("hola")),
+            None
+        );
+        assert_eq!(agent_command("", "", None, None), None);
+    }
+
+    #[test]
+    fn task_instructions_incluye_comandos_segun_rama_propia() {
+        let con_rama = task_instructions(true);
+        assert!(con_rama.contains("hw task pr"));
+        assert!(con_rama.contains("hw task done"));
+
+        let sin_rama = task_instructions(false);
+        assert!(sin_rama.contains("hw task done"));
     }
 
     #[test]
@@ -789,7 +873,13 @@ mod tests {
         );
         assert_eq!(remote_url_args("origin"), ["remote", "get-url", "origin"]);
         assert_eq!(
-            gh_pr_create_args("main", "hw/fix", "Arreglar bug", "Detalle del cambio"),
+            gh_pr_create_args(
+                "main",
+                "hw/fix",
+                "Arreglar bug",
+                "Detalle del cambio",
+                false
+            ),
             [
                 "pr",
                 "create",
@@ -801,6 +891,22 @@ mod tests {
                 "Arreglar bug",
                 "--body",
                 "Detalle del cambio",
+            ]
+        );
+        assert_eq!(
+            gh_pr_create_args("main", "hw/fix", "Arreglar bug", "Detalle del cambio", true),
+            [
+                "pr",
+                "create",
+                "--base",
+                "main",
+                "--head",
+                "hw/fix",
+                "--title",
+                "Arreglar bug",
+                "--body",
+                "Detalle del cambio",
+                "--draft",
             ]
         );
     }
