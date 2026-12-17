@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–K). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–M). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -2398,6 +2398,411 @@ PASS: `pgrep` imprime `sin git colgados`, `zombies == 0`, `children` coincide co
 la medición base `M0`, `fds` vuelve a `M0` ±2, `threads <= 8`, `frames == 0` y
 `cpu_pct <= 0.5`.
 
+## Bloque L: Cierre de la tarea por el agente
+
+Prueba los comandos del agente (`hw task pr` y `hw task done`), sus mensajes de
+error, el PR en borrador con actualización posterior, la marca «para revisar» en
+`tasks.json`, el fallo y la demora de `gh` y el reposo. Usa siempre la instancia
+aislada `./scripts/hw-test.sh` con un `gh` simulado que registra en `gh.log` e
+imprime la URL del PR 12, sin tocar ningún repositorio real de GitHub.
+
+### L0 Preparación
+Configura un `gh` simulado y un `zsh` mínimo que lo antepone al `PATH`, inicia
+la instancia aislada con `agent = "ninguno"`, crea un repositorio temporal con
+`origin` bare local, lanza la tarea «Probar PR» y deja `origin` apuntando a una
+URL de GitHub ficticia para lectura y al bare local para push.
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=/tmp/hw-test-fake-$USER
+$H stop; rm -rf $FK; mkdir -p $FK test-results/input
+ln -s "$PWD/target/release/heavyweight" $FK/hw
+cat > $FK/gh <<EOF
+#!/bin/sh
+printf '%s\n' "--- gh" "\$@" >> $FK/gh.log
+if [ -f $FK/lento ]; then sleep 3; fi
+if [ -f $FK/falla ]; then echo "Draft pull requests are not supported in this repository." >&2; exit 1; fi
+if [ -f $FK/creado ]; then echo "a pull request for branch \"x\" into branch \"main\" already exists:" >&2; echo "https://github.com/acme/proj/pull/12" >&2; exit 1; fi
+touch $FK/creado
+echo "https://github.com/acme/proj/pull/12"
+EOF
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' $FK > $FK/zsh
+chmod +x $FK/gh $FK/zsh
+cat > test-results/input/l-config.toml <<EOF
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+scrollback = 5000
+shell = "$FK/zsh"
+
+[tasks]
+agent = "ninguno"
+worktrees_dir = "$D/wt"
+EOF
+$H start --config test-results/input/l-config.toml; sleep 2; $H raise
+mkdir -p $D/fx
+git init -q -b main $D/fx/proj
+printf 'uno\n' > $D/fx/proj/a.txt
+git -C $D/fx/proj add .
+git -C $D/fx/proj -c user.name=qa -c user.email=qa@example.invalid commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git
+git -C $D/fx/proj remote add origin $D/fx/origin.git
+git -C $D/fx/proj push -q -u origin main
+git -C $D/fx/proj config user.name qa
+git -C $D/fx/proj config user.email qa@example.invalid
+$H cli open $D/fx/proj; sleep 1
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Probar PR"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 8
+git -C $D/fx/proj remote set-url origin https://github.com/acme/proj.git
+git -C $D/fx/proj remote set-url --push origin $D/fx/origin.git
+TP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Probar PR"][0])')
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+WT=$D/wt/proj/probar-pr
+$H cli panes
+```
+PASS: la tarea «Probar PR» queda activa en `$WT` con su pane `$TP`, y `$PP`
+pertenece a `proj` fuera de la tarea.
+
+### L1 Errores claros de `hw task`
+Continúa desde L0. Comprueba los rechazos de `hw task pr` sin commits nuevos y
+con cambios sin commitear, `hw task done --pane` fuera de una tarea y un
+subcomando desconocido.
+```sh
+$H cli task pr --pane $TP || true
+echo cambio >> $WT/a.txt
+$H cli task pr --pane $TP || true
+$H cli task done --pane $PP || true
+rc=0; $H cli task nada || rc=$?; echo "codigo=$rc"
+```
+PASS: sin commits nuevos responde `La rama no tiene commits nuevos respecto de origin/main`; con cambios sin commitear responde `Hay cambios sin commitear: haz commit antes de abrir el PR`; fuera de una tarea responde `este pane no pertenece a una tarea`; `hw task nada` imprime la ayuda y termina con `codigo=2`.
+
+### L2 PR en borrador con título con `ñ` y cuerpo de varias líneas
+Continúa desde L1 (commitea el cambio pendiente en `$WT`).
+```sh
+git -C $WT add a.txt
+git -C $WT commit -q -m "feat: agregar cambio"
+$H cli task pr --pane $TP --title "Añadir prueba de PR" --body $'Primera línea con ñ.\nSegunda línea del cuerpo.'
+sleep 3
+cat $FK/gh.log
+git --git-dir=$D/fx/origin.git branch --list 'hw/*'
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(t["title"], t["status"], t.get("pr")) for p in d["projects"] for t in p["tasks"]])' $D/cfg/heavyweight/tasks.json
+```
+PASS: la salida es `PR #12 en borrador: https://github.com/acme/proj/pull/12`;
+`$FK/gh.log` muestra `create`, `--draft`, `--title` con `Añadir prueba de PR`
+y el cuerpo de dos líneas; `origin.git` tiene la rama `hw/probar-pr`; y
+`tasks.json` muestra la tarea en estado `with_pr` con `number: 12` y la URL del PR.
+
+### L3 Segundo commit y actualización del PR
+Continúa desde L2. Agrega un commit más y vuelve a ejecutar `hw task pr`.
+```sh
+printf 'dos\n' > $WT/b.txt
+git -C $WT add b.txt
+git -C $WT commit -q -m "feat: segundo commit"
+$H cli task pr --pane $TP
+grep -cx 'create' $FK/gh.log
+test "$(git -C $WT rev-parse HEAD)" = "$(git --git-dir=$D/fx/origin.git rev-parse refs/heads/hw/probar-pr)" && echo "push ok"
+```
+PASS: responde `PR #12 actualizado con los commits nuevos: https://github.com/acme/proj/pull/12`,
+`grep -cx 'create' $FK/gh.log` devuelve `1` (sin segunda llamada a `gh pr create`),
+y la rama en `origin.git` coincide con el último commit de `$WT`.
+
+### L4 `hw task done --summary` y conservación de la marca
+Continúa desde L3. Con `sleep 900` corriendo en `$TP` para que `$H cli report`
+se aplique al proceso en primer plano, verifica que `working → done → blocked → working → idle`
+conserva `ready` y que el siguiente `idle → working` la quita manteniendo `summary`.
+```sh
+$H run $TP 'sleep 900'; sleep 0.5
+$H cli report --pane $TP --state working --agent claude; sleep 0.5
+$H cli task done --pane $TP --summary "Cambios listos y probados."
+sleep 3
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(t["title"], bool(t.get("ready")), t.get("summary")) for p in d["projects"] for t in p["tasks"] if t["title"]=="Probar PR"])' $D/cfg/heavyweight/tasks.json
+
+$H cli report --pane $TP --state blocked --agent claude; sleep 0.5
+$H cli report --pane $TP --state working --agent claude; sleep 0.5
+$H cli report --pane $TP --state idle --agent claude; sleep 3
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(t["title"], bool(t.get("ready")), t.get("summary")) for p in d["projects"] for t in p["tasks"] if t["title"]=="Probar PR"])' $D/cfg/heavyweight/tasks.json
+
+$H cli report --pane $TP --state working --agent claude; sleep 3
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(t["title"], t.get("ready"), t.get("summary")) for p in d["projects"] for t in p["tasks"] if t["title"]=="Probar PR"])' $D/cfg/heavyweight/tasks.json
+$H cli send --pane $TP $'\x03'; sleep 1.5
+```
+PASS: tras `task done`, `tasks.json` muestra `ready` definido (`True`) y
+`summary` igual a `"Cambios listos y probados."`; tras `blocked → working → idle`,
+`ready` sigue en `True`; tras `idle → working`, `ready` pasa a `None` y
+`summary` se conserva.
+
+### L5 Error de `gh` al crear el PR
+Continúa desde L4. Crea una segunda tarea (sin PR todavía) y simula un fallo
+de `gh pr create` por repositorio sin soporte de borradores.
+```sh
+git -C $D/fx/proj remote set-url origin $D/fx/origin.git
+git -C $D/fx/proj config --unset remote.origin.pushurl || true
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Sin borrador"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 8
+git -C $D/fx/proj remote set-url origin https://github.com/acme/proj.git
+git -C $D/fx/proj remote set-url --push origin $D/fx/origin.git
+TP2=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Sin borrador"][0])')
+printf 'uno\n' > $D/wt/proj/sin-borrador/f.txt
+git -C $D/wt/proj/sin-borrador add f.txt
+git -C $D/wt/proj/sin-borrador commit -q -m "feat: cambio sin borrador"
+touch $FK/falla
+rc=0; $H cli task pr --pane $TP2 || rc=$?; echo "codigo=$rc"
+git --git-dir=$D/fx/origin.git branch --list 'hw/sin-borrador'
+rm -f $FK/falla
+```
+PASS: responde `hw: rama hw/sin-borrador subida, pero gh no pudo abrir el PR: Draft pull requests are not supported in this repository.` con `codigo=1`, y la rama `hw/sin-borrador` queda subida en `origin.git`.
+
+### L6 Cliente cortado mientras `gh` tarda 3 s
+Continúa desde L5 sobre «Sin borrador» (`$TP2`, que todavía no tiene PR).
+Corta el cliente tras 1 s con `perl` mientras `gh` demora 3 s y verifica que la
+app sigue respondiendo y completa el registro del PR.
+```sh
+rm -f $FK/creado $FK/falla
+touch $FK/lento
+perl -e 'alarm 1; exec @ARGV' $H cli task pr --pane $TP2 || true
+sleep 4
+$H cli ping
+sleep 2
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(t["title"], t["status"], t.get("pr")) for p in d["projects"] for t in p["tasks"] if t["title"]=="Sin borrador"])' $D/cfg/heavyweight/tasks.json
+rm -f $FK/lento
+```
+PASS: 4 s después del corte, `$H cli ping` responde sin demora y `tasks.json`
+muestra «Sin borrador» en estado `with_pr` con el PR `#12`.
+
+### L7 Reposo con tarea para revisar y visor abierto
+Continúa desde L6. Marca «Sin borrador» para revisar, abre el visor con la
+ventana visible y mide el reposo.
+```sh
+$H cli task done --pane $TP2 --summary "PR listo para revisar."
+$H raise; $H cli key cmd+shift+v; sleep 2
+for i in 1 2 3; do $H metrics 10; done
+$H stop; rm -rf $FK
+```
+PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `zombies == 0`, `occluded == false`.
+
+## Bloque M: Estado del PR, aprobar y mergear
+
+Prueba la consulta del estado del PR, los bloqueos antes de mergear, el squash
+merge desde la lista y desde el visor (`M`), la limpieza de rama tras mergear
+en la app o en la web (`c c`) y la cola de merge. El `gh` simulado lleva su
+propio estado por PR; **nunca uses un repositorio real de GitHub**. Los avisos
+de la UI se leen en el log con `$H log 400 | grep aviso`.
+
+### M0 Preparación
+Configura un `gh` simulado con estado por PR (`OPEN`/`MERGED`, `draft`, `checks`
+y `cola`), inicia la instancia aislada y define las funciones auxiliares en el
+shell actual. Como `⌘L` alterna entre la lista de tareas y las terminales,
+`lista` enfoca primero un pane del proyecto fuera de toda tarea para garantizar
+que `cmd+l` abra la lista.
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=/tmp/hw-test-fake-$USER
+$H stop; rm -rf $FK; mkdir -p $FK test-results/input
+ln -s "$PWD/target/release/heavyweight" $FK/hw
+cat > $FK/gh <<EOF
+#!/usr/bin/python3 -I
+import sys, subprocess, json, os
+FK="$FK"; G="$D/fx/origin.git"; a=sys.argv[1:]
+def rd(n, d=""):
+    try: return open(f"{FK}/{n}").read().strip()
+    except FileNotFoundError: return d
+def wr(n, v): open(f"{FK}/{n}","w").write(v)
+if a[:1]!=["pr"]: sys.exit(1)
+open(f"{FK}/gh.log","a").write(" ".join(a[:3])+(" "+" ".join(a[3:]) if a[1] in("merge","ready") else "")+"\n")
+if a[1]=="create":
+    n=rd("n","10"); n=str(int(n)+1); wr("n",n); wr(f"rama{n}", a[a.index("--head")+1]); wr(f"estado{n}","OPEN"); wr(f"draft{n}","1" if "--draft" in a else "0")
+    print(f"https://github.com/acme/proj/pull/{n}"); sys.exit(0)
+n=a[2].rsplit("/",1)[1]
+head=rd(f"head{n}") or subprocess.run(["git","--git-dir",G,"rev-parse","refs/heads/"+rd(f"rama{n}")],capture_output=True,text=True).stdout.strip()
+if a[1]=="view":
+    c=rd(f"checks{n}","SUCCESS"); roll=[{"__typename":"CheckRun","name":"ci","workflowName":"CI","status":"IN_PROGRESS" if c=="PENDING" else "COMPLETED","conclusion":"" if c=="PENDING" else c,"startedAt":"2026-12-17T00:00:00Z"}]
+    print(json.dumps({"state":rd(f"estado{n}"),"isDraft":rd(f"draft{n}")=="1","reviewDecision":"","mergeable":"MERGEABLE","statusCheckRollup":roll,"headRefOid":head}))
+elif a[1]=="ready": wr(f"draft{n}","0")
+elif a[1]=="merge":
+    if rd(f"draft{n}")=="1" or a[a.index("--match-head-commit")+1]!=head: print("no se puede mergear", file=sys.stderr); sys.exit(1)
+    if rd("cola"): sys.exit(0)
+    wr(f"head{n}",head); wr(f"estado{n}","MERGED")
+EOF
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' $FK > $FK/zsh
+chmod +x $FK/gh $FK/zsh
+cat > test-results/input/m-config.toml <<EOF
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+shell = "$FK/zsh"
+
+[tasks]
+agent = "ninguno"
+worktrees_dir = "$D/wt"
+EOF
+$H start --config test-results/input/m-config.toml; sleep 2; $H raise
+mkdir -p $D/fx; P=$D/fx/proj
+git init -q -b main $P; printf 'uno\n' > $P/a.txt
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git
+git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
+$H cli open $P; sleep 1
+
+lista() {
+  PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+  $H cli focus --pane $PP; sleep 0.3; $H cli key cmd+l
+}
+nueva() {
+  git -C $P remote set-url origin $D/fx/origin.git
+  git -C $P config --unset remote.origin.pushurl || true
+  lista; sleep 0.4
+  $H cli key n; $H cli type "$1"; $H cli key enter; sleep 0.5
+  $H cli key l; sleep 6
+  W=$D/wt/proj/$2; echo "$2" > $W/$2.txt
+  git -C $W add .; git -C $W commit -q -m "feat: $2"
+  git -C $P remote set-url origin https://github.com/acme/proj.git
+  git -C $P remote set-url --push origin $D/fx/origin.git
+  T=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")==sys.argv[1]][0])' "$1")
+  $H cli task pr --pane $T --title "$1"; sleep 1
+  lista; sleep 1.2
+}
+mm() { $H cli key M; sleep 0.4; $H cli key M; sleep ${1:-3}; }
+estado() {
+  sleep 2.5
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("  ", [(t["title"],t["status"],t.get("outcome")) for p in d["projects"] for t in p["tasks"]])' $D/cfg/heavyweight/tasks.json
+  echo "   worktrees: $(ls $D/wt/proj | tr '\n' ' ')· ramas: $(git -C $P branch --format='%(refname:short)' | tr '\n' ' ')· merges: $(grep -c '^pr merge' $FK/gh.log || true)"
+}
+sha() { git --git-dir=$D/fx/origin.git rev-parse refs/heads/$1; }
+```
+PASS: la instancia queda lista con `proj` abierto y las funciones `lista`, `nueva`, `mm`, `estado` y `sha` definidas.
+
+### M1 Checks en curso
+Continúa desde M0. Crea «Uno» con PR en borrador y simula checks en curso (`PENDING`).
+```sh
+nueva "Uno" uno; N=$(cat $FK/n)
+echo PENDING > $FK/checks$N
+mm
+$H snapshot m1-checks-en-curso
+$H log 400 | grep aviso
+estado
+```
+PASS: no mergea; el log registra `aviso: Las comprobaciones del PR siguen en curso`;
+`estado` mantiene `('Uno', 'with_pr', None)`, el worktree `uno`, la rama `hw/uno` y `merges: 0`.
+
+### M2 Cambios sin commitear
+Continúa desde M1. Pasa los checks a `SUCCESS` y deja un cambio sin commitear.
+```sh
+echo SUCCESS > $FK/checks$N
+echo x >> $D/wt/proj/uno/uno.txt
+mm
+$H log 400 | grep aviso
+estado
+```
+PASS: no mergea; el log registra `aviso: Hay cambios sin commitear: pide al agente que los suba al PR`;
+`estado` mantiene `('Uno', 'with_pr', None)`, `uno`, `hw/uno` y `merges: 0`.
+
+### M3 Commit local sin subir
+Continúa desde M2. Commitea el cambio en `$D/wt/proj/uno` sin hacer push.
+```sh
+git -C $D/wt/proj/uno commit -q -a -m "fix: local"
+mm
+$H log 400 | grep aviso
+estado
+```
+PASS: no mergea; el log registra `aviso: La rama local y el PR no coinciden: pide al agente que suba sus commits`;
+`estado` mantiene `('Uno', 'with_pr', None)`, `uno`, `hw/uno` y `merges: 0`.
+
+### M4 Todo listo: squash merge desde la lista
+Continúa desde M3. Sube el commit con `hw task pr` y confirma con `M` `M`.
+```sh
+$H cli task pr --pane $T; sleep 1
+mm 6
+estado
+tail -5 $FK/gh.log
+$H log 400 | grep aviso
+```
+PASS: `gh.log` registra `pr ready` y `pr merge … --squash --match-head-commit <commit>`;
+`estado` muestra `('Uno', 'closed', 'done')`, sin worktree `uno` ni rama local `hw/uno` y con `merges: 1`;
+el log registra `aviso: PR #11 mergeado`.
+
+### M5 Mergeado en la web y `c c`
+Continúa desde M4. Crea «Dos», simula que el PR se mergeó en GitHub (`MERGED`)
+y fuerza la reconsulta con `hw task pr` (sin esperar 60 s) antes de pulsar `c c`.
+```sh
+nueva "Dos" dos; N=$(cat $FK/n)
+sha hw/dos > $FK/head$N; echo MERGED > $FK/estado$N
+$H cli task pr --pane $T >/dev/null; sleep 1.5
+$H cli key c; sleep 0.4; $H cli key c; sleep 3
+estado
+$H log 400 | grep aviso
+```
+PASS: `estado` muestra `('Dos', 'closed', 'done')`, sin worktree `dos` ni rama
+local `hw/dos` (la rama local se borra al figurar el PR mergeado), y el log
+confirma `c otra vez para terminar «Dos» (quita el worktree y la rama local, ya mergeada)`.
+
+### M6 Mergeado en la web con un commit local de más
+Continúa desde M5. Crea «Tres», marca el PR como `MERGED` en el commit subido,
+agrega un commit local vacío en el worktree y termina con `c c`.
+```sh
+nueva "Tres" tres; N=$(cat $FK/n)
+sha hw/tres > $FK/head$N; echo MERGED > $FK/estado$N
+$H cli task pr --pane $T >/dev/null; sleep 1.5
+git -C $D/wt/proj/tres commit -q --allow-empty -m "fix: extra"
+$H cli key c; sleep 0.4; $H cli key c; sleep 3
+estado
+$H log 400 | grep -E "aviso|rama local"
+```
+PASS: «Tres» queda `closed`/`done` sin worktree `tres`, pero la rama local
+`hw/tres` se conserva en `$P` y el log registra `no se pudo borrar la rama local`.
+
+### M7 Cola de merge
+Continúa desde M6. Crea «Cuatro» y activa `$FK/cola` para que `gh pr merge`
+acepte la orden pero el PR siga `OPEN`.
+```sh
+nueva "Cuatro" cuatro; N=$(cat $FK/n)
+echo 1 > $FK/cola
+mm 5
+rm $FK/cola
+$H log 400 | grep aviso
+estado
+```
+PASS: el log registra `aviso: GitHub dejó el PR #… en cola: la tarea sigue abierta`,
+y «Cuatro» sigue abierta (`with_pr`) con su worktree y rama.
+
+### M8 Checks fallidos
+Continúa desde M7 sobre «Cuatro» (ya sin borrador tras M7). Marca `FAILURE` en
+los checks, actualiza el estado con `hw task pr` e intenta mergear con `M` `M`.
+```sh
+echo 0 > $FK/draft$N; echo FAILURE > $FK/checks$N
+$H cli task pr --pane $T >/dev/null; sleep 1.5
+mm 3
+$H log 400 | grep aviso
+estado
+```
+PASS: no mergea; el log registra `aviso: Las comprobaciones del PR fallaron`,
+y «Cuatro» sigue abierta (`with_pr`) con su worktree, su rama y sin nuevo `pr merge`.
+
+### M9 Merge desde el visor con `M`
+Continúa desde M8. Crea «Arreglar foco», márcala para revisar, abre el visor
+con `v` y confirma el merge con `M` `M` dentro del visor.
+```sh
+nueva "Arreglar foco" arreglar-foco
+$H cli task done --pane $T --summary "Arreglé el foco y pasaron los tests."
+$H cli key v; sleep 1.5; $H snapshot m9-visor
+$H cli key M; sleep 0.4; $H cli key M; sleep 5
+estado
+$H log 400 | grep aviso
+$H snapshot m9-fin
+```
+PASS: `m9-visor` muestra el diff con el resumen de cierre; tras `M` `M`,
+`estado` muestra `('Arreglar foco', 'closed', 'done')`, sin worktree
+`arreglar-foco` ni rama `hw/arreglar-foco`, con un merge más en `gh.log` y
+`aviso: PR #… mergeado` en el log.
+
+### M10 Reposo
+Continúa desde M9 con la ventana visible.
+```sh
+$H raise; sleep 1
+for i in 1 2 3; do $H metrics 10; done
+$H stop; rm -rf $FK
+```
+PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `zombies == 0`.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -2464,6 +2869,8 @@ ejecutar; explicar por qué) y **OBS**.
 | I | Escala | ~35 min |
 | J | Tareas: lista, lanzar, PR, terminar, ciclos, detalle, worktree faltante, panel, sin worktree, historial, vista global, navegación y persistencia | ~45 min |
 | K | Visor de cambios: reposo, contenido, navegación, visto, comentarios, envío, repo grande y recursos | ~25 min |
+| L | Cierre de la tarea por el agente: `hw task pr`, `hw task done`, errores, cliente cortado y reposo | ~10 min |
+| M | Estado del PR, aprobar y mergear: bloqueos, squash merge, rama tras merge, cola de merge, visor y reposo | ~10 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
