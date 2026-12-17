@@ -404,7 +404,7 @@ fn sorted_workspace_tasks<'a>(
             .map(|t| (t, None))
             .collect()
     } else {
-        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, status(t))))
+        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, status(t), None)))
     }
 }
 

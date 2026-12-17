@@ -13,6 +13,7 @@ pub mod model;
 pub mod note;
 pub mod paths;
 pub mod persist;
+pub mod pr;
 pub mod resume;
 pub mod task;
 pub mod theme;
@@ -25,6 +26,7 @@ pub use model::{
     project_root,
 };
 pub use note::{NoteSide, ReviewNote, notes_message};
+pub use pr::{PrChecks, PrNeed, PrPhase, PrStatus};
 pub use task::{
     PrInfo, ProjectTasks, Task, TaskId, TaskOutcome, TaskStatus, TasksStore, WorkspaceView,
     list_rank, sort_finished, sort_for_list,

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::AgentStatus;
 use crate::model::{Tab, TabId, WorkspaceId};
 use crate::note::{MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NoteSide, ReviewNote};
+use crate::pr::PrNeed;
 
 pub const DEFAULT_BASE: &str = "origin/main";
 pub const MAX_SUMMARY_CHARS: usize = 2000;
@@ -256,31 +257,51 @@ impl Default for TasksStore {
     }
 }
 
-pub fn list_rank(status: TaskStatus, live: Option<AgentStatus>, ready: bool) -> Option<u8> {
+pub fn list_rank(
+    status: TaskStatus,
+    live: Option<AgentStatus>,
+    ready: bool,
+    need: Option<PrNeed>,
+) -> Option<u8> {
     if status == TaskStatus::Closed {
         return None;
     }
+    if live == Some(AgentStatus::Blocked) {
+        return Some(0);
+    }
+    if live != Some(AgentStatus::Working) {
+        if ready {
+            return Some(1);
+        }
+        if let Some(need) = need {
+            return Some(match need {
+                PrNeed::ChecksFailed => 2,
+                PrNeed::ChangesRequested => 3,
+                PrNeed::Conflict => 4,
+                PrNeed::Merged => 5,
+            });
+        }
+    }
     Some(match live {
-        Some(AgentStatus::Blocked) => 0,
-        _ if ready && live != Some(AgentStatus::Working) => 1,
-        Some(AgentStatus::DoneUnseen) => 2,
-        Some(AgentStatus::Working) => 3,
+        Some(AgentStatus::DoneUnseen) => 6,
+        Some(AgentStatus::Working) => 7,
         Some(AgentStatus::Idle) | None => match status {
-            TaskStatus::Active => 4,
-            TaskStatus::WithPr => 5,
-            TaskStatus::Pending => 6,
+            TaskStatus::Active => 8,
+            TaskStatus::WithPr => 9,
+            TaskStatus::Pending => 10,
             TaskStatus::Closed => unreachable!(),
         },
+        Some(AgentStatus::Blocked) => unreachable!(),
     })
 }
 
 pub fn sort_for_list<'a>(
-    items: impl IntoIterator<Item = (&'a Task, Option<AgentStatus>)>,
+    items: impl IntoIterator<Item = (&'a Task, Option<AgentStatus>, Option<PrNeed>)>,
 ) -> Vec<(&'a Task, Option<AgentStatus>)> {
     let mut ranked: Vec<(u8, u64, TaskId, &'a Task, Option<AgentStatus>)> = items
         .into_iter()
-        .filter_map(|(task, live)| {
-            let rank = list_rank(task.status, live, task.ready.is_some())?;
+        .filter_map(|(task, live, need)| {
+            let rank = list_rank(task.status, live, task.ready.is_some(), need)?;
             Some((rank, task.created, task.id, task, live))
         })
         .collect();
@@ -378,65 +399,124 @@ mod tests {
     }
 
     #[test]
-    fn list_rank_por_estado_y_agente() {
-        assert_eq!(list_rank(TaskStatus::Closed, None, false), None);
+    fn list_rank_por_estado_agente_y_pr() {
+        assert_eq!(list_rank(TaskStatus::Closed, None, false, None), None);
         assert_eq!(
-            list_rank(TaskStatus::Closed, Some(AgentStatus::Blocked), false),
+            list_rank(
+                TaskStatus::Closed,
+                Some(AgentStatus::Blocked),
+                false,
+                Some(PrNeed::ChecksFailed)
+            ),
             None
         );
         assert_eq!(
-            list_rank(TaskStatus::Closed, Some(AgentStatus::Working), false),
+            list_rank(TaskStatus::Closed, Some(AgentStatus::Working), false, None),
             None
         );
-        assert_eq!(list_rank(TaskStatus::Closed, None, true), None);
+        assert_eq!(list_rank(TaskStatus::Closed, None, true, None), None);
         assert_eq!(
-            list_rank(TaskStatus::Closed, Some(AgentStatus::Idle), true),
+            list_rank(TaskStatus::Closed, Some(AgentStatus::Idle), true, None),
             None
         );
         assert_eq!(
-            list_rank(TaskStatus::Pending, Some(AgentStatus::Blocked), false),
+            list_rank(TaskStatus::Pending, Some(AgentStatus::Blocked), false, None),
             Some(0)
         );
         assert_eq!(
-            list_rank(TaskStatus::Active, Some(AgentStatus::Blocked), true),
+            list_rank(
+                TaskStatus::Active,
+                Some(AgentStatus::Blocked),
+                true,
+                Some(PrNeed::ChecksFailed)
+            ),
             Some(0)
         );
         assert_eq!(
-            list_rank(TaskStatus::Active, Some(AgentStatus::Idle), true),
-            Some(1)
-        );
-        assert_eq!(list_rank(TaskStatus::WithPr, None, true), Some(1));
-        assert_eq!(
-            list_rank(TaskStatus::Pending, Some(AgentStatus::DoneUnseen), true),
+            list_rank(TaskStatus::Active, Some(AgentStatus::Idle), true, None),
             Some(1)
         );
         assert_eq!(
-            list_rank(TaskStatus::WithPr, Some(AgentStatus::DoneUnseen), false),
+            list_rank(TaskStatus::WithPr, None, true, Some(PrNeed::ChecksFailed)),
+            Some(1)
+        );
+        assert_eq!(
+            list_rank(
+                TaskStatus::Pending,
+                Some(AgentStatus::DoneUnseen),
+                true,
+                None
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            list_rank(
+                TaskStatus::WithPr,
+                Some(AgentStatus::DoneUnseen),
+                false,
+                Some(PrNeed::ChecksFailed)
+            ),
             Some(2)
         );
         assert_eq!(
-            list_rank(TaskStatus::Active, Some(AgentStatus::Working), false),
+            list_rank(
+                TaskStatus::WithPr,
+                Some(AgentStatus::Idle),
+                false,
+                Some(PrNeed::ChangesRequested)
+            ),
             Some(3)
         );
         assert_eq!(
-            list_rank(TaskStatus::Active, Some(AgentStatus::Working), true),
-            Some(3)
-        );
-        assert_eq!(
-            list_rank(TaskStatus::Active, Some(AgentStatus::Idle), false),
+            list_rank(TaskStatus::WithPr, None, false, Some(PrNeed::Conflict)),
             Some(4)
         );
-        assert_eq!(list_rank(TaskStatus::Active, None, false), Some(4));
         assert_eq!(
-            list_rank(TaskStatus::WithPr, Some(AgentStatus::Idle), false),
+            list_rank(
+                TaskStatus::WithPr,
+                Some(AgentStatus::DoneUnseen),
+                false,
+                Some(PrNeed::Merged)
+            ),
             Some(5)
         );
-        assert_eq!(list_rank(TaskStatus::WithPr, None, false), Some(5));
         assert_eq!(
-            list_rank(TaskStatus::Pending, Some(AgentStatus::Idle), false),
+            list_rank(
+                TaskStatus::WithPr,
+                Some(AgentStatus::DoneUnseen),
+                false,
+                None
+            ),
             Some(6)
         );
-        assert_eq!(list_rank(TaskStatus::Pending, None, false), Some(6));
+        assert_eq!(
+            list_rank(TaskStatus::Active, Some(AgentStatus::Working), false, None),
+            Some(7)
+        );
+        assert_eq!(
+            list_rank(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                true,
+                Some(PrNeed::ChecksFailed)
+            ),
+            Some(7)
+        );
+        assert_eq!(
+            list_rank(TaskStatus::Active, Some(AgentStatus::Idle), false, None),
+            Some(8)
+        );
+        assert_eq!(list_rank(TaskStatus::Active, None, false, None), Some(8));
+        assert_eq!(
+            list_rank(TaskStatus::WithPr, Some(AgentStatus::Idle), false, None),
+            Some(9)
+        );
+        assert_eq!(list_rank(TaskStatus::WithPr, None, false, None), Some(9));
+        assert_eq!(
+            list_rank(TaskStatus::Pending, Some(AgentStatus::Idle), false, None),
+            Some(10)
+        );
+        assert_eq!(list_rank(TaskStatus::Pending, None, false, None), Some(10));
     }
 
     #[test]
@@ -452,18 +532,42 @@ mod tests {
         let mut t_ready = make_task(9, TaskStatus::Active, 999);
         t_ready.mark_ready(Some("ok"), 50);
         let t_blocked = make_task(8, TaskStatus::WithPr, 999);
+        let t_pr_failed = make_task(11, TaskStatus::WithPr, 999);
+        let t_pr_changes = make_task(12, TaskStatus::WithPr, 999);
+        let t_pr_conflict = make_task(13, TaskStatus::WithPr, 999);
+        let t_pr_merged = make_task(14, TaskStatus::WithPr, 999);
 
         let ordered = sort_for_list([
-            (&t_pending_b, None),
-            (&t_closed, Some(AgentStatus::Blocked)),
-            (&t_with_pr, None),
-            (&t_working, Some(AgentStatus::Working)),
-            (&t_pending_a, None),
-            (&t_blocked, Some(AgentStatus::Blocked)),
-            (&t_active, Some(AgentStatus::Idle)),
-            (&t_done, Some(AgentStatus::DoneUnseen)),
-            (&t_ready, Some(AgentStatus::Idle)),
-            (&t_pending_old, None),
+            (&t_pending_b, None, None),
+            (
+                &t_closed,
+                Some(AgentStatus::Blocked),
+                Some(PrNeed::ChecksFailed),
+            ),
+            (&t_with_pr, None, None),
+            (
+                &t_working,
+                Some(AgentStatus::Working),
+                Some(PrNeed::ChecksFailed),
+            ),
+            (&t_pending_a, None, None),
+            (&t_pr_merged, None, Some(PrNeed::Merged)),
+            (&t_blocked, Some(AgentStatus::Blocked), None),
+            (
+                &t_pr_conflict,
+                Some(AgentStatus::Idle),
+                Some(PrNeed::Conflict),
+            ),
+            (&t_active, Some(AgentStatus::Idle), None),
+            (&t_done, Some(AgentStatus::DoneUnseen), None),
+            (&t_pr_changes, None, Some(PrNeed::ChangesRequested)),
+            (&t_ready, Some(AgentStatus::Idle), None),
+            (
+                &t_pr_failed,
+                Some(AgentStatus::DoneUnseen),
+                Some(PrNeed::ChecksFailed),
+            ),
+            (&t_pending_old, None, None),
         ]);
 
         let ids: Vec<(TaskId, Option<AgentStatus>)> =
@@ -473,6 +577,10 @@ mod tests {
             vec![
                 (TaskId(8), Some(AgentStatus::Blocked)),
                 (TaskId(9), Some(AgentStatus::Idle)),
+                (TaskId(11), Some(AgentStatus::DoneUnseen)),
+                (TaskId(12), None),
+                (TaskId(13), Some(AgentStatus::Idle)),
+                (TaskId(14), None),
                 (TaskId(7), Some(AgentStatus::DoneUnseen)),
                 (TaskId(6), Some(AgentStatus::Working)),
                 (TaskId(5), Some(AgentStatus::Idle)),
