@@ -22,6 +22,7 @@ mod note_send;
 mod panes;
 mod places;
 mod png;
+mod pr_status;
 mod review;
 mod review_rows;
 mod session_io;
@@ -68,6 +69,7 @@ use crate::mouse::{LinkHover, Press};
 use crate::nav::NavMode;
 use crate::note_editor::NoteEditor;
 use crate::places::Places;
+use crate::pr_status::PrStates;
 use crate::review::{ReviewState, SeenFiles};
 use crate::session_io::mtime;
 use crate::settings::SettingsModal;
@@ -197,6 +199,7 @@ pub struct App {
     pub(crate) next_cmd_id: u64,
     pub(crate) launches: Launches,
     pub(crate) pr_ops: PrOps,
+    pub(crate) pr_states: PrStates,
     pub(crate) close_ops: CloseOps,
     pub(crate) review: Option<ReviewState>,
     pub(crate) review_seen: HashMap<TaskId, SeenFiles>,
@@ -329,6 +332,7 @@ pub fn run(
         next_cmd_id: 0,
         launches: Launches::default(),
         pr_ops: PrOps::default(),
+        pr_states: PrStates::default(),
         close_ops: CloseOps::default(),
         review: None,
         review_seen: HashMap::new(),

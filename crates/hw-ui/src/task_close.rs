@@ -637,6 +637,7 @@ impl App {
             task.main_tab = None;
         }
         self.places.forget_task(id);
+        self.pr_states.forget(id);
         self.update_badge();
         self.after_layout_change();
         self.schedule_save();
@@ -839,6 +840,7 @@ impl App {
                         {
                             self.toast(format!("PR #{number} en borrador: {title}"));
                         }
+                        self.recheck_pr(task_id);
                     }
                     PrDone::Updated { number, url } => {
                         self.pr_result(
@@ -851,6 +853,7 @@ impl App {
                                 updated: true,
                             },
                         );
+                        self.recheck_pr(task_id);
                     }
                     PrDone::OpenCompare(url) => {
                         if state.client.is_none() {

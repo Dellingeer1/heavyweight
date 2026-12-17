@@ -19,6 +19,7 @@ pub(crate) enum CommandOwner {
     Pr,
     Close,
     Review,
+    PrStatus,
     None,
 }
 
@@ -27,6 +28,7 @@ pub(crate) fn command_owner(
     in_pr: bool,
     in_close: bool,
     in_review: bool,
+    in_pr_status: bool,
 ) -> CommandOwner {
     if in_launch {
         CommandOwner::Launch
@@ -36,6 +38,8 @@ pub(crate) fn command_owner(
         CommandOwner::Close
     } else if in_review {
         CommandOwner::Review
+    } else if in_pr_status {
+        CommandOwner::PrStatus
     } else {
         CommandOwner::None
     }
@@ -270,6 +274,7 @@ impl App {
                         self.pr_ops.has_command(id),
                         self.close_ops.has_command(id),
                         self.review.as_ref().is_some_and(|r| r.has_command(id)),
+                        self.pr_states.has_command(id),
                     ) {
                         CommandOwner::Launch => {
                             let _ = self.launch_command_done(
@@ -295,6 +300,18 @@ impl App {
                                     cancelled,
                                 },
                                 truncated,
+                            );
+                        }
+                        CommandOwner::PrStatus => {
+                            let _ = self.pr_status_done(
+                                id,
+                                StepResult {
+                                    code,
+                                    stdout,
+                                    stderr,
+                                    timed_out,
+                                    cancelled,
+                                },
                             );
                         }
                         CommandOwner::None => {}
@@ -494,6 +511,7 @@ impl App {
         self.mark_seen_visible();
         self.invalidate_all();
         self.schedule_save();
+        self.refresh_pr_states();
     }
 }
 
@@ -504,23 +522,43 @@ mod tests {
     #[test]
     fn command_owner_prioriza_launch_luego_pr_cierre_y_revision() {
         assert_eq!(
-            command_owner(true, false, false, false),
+            command_owner(true, false, false, false, false),
             CommandOwner::Launch
         );
-        assert_eq!(command_owner(true, true, true, true), CommandOwner::Launch);
-        assert_eq!(command_owner(false, true, false, false), CommandOwner::Pr);
-        assert_eq!(command_owner(false, true, true, true), CommandOwner::Pr);
         assert_eq!(
-            command_owner(false, false, true, false),
+            command_owner(true, true, true, true, true),
+            CommandOwner::Launch
+        );
+        assert_eq!(
+            command_owner(false, true, false, false, false),
+            CommandOwner::Pr
+        );
+        assert_eq!(
+            command_owner(false, true, true, true, true),
+            CommandOwner::Pr
+        );
+        assert_eq!(
+            command_owner(false, false, true, false, false),
             CommandOwner::Close
         );
-        assert_eq!(command_owner(false, false, true, true), CommandOwner::Close);
         assert_eq!(
-            command_owner(false, false, false, true),
+            command_owner(false, false, true, true, true),
+            CommandOwner::Close
+        );
+        assert_eq!(
+            command_owner(false, false, false, true, false),
             CommandOwner::Review
         );
         assert_eq!(
-            command_owner(false, false, false, false),
+            command_owner(false, false, false, true, true),
+            CommandOwner::Review
+        );
+        assert_eq!(
+            command_owner(false, false, false, false, true),
+            CommandOwner::PrStatus
+        );
+        assert_eq!(
+            command_owner(false, false, false, false, false),
             CommandOwner::None
         );
     }

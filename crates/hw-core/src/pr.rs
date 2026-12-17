@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +70,43 @@ fn parse_checks(value: Option<&Value>) -> PrChecks {
     if items.is_empty() {
         return PrChecks::None;
     }
-    let mut pending = false;
+    let mut latest: HashMap<(&str, &str), (&str, &Value)> = HashMap::new();
+    let mut ungrouped: Vec<&Value> = Vec::new();
     for item in items {
+        let is_check_run = matches!(
+            item.get("__typename").and_then(Value::as_str),
+            None | Some("CheckRun")
+        );
+        if is_check_run
+            && let Some(name) = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            let workflow = item
+                .get("workflowName")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let started = item.get("startedAt").and_then(Value::as_str).unwrap_or("");
+            match latest.entry((workflow, name)) {
+                Entry::Vacant(e) => {
+                    e.insert((started, item));
+                }
+                Entry::Occupied(mut e) => {
+                    if started >= e.get().0 {
+                        e.insert((started, item));
+                    }
+                }
+            }
+        } else {
+            ungrouped.push(item);
+        }
+    }
+    let mut pending = false;
+    for item in ungrouped
+        .into_iter()
+        .chain(latest.into_values().map(|(_, v)| v))
+    {
         let conclusion = item.get("conclusion").and_then(Value::as_str);
         let status = item.get("status").and_then(Value::as_str);
         let state = item.get("state").and_then(Value::as_str);
@@ -474,5 +512,94 @@ mod tests {
 
         pr.phase = PrPhase::Merged;
         assert_eq!(pr.merge_block("", true), Some("El PR ya está mergeado"));
+    }
+
+    #[test]
+    fn parse_checks_toma_la_ejecucion_mas_reciente_por_workflow_y_nombre() {
+        let fallo_viejo_exito_nuevo = r#"{
+            "state": "OPEN",
+            "statusCheckRollup": [
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "test", "startedAt": "2026-01-01T10:00:00Z", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "test", "startedAt": "2026-01-01T11:00:00Z", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ]
+        }"#;
+        assert_eq!(
+            parse_status(fallo_viejo_exito_nuevo).unwrap().checks,
+            PrChecks::Passed
+        );
+
+        let fallo_viejo_despues_en_lista = r#"{
+            "state": "OPEN",
+            "statusCheckRollup": [
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "test", "startedAt": "2026-01-01T11:00:00Z", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "test", "startedAt": "2026-01-01T10:00:00Z", "status": "COMPLETED", "conclusion": "FAILURE"}
+            ]
+        }"#;
+        assert_eq!(
+            parse_status(fallo_viejo_despues_en_lista).unwrap().checks,
+            PrChecks::Passed
+        );
+
+        let exito_viejo_fallo_nuevo = r#"{
+            "state": "OPEN",
+            "statusCheckRollup": [
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "test", "startedAt": "2026-01-01T10:00:00Z", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "test", "startedAt": "2026-01-01T11:00:00Z", "status": "COMPLETED", "conclusion": "FAILURE"}
+            ]
+        }"#;
+        assert_eq!(
+            parse_status(exito_viejo_fallo_nuevo).unwrap().checks,
+            PrChecks::Failed
+        );
+
+        let workflows_distintos = r#"{
+            "state": "OPEN",
+            "statusCheckRollup": [
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "test", "startedAt": "2026-01-01T10:00:00Z", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"__typename": "CheckRun", "workflowName": "Nightly", "name": "test", "startedAt": "2026-01-01T11:00:00Z", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ]
+        }"#;
+        assert_eq!(
+            parse_status(workflows_distintos).unwrap().checks,
+            PrChecks::Failed
+        );
+
+        let sin_fecha_y_empate = r#"{
+            "state": "OPEN",
+            "statusCheckRollup": [
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "a", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "a", "startedAt": "2026-01-01T10:00:00Z", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "b", "startedAt": "2026-01-01T10:00:00Z", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"__typename": "CheckRun", "workflowName": "CI", "name": "b", "startedAt": "2026-01-01T10:00:00Z", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ]
+        }"#;
+        assert_eq!(
+            parse_status(sin_fecha_y_empate).unwrap().checks,
+            PrChecks::Passed
+        );
+
+        let sin_nombre_no_agrupa = r#"{
+            "state": "OPEN",
+            "statusCheckRollup": [
+                {"__typename": "CheckRun", "workflowName": "CI", "startedAt": "2026-01-01T10:00:00Z", "status": "COMPLETED", "conclusion": "FAILURE"},
+                {"__typename": "CheckRun", "workflowName": "CI", "startedAt": "2026-01-01T11:00:00Z", "status": "COMPLETED", "conclusion": "SUCCESS"}
+            ]
+        }"#;
+        assert_eq!(
+            parse_status(sin_nombre_no_agrupa).unwrap().checks,
+            PrChecks::Failed
+        );
+
+        let status_context_no_agrupa = r#"{
+            "state": "OPEN",
+            "statusCheckRollup": [
+                {"__typename": "StatusContext", "context": "ci/build", "state": "FAILURE"},
+                {"__typename": "StatusContext", "context": "ci/build", "state": "SUCCESS"}
+            ]
+        }"#;
+        assert_eq!(
+            parse_status(status_context_no_agrupa).unwrap().checks,
+            PrChecks::Failed
+        );
     }
 }

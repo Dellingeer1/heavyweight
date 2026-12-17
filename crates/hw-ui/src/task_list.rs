@@ -3,7 +3,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use hw_core::{
-    AgentStatus, PaneId, Session, Task, TaskId, TaskStatus, Workspace, WorkspaceId, WorkspaceView,
+    AgentStatus, PaneId, PrNeed, Session, Task, TaskId, TaskStatus, Workspace, WorkspaceId,
+    WorkspaceView,
 };
 
 use crate::task_close::{ALREADY_FINISHED, CloseKind, close_block_reason, confirm_message};
@@ -397,6 +398,7 @@ fn sorted_workspace_tasks<'a>(
     ws: &'a Workspace,
     show_finished: bool,
     status: &impl Fn(&Task) -> Option<AgentStatus>,
+    need: &impl Fn(TaskId) -> Option<PrNeed>,
 ) -> Vec<VisibleTask<'a>> {
     if show_finished {
         hw_core::sort_finished(&ws.tasks)
@@ -404,7 +406,7 @@ fn sorted_workspace_tasks<'a>(
             .map(|t| (t, None))
             .collect()
     } else {
-        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, status(t), None)))
+        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, status(t), need(t.id))))
     }
 }
 
@@ -412,6 +414,7 @@ pub(crate) fn session_task_groups(
     session: &Session,
     show_finished: bool,
     status: impl Fn(&Task) -> Option<AgentStatus>,
+    need: impl Fn(TaskId) -> Option<PrNeed>,
 ) -> Vec<TaskGroup<'_>> {
     if session.dashboard {
         session
@@ -419,7 +422,7 @@ pub(crate) fn session_task_groups(
             .iter()
             .enumerate()
             .filter_map(|(i, ws)| {
-                let tasks = sorted_workspace_tasks(ws, show_finished, &status);
+                let tasks = sorted_workspace_tasks(ws, show_finished, &status, &need);
                 (!tasks.is_empty()).then_some((i, tasks))
             })
             .collect()
@@ -427,7 +430,7 @@ pub(crate) fn session_task_groups(
         let Some(ws) = session.workspaces.get(session.active) else {
             return Vec::new();
         };
-        let tasks = sorted_workspace_tasks(ws, show_finished, &status);
+        let tasks = sorted_workspace_tasks(ws, show_finished, &status, &need);
         if tasks.is_empty() {
             Vec::new()
         } else {
@@ -535,9 +538,12 @@ impl App {
     }
 
     pub(crate) fn task_groups(&self) -> Vec<TaskGroup<'_>> {
-        session_task_groups(&self.session, self.task_list.show_finished, |t| {
-            self.task_live_status(t)
-        })
+        session_task_groups(
+            &self.session,
+            self.task_list.show_finished,
+            |t| self.task_live_status(t),
+            |id| self.pr_states.need(id),
+        )
     }
 
     pub(crate) fn visible_tasks(&self) -> Vec<VisibleTask<'_>> {
@@ -1162,7 +1168,7 @@ mod tests {
         session.task_mut(t_c_closed).unwrap().status = TaskStatus::Closed;
 
         session.activate_workspace(0);
-        let groups = session_task_groups(&session, false, |_| None);
+        let groups = session_task_groups(&session, false, |_| None, |_| None);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, 0);
         assert_eq!(
@@ -1171,10 +1177,10 @@ mod tests {
         );
 
         session.activate_workspace(1);
-        assert!(session_task_groups(&session, false, |_| None).is_empty());
+        assert!(session_task_groups(&session, false, |_| None, |_| None).is_empty());
 
         assert!(session.toggle_dashboard());
-        let groups = session_task_groups(&session, false, |_| None);
+        let groups = session_task_groups(&session, false, |_| None, |_| None);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].0, 0);
         assert_eq!(
@@ -1187,7 +1193,7 @@ mod tests {
             vec![t_c_open]
         );
 
-        let finished = session_task_groups(&session, true, |_| None);
+        let finished = session_task_groups(&session, true, |_| None, |_| None);
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].0, 2);
         assert_eq!(

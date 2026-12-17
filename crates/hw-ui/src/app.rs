@@ -162,6 +162,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.check_config_changed();
                     self.mark_seen_visible();
                     self.refresh_review();
+                    self.refresh_pr_states();
                     self.maybe_auto_check_updates(AutoCheckTrigger::Focus);
                 } else {
                     // Al irse a otra app con ⌘ apretado puede no llegar el
