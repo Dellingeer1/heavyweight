@@ -385,33 +385,58 @@ trayendo la ventana al frente (`raise_window`).
 
 ### Crear el PR
 
-`App::create_pr` (`hw-ui/src/task_close.rs`) sube la rama de una tarea `Active`
-con `worktree` y `branch` (y sin otro PR en curso en `PrOps`) y crea el PR con
-comandos en segundo plano del reactor. Comparte el contador único
+`App::create_pr` (persona) y `App::request_pr` (agente vía IPC `Request::TaskPr`,
+`hw-ui/src/task_close.rs`) suben la rama de una tarea lanzada con `use_worktree`,
+`worktree` y `branch` (sin otro PR en curso ni otra operación en `task_busy`) y
+crean el PR con comandos en segundo plano del reactor. Comparten el contador único
 `App::next_command_id()` con `task_launch`, el cierre de tareas y el visor de
 cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
 `command_owner` elige primero `Launches`, luego `PrOps`, luego `CloseOps` y por
-último `ReviewState`. No arranca si la tarea está ocupada (`task_busy`:
-lanzándose, creando PR o cerrándose).
+último `ReviewState`.
 
+- **Origen y respuesta diferida**:
+  - Desde la UI (`App::create_pr`), usa `task.title` y `task.description`,
+    `draft: false`, `existing: None` y `client: None`; muestra el toast
+    `"Creando el PR…"` y la lista marca la tarea con `"creando PR…"`.
+  - Desde el CLI (`App::request_pr`, `Request::TaskPr`), `can_request_pr`
+    valida que la tarea esté lanzada, tenga rama propia (`use_worktree`) y no
+    esté ocupada; toma `title` y `body` opcionales (respaldados por
+    `task.title` y `task.description` vía `text_or`), fija `draft: true`,
+    `existing: task.pr.clone()` y `client: Some(client)`. `App::ipc` devuelve
+    `None` para diferir la contestación por el id del cliente en `TaskPrState`.
+  - **Ningún camino deja al cliente sin respuesta**: los rechazos previos
+    devuelven `Some(Response::error(...))` en `App::ipc`; una vez iniciado el
+    flujo, tanto `PrNext::Fail` como todas las ramas de `PrDone` pasan por
+    `pr_result` (que llama a `Reactor::ipc_reply(client, response)` si hay
+    `client`, o a `toast` si es `None`), y si la tarea desaparece antes de
+    terminar, `drop_pr` responde `Response::error("la tarea ya no existe")` al
+    cliente pendiente.
 - **Entorno y configuración**: todos los pasos corren con `cwd` en el worktree
   de la tarea, `git_env` sobre `Launches::effective_path()` (`login_path` en
-  caché o `fallback_path`), y `remote` y `base` tomados de `config.tasks`. Al
-  iniciar muestra el toast `"Creando el PR…"` y la lista marca la tarea con
-  `"creando PR…"`.
+  caché o `fallback_path`), y `remote` y `base` tomados de `config.tasks`.
 - **Pasos y timeouts**:
   1. `Status` (15 s): `git status --porcelain`. Heavyweight nunca commitea; si
-     hay cambios sin commitear o error, termina con toast.
+     hay cambios sin commitear o error, termina en `PrNext::Fail` (con mensaje
+     adaptado según `by_agent`).
   2. `Ahead` (15 s): `git rev-list --count <base>..HEAD`. Exige al menos un
      commit nuevo respecto de `base`.
-  3. `Push` (120 s): `git push -u <remote> <rama>`.
+  3. `Push` (120 s): `git push -u <remote> <rama>`. Si la tarea ya tenía PR
+     (`existing`), termina aquí en `PrDone::Updated` y responde `Response::Pr {
+     ok: true, number, url, updated: true }` (o toast `"Rama subida al PR
+     #<n>"`).
   4. `RemoteUrl` (10 s): `git remote get-url <remote>`. Si no es un remoto de
-     GitHub, termina con toast indicando que la rama quedó subida (`PushedOnly`).
+     GitHub (`PushedOnly`), responde error al cliente IPC indicando que la rama
+     quedó subida (`toast` en el flujo de la persona).
   5. `GhCreate` (60 s): `gh pr create --base <base_branch> --head <rama> --title
-     <título> --body <pr_body>`. Si crea el PR o detecta uno existente, la tarea
-     pasa a `WithPr` con `PrInfo { number, url }`, guarda la sesión y avisa
-     `"PR #<n> creado"`. Si `gh` falla o falta, abre `compare_url` en GitHub con
-     `macos::open_url` dejando la tarea `Active`.
+     <título> --body <pr_body>` (con `--draft` cuando `draft` es `true`). Si
+     crea el PR o detecta uno existente, la tarea pasa a `WithPr` con
+     `PrInfo { number, url }`, guarda la sesión y responde
+     `Response::Pr { ok: true, number, url, updated: false }` (más toast
+     `"PR #<n> creado"` para la persona, o `"PR #<n> en borrador: <título>"` si
+     vino por IPC). Si `gh` falla o falta y el remoto es de GitHub
+     (`OpenCompare`), solo abre `compare_url` con `macos::open_url` cuando
+     `client` es `None`; al cliente IPC le responde `Response::error(...)`
+     indicando que la rama quedó subida y el error de `gh`.
 - **Ver cambios y abrir el PR**: `v` (en la lista o en la vista sin terminales) y
   `Action::ReviewTask` (`⌘⇧V`) abren el visor integrado (ver **Visor de
   cambios y comentarios**). `App::open_task_pr` abre `pr.url` con
@@ -652,6 +677,20 @@ vez al terminar la ráfaga. Un pane inactivo cuesta cero.
 La UI agrega **listo sin ver**: un agente que pasa de working a idle en un pane
 que no estás mirando queda en verde y suma al badge del Dock hasta que lo ves.
 
+Para las tareas, Claude Code recibe con `--append-system-prompt` las
+instrucciones de cierre (`git::task_instructions`, antes de `agent_args` en
+`git::agent_command`, y también al reanudar en `hw_core::resume::command`). Al
+ejecutar `hw task done`, la tarea marca `ready = Some(now)` y guarda el resumen
+en `summary` (hasta `MAX_SUMMARY_CHARS`, 2000 caracteres). En `App::agent_changed`
+(`hw-ui/src/panes.rs`), la marca se quita con `Task::clear_ready` solo cuando el
+agente de la tab principal (`clears_ready`: `task.main_tab` o cualquier tab si
+`main_tab` es `None`) pasa de `AgentState::Idle` a `AgentState::Working`
+(`starts_new_work`, es decir, un mensaje nuevo, incluidos comentarios enviados
+desde el visor), o al terminar/descartar la tarea (`finish_close` en
+`hw-ui/src/task_close.rs`). Pasar de `Blocked` a `Working` (responder un permiso
+en el mismo turno) no la quita. `summary` se conserva siempre, también en el
+historial.
+
 El nombre de un tab es el que le puso el usuario o, si no hay, el título de
 chat que emite el agente por OSC 0/2 (sin spinners, sufijos del harness, rutas
 ni comandos), el nombre del agente o la carpeta del pane.
@@ -663,6 +702,19 @@ ni comandos), el nombre del agente o la carpeta del pane.
   ellas `open_project`, que valida que la ruta sea carpeta, aplica
   `open_folders` y trae la ventana al frente; ningún hook la usa, y una app
   anterior responde "petición inválida").
+  También atiende peticiones de tareas (`crates/heavyweight/src/task_cli.rs`,
+  que tampoco usan los hooks):
+  - `task_done` (`Request::TaskDone { pane, summary }`): se responde en el acto
+    en `App::ipc_now` (`hw-ui/src/ipc.rs`), marcando la tarea del pane como
+    lista para revisar (`Task::mark_ready`) si está lanzada y abierta.
+  - `task_pr` (`Request::TaskPr { pane, title, body }`): `App::ipc` inicia
+    `App::request_pr` y devuelve `None` para responder de forma diferida por
+    `Reactor::ipc_reply` al terminar el flujo (el CLI espera hasta 300 s en
+    `task_pr`, frente a 5 s en `task_done`).
+  - `Response::Pr { ok, number, url, updated }` (`updated` con
+    `#[serde(default, skip_serializing_if = "is_false")]`): va antes de
+    `Response::Ok` y `Response::Error` en `Response` (`#[serde(untagged)]`) para
+    que no la capture `Ok`.
 - Endurecimiento del socket (`hw-term/src/reactor.rs`):
   - `ensure_socket_dir` y `dir_owner_ok` crean el directorio del socket con
     `0700` si falta, o exigen que pertenezca al UID efectivo del proceso o a
@@ -719,8 +771,11 @@ lea y reescriba `session.json` no borra las tareas, y la vista global
 cambios (`review`) tampoco se guardan en disco. Cada `Task` en `tasks.json`
 persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `worktree`, `base`, `tabs`, `active_tab`, `main_tab`, `pr`, `created`,
-`prompt_sent`, `finished`, `outcome` y `notes` (`Vec<ReviewNote>`, con
-`#[serde(default, skip_serializing_if = "Vec::is_empty")]`). Mientras `dashboard`
+`prompt_sent`, `finished`, `outcome`, `notes` (`Vec<ReviewNote>`, con
+`#[serde(default, skip_serializing_if = "Vec::is_empty")]`), `ready` (`Option<u64>`)
+y `summary` (`Option<String>`, ambos con
+`#[serde(default, skip_serializing_if = "Option::is_none")]`, de modo que una
+versión anterior sigue leyendo `tasks.json`). Mientras `dashboard`
 o `review` están activas, `Session::active_tab()` devuelve `None`, así que
 ningún pane se lanza ni recibe teclas. Al arrancar (`Session::attach_tasks`), cada
 entrada se asocia por `WorkspaceId` o,

@@ -1,7 +1,8 @@
 # Heavyweight como orquestador
 
-Estado (2026-12-16): la fase 1 (visor de diffs y comentarios) está implementada;
-las fases 2 a 5 siguen en diseño (acordado sobre `f1352c5`). Complementa
+Estado (2026-12-16): las fases 1 (visor de diffs y comentarios) y 2 (`hw task pr`,
+`hw task done` y marca «para revisar») están implementadas; las fases 3 a 5
+siguen en diseño (acordado sobre `f1352c5`). Complementa
 [docs/TAREAS.md](TAREAS.md), que describe las tareas ya implementadas.
 
 ## 1. Qué queremos
@@ -165,11 +166,29 @@ comentarios y correcciones del agente, sin salir de Heavyweight.
 
 ## 5. `hw task` para los agentes (fases 2 y 4)
 
-Todavía no existe el subcomando `hw task` en `crates/heavyweight/src/main.rs`.
-Serán peticiones nuevas del IPC: ningún hook depende de ellas, cumpliendo las
+La fase 2 de `hw task` (`pr` y `done`, en `crates/heavyweight/src/task_cli.rs`)
+ya está implementada; los comandos de la fase 4 todavía no existen.
+Son peticiones nuevas del IPC: ningún hook depende de ellas, cumpliendo las
 reglas de compatibilidad de [AGENTS.md](../AGENTS.md).
 
 ### 5.1 Fase 2: cerrar su trabajo
+
+**Implementado (2026-12-16):** respecto al diseño siguiente, las instrucciones
+de cierre (`git::task_instructions`) se pasan con `--append-system-prompt`
+antes de `agent_args` al lanzar, relanzar o reanudar (`hw_core::resume::command`)
+una tarea (sin rama propia solo se menciona `hw task done`; si ya usas
+`--append-system-prompt` en `agent_args`, gana el tuyo); Heavyweight no
+preautoriza `hw task …` en Claude Code (la primera vez puede pedir permiso o
+permitirse con `Bash(hw task pr:*)` y `Bash(hw task done:*)`); si la tarea ya
+tiene PR, `hw task pr` solo sube los commits nuevos; y si `gh pr create --draft`
+falla (por ejemplo, si el repositorio no admite borradores) o el remoto no es de
+GitHub, la rama queda subida, no se abre el navegador ni se crea un PR normal y
+responde con error al agente (`hw task pr` acepta también `--body-file` y
+`--pane`). La marca «para revisar» se quita al pasar el agente de la tab
+principal de reposo a trabajando (mensaje nuevo, también comentarios del visor)
+o al terminar la tarea —responder un permiso en el mismo turno no la quita—,
+y el resumen (hasta 2000 caracteres) se muestra al pie de la columna de archivos
+del visor y en la ficha de la tarea (también en el historial).
 
 - `hw task pr --title … --body …`: subirá la rama y abrirá el PR en borrador
   con el flujo existente (`App::create_pr` en `crates/hw-ui/src/task_close.rs`).
@@ -285,10 +304,15 @@ sintaxis, otros agentes además de Claude Code y selector de modelo por tarea.
 
 ## 10. Por verificar
 
-- Eventos de subagentes en la versión instalada de Claude Code.
+- **Comprobado (2026-12-16, Claude Code 2.1.351, sesión real):** los eventos de
+  subagentes `SubagentStart` y `SubagentStop` existen y traen `agent_id`, y
+  `Stop` trae `background_tasks`.
 - **Comprobado (2026-12-16, Claude Code 2.1.351):** `claude` recibe bien un pegado
   entre corchetes de varias líneas seguido de `Enter` enviado por Heavyweight.
-- PR en borrador en repositorios privados según el plan de GitHub; si se
-  rechaza, decidir si se crea normal.
-- Que `hw` esté en el `PATH` de los agentes y qué permiso piden para
-  ejecutarlo.
+- PR en borrador en repositorios privados según el plan de GitHub; **decidido
+  (2026-12-16):** si se rechaza, `hw task pr` devuelve error y no abre un PR
+  normal.
+- Que `hw` esté en el `PATH` de los agentes (**resuelto en permisos
+  (2026-12-16):** Heavyweight no lo preautoriza; Claude Code pide permiso la
+  primera vez y puede habilitarse con `Bash(hw task pr:*)` y
+  `Bash(hw task done:*)`).

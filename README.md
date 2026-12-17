@@ -338,9 +338,9 @@ global; hasta 50 en memoria, sin incluir tabs). La lista se desplaza también co
 la rueda o el trackpad.
 
 Cada fila muestra el punto de estado, el título, la etiqueta (`necesita input`,
-`listo`, `trabajando`, `en reposo`, `con PR`, `falta el worktree` o `pendiente`),
-la rama (`en el proyecto` si no usa worktree, o `sin lanzar`), el PR (`#N`) y
-la antigüedad. Dentro de la lista:
+`para revisar`, `listo`, `trabajando`, `en reposo`, `con PR`,
+`falta el worktree` o `pendiente`), la rama (`en el proyecto` si no usa worktree,
+o `sin lanzar`), el PR (`#N`) y la antigüedad. Dentro de la lista:
 
 | Tecla | Acción |
 |---|---|
@@ -495,6 +495,35 @@ está bien:
 
 `o` abre el PR en el navegador; si la tarea no tiene PR, avisa.
 
+### Cuando el agente termina
+
+Al lanzar, relanzar o reanudar una tarea con Claude Code, Heavyweight le pasa
+instrucciones (`--append-system-prompt`, antes de `agent_args`; si ya usas esa
+opción en `agent_args`, gana la tuya) para que, al terminar y verificar su
+trabajo:
+
+1. Commitee todo sin dejar cambios sueltos.
+2. Si la tarea tiene rama propia, ejecute `hw task pr` para subir la rama y
+   abrir el PR en borrador con el título y el cuerpo que redacte (si la tarea ya
+   tiene PR, solo sube los commits nuevos). Si falla, te lo explica en su
+   respuesta; no se abre el navegador.
+3. Ejecute `hw task done --summary "…"`, que marca la tarea como `para revisar`
+   (justo después de `necesita input` en la lista, y contada en «Todas las
+   tareas») y guarda un resumen de hasta 2000 caracteres visible al pie de la
+   columna de archivos del visor y en la ficha de la tarea (también en el
+   historial).
+
+La marca `para revisar` se quita sola cuando el agente de la tab principal
+vuelve a trabajar por un mensaje nuevo (incluidos los comentarios enviados desde
+el visor) o al terminar la tarea; responder un permiso en el mismo turno no la
+quita. El resumen se conserva siempre.
+
+La primera vez, Claude Code puede pedir permiso para ejecutar `hw task …`
+(Heavyweight no lo preautoriza): puedes aceptarlo desde el propio aviso o
+agregar las reglas `Bash(hw task pr:*)` y `Bash(hw task done:*)` a sus
+permisos. Aprobar el PR, quitar el borrador y mergear siguen siendo acciones
+tuyas.
+
 ### Terminar y descartar
 
 - `c` termina cualquier tarea abierta (pendiente, activa o con PR; el PR no es
@@ -607,6 +636,8 @@ hw report --state blocked --agent mi-agente
 hw new-tab --cwd ~/Proyectos/x --command claude
 hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
+hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
+hw task done --summary "Arreglé el foco y pasaron los tests"                # marca la tarea «para revisar» (deduce la tarea del pane, o --pane N)
 hw snapshot /tmp/hw.png                   # depuración: PNG de la ventana
 hw key "cmd+t cmd+d"                      # automatización: atajos (con un campo abierto, enter/escape/backspace y alt+cmd+r; en modo navegación o panel de atajos las teclas van al modo/panel, p. ej. hw key "cmd+j j G")
 hw type "API"                             # pruebas: escribe en el campo de texto abierto; sin campo no hace nada
