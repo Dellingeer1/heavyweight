@@ -7,6 +7,7 @@ use hw_render::{FontStyle, Layer};
 use super::{Hit, HitBox, RADIUS, c, ca};
 use crate::App;
 use crate::keys::{Action, Keymap};
+use crate::pr_merge::{MERGE_LABEL, MERGE_TIP, offers_merge};
 use crate::task_list::can_relaunch;
 use crate::task_modal::unix_now;
 
@@ -34,6 +35,7 @@ const EMPTY_DASHBOARD_TEXT: &str = "Sin tareas en ningún proyecto. Pulsa n para
 const PENDING_DELETE_LABEL: &str = "⌫ otra vez para borrar";
 const LAUNCHING_LABEL: &str = "preparando…";
 const CREATING_PR_LABEL: &str = "creando PR…";
+const MERGING_LABEL: &str = "mergeando…";
 const CLOSING_LABEL: &str = "cerrando…";
 const MISSING_WORKTREE_LABEL: &str = "falta el worktree";
 const UNLAUNCHED_BRANCH: &str = "sin lanzar";
@@ -47,6 +49,8 @@ const LAUNCH_NO_PROMPT_TIP: &str = "Lanzar y abrir el agente sin prompt (a)";
 const OPEN_AGENT_LABEL: &str = "Iniciar agente";
 const OPEN_AGENT_TIP: &str = "Iniciar el agente sin prompt (a)";
 const NEW_TERMINAL_LABEL: &str = "Nueva terminal";
+const REVIEW_LABEL: &str = "Ver cambios";
+const REVIEW_TIP: &str = "Ver los cambios de la tarea (v)";
 const LAUNCHING_DETAIL_TEXT: &str = "Preparando el worktree…";
 
 pub(crate) fn task_new_tab_tooltip(keymap: &Keymap) -> String {
@@ -146,6 +150,7 @@ fn pr_column(number: u64, status: Option<&PrStatus>, theme: &Theme) -> (String, 
 pub(crate) struct RowStatusFlags {
     pub launching: bool,
     pub creating_pr: bool,
+    pub merging: bool,
     pub closing: bool,
     pub missing_worktree: bool,
     pub pending_delete: bool,
@@ -191,6 +196,9 @@ pub(crate) fn task_row_status(
     }
     if flags.creating_pr {
         return (theme.working, CREATING_PR_LABEL, theme.working);
+    }
+    if flags.merging {
+        return (theme.working, MERGING_LABEL, theme.working);
     }
     if flags.closing {
         return (theme.working, CLOSING_LABEL, theme.working);
@@ -273,6 +281,7 @@ pub(crate) fn task_detail_buttons(
     missing_worktree: bool,
     busy: bool,
     finish_armed: bool,
+    offers_merge: bool,
     keymap: &Keymap,
 ) -> Vec<DetailButton> {
     if busy {
@@ -301,6 +310,18 @@ pub(crate) fn task_detail_buttons(
             task_new_tab_tooltip(keymap),
             Hit::NewTab,
         ));
+        buttons.push(DetailButton::new(
+            REVIEW_LABEL,
+            REVIEW_TIP,
+            Hit::TaskReview(id),
+        ));
+        if offers_merge {
+            buttons.push(DetailButton::new(
+                MERGE_LABEL,
+                MERGE_TIP,
+                Hit::TaskMerge(id),
+            ));
+        }
     } else if task.worktree.is_none() && task.status == TaskStatus::Pending {
         buttons.push(DetailButton::new(
             LAUNCH_LABEL,
@@ -641,6 +662,7 @@ impl App {
                             flags: RowStatusFlags {
                                 launching: self.is_launching(task.id),
                                 creating_pr: self.is_creating_pr(task.id),
+                                merging: self.merge_ops.is_merging(task.id),
                                 closing: self.is_closing(task.id),
                                 missing_worktree: self.task_list.is_missing(task.id),
                                 pending_delete: selected && pending_delete == Some(task.id),
@@ -1002,8 +1024,9 @@ impl App {
 
         let launching = self.is_launching(id);
         let creating_pr = self.is_creating_pr(id);
+        let merging = self.merge_ops.is_merging(id);
         let closing = self.is_closing(id);
-        let busy = launching || creating_pr || closing;
+        let busy = launching || creating_pr || merging || closing;
         let missing_worktree = self.task_list.is_missing(id);
         let finish_armed = self.finish_armed(id);
         let now = unix_now();
@@ -1029,6 +1052,7 @@ impl App {
                             missing_worktree,
                             busy,
                             finish_armed,
+                            offers_merge(task, pr_status, merging),
                             &self.keymap,
                         ),
                     )
@@ -1043,6 +1067,7 @@ impl App {
             RowStatusFlags {
                 launching,
                 creating_pr,
+                merging,
                 closing,
                 missing_worktree,
                 pending_delete: false,
@@ -1324,8 +1349,8 @@ mod tests {
 
     use super::{
         CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL, ListRow,
-        MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, READY_LABEL, RowStatusFlags, build_list_rows,
-        dashboard_summary, detail_meta, flow_buttons, format_age, is_discarded,
+        MERGING_LABEL, MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, READY_LABEL, RowStatusFlags,
+        build_list_rows, dashboard_summary, detail_meta, flow_buttons, format_age, is_discarded,
         list_header_buttons, pr_column, reveal_range, row_place, split_lines, task_age,
         task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status, task_status_badge,
         wrap_words,
@@ -1576,6 +1601,44 @@ mod tests {
         );
         assert_eq!(
             task_row_status(
+                TaskStatus::WithPr,
+                Some(AgentStatus::Blocked),
+                RowStatusFlags {
+                    merging: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.working, MERGING_LABEL, theme.working)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::WithPr,
+                None,
+                RowStatusFlags {
+                    creating_pr: true,
+                    merging: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.working, CREATING_PR_LABEL, theme.working)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::WithPr,
+                None,
+                RowStatusFlags {
+                    merging: true,
+                    closing: true,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.working, MERGING_LABEL, theme.working)
+        );
+        assert_eq!(
+            task_row_status(
                 TaskStatus::Active,
                 Some(AgentStatus::Working),
                 RowStatusFlags {
@@ -1672,7 +1735,9 @@ mod tests {
         let km = Keymap::new(&BTreeMap::new());
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&pending, false, false, false, &km)),
+            labels_and_hits(task_detail_buttons(
+                &pending, false, false, false, false, &km
+            )),
             expected([
                 (
                     "Lanzar",
@@ -1691,18 +1756,31 @@ mod tests {
                 ("Terminar", Hit::TaskFinish(TaskId(1))),
             ])
         );
-        assert!(task_detail_buttons(&pending, false, true, false, &km).is_empty());
+        assert!(task_detail_buttons(&pending, false, true, false, false, &km).is_empty());
 
         let active = launched_task(2, TaskStatus::Active);
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&active, false, false, false, &km)),
+            labels_and_hits(task_detail_buttons(
+                &active, false, false, false, false, &km
+            )),
             expected([
                 ("Iniciar agente", Hit::TaskOpenAgent(TaskId(2))),
                 ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(TaskId(2))),
                 ("Terminar", Hit::TaskFinish(TaskId(2))),
             ])
         );
-        assert!(task_detail_buttons(&active, true, true, false, &km).is_empty());
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(&active, false, false, false, true, &km)),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(TaskId(2))),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(TaskId(2))),
+                ("Aprobar y mergear", Hit::TaskMerge(TaskId(2))),
+                ("Terminar", Hit::TaskFinish(TaskId(2))),
+            ])
+        );
+        assert!(task_detail_buttons(&active, true, true, false, false, &km).is_empty());
 
         for status in [TaskStatus::Active, TaskStatus::WithPr] {
             assert_eq!(
@@ -1711,6 +1789,7 @@ mod tests {
                     true,
                     false,
                     false,
+                    true,
                     &km
                 )),
                 expected([
@@ -1720,20 +1799,20 @@ mod tests {
             );
         }
         assert_eq!(
-            task_detail_buttons(&active, false, false, true, &km)
+            task_detail_buttons(&active, false, false, true, false, &km)
                 .last()
                 .map(|b| b.label.as_str()),
             Some("¿Terminar?")
         );
 
         let mut closed = launched_task(2, TaskStatus::Closed);
-        assert!(task_detail_buttons(&closed, true, false, false, &km).is_empty());
+        assert!(task_detail_buttons(&closed, true, false, false, false, &km).is_empty());
         closed.pr = Some(PrInfo {
             number: 12,
             url: "https://example.invalid/pr/12".into(),
         });
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&closed, false, false, false, &km)),
+            labels_and_hits(task_detail_buttons(&closed, false, false, false, true, &km)),
             expected([("Abrir PR", Hit::TaskOpenPr(TaskId(2)))])
         );
     }
@@ -1973,17 +2052,18 @@ mod tests {
         assert_eq!(row_place(&task), "sin lanzar");
         assert_eq!(task_place(&task), Some("en el proyecto"));
         assert_eq!(
-            task_detail_buttons(&task, false, false, false, &km)[0].label,
+            task_detail_buttons(&task, false, false, false, false, &km)[0].label,
             "Lanzar"
         );
 
         task.status = TaskStatus::Active;
         assert_eq!(row_place(&task), "en el proyecto");
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&task, false, false, false, &km)),
+            labels_and_hits(task_detail_buttons(&task, false, false, false, false, &km)),
             expected([
                 ("Iniciar agente", Hit::TaskOpenAgent(TaskId(3))),
                 ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(TaskId(3))),
                 ("Terminar", Hit::TaskFinish(TaskId(3))),
             ])
         );
@@ -2006,9 +2086,10 @@ mod tests {
             list_header_buttons(false, true, 1, 1),
             list_header_buttons(true, false, 1, 1),
             list_header_buttons(true, true, 1, 1),
-            task_detail_buttons(&pending, false, false, false, &km),
-            task_detail_buttons(&active, false, false, false, &km),
-            task_detail_buttons(&active, true, false, false, &km),
+            task_detail_buttons(&pending, false, false, false, false, &km),
+            task_detail_buttons(&active, false, false, false, false, &km),
+            task_detail_buttons(&active, false, false, false, true, &km),
+            task_detail_buttons(&active, true, false, false, false, &km),
         ] {
             texts.extend(buttons.into_iter().map(|b| (b.label, b.tooltip)));
         }
@@ -2059,6 +2140,8 @@ mod tests {
         );
         assert!(Hit::TaskRelaunch(TaskId(1)).is_button());
         assert!(Hit::TaskOpenAgent(TaskId(1)).is_button());
+        assert!(Hit::TaskMerge(TaskId(1)).is_button());
+        assert!(Hit::TaskReview(TaskId(1)).is_button());
         assert!(Hit::BackToList.is_button());
     }
 

@@ -28,6 +28,7 @@ pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("↩  c", "Comentar la línea actual"),
     ("⌫  d", "Borrar el comentario pendiente de la línea"),
     ("s", "Enviar los comentarios al agente"),
+    ("M", "Aprobar y mergear el PR"),
     ("r", "Actualizar los cambios"),
     ("Esc  q", "Cerrar el visor"),
 ];
@@ -87,6 +88,7 @@ pub(crate) enum ReviewKey {
     Comment,
     DeleteNote,
     Send,
+    Merge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +157,7 @@ pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Opt
         Some("p") => Some(ReviewKey::File(-1)),
         Some("n") => Some(ReviewKey::File(1)),
         Some("m") => Some(ReviewKey::ToggleSeen),
+        Some("M") => Some(ReviewKey::Merge),
         Some("g") => Some(ReviewKey::Top),
         Some("G") => Some(ReviewKey::Bottom),
         Some("r") => Some(ReviewKey::Refresh),
@@ -1130,6 +1133,11 @@ impl App {
             ReviewKey::Send => {
                 if let Some(task) = self.review.as_ref().map(|review| review.task) {
                     self.request_send_notes(task);
+                }
+            }
+            ReviewKey::Merge => {
+                if let Some(task) = self.review.as_ref().map(|review| review.task) {
+                    self.request_merge(task, "M otra vez");
                 }
             }
         }
@@ -2416,9 +2424,16 @@ mod tests {
             review_key(0, Some("m"), Some("m")),
             Some(ReviewKey::ToggleSeen)
         );
-        assert_eq!(review_key(keys::MOD_SHIFT, Some("m"), Some("M")), None);
+        assert_eq!(
+            review_key(keys::MOD_SHIFT, Some("m"), Some("M")),
+            Some(ReviewKey::Merge)
+        );
         for mods in [keys::MOD_CMD, keys::MOD_CTRL, keys::MOD_ALT] {
             assert_eq!(review_key(mods, Some("m"), Some("m")), None);
+            assert_eq!(
+                review_key(mods | keys::MOD_SHIFT, Some("m"), Some("M")),
+                None
+            );
         }
         let pos_archivo = REVIEW_KEYS
             .iter()
@@ -2428,6 +2443,7 @@ mod tests {
             REVIEW_KEYS[pos_archivo + 1],
             ("m", "Marcar el archivo como visto y pasar al siguiente")
         );
+        assert!(REVIEW_KEYS.contains(&("M", "Aprobar y mergear el PR")));
     }
 
     #[test]

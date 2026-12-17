@@ -287,6 +287,8 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                         Hit::TaskLaunch { .. }
                             | Hit::TaskRelaunch(_)
                             | Hit::TaskOpenAgent(_)
+                            | Hit::TaskReview(_)
+                            | Hit::TaskMerge(_)
                             | Hit::TaskOpenPr(_),
                         8,
                     )
@@ -545,6 +547,8 @@ impl App {
             }
             Hit::TaskFinish(id) => self.request_finish_task(id, REPEAT_CLICK),
             Hit::TaskOpenPr(id) => self.open_task_pr(id),
+            Hit::TaskMerge(id) => self.request_merge(id, REPEAT_CLICK),
+            Hit::TaskReview(id) => self.open_review(id),
             Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::BackToList => self.toggle_task_list(),
             Hit::ReviewFile(i) => self.review_select(i),
@@ -740,6 +744,10 @@ mod tests {
             hb(Hit::TaskRelaunch(TaskId(2))),
             hb(Hit::TaskOpenAgent(TaskId(2))),
             hb(Hit::TaskOpenAgent(TaskId(2))),
+            hb(Hit::TaskReview(TaskId(2))),
+            hb(Hit::TaskReview(TaskId(2))),
+            hb(Hit::TaskMerge(TaskId(2))),
+            hb(Hit::TaskMerge(TaskId(2))),
             hb(Hit::NewTab),
             hb(Hit::Pane(PaneId(2))),
         ];
@@ -766,6 +774,8 @@ mod tests {
                 },
                 Hit::TaskRelaunch(TaskId(2)),
                 Hit::TaskOpenAgent(TaskId(2)),
+                Hit::TaskReview(TaskId(2)),
+                Hit::TaskMerge(TaskId(2)),
                 Hit::BackToList,
                 Hit::Pane(PaneId(1)),
                 Hit::Pane(PaneId(2)),

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hw_core::{AgentStatus, PrPhase, Task, TaskId, git};
+use hw_core::{AgentStatus, PrPhase, PrStatus, Task, TaskId, TaskStatus, git};
 use hw_term::CommandSpec;
 
 use crate::App;
@@ -124,6 +124,16 @@ pub(crate) fn merge_next(step: MergeStep, r: &StepResult, state: &mut MergeState
             }
         }
     }
+}
+
+pub(crate) const MERGE_LABEL: &str = "Aprobar y mergear";
+pub(crate) const MERGE_TIP: &str = "Aprobar, mergear con squash y terminar la tarea (M)";
+
+pub(crate) fn offers_merge(task: &Task, status: Option<&PrStatus>, merging: bool) -> bool {
+    task.pr.is_some()
+        && task.status == TaskStatus::WithPr
+        && !merging
+        && status.is_none_or(|s| s.phase == PrPhase::Open)
 }
 
 pub(crate) fn can_merge(
@@ -320,7 +330,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use hw_core::{PrInfo, TaskStatus};
+    use hw_core::{PrChecks, PrInfo, TaskStatus};
 
     use super::*;
 
@@ -592,5 +602,45 @@ mod tests {
             merge_confirm_message("Arreglar bug", 12, 2, "M otra vez"),
             "Tienes 2 comentarios sin enviar. M otra vez para aprobar y mergear el PR #12 de «Arreglar bug» (squash; quita el worktree y la rama local)"
         );
+    }
+
+    #[test]
+    fn offers_merge_evalua_pr_estado_merge_en_curso_y_fase() {
+        let pr_status = |phase: PrPhase| PrStatus {
+            phase,
+            draft: false,
+            checks: PrChecks::None,
+            changes_requested: false,
+            approved: false,
+            conflict: false,
+            head: String::new(),
+        };
+
+        let task = tarea_mergeable();
+        assert!(offers_merge(&task, None, false));
+        assert!(offers_merge(&task, Some(&pr_status(PrPhase::Open)), false));
+        assert!(!offers_merge(
+            &task,
+            Some(&pr_status(PrPhase::Merged)),
+            false
+        ));
+        assert!(!offers_merge(
+            &task,
+            Some(&pr_status(PrPhase::Closed)),
+            false
+        ));
+        assert!(!offers_merge(&task, None, true));
+        assert!(!offers_merge(&task, Some(&pr_status(PrPhase::Open)), true));
+
+        let mut sin_pr = tarea_mergeable();
+        sin_pr.pr = None;
+        assert!(!offers_merge(&sin_pr, None, false));
+
+        for status in [TaskStatus::Pending, TaskStatus::Active, TaskStatus::Closed] {
+            let mut otra = tarea_mergeable();
+            otra.status = status;
+            assert!(!offers_merge(&otra, None, false));
+            assert!(!offers_merge(&otra, Some(&pr_status(PrPhase::Open)), false));
+        }
     }
 }

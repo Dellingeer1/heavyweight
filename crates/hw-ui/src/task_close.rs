@@ -245,19 +245,25 @@ pub(crate) fn confirm_message(
     kind: CloseKind,
     task: &Task,
     main_agent: Option<AgentStatus>,
+    merged: bool,
     repeat: &str,
 ) -> String {
     let title = &task.title;
     let removes_worktree = task.use_worktree && task.worktree.is_some();
-    let base = match (kind, removes_worktree) {
-        (CloseKind::Close, true) => {
+    let base = match (kind, removes_worktree, merged) {
+        (CloseKind::Close, true, true) => {
+            format!(
+                "{repeat} para terminar «{title}» (quita el worktree y la rama local, ya mergeada)"
+            )
+        }
+        (CloseKind::Close, true, false) => {
             format!("{repeat} para terminar «{title}» (quita el worktree y conserva la rama)")
         }
-        (CloseKind::Close, false) => format!("{repeat} para terminar «{title}»"),
-        (CloseKind::Discard, true) => {
+        (CloseKind::Close, false, _) => format!("{repeat} para terminar «{title}»"),
+        (CloseKind::Discard, true, _) => {
             format!("{repeat} para descartar «{title}» (quita el worktree y sus cambios)")
         }
-        (CloseKind::Discard, false) => {
+        (CloseKind::Discard, false, _) => {
             format!("{repeat} para descartar «{title}» (no toca los archivos del proyecto)")
         }
     };
@@ -488,7 +494,17 @@ impl App {
             self.toast(reason);
             return;
         }
-        let message = confirm_message(CloseKind::Close, task, self.main_agent_status(task), repeat);
+        let merged = self
+            .pr_states
+            .get(id)
+            .is_some_and(|s| s.phase == PrPhase::Merged);
+        let message = confirm_message(
+            CloseKind::Close,
+            task,
+            self.main_agent_status(task),
+            merged,
+            repeat,
+        );
         if self
             .close_guard
             .confirm(PendingClose::Task(id), Instant::now())
@@ -1313,7 +1329,11 @@ mod tests {
     fn terminar_una_pendiente_no_habla_del_worktree() {
         let pending = task_with(TaskStatus::Pending, false);
         assert_eq!(
-            confirm_message(CloseKind::Close, &pending, None, REPEAT_CLICK),
+            confirm_message(CloseKind::Close, &pending, None, false, REPEAT_CLICK),
+            "Pulsa otra vez para terminar «Arreglar»"
+        );
+        assert_eq!(
+            confirm_message(CloseKind::Close, &pending, None, true, REPEAT_CLICK),
             "Pulsa otra vez para terminar «Arreglar»"
         );
         assert_eq!(CloseKind::Close.outcome(), TaskOutcome::Done);
@@ -1383,15 +1403,37 @@ mod tests {
                     CloseKind::Close,
                     &task,
                     status,
+                    false,
                     CloseKind::Close.repeat_key()
                 ),
                 "c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
             );
             assert_eq!(
                 confirm_message(
+                    CloseKind::Close,
+                    &task,
+                    status,
+                    true,
+                    CloseKind::Close.repeat_key()
+                ),
+                "c otra vez para terminar «Arreglar login» (quita el worktree y la rama local, ya mergeada)"
+            );
+            assert_eq!(
+                confirm_message(
                     CloseKind::Discard,
                     &task,
                     status,
+                    false,
+                    CloseKind::Discard.repeat_key()
+                ),
+                "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
+            );
+            assert_eq!(
+                confirm_message(
+                    CloseKind::Discard,
+                    &task,
+                    status,
+                    true,
                     CloseKind::Discard.repeat_key()
                 ),
                 "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
@@ -1403,15 +1445,27 @@ mod tests {
                 CloseKind::Close,
                 &task,
                 Some(AgentStatus::Working),
+                false,
                 CloseKind::Close.repeat_key()
             ),
             "El agente está trabajando: c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
         );
         assert_eq!(
             confirm_message(
+                CloseKind::Close,
+                &task,
+                Some(AgentStatus::Working),
+                true,
+                CloseKind::Close.repeat_key()
+            ),
+            "El agente está trabajando: c otra vez para terminar «Arreglar login» (quita el worktree y la rama local, ya mergeada)"
+        );
+        assert_eq!(
+            confirm_message(
                 CloseKind::Discard,
                 &task,
                 Some(AgentStatus::Working),
+                false,
                 CloseKind::Discard.repeat_key()
             ),
             "El agente está trabajando: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
@@ -1422,6 +1476,7 @@ mod tests {
                 CloseKind::Close,
                 &task,
                 Some(AgentStatus::Blocked),
+                false,
                 CloseKind::Close.repeat_key()
             ),
             "El agente necesita input: c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
@@ -1431,6 +1486,7 @@ mod tests {
                 CloseKind::Discard,
                 &task,
                 Some(AgentStatus::Blocked),
+                false,
                 CloseKind::Discard.repeat_key()
             ),
             "El agente necesita input: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
@@ -1467,15 +1523,27 @@ mod tests {
                 CloseKind::Close,
                 &task,
                 Some(AgentStatus::Working),
+                false,
                 CloseKind::Close.repeat_key()
             ),
             "El agente está trabajando: c otra vez para terminar «Arreglar»"
         );
         assert_eq!(
             confirm_message(
+                CloseKind::Close,
+                &task,
+                None,
+                true,
+                CloseKind::Close.repeat_key()
+            ),
+            "c otra vez para terminar «Arreglar»"
+        );
+        assert_eq!(
+            confirm_message(
                 CloseKind::Discard,
                 &task,
                 None,
+                false,
                 CloseKind::Discard.repeat_key()
             ),
             "x otra vez para descartar «Arreglar» (no toca los archivos del proyecto)"

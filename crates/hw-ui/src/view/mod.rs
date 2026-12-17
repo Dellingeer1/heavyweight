@@ -93,6 +93,8 @@ pub enum Hit {
     TaskOpenAgent(TaskId),
     TaskFinish(TaskId),
     TaskOpenPr(TaskId),
+    TaskMerge(TaskId),
+    TaskReview(TaskId),
     TaskListMode,
     BackToList,
     ReviewFile(usize),

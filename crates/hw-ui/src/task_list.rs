@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::path::Path;
 
 use hw_core::{
-    AgentStatus, PaneId, PrNeed, Session, Task, TaskId, TaskStatus, Workspace, WorkspaceId,
-    WorkspaceView,
+    AgentStatus, PaneId, PrNeed, PrPhase, Session, Task, TaskId, TaskStatus, Workspace,
+    WorkspaceId, WorkspaceView,
 };
 
 use crate::task_close::{ALREADY_FINISHED, CloseKind, close_block_reason, confirm_message};
@@ -17,6 +17,7 @@ pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
     ("r", "Crear el PR"),
     ("v", "Ver los cambios"),
     ("o", "Abrir el PR en GitHub"),
+    ("M", "Aprobar y mergear el PR"),
     ("n", "Nueva tarea"),
     ("p", "Ir a las terminales del proyecto"),
     ("h", "Ver las terminadas o las abiertas"),
@@ -343,6 +344,7 @@ impl TaskListState {
         kind: CloseKind,
         busy: bool,
         main_agent: Option<AgentStatus>,
+        merged: bool,
     ) -> CloseStep {
         if let Some(reason) = close_block_reason(task, kind, busy) {
             self.pending_close = None;
@@ -353,7 +355,13 @@ impl TaskListState {
             return CloseStep::Confirm(task.id, kind);
         }
         self.pending_close = Some((task.id, kind));
-        CloseStep::Arm(confirm_message(kind, task, main_agent, kind.repeat_key()))
+        CloseStep::Arm(confirm_message(
+            kind,
+            task,
+            main_agent,
+            merged,
+            kind.repeat_key(),
+        ))
     }
 
     pub(crate) fn sync_context(
@@ -749,13 +757,18 @@ impl App {
             return;
         };
         let busy = self.task_busy(id);
+        let merged = self
+            .pr_states
+            .get(id)
+            .is_some_and(|s| s.phase == PrPhase::Merged);
         let step = {
             let Some(task) = self.session.task(id) else {
                 self.task_list.cancel_close();
                 return;
             };
             let main_agent = self.main_agent_status(task);
-            self.task_list.request_close(task, kind, busy, main_agent)
+            self.task_list
+                .request_close(task, kind, busy, main_agent, merged)
         };
         match step {
             CloseStep::NotAllowed(msg) => self.toast(msg),
@@ -1446,13 +1459,14 @@ mod tests {
         assert!(TASK_LIST_KEYS.contains(&("r", "Crear el PR")));
         assert!(TASK_LIST_KEYS.contains(&("v", "Ver los cambios")));
         assert!(TASK_LIST_KEYS.contains(&("o", "Abrir el PR en GitHub")));
+        assert!(TASK_LIST_KEYS.contains(&("M", "Aprobar y mergear el PR")));
     }
 
     #[test]
     fn tabla_de_teclas_incluye_cerrar_y_descartar() {
         assert!(TASK_LIST_KEYS.contains(&("c", "Terminar la tarea")));
         assert!(TASK_LIST_KEYS.contains(&("x", "Descartar la tarea y sus cambios")));
-        assert_eq!(TASK_LIST_KEYS.len(), 12);
+        assert_eq!(TASK_LIST_KEYS.len(), 13);
     }
 
     #[test]
@@ -1478,7 +1492,7 @@ mod tests {
         let mut st = TaskListState::default();
 
         assert_eq!(
-            st.request_close(&active, CloseKind::Close, false, None),
+            st.request_close(&active, CloseKind::Close, false, None, false),
             CloseStep::Arm(
                 "c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
                     .into()
@@ -1490,12 +1504,15 @@ mod tests {
         assert_eq!(st.pending_close, None);
         assert!(!st.cancel_close());
 
-        assert!(matches!(
-            st.request_close(&active, CloseKind::Close, false, None),
-            CloseStep::Arm(_)
-        ));
         assert_eq!(
-            st.request_close(&active, CloseKind::Close, false, None),
+            st.request_close(&active, CloseKind::Close, false, None, true),
+            CloseStep::Arm(
+                "c otra vez para terminar «Arreglar login» (quita el worktree y la rama local, ya mergeada)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            st.request_close(&active, CloseKind::Close, false, None, true),
             CloseStep::Confirm(TaskId(1), CloseKind::Close)
         );
         assert_eq!(st.pending_close, None);
@@ -1508,11 +1525,11 @@ mod tests {
         let mut st = TaskListState::default();
 
         assert!(matches!(
-            st.request_close(&with_pr, CloseKind::Close, false, None),
+            st.request_close(&with_pr, CloseKind::Close, false, None, false),
             CloseStep::Arm(_)
         ));
         assert_eq!(
-            st.request_close(&with_pr, CloseKind::Discard, false, None),
+            st.request_close(&with_pr, CloseKind::Discard, false, None, false),
             CloseStep::Arm(
                 "x otra vez para descartar «Con PR» (quita el worktree y sus cambios)".into()
             )
@@ -1520,13 +1537,13 @@ mod tests {
         assert_eq!(st.pending_close, Some((TaskId(2), CloseKind::Discard)));
 
         assert!(matches!(
-            st.request_close(&other, CloseKind::Discard, false, None),
+            st.request_close(&other, CloseKind::Discard, false, None, false),
             CloseStep::Arm(_)
         ));
         assert_eq!(st.pending_close, Some((TaskId(3), CloseKind::Discard)));
 
         assert_eq!(
-            st.request_close(&other, CloseKind::Discard, false, None),
+            st.request_close(&other, CloseKind::Discard, false, None, false),
             CloseStep::Confirm(TaskId(3), CloseKind::Discard)
         );
     }
@@ -1538,30 +1555,30 @@ mod tests {
         let mut st = TaskListState::default();
 
         assert!(matches!(
-            st.request_close(&active, CloseKind::Close, false, None),
+            st.request_close(&active, CloseKind::Close, false, None, false),
             CloseStep::Arm(_)
         ));
         assert_eq!(
-            st.request_close(&pending, CloseKind::Discard, false, None),
+            st.request_close(&pending, CloseKind::Discard, false, None, false),
             CloseStep::NotAllowed("Usa ⌫ para borrar una tarea pendiente")
         );
         assert_eq!(st.pending_close, None);
 
         assert_eq!(
-            st.request_close(&pending, CloseKind::Close, false, None),
+            st.request_close(&pending, CloseKind::Close, false, None, false),
             CloseStep::Arm("c otra vez para terminar «Pendiente»".into())
         );
         assert_eq!(
-            st.request_close(&pending, CloseKind::Close, false, None),
+            st.request_close(&pending, CloseKind::Close, false, None, false),
             CloseStep::Confirm(TaskId(2), CloseKind::Close)
         );
 
         assert!(matches!(
-            st.request_close(&active, CloseKind::Discard, false, None),
+            st.request_close(&active, CloseKind::Discard, false, None, false),
             CloseStep::Arm(_)
         ));
         assert_eq!(
-            st.request_close(&active, CloseKind::Discard, true, None),
+            st.request_close(&active, CloseKind::Discard, true, None, false),
             CloseStep::NotAllowed("La tarea tiene una operación en curso")
         );
         assert_eq!(st.pending_close, None);
@@ -1577,7 +1594,8 @@ mod tests {
                 &active,
                 CloseKind::Close,
                 false,
-                Some(AgentStatus::Working)
+                Some(AgentStatus::Working),
+                false
             ),
             CloseStep::Arm(
                 "El agente está trabajando: c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
@@ -1585,7 +1603,13 @@ mod tests {
             )
         );
         assert_eq!(
-            st.request_close(&active, CloseKind::Close, false, Some(AgentStatus::Working)),
+            st.request_close(
+                &active,
+                CloseKind::Close,
+                false,
+                Some(AgentStatus::Working),
+                false
+            ),
             CloseStep::Confirm(TaskId(1), CloseKind::Close)
         );
 
@@ -1594,7 +1618,8 @@ mod tests {
                 &active,
                 CloseKind::Discard,
                 false,
-                Some(AgentStatus::Working)
+                Some(AgentStatus::Working),
+                false
             ),
             CloseStep::Arm(
                 "El agente está trabajando: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
@@ -1608,7 +1633,8 @@ mod tests {
                 &active,
                 CloseKind::Close,
                 false,
-                Some(AgentStatus::Blocked)
+                Some(AgentStatus::Blocked),
+                false
             ),
             CloseStep::Arm(
                 "El agente necesita input: c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
@@ -1616,7 +1642,13 @@ mod tests {
             )
         );
         assert_eq!(
-            st.request_close(&active, CloseKind::Close, false, Some(AgentStatus::Blocked)),
+            st.request_close(
+                &active,
+                CloseKind::Close,
+                false,
+                Some(AgentStatus::Blocked),
+                false
+            ),
             CloseStep::Confirm(TaskId(1), CloseKind::Close)
         );
 
@@ -1625,7 +1657,8 @@ mod tests {
                 &active,
                 CloseKind::Discard,
                 false,
-                Some(AgentStatus::Blocked)
+                Some(AgentStatus::Blocked),
+                false
             ),
             CloseStep::Arm(
                 "El agente necesita input: x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"
@@ -1635,7 +1668,13 @@ mod tests {
         st.cancel_close();
 
         assert_eq!(
-            st.request_close(&active, CloseKind::Close, false, Some(AgentStatus::Idle)),
+            st.request_close(
+                &active,
+                CloseKind::Close,
+                false,
+                Some(AgentStatus::Idle),
+                false
+            ),
             CloseStep::Arm(
                 "c otra vez para terminar «Arreglar login» (quita el worktree y conserva la rama)"
                     .into()
@@ -1648,7 +1687,8 @@ mod tests {
                 &active,
                 CloseKind::Discard,
                 false,
-                Some(AgentStatus::DoneUnseen)
+                Some(AgentStatus::DoneUnseen),
+                false
             ),
             CloseStep::Arm(
                 "x otra vez para descartar «Arreglar login» (quita el worktree y sus cambios)"

@@ -5,6 +5,7 @@ use hw_render::{FontStyle, Layer};
 
 use super::{GAP, Hit, HitBox, RADIUS, c, ca};
 use crate::App;
+use crate::pr_merge::{MERGE_LABEL, MERGE_TIP, offers_merge};
 use crate::review::{ReviewState, row_line};
 use crate::review_rows::RowKind;
 
@@ -653,14 +654,65 @@ impl App {
                 );
             }
 
+            let mut right_edge = close_x;
             let mut title_limit = (close_x - 8.0 * s).max(x0);
+            let task_id = review.task;
+            let show_merge = self.session.task(task_id).is_some_and(|task| {
+                offers_merge(
+                    task,
+                    self.pr_states.get(task_id),
+                    self.merge_ops.is_merging(task_id),
+                )
+            });
+            if show_merge && close_h > 0.0 {
+                let merge_text_w = self.ts().measure(MERGE_LABEL, FontStyle::UiSmall);
+                let merge_pad_x = 10.0 * s;
+                let merge_w = (merge_text_w + merge_pad_x * 2.0).ceil();
+                let merge_x = (right_edge - 8.0 * s - merge_w).round();
+                if merge_x >= x0 {
+                    let merge_rect = Rect::new(merge_x, close_y, merge_w, close_h);
+                    let merge_hover = allow_hover && self.hovered(merge_rect);
+                    let bg = ca(t.done, if merge_hover { 0.24 } else { 0.14 });
+                    let border = ca(t.done, if merge_hover { 0.85 } else { 0.55 });
+                    let fg = c(if merge_hover { t.text_bright } else { t.done });
+                    l.bordered(
+                        merge_rect.x,
+                        merge_rect.y,
+                        merge_rect.w,
+                        merge_rect.h,
+                        6.0 * s,
+                        bg,
+                        1.0 * s,
+                        border,
+                    );
+                    let merge_base =
+                        (merge_rect.y + (merge_rect.h - small_lh) / 2.0 + small_a).round();
+                    let ts = self.ts();
+                    l.text(
+                        ts,
+                        MERGE_LABEL,
+                        (merge_rect.x + merge_pad_x).round(),
+                        merge_base,
+                        FontStyle::UiSmall,
+                        fg,
+                        merge_text_w + 2.0,
+                    );
+                    hits.push(HitBox {
+                        rect: merge_rect,
+                        hit: Hit::TaskMerge(task_id),
+                        tooltip: Some(MERGE_TIP.to_string()),
+                    });
+                    right_edge = merge_x;
+                    title_limit = (merge_x - 8.0 * s).max(x0);
+                }
+            }
             let pending = review.pending_total();
             if pending > 0 && close_h > 0.0 {
                 let send_text = send_label(pending);
                 let send_text_w = self.ts().measure(&send_text, FontStyle::UiSmall);
                 let send_pad_x = 10.0 * s;
                 let send_w = (send_text_w + send_pad_x * 2.0).ceil();
-                let send_x = (close_x - 8.0 * s - send_w).round();
+                let send_x = (right_edge - 8.0 * s - send_w).round();
                 if send_x >= x0 {
                     let send_rect = Rect::new(send_x, close_y, send_w, close_h);
                     let send_hover = allow_hover && self.hovered(send_rect);

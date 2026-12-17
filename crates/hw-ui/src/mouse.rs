@@ -606,7 +606,10 @@ impl App {
             }
             self.commit_tab_edit();
         }
-        if !matches!(hit, Some(Hit::CloseTab(_) | Hit::TaskFinish(_))) {
+        if !matches!(
+            hit,
+            Some(Hit::CloseTab(_) | Hit::TaskFinish(_) | Hit::TaskMerge(_))
+        ) {
             self.close_guard.cancel();
         }
         self.task_list.cancel_delete();
@@ -638,6 +641,8 @@ impl App {
             }
             Some(Hit::TaskFinish(id)) => self.request_finish_task(id, REPEAT_CLICK),
             Some(Hit::TaskOpenPr(id)) => self.open_task_pr(id),
+            Some(Hit::TaskMerge(id)) => self.request_merge(id, REPEAT_CLICK),
+            Some(Hit::TaskReview(id)) => self.open_review(id),
             Some(Hit::TaskListMode) => self.toggle_finished_tasks(),
             Some(Hit::BackToList) => self.toggle_task_list(),
             Some(Hit::Dashboard) => self.open_dashboard(),
