@@ -1,8 +1,8 @@
 # Heavyweight como orquestador
 
-Estado (2026-12-16): diseño acordado sobre `f1352c5`; nada de esto está
-implementado. Complementa [docs/TAREAS.md](TAREAS.md), que describe las tareas
-ya implementadas.
+Estado (2026-12-16): la fase 1 (visor de diffs y comentarios) está implementada;
+las fases 2 a 5 siguen en diseño (acordado sobre `f1352c5`). Complementa
+[docs/TAREAS.md](TAREAS.md), que describe las tareas ya implementadas.
 
 ## 1. Qué queremos
 
@@ -68,6 +68,8 @@ la app no podría leerlas y apartaría el archivo como `tasks.json.bad`
 (`crates/hw-core/src/persist.rs`).
 
 ## 4. Visor de diffs (fase 1)
+
+**Implementado (2026-12-16):** lo que difiere del diseño siguiente es: la tecla `m` para marcar o desmarcar un archivo como visto (y avanzar al siguiente sin ver), con una marca (`FileMark`) que comprueba tamaño y fecha de modificación del archivo además de las cantidades de líneas; la confirmación extra con `s` cuando el estado en reposo del agente no proviene de los hooks; el regreso automático de los comentarios a pendientes si el agente se cierra antes de pasar a trabajar tras el envío; y que los comentarios ya enviados desaparecen del diff si su línea cambia o deja de estar en el diff.
 
 ### 4.1 Qué muestra y cómo se abre
 
@@ -284,8 +286,8 @@ sintaxis, otros agentes además de Claude Code y selector de modelo por tarea.
 ## 10. Por verificar
 
 - Eventos de subagentes en la versión instalada de Claude Code.
-- Que `claude` reciba bien un pegado de varias líneas seguido de `Enter`
-  enviado por Heavyweight.
+- **Comprobado (2026-12-16, Claude Code 2.1.351):** `claude` recibe bien un pegado
+  entre corchetes de varias líneas seguido de `Enter` enviado por Heavyweight.
 - PR en borrador en repositorios privados según el plan de GitHub; si se
   rechaza, decidir si se crea normal.
 - Que `hw` esté en el `PATH` de los agentes y qué permiso piden para

@@ -162,17 +162,18 @@ más de una vez por hora.
 | `⌘⇧R` | Recargar `config.toml` |
 | `⌘L` | Abrir o cerrar la lista de tareas del proyecto |
 | `⌘⇧L` | Abrir o cerrar «Todas las tareas» |
+| `⌘⇧V` | Ver los cambios de la tarea |
 | `⌘←` / `⌘→` | Ir atrás / adelante entre vistas visitadas (en campos de texto mueven el cursor) |
 | `⌘J` | Entrar o salir del modo navegación |
 | `⌘?` | Abrir o cerrar el panel de atajos |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
 Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
-`task_list` para `⌘L`, `dashboard` para `⌘⇧L`, `go_back` y `go_forward` para
-`⌘←`/`⌘→`, `nav_mode` para `⌘J`, `shortcuts` para `⌘?`, y `finish_task` sin
-atajo por defecto); las teclas dentro del modo navegación y de la lista de
-tareas son fijas. El menú nativo y el panel de atajos se generan desde ese
-keymap.
+`task_list` para `⌘L`, `dashboard` para `⌘⇧L`, `review_task` para `⌘⇧V`,
+`go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode` para `⌘J`, `shortcuts` para
+`⌘?`, y `finish_task` sin atajo por defecto); las teclas dentro del modo
+navegación, de la lista de tareas y del visor de cambios son fijas. El menú
+nativo y el panel de atajos se generan desde ese keymap.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -348,7 +349,7 @@ la antigüedad. Dentro de la lista:
 | `n` | Nueva tarea |
 | `l` | Lanzar la tarea con su descripción como prompt, o relanzar una marcada `falta el worktree` (`git worktree prune` y `git worktree add` sobre su rama existente) |
 | `r` | Crear el PR |
-| `v` | Ver los cambios: abre una pestaña con `git diff <base>...HEAD` (o `git diff HEAD` sin worktree) |
+| `v` | Ver los cambios en el visor |
 | `o` | Abrir el PR en GitHub |
 | `p` | Ir a las terminales del proyecto |
 | `h` | Alternar entre tareas abiertas y terminadas (historial) |
@@ -435,6 +436,45 @@ Con `agent` distinto de `claude`, la terminal principal es un shell normal y
 avisa `Agente no soportado: <valor>`. En una tarea pendiente, `a` lanza la tarea
 sin prompt; en una tarea lanzada sin tabs, `a` abre el agente en la carpeta de
 la tarea sin prompt.
+
+### Ver los cambios y comentar
+
+Se abre con `v` en la lista de tareas o en una tarea lanzada sin terminales, con
+`⌘⇧V` (`review_task` en `[keys]`) desde dentro de la tarea o la lista, o en
+**Archivo → Ver cambios de la tarea**; se cierra con `Esc`, `q`, `⌘W`, `⌘←`,
+`⌘⇧V` o el botón `Cerrar` y vuelve a donde estabas. Compara la carpeta de
+trabajo con el punto donde la rama se separó de su base (incluye commits,
+cambios sin commitear y archivos nuevos), o contra `HEAD` si la tarea no usa
+worktree. A la izquierda muestra los archivos con su estado (`A` nuevo, `M`
+modificado, `D` borrado, `R` renombrado, `C` copiado, `T` cambio de tipo, `U` en
+conflicto, `N` sin seguimiento de git) y cantidades; a la derecha muestra el
+diff con números de línea y ajusta las líneas largas al ancho. Se actualiza al
+abrirlo, al volver a la ventana y cuando un agente de la tarea deja de trabajar
+(`r` lo actualiza a mano; sin timers). Las marcas de visto (`m`) duran mientras
+la app está abierta y vuelven a quedar sin ver si el archivo cambia después.
+
+| Tecla | Acción |
+|---|---|
+| `↑`/`↓` o `k`/`j` | Mover la línea actual |
+| `←`/`→` o `p`/`n` | Archivo anterior o siguiente |
+| `m` | Marcar el archivo como visto y pasar al siguiente sin ver |
+| `Espacio`/`⇧Espacio`, `AvPág`/`RePág` | Página siguiente o anterior |
+| `g`/`G`, `Inicio`/`Fin` | Ir al inicio o al final |
+| `↩` o `c` | Comentar la línea actual (`↩` o `⌘↩` guarda, `⇧↩` agrega línea, `Esc` cancela) |
+| `⌫` o `d` | Borrar el comentario pendiente de la línea (pide repetir) |
+| `s` | Enviar los comentarios pendientes al agente |
+| `r` | Actualizar los cambios |
+| `Esc` o `q` | Cerrar el visor (también `⌘W`, `⌘←` y `⌘⇧V`) |
+
+Los comentarios se guardan con la tarea en `tasks.json`. Con `s` o el botón
+`Enviar N comentarios` (o `Enviar 1 comentario`) se mandan todos los
+pendientes juntos al agente de la tarea: si está en reposo (confirmado por los
+hooks) salen de inmediato; si trabaja o espera una respuesta, quedan en cola
+hasta que termine su turno; si su estado no está confirmado por los hooks (por
+ejemplo, un Claude recién abierto), pide pulsar `s` otra vez; y sin agente
+activo no se escribe nada. Si el agente se cierra sin recibirlos, vuelven a
+pendientes. Los comentarios enviados se ven atenuados y desaparecen cuando esa
+línea cambia.
 
 ### Pedir el PR
 
@@ -623,6 +663,9 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
   `Dellingeer` (otro con `SIGN_IDENTITY=nombre`; ad hoc si no existe), así
   macOS conserva los permisos entre versiones. No hay Developer ID ni
   notarización; la distribución queda fuera de la 1.0.
+- Visor de diffs: si hay texto a medio escribir en el prompt del agente, el envío
+  de comentarios se suma a ese texto; cada archivo se muestra hasta 1 MiB de
+  diff; no hay resaltado de sintaxis ni vista lado a lado.
 
 ## Pruebas
 

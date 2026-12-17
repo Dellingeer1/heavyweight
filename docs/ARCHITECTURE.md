@@ -43,17 +43,19 @@ un tema:
   `links` decide qué enlaces se abren. `line_edit` es el editor de una línea de
   los campos de texto (el renombre de un tab, el título del modal de nueva tarea
   y la barra de búsqueda) y `text_area` el editor de varias líneas para la
-  descripción de una tarea: con un campo abierto, el teclado, ⌘C/⌘V/⌘A/⌘X y el
-  IME van al campo y nunca al pane. `App::key` enruta el teclado en este orden:
-  modal de configuración (`settings`) → modal de nueva tarea (`task_modal`) →
-  teclado capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) →
-  campo de texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) →
-  lista de tareas (`task_list`, cuando `in_task_list()`, es decir, vista
-  global o proyecto en `WorkspaceView::List`) → pantalla de tarea sin tabs
-  (`empty_task_view` / `task_detail_input`, donde `decide_task_detail_action` y
-  `task_detail_key` lanzan con o sin prompt en una tarea pendiente, abren el
-  agente sin prompt con `a` en una lanzada sin tabs —`l` no hace nada ahí—,
-  relanzan con `l` si falta el worktree y descartan el resto) → `agent_keys` →
+  descripción de una tarea y los comentarios del visor: con un campo abierto, el
+  teclado, ⌘C/⌘V/⌘A/⌘X y el IME van al campo y nunca al pane. `App::key` enruta
+  el teclado en este orden: modal de configuración (`settings`) → modal de nueva
+  tarea (`task_modal`) → editor de comentarios (`note_editor`) → teclado
+  capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) → campo de
+  texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) → visor
+  de cambios (`session.review`, vía `review_input`) → lista de tareas
+  (`task_list`, cuando `in_task_list()`, es decir, vista global o proyecto en
+  `WorkspaceView::List`) → pantalla de tarea sin tabs (`empty_task_view` /
+  `task_detail_input`, donde `decide_task_detail_action` y `task_detail_key`
+  lanzan con o sin prompt en una tarea pendiente, abren el agente sin prompt con
+  `a` en una lanzada sin tabs —`l` no hace nada ahí—, relanzan con `l` si falta
+  el worktree, abren el visor con `v` y descartan el resto) → `agent_keys` →
   pane. `hw key` y `hw type` encolan su entrada (`PendingInput`) y siguen el
   mismo orden tras atender el socket, salvo que nunca llegan a `agent_keys` ni
   al pane.
@@ -89,12 +91,26 @@ un tema:
   `task_active_workdir` y `Task::workdir`), apoyados en comandos en segundo
   plano del reactor (ver **Lanzar una tarea**).
 - `task_close` (`task_close.rs`): creación asíncrona de PRs (`PrOps`,
-  `create_pr`, `pr_command_done`), vista de cambios (`show_task_diff` usando
-  `task_active_workdir`), apertura del PR en el navegador (`open_task_pr`),
-  confirmación del botón `Terminar` (`request_finish_task` con `CloseGuard`) y
-  terminación o descarte asíncrono de tareas (`CloseOps`, `close_task`,
-  `close_command_done`, guardando `finished` y `TaskOutcome`; ver **Crear el PR**
-  y **Terminar o descartar**).
+  `create_pr`, `pr_command_done`), apertura del PR en el navegador
+  (`open_task_pr`), confirmación del botón `Terminar` (`request_finish_task` con
+  `CloseGuard`) y terminación o descarte asíncrono de tareas (`CloseOps`,
+  `close_task`, `close_command_done`, guardando `finished` y `TaskOutcome`; ver
+  **Crear el PR** y **Terminar o descartar**).
+- `review` (`review.rs`): estado del visor de diffs (`ReviewState`, `ReviewCmd`,
+  `ReviewStep`, `ReviewKey`, `FileMark`), carga asíncrona de la lista y del
+  diff por archivo en el reactor, descarte de respuestas viejas, marcas de visto
+  (`App::review_seen`, `prune_seen`), ubicación de comentarios (`place_notes`) y
+  borrado en dos pasos (`step_note_delete`) (ver **Visor de cambios y
+  comentarios**).
+- `review_rows` (`review_rows.rs`): preparación y ajuste al ancho de las filas
+  visuales del diff y los comentarios (`VisualRow`, `RowKind`, `RowNote`,
+  `visual_rows`, `number_digits`) y desplazamiento por filas (`RowScroll`).
+- `note_editor` (`note_editor.rs`): editor modal de comentarios sobre una línea
+  del diff (`NoteEditor`, `NoteOutcome`, `note_anchor`), apoyado en `TextArea`.
+- `note_send` (`note_send.rs`): elección del pane del agente (`agent_pane`),
+  decisión y cola de envío (`decide_send`, `SendDecision`, `notes_queue`,
+  `notes_confirm`), escritura con pegado entre corchetes (`paste_and_submit`) y
+  confirmación o reapertura (`ack_step`, `notes_unconfirmed`).
 - `close_guard` (`close_guard.rs`): confirmación en dos pasos con ventana de 3 s
   para cerrar panes, tabs o proyectos con agentes trabajando (`CloseGuard::check`)
   y para el botón `Terminar` de una tarea (`PendingClose::Task`, `confirm`,
@@ -116,8 +132,9 @@ un tema:
   más de uno visible) desde los hitboxes (`hits`).
 - `shortcuts` (`shortcuts.rs`): panel modal de atajos (⌘?, `?` en el modo o
   menú Ayuda). Genera sus secciones dinámicamente desde el `Keymap` efectivo y
-  las tablas fijas `TASK_LIST_KEYS`, `TASK_MODAL_KEYS`, `TASK_DETAIL_KEYS`, `NAV_KEYS` y
-  `HINT_KEYS`; al cerrarse conserva el estado de `nav` si estaba activo.
+  las tablas fijas `TASK_LIST_KEYS`, `TASK_MODAL_KEYS`, `TASK_DETAIL_KEYS`,
+  `REVIEW_KEYS`, `NAV_KEYS` y `HINT_KEYS`; al cerrarse conserva el estado de
+  `nav` si estaba activo.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (estado del modal ⌘,, tabla `TOGGLES` de los 9 interruptores —incluido
@@ -158,6 +175,12 @@ un tema:
   para la píldora del modo e insignias de hints; `view/settings`,
   `view/task_modal` y `view/shortcuts` para los modales; y overlays) y las
   heurísticas de títulos. `term_view` arma las filas de un pane con caché.
+- `view/review` (`view/review.rs`): dibujo del visor de cambios (lista de
+  archivos a la izquierda y diff con numeración y comentarios a la derecha),
+  mensajes de estado vacío (`empty_message`), botones e hitboxes (`Hit::Review*`).
+- `view/note_editor` (`view/note_editor.rs`): dibujo en capa propia del modal
+  para escribir un comentario sobre una línea, con la cita de la línea y el
+  `TextArea`.
 - Lógica pura con tests, sin ventana: `close_guard` (`CloseGuard`,
   `PendingClose`, `CloseCheck`), `places` (`Places`, `Place`), `actions::viewed_task_tab_block`,
   `view::hit_test`, `view::most_urgent`, `view::agent_row_title`,
@@ -175,14 +198,18 @@ un tema:
   `decide_task_detail_action`, `can_relaunch`, `task_detail_key`,
   `close_kind_for`, `neighbor_after_removal`, `main_tab_agent_status`,
   `TASK_LIST_KEYS` y `TASK_DETAIL_KEYS`), `task_close` (`pr_next`, `pr_body`,
-  `base_branch`, `diff_command`, `pr_step_command`, `pr_step_timeout`,
-  `can_start_pr`, `close_args`, `close_outcome`, `close_block_reason`,
-  `close_done_message`, `active_workdir`, `confirm_message`),
-  `panes::command_owner`, `task_modal` (`TaskModal`, `ModalFocus`,
-  `ModalOutcome` y `TASK_MODAL_KEYS`), `text_area` (`TextArea`, `AreaKey`,
-  `AreaOutcome`), `nav` (`nav_step`, `nav_token`, `hint_labels`, `Hints`,
-  `adjacent`), `shortcuts` (`sections`) y `view/shortcuts` (`columns_for`,
-  `distribute`).
+  `base_branch`, `pr_step_command`, `pr_step_timeout`, `can_start_pr`,
+  `close_args`, `close_outcome`, `close_block_reason`, `close_done_message`,
+  `active_workdir`, `confirm_message`), `review` (`ReviewState`, `review_key`,
+  `place_notes`, `step_note_delete`, `prune_seen`, `file_mark`, `review_base` y
+  `REVIEW_KEYS`), `review_rows` (`visual_rows`, `number_digits`, `RowScroll`),
+  `note_editor` (`NoteEditor`, `note_anchor`), `note_send` (`decide_send`,
+  `ack_step`, `agent_pane`, `paste_and_submit`, `sent_label`),
+  `view/review::empty_message`, `panes::command_owner`, `task_modal`
+  (`TaskModal`, `ModalFocus`, `ModalOutcome` y `TASK_MODAL_KEYS`), `text_area`
+  (`TextArea`, `AreaKey`, `AreaOutcome`), `nav` (`nav_step`, `nav_token`,
+  `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`) y `view/shortcuts`
+  (`columns_for`, `distribute`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
 `App::open_folders` actualiza antes los directorios reales de los panes vivos
@@ -361,10 +388,11 @@ trayendo la ventana al frente (`raise_window`).
 `App::create_pr` (`hw-ui/src/task_close.rs`) sube la rama de una tarea `Active`
 con `worktree` y `branch` (y sin otro PR en curso en `PrOps`) y crea el PR con
 comandos en segundo plano del reactor. Comparte el contador único
-`App::next_command_id()` con `task_launch` y el cierre de tareas; al llegar
-`ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`, `command_owner` elige
-primero `Launches`, luego `PrOps` y por último `CloseOps`. No arranca si la
-tarea está ocupada (`task_busy`: lanzándose, creando PR o cerrándose).
+`App::next_command_id()` con `task_launch`, el cierre de tareas y el visor de
+cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
+`command_owner` elige primero `Launches`, luego `PrOps`, luego `CloseOps` y por
+último `ReviewState`. No arranca si la tarea está ocupada (`task_busy`:
+lanzándose, creando PR o cerrándose).
 
 - **Entorno y configuración**: todos los pasos corren con `cwd` en el worktree
   de la tarea, `git_env` sobre `Launches::effective_path()` (`login_path` en
@@ -384,16 +412,80 @@ tarea está ocupada (`task_busy`: lanzándose, creando PR o cerrándose).
      pasa a `WithPr` con `PrInfo { number, url }`, guarda la sesión y avisa
      `"PR #<n> creado"`. Si `gh` falla o falta, abre `compare_url` en GitHub con
      `macos::open_url` dejando la tarea `Active`.
-- **Ver cambios y abrir el PR**: `App::show_task_diff` abre una tab nueva en la
-  carpeta de trabajo (`Session::add_task_tab`), solo si `task_active_workdir`
-  (apoyada en `active_workdir`) la da por activa (la tarea no está `Closed` ni
-  cerrándose y, si usa worktree, la carpeta existe; si no, avisa `"La tarea no
-  tiene un worktree activo"`, igual que ⌘T y dividir en la vista de una tarea
-  lanzada), con primer comando pendiente `diff_command(task, base)` (`git diff
-  <base>...HEAD` con worktree, o `git diff HEAD` sin worktree) vía
-  `Launches::set_first_command` y cambia a la vista de la tarea.
-  `App::open_task_pr` abre `pr.url` con `macos::open_url` o avisa `"La tarea no
-  tiene PR"`.
+- **Ver cambios y abrir el PR**: `v` (en la lista o en la vista sin terminales) y
+  `Action::ReviewTask` (`⌘⇧V`) abren el visor integrado (ver **Visor de
+  cambios y comentarios**). `App::open_task_pr` abre `pr.url` con
+  `macos::open_url` o avisa `"La tarea no tiene PR"`.
+
+### Visor de cambios y comentarios
+
+`App::open_review` (`hw-ui/src/review.rs`) abre el visor sobre una tarea abierta
+cuya carpeta exista (`task_active_workdir`). Si usa worktree (`review_base`),
+compara contra el punto de separación (`--merge-base <base>`); si trabaja en la
+carpeta del proyecto, compara contra `HEAD`.
+
+- **Vista por encima sin persistencia**: `Session::open_review` fija
+  `Session::review: Option<TaskId>` (`#[serde(skip)]`, no se guarda en disco) y
+  `Session::close_review` la limpia. Mientras está abierta,
+  `Session::active_tab()` devuelve `None` (no se dibujan panes ni les llegan
+  teclas, igual que con `dashboard`) y la barra superior muestra
+  `Cambios · <título>`.
+- **Comandos en el reactor y descarte de respuestas viejas**: `refresh_review`
+  lanza dos comandos en paralelo vía `Reactor::run_command`, con
+  `GIT_OPTIONAL_LOCKS=0` y un límite de `30 s` (`REVIEW_TIMEOUT`):
+  1. `ReviewCmd::Changed`: `git diff --raw --numstat -z --no-ext-diff --no-textconv -M`
+     (`--merge-base <base>` o `HEAD`).
+  2. `ReviewCmd::Untracked`: `git ls-files --others --exclude-standard -z`.
+  Al llegar ambos (`merge_lists`), fusiona y ordena `files`, conserva la
+  selección por ruta si sigue en la lista y pide `ReviewCmd::File(file)` solo
+  para el archivo elegido (`git --literal-pathspecs diff --no-color --no-ext-diff
+  --no-textconv -M` o, si es `ChangeKind::Untracked`, `git diff --no-color
+  --no-ext-diff --no-textconv --no-index -- /dev/null <ruta>`, aceptando código
+  `1`). La salida del diff se corta a `1 MiB` (`MAX_COMMAND_OUTPUT`) marcando
+  `FileDiff::truncated`. `ReviewState::begin` cancela en el reactor cualquier
+  comando en curso del mismo tipo (`same_kind`), y `ReviewState::finish`
+  descarta respuestas cuyo `id` ya no esté en `in_flight` (`ReviewStep::Ignored`);
+  `close_review` y `prune_review` cancelan todo (`cancel_all`).
+- **Cuándo se actualiza**: al abrir el visor, al pulsar `r`, al enfocar la
+  ventana (`WindowEvent::Focused(true)` en `hw-ui/src/app.rs`) y cuando un pane
+  de la tarea sale de `Working` (`agent_changed` → `review_pane_settled` en
+  `hw-ui/src/panes.rs`), sin timers ni vigilancia de archivos.
+- **Filas cacheadas**: `ReviewState::prepare_rows(cols)` envuelve el código y
+  los comentarios mediante `review_rows::visual_rows` una sola vez por archivo,
+  conjunto de notas y ancho en columnas (`rows_cols`); `view/review` solo dibuja
+  las filas visibles en `diff_window`.
+- **Marca de visto (`FileMark`)**: antes de lanzar `ReviewCmd::File`,
+  `run_review_command` guarda en `loading_mark` el `FileMark` del archivo (`kind`,
+  `added`, `removed`, tamaño y fecha vía `symlink_metadata`), que pasa a
+  `shown_mark` cuando llega el diff. Así `m` (`review_toggle_seen`) marca la
+  versión mostrada aunque haya otra carga en curso y avanza al siguiente archivo
+  sin ver. Las marcas viven en memoria en `App::review_seen` y `prune_seen`
+  las quita al actualizar la lista si cambió el `FileMark` o desapareció el
+  archivo.
+- **Comentarios (`Task::notes`)**: `hw-core/src/note.rs` define `ReviewNote`
+  (`id`, `path`, `side: NoteSide::{Old, New}`, `line`, `quote`, `text`,
+  `created`, `sent`) y `notes_message`. Se guardan en `Task::notes` dentro de
+  `tasks.json`. `NoteEditor` (`hw-ui/src/note_editor.rs`) ancla el comentario
+  con `note_anchor` (`Old` en quitadas, `New` en agregadas o contexto) y usa
+  `TextArea`; `place_notes` los intercala en el diff (marcando `"Comentario · la
+  línea cambió"` o `"Comentario en la línea N · ya no está en el diff"`, y
+  ocultando los ya enviados cuando la línea cambia). Borrar un pendiente con `d`
+  o `⌫` pide confirmación en dos pulsaciones (`step_note_delete`).
+- **Envío al agente (`hw-ui/src/note_send.rs`)**: `agent_pane` busca el pane
+  del agente priorizando `main_tab`. `decide_send` decide entre `NoNotes`,
+  `NoAgent` (no escribe nada en un shell), `Now(pane)` (`Idle` con
+  `reported == true`), `Confirm(pane)` (`Idle` sin hooks: pide pulsar `s` otra
+  vez vía `notes_confirm`) y `Wait` (`Working` o `Blocked`: encola la tarea en
+  `App::notes_queue`). Antes de escribir, `send_notes` comprueba que el pane
+  tenga proceso en primer plano (`has_foreground_process`) y activo
+  `TermMode::BRACKETED_PASTE`, y envía `paste_and_submit(&message)` (pegado
+  entre corchetes `\x1b[200~…\x1b[201~\r` sin `ESC`), marca las notas como
+  enviadas y anota `(task_id, pane, ids)` en `App::notes_unconfirmed`. Al
+  cambiar el agente del pane (`notes_agent_changed` / `ack_step`), si pasa a
+  `Working` confirma la entrega limpiando `notes_unconfirmed`; si el agente se
+  cierra o sale el pane antes de trabajar (`AckStep::Lost`), llama a
+  `Task::reopen_notes` para devolver esas notas a pendientes; y si pasa a `Idle`
+  reportado con tareas en `notes_queue`, envía automáticamente.
 
 ### Terminar o descartar
 
@@ -462,14 +554,14 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
   de emitir el caché del pane: quedan sobre el fondo de las celdas y bajo el
   texto (en cada capa los rects van antes que los glifos), y nunca reconstruyen
   filas.
-- El modal de configuración (`⌘,`), el modal de nueva tarea (`view/task_modal`)
-  y el panel de atajos (`⌘?`) se dibujan en una
-  `Layer` propia —y solo mientras están abiertos— después de `base` y `overlay`,
-  sin timers ni animación. Hace falta una capa aparte porque dentro de cada capa
-  el `Renderer` dibuja todos los rects antes que todos los glifos: en la misma
-  capa, el texto del fondo o de `overlay` quedaría sobre el fondo y la tarjeta
-  del modal (por lo mismo, si hay un toast activo mientras alguno está
-  abierto, va en otra capa encima).
+- El modal de configuración (`⌘,`), el modal de nueva tarea (`view/task_modal`),
+  el editor de comentarios (`view/note_editor`) y el panel de atajos (`⌘?`) se
+  dibujan en una `Layer` propia —y solo mientras están abiertos— después de
+  `base` y `overlay`, sin timers ni animación. Hace falta una capa aparte porque
+  dentro de cada capa el `Renderer` dibuja todos los rects antes que todos los
+  glifos: en la misma capa, el texto del fondo o de `overlay` quedaría sobre el
+  fondo y la tarjeta del modal (por lo mismo, si hay un toast activo mientras
+  alguno está abierto, va en otra capa encima).
 
 ## Búsqueda
 
@@ -618,14 +710,20 @@ de 2 s.
 Las tareas y la vista activa de cada proyecto se guardan aparte en
 `~/.config/heavyweight/tasks.json` (`paths::tasks_file()`,
 `persist::{load_tasks, save_tasks}`, también con escritura atómica tmp +
-`sync_data` + rename junto a `session.json`), porque `Workspace.tasks`, `Workspace.view`, `Session.dashboard` y
+`sync_data` + rename junto a `session.json`), porque `Workspace.tasks`,
+`Workspace.view`, `Session.dashboard`, `Session.review` y
 `Session.detached_tasks` llevan `#[serde(skip)]`: así una versión anterior que
 lea y reescriba `session.json` no borra las tareas, y la vista global
 (`dashboard`, alternada con `Session::toggle_dashboard` y desactivada por
-`Session::activate_workspace` y `Session::open_task_view`) tampoco se guarda en
-disco. Mientras `dashboard` está activa, `Session::active_tab()` devuelve
-`None`, así que ningún pane se lanza ni recibe teclas. Al
-arrancar (`Session::attach_tasks`), cada entrada se asocia por `WorkspaceId` o,
+`Session::activate_workspace` y `Session::open_task_view`) y el visor de
+cambios (`review`) tampoco se guardan en disco. Cada `Task` en `tasks.json`
+persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
+`worktree`, `base`, `tabs`, `active_tab`, `main_tab`, `pr`, `created`,
+`prompt_sent`, `finished`, `outcome` y `notes` (`Vec<ReviewNote>`, con
+`#[serde(default, skip_serializing_if = "Vec::is_empty")]`). Mientras `dashboard`
+o `review` están activas, `Session::active_tab()` devuelve `None`, así que
+ningún pane se lanza ni recibe teclas. Al arrancar (`Session::attach_tasks`), cada
+entrada se asocia por `WorkspaceId` o,
 si no coincide, por la raíz del proyecto (`root`); si dos entradas apuntan al
 mismo proyecto se concatenan sus tareas conservando la vista de la primera. Las
 entradas que no coinciden con ningún proyecto quedan en `detached_tasks` (cuyos

@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–J). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–K). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -2104,6 +2104,292 @@ Los worktrees y ramas `hw/*` del bloque se crean únicamente bajo
 `/tmp/hw-test-$USER` (`$D/wt` y `$D/fx/proj`), que `$H start` limpia al iniciar
 la siguiente prueba.
 
+## Bloque K: Visor de cambios
+
+Prueba el visor de diffs integrado (`v` / `⌘⇧V`), el reposo, el contenido por
+tipo de cambio, la navegación y salidas, la actualización manual y por agente,
+las marcas de visto, los comentarios, el envío según el estado del agente, los
+repositorios grandes y el uso de recursos. Usa siempre la instancia aislada
+`./scripts/hw-test.sh` y repositorios temporales en `/tmp/hw-test-$USER` con
+`agent = "ninguno"` (ninguna prueba arranca Claude Code real).
+
+### K0 Preparación
+Crea un repositorio temporal con `origin` local, lanza una tarea con worktree
+como en J3 y prepara en el worktree todos los tipos de cambio: un archivo
+modificado y commiteado, otro modificado sin commitear, uno nuevo sin
+seguimiento, uno borrado, un renombre con espacios, un binario y los archivos
+`[id].tsx` e `i.tsx`. Abre el visor al final sin tomar capturas todavía (una
+captura sube la memoria antes de K1).
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER
+$H stop
+mkdir -p test-results/input
+cat > test-results/input/k-config.toml <<EOF
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+scrollback = 5000
+
+[tasks]
+agent = "ninguno"
+worktrees_dir = "$D/wt"
+EOF
+$H start --config test-results/input/k-config.toml; sleep 2; $H raise
+mkdir -p $D/fx
+git init -q -b main $D/fx/proj
+printf 'linea 1\nlinea 2\n' > $D/fx/proj/commiteado.txt
+printf 'original\n' > $D/fx/proj/sin-commit.txt
+printf 'para borrar\n' > $D/fx/proj/borrado.txt
+printf 'uno\ndos\ntres\ncuatro\ncinco\n' > "$D/fx/proj/con espacios.txt"
+printf 'export const id = 0;\n' > "$D/fx/proj/[id].tsx"
+printf 'export const i = 0;\n' > "$D/fx/proj/i.tsx"
+git -C $D/fx/proj add .
+git -C $D/fx/proj -c user.name=qa -c user.email=qa@example.invalid commit -q -m init
+git init -q --bare $D/fx/origin.git
+git -C $D/fx/proj remote add origin $D/fx/origin.git
+git -C $D/fx/proj push -q -u origin main
+
+$H cli open $D/fx/proj; sleep 1
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Revisar visor"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 8
+TP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Revisar visor"][0])')
+WT=$D/wt/proj/revisar-visor
+
+printf 'linea 1\nlinea 2 editada\n' > $WT/commiteado.txt
+git -C $WT add commiteado.txt
+git -C $WT -c user.name=qa -c user.email=qa@example.invalid commit -q -m "cambio commiteado"
+printf 'original\nsin commit\n' > $WT/sin-commit.txt
+printf 'nuevo uno\nnuevo dos\n' > $WT/nuevo.txt
+rm $WT/borrado.txt
+git -C $WT mv "con espacios.txt" "renombre con espacios.txt"
+printf '\x00\x01\x02\x03\x89PNG\r\n\x1a\n\x00' > $WT/img.bin
+git -C $WT add img.bin
+printf 'export const id = 1;\n' > "$WT/[id].tsx"
+printf 'export const i = 2;\n' > "$WT/i.tsx"
+
+$H cli key cmd+shift+v; sleep 2
+```
+PASS: la tarea «Revisar visor» queda activa con `$WT` y su pane `$TP`, y el visor
+se abre mostrando la lista de archivos cambiados sin errores en el log.
+
+### K1 Reposo con el visor abierto
+Continúa inmediatamente desde K0, **sin haber tomado ninguna captura antes**.
+```sh
+for i in 1 2 3; do $H metrics 10; done
+```
+PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`,
+`threads <= 8`, `zombies == 0`, `occluded == false`.
+
+### K2 Contenido
+Continúa desde K1. Recorre los archivos en orden alfabético (`[id].tsx`,
+`borrado.txt`, `commiteado.txt`, `i.tsx`, `img.bin`, `nuevo.txt`,
+`renombre con espacios.txt`, `sin-commit.txt`).
+```sh
+$H snapshot k2-id-tsx
+$H cli key "n n n n"; sleep 0.5; $H snapshot k2-binario
+$H cli key "n n"; sleep 0.5; $H snapshot k2-renombre
+$H cli key "p p p p p p"; sleep 0.5
+```
+PASS: `k2-id-tsx` lista los 8 archivos (incluidos los cambios sin commitear y
+`nuevo.txt` con `N`, `borrado.txt` con `D` e `img.bin` con `bin`) y en el diff de
+`[id].tsx` solo aparece `export const id = 1;` sin mezclar el de `i.tsx`;
+`k2-binario` muestra «Archivo binario»; `k2-renombre` muestra
+`renombre con espacios.txt ← con espacios.txt` y «Solo cambió el nombre».
+
+### K3 Navegación y salidas
+Continúa desde K2. Prueba el cambio de archivo, el cursor de línea, el salto por
+páginas y todas las salidas del visor (`Esc`, `⌘W`, `⌘←`, `⌘L`, `⌘⇧L`).
+```sh
+$H cli panes --json | python3 -I -c 'import json,sys; ps=json.load(sys.stdin)["panes"]; print([(p["pane"], p["focused"], p.get("visible")) for p in ps if p["focused"] or p.get("visible")])'
+$H cli key "n j k down up G g space shift+space pagedown pageup p"; sleep 0.5
+$H snapshot k3-navegacion
+
+# Esc cierra el visor y devuelve el foco al pane de la tarea.
+$H cli key escape; sleep 0.5
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["focused"]) for p in json.load(sys.stdin)["panes"] if p.get("task")=="Revisar visor"])'
+
+# ⌘W cierra el visor, no el pane de la tarea.
+$H cli key cmd+shift+v; sleep 1
+$H cli key cmd+w; sleep 0.5
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["focused"]) for p in json.load(sys.stdin)["panes"] if p.get("task")=="Revisar visor"])'
+
+# ⌘← cierra el visor sin retroceder en el historial.
+$H cli key cmd+shift+v; sleep 1
+$H cli key cmd+left; sleep 0.5
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["focused"]) for p in json.load(sys.stdin)["panes"] if p.get("task")=="Revisar visor"])'
+
+# ⌘L cierra el visor y abre la lista del proyecto; v vuelve a abrirlo.
+$H cli key cmd+shift+v; sleep 1
+$H cli key cmd+l; sleep 0.5; $H snapshot k3-lista
+$H cli key v; sleep 1
+
+# ⌘⇧L cierra el visor y abre la vista global.
+$H cli key cmd+shift+l; sleep 0.5; $H snapshot k3-global
+$H cli key cmd+shift+l; sleep 0.5                      # vuelve a la lista del proyecto
+$H cli key enter; sleep 0.5                            # entra a la tarea «Revisar visor»
+```
+PASS: con el visor abierto ningún pane figura `focused` ni `visible`; `Esc`,
+`⌘W` y `⌘←` cierran el visor dejando vivo y enfocado el pane `$TP` de la tarea;
+`⌘L` abre la lista del proyecto (`Tareas · proj`), `v` reabre el visor desde la
+lista y `⌘⇧L` abre la vista global (`Todas las tareas`).
+
+### K4 Actualización
+Continúa desde K3 (en la vista de la tarea «Revisar visor»). Verifica que `r`
+refresca cambios hechos por fuera y que un agente de la tarea que pasa de
+`working` a `idle` actualiza el visor sin pulsar `r`.
+```sh
+$H cli key cmd+shift+v; sleep 1
+printf 'externo\n' > $WT/externo.txt
+$H cli key r; sleep 1; $H snapshot k4-refresh
+$H cli key escape; sleep 0.5
+
+# Agente falso en la tarea: al pasar de working a idle actualiza el visor abierto.
+$H run $TP "HEAVYWEIGHT_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle working:4,idle:60"
+sleep 2; $H cli agents
+$H cli key cmd+shift+v; sleep 1
+printf 'tras agente\n' > $WT/tras-agente.txt
+sleep 4; $H cli agents; $H snapshot k4-agente-idle
+$H cli send --pane $TP $'\x03'; sleep 1.5
+```
+PASS: `k4-refresh` incluye `externo.txt` tras `r`; en `k4-agente-idle`, después de
+que `fake_agent.py` pasa de `working` a `idle`, `tras-agente.txt` aparece en la
+lista automáticamente sin pulsar `r`.
+
+### K5 Visto
+Continúa desde K4 (visor abierto en índice 0, `[id].tsx`).
+```sh
+$H cli key m; sleep 0.5; $H snapshot k5-visto
+$H cli key escape; sleep 0.3; $H cli key cmd+shift+v; sleep 1; $H snapshot k5-conservado
+printf 'export const id = 2;\n' > "$WT/[id].tsx"
+$H cli key r; sleep 1; $H snapshot k5-cambiado
+```
+PASS: `k5-visto` muestra `[id].tsx` marcado con `✓`, el encabezado indica
+`1 de 10 vistos` y la selección avanzó a `borrado.txt`; `k5-conservado` mantiene
+la marca tras cerrar y reabrir el visor; `k5-cambiado` quita la marca de
+`[id].tsx` al cambiar el archivo y refrescar.
+
+### K6 Comentarios
+Continúa desde K5 (visor abierto en índice 0, `[id].tsx`). Crea un comentario en
+la línea agregada de `commiteado.txt` (`n n` → `down` sobre `+linea 2 editada`),
+comprueba su persistencia en `tasks.json` tras reiniciar con `--keep-session`,
+verifica el aviso `la línea cambió` al editar esa línea y lo borra con `d` dos
+veces.
+```sh
+$H cli key "n n down"; sleep 0.3
+$H cli key c; $H cli type "Revisar esta línea"; $H cli key enter; sleep 0.5
+$H snapshot k6-creado
+sleep 3                                                # debounce del guardado (2 s)
+
+$H stop
+$H start --keep-session --open "" --config test-results/input/k-config.toml; sleep 2; $H raise
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(n["path"], n["side"], n["line"], n["text"], n.get("sent")) for p in d["projects"] for t in p["tasks"] for n in t.get("notes",[])])' $D/cfg/heavyweight/tasks.json
+
+$H cli key cmd+shift+v; sleep 1
+$H cli key "n n"; sleep 0.5
+printf 'linea 1\nlinea 2 cambiada de nuevo\n' > $WT/commiteado.txt
+$H cli key r; sleep 1; $H snapshot k6-linea-cambio
+$H cli key down; sleep 0.2
+$H cli key d; sleep 0.3; $H cli key d; sleep 3
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([t.get("notes",[]) for p in d["projects"] for t in p["tasks"] if t["title"]=="Revisar visor"])' $D/cfg/heavyweight/tasks.json
+```
+PASS: `k6-creado` muestra el bloque `Comentario` con `Revisar esta línea` bajo
+la línea y el contador `1` junto a `commiteado.txt`; tras reiniciar con
+`--keep-session`, `tasks.json` conserva `[('commiteado.txt', 'new', 2, 'Revisar esta línea', None)]`;
+`k6-linea-cambio` muestra `Comentario · la línea cambió`; tras pulsar `d` dos
+veces, el comentario desaparece y `tasks.json` queda con `[[]]`.
+
+### K7 Envío
+Continúa desde K6 (con el visor abierto en `commiteado.txt`, línea 2 nueva).
+Verifica que sin agente no se escribe en el shell, que en `blocked` el envío
+queda en cola, que al pasar a `idle` reportado se envía una sola vez y que si el
+agente se cierra antes de pasar a `working`, los comentarios vuelven a
+pendientes. El pane del agente falso activa bracketed paste (`\e[?2004h`), que
+`send_notes` exige antes de escribir.
+```sh
+TP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Revisar visor"][0])')
+$H cli key down; sleep 0.2
+$H cli key c; $H cli type "Corregir retorno"; $H cli key enter; sleep 0.5
+
+# 1. Sin agente: no escribe nada en el shell.
+$H run $TP "cat > $D/k7-shell.txt"; sleep 0.5
+N0=$($H log 500 | wc -l | tr -d ' ')
+$H cli key s; sleep 0.5
+$H cli send --pane $TP $'\x04'; sleep 0.5
+wc -c < $D/k7-shell.txt
+$H log 500 | tail -n +$((N0 + 1)) | grep "aviso: La tarea no tiene un agente activo"
+
+# 2. Agente falso en blocked: queda en cola y no escribe; al pasar a idle reportado se envía una vez.
+$H run $TP "printf '\e[?2004h'; HEAVYWEIGHT_AGENT=claude python3 -I $PWD/scripts/fake_agent.py --cycle idle:120"
+sleep 2; $H cli agents
+$H cli report --pane $TP --state blocked --agent claude; sleep 0.5
+N1=$($H log 500 | wc -l | tr -d ' ')
+$H cli key s; sleep 1
+$H log 500 | tail -n +$((N1 + 1)) | grep "aviso: Los comentarios se enviarán cuando el agente termine su turno"
+$H log 500 | tail -n +$((N1 + 1)) | grep -c "comentario enviado" || true
+
+$H cli report --pane $TP --state idle --agent claude; sleep 3
+$H log 500 | tail -n +$((N1 + 1)) | grep -c "aviso: 1 comentario enviado al agente"
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(n["id"], bool(n.get("sent"))) for p in d["projects"] for t in p["tasks"] for n in t.get("notes",[])])' $D/cfg/heavyweight/tasks.json
+$H cli key s; sleep 0.5
+$H log 50 | grep "aviso: No hay comentarios pendientes"
+
+# 3. El agente se cierra antes de pasar a working: el comentario vuelve a pendiente.
+$H cli send --pane $TP $'\x03'; sleep 3
+$H log 100 | grep "aviso: El agente se cerró sin recibir los comentarios: siguen pendientes"
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(n["id"], n.get("sent")) for p in d["projects"] for t in p["tasks"] for n in t.get("notes",[])])' $D/cfg/heavyweight/tasks.json
+```
+PASS: `k7-shell.txt` mide `0` bytes y el log avisa que no hay agente activo; en
+`blocked`, el log avisa que queda en cola y el conteo de `comentario enviado` es
+`0`; tras `report --state idle`, `aviso: 1 comentario enviado al agente` aparece
+`1` sola vez, `sent` queda definido en `tasks.json` y un segundo `s` avisa que no
+hay comentarios pendientes; tras cerrar el agente con `Ctrl+C`, el log avisa que
+se cerró sin recibir los comentarios y `tasks.json` vuelve a mostrar `sent == None`.
+
+### K8 Repo grande
+Continúa desde K7 (o sobre el mismo worktree). Comprueba el corte a 1 MiB en un
+archivo y la respuesta del visor con 1.000 archivos cambiados.
+```sh
+python3 -I -c "open('$WT/grande.txt','w').write(('linea de prueba 0123456789abcdef\n')*40000)"
+$H cli key r; sleep 1.5
+# Ir a grande.txt (después de externo.txt, antes de i.tsx: desde [id].tsx son 4 pasos con n; revisar lista si cambia).
+$H cli key "g"; $H cli key "p p p p p p p p p p"; sleep 0.3
+$H cli key "n n n n"; sleep 1
+$H cli key G; sleep 0.5; $H snapshot k8-cortado
+$H cli ping
+
+mkdir -p $WT/lote
+python3 -I -c "import os; [open(f'$WT/lote/f{i:04d}.txt','w').write(f'{i}\n') for i in range(1000)]"
+$H cli key r; sleep 3
+$H cli key "n n n n n"; sleep 0.5; $H cli ping
+$H metrics 5
+```
+PASS: `k8-cortado` muestra al final del diff el aviso «Diff cortado: el archivo
+tiene más cambios de los que se muestran»; tras generar los 1.000 archivos y
+navegar por ellos, `cli ping` responde y en reposo `frames == 0` y
+`cpu_pct <= 0.5`.
+
+### K9 Memoria y recursos
+Continúa desde K8 (limpia `lote` y `grande.txt`, cierra el visor y espera 20 s
+para soltar la reserva de Metal antes de medir la base).
+```sh
+rm -rf $WT/lote $WT/grande.txt
+$H cli key r; sleep 1
+$H cli key escape; sleep 20
+M0=$($H metrics 3); echo "base: $M0"
+for i in $(seq 1 20); do
+  $H cli key cmd+shift+v; sleep 0.25
+  $H cli key escape; sleep 0.15
+done
+sleep 20
+pgrep -fl "git.*$D" || echo "sin git colgados"
+$H metrics 3
+$H stop
+```
+PASS: `pgrep` imprime `sin git colgados`, `zombies == 0`, `children` coincide con
+la medición base `M0`, `fds` vuelve a `M0` ±2, `threads <= 8`, `frames == 0` y
+`cpu_pct <= 0.5`.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -2169,6 +2455,7 @@ ejecutar; explicar por qué) y **OBS**.
 | H | Soak: E10.1 / E10.2 | ~30 min / ~4 h |
 | I | Escala | ~35 min |
 | J | Tareas: lista, lanzar, PR, terminar, ciclos, detalle, worktree faltante, panel, sin worktree, historial, vista global, navegación y persistencia | ~45 min |
+| K | Visor de cambios: reposo, contenido, navegación, visto, comentarios, envío, repo grande y recursos | ~25 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
