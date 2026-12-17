@@ -2119,7 +2119,9 @@ como en J3 y prepara en el worktree todos los tipos de cambio: un archivo
 modificado y commiteado, otro modificado sin commitear, uno nuevo sin
 seguimiento, uno borrado, un renombre con espacios, un binario y los archivos
 `[id].tsx` e `i.tsx`. Abre el visor al final sin tomar capturas todavía (una
-captura sube la memoria antes de K1).
+captura sube la memoria antes de K1). Conviene tener el equipo conectado a la
+corriente antes de empezar: una suspensión a mitad del bloque invalida K1, K8 y
+K9.
 ```sh
 H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER
 $H stop
@@ -2227,7 +2229,7 @@ $H cli key v; sleep 1
 # ⌘⇧L cierra el visor y abre la vista global.
 $H cli key cmd+shift+l; sleep 0.5; $H snapshot k3-global
 $H cli key cmd+shift+l; sleep 0.5                      # vuelve a la lista del proyecto
-$H cli key enter; sleep 0.5                            # entra a la tarea «Revisar visor»
+$H cli key j; sleep 0.3; $H cli key enter; sleep 0.5   # entra a la tarea «Revisar visor»
 ```
 PASS: con el visor abierto ningún pane figura `focused` ni `visible`; `Esc`,
 `⌘W` y `⌘←` cierran el visor dejando vivo y enfocado el pane `$TP` de la tarea;
@@ -2271,12 +2273,12 @@ la marca tras cerrar y reabrir el visor; `k5-cambiado` quita la marca de
 
 ### K6 Comentarios
 Continúa desde K5 (visor abierto en índice 0, `[id].tsx`). Crea un comentario en
-la línea agregada de `commiteado.txt` (`n n` → `down` sobre `+linea 2 editada`),
+la línea agregada de `commiteado.txt` (`n n` → `G` sobre `+linea 2 editada`),
 comprueba su persistencia en `tasks.json` tras reiniciar con `--keep-session`,
 verifica el aviso `la línea cambió` al editar esa línea y lo borra con `d` dos
 veces.
 ```sh
-$H cli key "n n down"; sleep 0.3
+$H cli key "n n"; sleep 0.5; $H cli key G; sleep 0.2
 $H cli key c; $H cli type "Revisar esta línea"; $H cli key enter; sleep 0.5
 $H snapshot k6-creado
 sleep 3                                                # debounce del guardado (2 s)
@@ -2286,10 +2288,9 @@ $H start --keep-session --open "" --config test-results/input/k-config.toml; sle
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([(n["path"], n["side"], n["line"], n["text"], n.get("sent")) for p in d["projects"] for t in p["tasks"] for n in t.get("notes",[])])' $D/cfg/heavyweight/tasks.json
 
 $H cli key cmd+shift+v; sleep 1
-$H cli key "n n"; sleep 0.5
+$H cli key "n n"; sleep 0.5; $H cli key G; sleep 0.2
 printf 'linea 1\nlinea 2 cambiada de nuevo\n' > $WT/commiteado.txt
 $H cli key r; sleep 1; $H snapshot k6-linea-cambio
-$H cli key down; sleep 0.2
 $H cli key d; sleep 0.3; $H cli key d; sleep 3
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print([t.get("notes",[]) for p in d["projects"] for t in p["tasks"] if t["title"]=="Revisar visor"])' $D/cfg/heavyweight/tasks.json
 ```
@@ -2308,7 +2309,7 @@ pendientes. El pane del agente falso activa bracketed paste (`\e[?2004h`), que
 `send_notes` exige antes de escribir.
 ```sh
 TP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Revisar visor"][0])')
-$H cli key down; sleep 0.2
+$H cli key G; sleep 0.2
 $H cli key c; $H cli type "Corregir retorno"; $H cli key enter; sleep 0.5
 
 # 1. Sin agente: no escribe nada en el shell.
@@ -2348,13 +2349,20 @@ se cerró sin recibir los comentarios y `tasks.json` vuelve a mostrar `sent == N
 
 ### K8 Repo grande
 Continúa desde K7 (o sobre el mismo worktree). Comprueba el corte a 1 MiB en un
-archivo y la respuesta del visor con 1.000 archivos cambiados.
+archivo y la respuesta del visor con 1.000 archivos cambiados. En la lista,
+`grande.txt` queda después de `externo.txt` (o de `commiteado.txt` si no se
+ejecutó K4); cuenta los pasos desde `[id].tsx` según la lista (4 pulsaciones de
+`n` con K4 ejecutado, 3 sin él) y toma una captura previa para confirmar que el
+archivo elegido es `grande.txt`. La medición final con `metrics` debe tomarse con
+las pantallas encendidas (`screens_asleep == false`); si no, usa `$H raise`,
+despierta la pantalla y repítela.
 ```sh
 python3 -I -c "open('$WT/grande.txt','w').write(('linea de prueba 0123456789abcdef\n')*40000)"
 $H cli key r; sleep 1.5
-# Ir a grande.txt (después de externo.txt, antes de i.tsx: desde [id].tsx son 4 pasos con n; revisar lista si cambia).
+# Ir a grande.txt contando n desde [id].tsx (4 con K4 ejecutado, 3 sin él).
 $H cli key "g"; $H cli key "p p p p p p p p p p"; sleep 0.3
-$H cli key "n n n n"; sleep 1
+$H cli key "n n n n"; sleep 1                          # usar "n n n" si no se ejecutó K4
+$H snapshot k8-grande                                  # confirmar que el archivo elegido es grande.txt
 $H cli key G; sleep 0.5; $H snapshot k8-cortado
 $H cli ping
 
@@ -2362,7 +2370,7 @@ mkdir -p $WT/lote
 python3 -I -c "import os; [open(f'$WT/lote/f{i:04d}.txt','w').write(f'{i}\n') for i in range(1000)]"
 $H cli key r; sleep 3
 $H cli key "n n n n n"; sleep 0.5; $H cli ping
-$H metrics 5
+$H metrics 5                                           # confirmar screens_asleep == false; si no, $H raise, despertar pantalla y repetir
 ```
 PASS: `k8-cortado` muestra al final del diff el aviso «Diff cortado: el archivo
 tiene más cambios de los que se muestran»; tras generar los 1.000 archivos y
