@@ -24,6 +24,11 @@ impl PrStates {
         self.known.get(&id)
     }
 
+    pub(crate) fn set(&mut self, id: TaskId, status: PrStatus) {
+        self.known.insert(id, status);
+        self.checked.insert(id, Instant::now());
+    }
+
     pub(crate) fn need(&self, id: TaskId) -> Option<PrNeed> {
         self.get(id).and_then(PrStatus::need)
     }

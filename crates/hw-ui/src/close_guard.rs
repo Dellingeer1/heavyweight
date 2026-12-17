@@ -14,6 +14,7 @@ pub(crate) enum PendingClose {
     Tab(TabId),
     Project(WorkspaceId),
     Task(TaskId),
+    Merge(TaskId),
 }
 
 #[derive(Debug, PartialEq)]

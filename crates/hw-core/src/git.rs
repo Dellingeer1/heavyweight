@@ -256,6 +256,15 @@ pub fn worktree_prune_args() -> Vec<String> {
     vec!["worktree".into(), "prune".into()]
 }
 
+pub fn delete_branch_args(branch: &str, head: &str) -> Vec<String> {
+    vec![
+        "update-ref".into(),
+        "-d".into(),
+        format!("refs/heads/{branch}"),
+        head.into(),
+    ]
+}
+
 pub fn push_args(remote: &str, branch: &str) -> Vec<String> {
     vec!["push".into(), "-u".into(), remote.into(), branch.into()]
 }
@@ -1432,6 +1441,14 @@ https://github.com/acme/heavyweight/pull/42\n";
         assert_eq!(
             parse_untracked_files("sin_terminador"),
             Vec::<ChangedFile>::new()
+        );
+    }
+
+    #[test]
+    fn delete_branch_args_incluye_ref_completa_y_head_esperado() {
+        assert_eq!(
+            delete_branch_args("hw/arreglar-bug", "deadbeef"),
+            vec!["update-ref", "-d", "refs/heads/hw/arreglar-bug", "deadbeef",]
         );
     }
 }

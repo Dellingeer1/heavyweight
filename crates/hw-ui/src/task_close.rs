@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use hw_core::ipc::Response;
 use hw_core::{
-    AgentStatus, PaneId, PrInfo, Task, TaskId, TaskOutcome, TaskStatus, WorkspaceView, git,
+    AgentStatus, PaneId, PrInfo, PrPhase, Task, TaskId, TaskOutcome, TaskStatus, WorkspaceView, git,
 };
 use hw_term::CommandSpec;
 
@@ -72,7 +72,7 @@ impl CloseKind {
 pub(crate) const REPEAT_CLICK: &str = "Pulsa otra vez";
 pub(crate) const ALREADY_FINISHED: &str = "La tarea ya está terminada";
 
-fn error_detail(r: &StepResult) -> &str {
+pub(crate) fn error_detail(r: &StepResult) -> &str {
     if r.timed_out {
         return "tiempo agotado";
     }
@@ -366,6 +366,7 @@ impl PrOps {
 enum CloseCmd {
     Remove(CloseKind),
     Prune,
+    DeleteBranch,
 }
 
 #[derive(Default)]
@@ -425,7 +426,10 @@ impl App {
     }
 
     pub(crate) fn task_busy(&self, id: TaskId) -> bool {
-        self.is_closing(id) || self.is_creating_pr(id) || self.is_launching(id)
+        self.is_closing(id)
+            || self.is_creating_pr(id)
+            || self.is_launching(id)
+            || self.merge_ops.is_merging(id)
     }
 
     fn task_project_root(&self, id: TaskId) -> Option<PathBuf> {
@@ -570,13 +574,28 @@ impl App {
             timed_out,
             cancelled,
         };
-        let CloseCmd::Remove(kind) = cmd else {
-            if result.ok() {
-                log::info!("git worktree prune terminado");
-            } else {
-                log::warn!("git worktree prune falló: {}", error_detail(&result));
+        let kind = match cmd {
+            CloseCmd::Remove(kind) => kind,
+            CloseCmd::Prune => {
+                if result.ok() {
+                    log::info!("git worktree prune terminado");
+                } else {
+                    log::warn!("git worktree prune falló: {}", error_detail(&result));
+                }
+                return true;
             }
-            return true;
+            CloseCmd::DeleteBranch => {
+                if result.ok() {
+                    log::info!("rama local borrada para tarea {}", task_id.0);
+                } else {
+                    log::warn!(
+                        "no se pudo borrar la rama local de la tarea {}: {}",
+                        task_id.0,
+                        error_detail(&result)
+                    );
+                }
+                return true;
+            }
         };
         let Some(title) = self.close_ops.tasks.remove(&task_id) else {
             return true;
@@ -592,10 +611,27 @@ impl App {
                         task_id,
                         CloseCmd::Prune,
                         git::worktree_prune_args(),
-                        root,
+                        root.clone(),
                     );
                 }
+                let delete_branch = if kind == CloseKind::Close {
+                    self.pr_states
+                        .get(task_id)
+                        .filter(|s| s.phase == PrPhase::Merged && !s.head.is_empty())
+                        .zip(
+                            self.session
+                                .task(task_id)
+                                .and_then(|t| t.branch.as_deref())
+                                .filter(|b| !b.is_empty()),
+                        )
+                        .map(|(s, b)| git::delete_branch_args(b, &s.head))
+                } else {
+                    None
+                };
                 self.finish_close(task_id, kind);
+                if let Some(args) = delete_branch {
+                    self.run_close_command(task_id, CloseCmd::DeleteBranch, args, root);
+                }
                 self.toast(close_done_message(kind, &title));
             }
             Err(msg) => self.toast(msg),

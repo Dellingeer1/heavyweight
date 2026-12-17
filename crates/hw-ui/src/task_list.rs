@@ -692,6 +692,11 @@ impl App {
                     self.open_task_pr(id);
                 }
             }
+            "M" => {
+                if let Some(id) = self.selected_visible_task() {
+                    self.request_merge(id, "M otra vez");
+                }
+            }
             "n" => self.open_task_modal(),
             "p" => self.open_principal(),
             "backspace" | "d" => self.delete_selected_task(),
