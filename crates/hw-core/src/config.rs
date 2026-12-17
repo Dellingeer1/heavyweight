@@ -38,6 +38,7 @@ pub struct TasksConfig {
     pub worktrees_dir: String,
     pub base: String,
     pub remote: String,
+    pub max_agent_tasks: usize,
 }
 
 impl Default for TasksConfig {
@@ -49,6 +50,7 @@ impl Default for TasksConfig {
             worktrees_dir: "~/heavyweight-worktrees".into(),
             base: "origin/main".into(),
             remote: "origin".into(),
+            max_agent_tasks: 3,
         }
     }
 }
@@ -221,6 +223,7 @@ worktree = true                            # «Crear worktree» viene activado a
 worktrees_dir = "~/heavyweight-worktrees"  # ~ se expande al directorio personal
 base = "origin/main"                       # rama base del worktree; el fetch usa su remoto
 remote = "origin"                          # remoto para el push del PR y para detectar GitHub
+max_agent_tasks = 3                        # tareas abiertas que pueden lanzar los agentes con «hw task new»
 "##;
 }
 
@@ -407,6 +410,7 @@ mod tests {
         assert_eq!(c.tasks.worktrees_dir, "~/heavyweight-worktrees");
         assert_eq!(c.tasks.base, "origin/main");
         assert_eq!(c.tasks.remote, "origin");
+        assert_eq!(c.tasks.max_agent_tasks, 3);
     }
 
     #[test]
@@ -421,6 +425,7 @@ mod tests {
         assert_eq!(parcial.tasks.worktrees_dir, "~/heavyweight-worktrees");
         assert_eq!(parcial.tasks.base, "origin/develop");
         assert_eq!(parcial.tasks.remote, "upstream");
+        assert_eq!(parcial.tasks.max_agent_tasks, 3);
 
         let home = Path::new("/Users/tester");
         assert_eq!(
@@ -450,6 +455,12 @@ mod tests {
             absoluto.worktrees_dir_path(),
             PathBuf::from("/tmp/mis-worktrees")
         );
+    }
+
+    #[test]
+    fn tasks_config_acepta_max_agent_tasks_cero() {
+        let c = Config::parse("[tasks]\nmax_agent_tasks = 0").unwrap();
+        assert_eq!(c.tasks.max_agent_tasks, 0);
     }
 
     #[test]

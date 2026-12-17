@@ -127,6 +127,30 @@ pub enum Request {
         id: String,
         active: bool,
     },
+    TaskNew {
+        pane: u64,
+        title: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        launch: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
+    },
+    TaskList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<u64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        all: bool,
+    },
+    TaskShow {
+        id: u64,
+    },
+    TaskWait {
+        id: u64,
+    },
     Ping,
 }
 
@@ -172,6 +196,30 @@ pub struct PaneEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskEntry {
+    pub id: u64,
+    pub project: String,
+    pub title: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_agent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Response {
     Agents {
@@ -191,6 +239,14 @@ pub enum Response {
         url: String,
         #[serde(default, skip_serializing_if = "is_false")]
         updated: bool,
+    },
+    Task {
+        ok: bool,
+        task: Box<TaskEntry>,
+    },
+    Tasks {
+        ok: bool,
+        tasks: Vec<TaskEntry>,
     },
     Pane {
         ok: bool,
@@ -547,5 +603,158 @@ mod tests {
         let stop_json = r#"{"cmd":"subagent","pane":3,"id":"a4f4","active":false}"#;
         assert_eq!(serde_json::to_string(&stop).unwrap(), stop_json);
         assert_eq!(serde_json::from_str::<Request>(stop_json).unwrap(), stop);
+    }
+
+    #[test]
+    fn task_requests_ida_y_vuelta() {
+        let min_new = Request::TaskNew {
+            pane: 3,
+            title: "Arreglar bug".into(),
+            description: String::new(),
+            launch: false,
+            worktree: None,
+            link: None,
+        };
+        assert_eq!(
+            serde_json::from_str::<Request>(
+                r#"{"cmd":"task_new","pane":3,"title":"Arreglar bug"}"#
+            )
+            .unwrap(),
+            min_new
+        );
+        let min_new_json =
+            r#"{"cmd":"task_new","pane":3,"title":"Arreglar bug","description":"","launch":false}"#;
+        assert_eq!(serde_json::to_string(&min_new).unwrap(), min_new_json);
+        assert_eq!(
+            serde_json::from_str::<Request>(min_new_json).unwrap(),
+            min_new
+        );
+
+        let full_new = Request::TaskNew {
+            pane: 3,
+            title: "Arreglar bug".into(),
+            description: "Detalle".into(),
+            launch: true,
+            worktree: Some(false),
+            link: Some("https://example.invalid/1".into()),
+        };
+        let full_new_json = r#"{"cmd":"task_new","pane":3,"title":"Arreglar bug","description":"Detalle","launch":true,"worktree":false,"link":"https://example.invalid/1"}"#;
+        assert_eq!(serde_json::to_string(&full_new).unwrap(), full_new_json);
+        assert_eq!(
+            serde_json::from_str::<Request>(full_new_json).unwrap(),
+            full_new
+        );
+
+        let min_list = Request::TaskList {
+            pane: None,
+            all: false,
+        };
+        let min_list_json = r#"{"cmd":"task_list"}"#;
+        assert_eq!(serde_json::to_string(&min_list).unwrap(), min_list_json);
+        assert_eq!(
+            serde_json::from_str::<Request>(min_list_json).unwrap(),
+            min_list
+        );
+
+        let full_list = Request::TaskList {
+            pane: Some(7),
+            all: true,
+        };
+        let full_list_json = r#"{"cmd":"task_list","pane":7,"all":true}"#;
+        assert_eq!(serde_json::to_string(&full_list).unwrap(), full_list_json);
+        assert_eq!(
+            serde_json::from_str::<Request>(full_list_json).unwrap(),
+            full_list
+        );
+
+        let show = Request::TaskShow { id: 9 };
+        let show_json = r#"{"cmd":"task_show","id":9}"#;
+        assert_eq!(serde_json::to_string(&show).unwrap(), show_json);
+        assert_eq!(serde_json::from_str::<Request>(show_json).unwrap(), show);
+
+        let wait = Request::TaskWait { id: 9 };
+        let wait_json = r#"{"cmd":"task_wait","id":9}"#;
+        assert_eq!(serde_json::to_string(&wait).unwrap(), wait_json);
+        assert_eq!(serde_json::from_str::<Request>(wait_json).unwrap(), wait);
+    }
+
+    #[test]
+    fn response_task_y_tasks_y_compatibilidad_untagged() {
+        let min_entry = TaskEntry {
+            id: 1,
+            project: "heavyweight".into(),
+            title: "Tarea".into(),
+            state: "pending".into(),
+            description: String::new(),
+            branch: None,
+            worktree: None,
+            pr: None,
+            pr_url: None,
+            summary: None,
+            link: None,
+            by_agent: false,
+        };
+        let min_resp = Response::Task {
+            ok: true,
+            task: Box::new(min_entry.clone()),
+        };
+        let min_json = r#"{"ok":true,"task":{"id":1,"project":"heavyweight","title":"Tarea","state":"pending"}}"#;
+        assert_eq!(serde_json::to_string(&min_resp).unwrap(), min_json);
+        assert_eq!(
+            serde_json::from_str::<Response>(min_json).unwrap(),
+            min_resp
+        );
+
+        let full_entry = TaskEntry {
+            id: 2,
+            project: "heavyweight".into(),
+            title: "Otra".into(),
+            state: "with_pr".into(),
+            description: "Descripción".into(),
+            branch: Some("feat/otra".into()),
+            worktree: Some("/tmp/wt/otra".into()),
+            pr: Some(42),
+            pr_url: Some("https://example.invalid/pr/42".into()),
+            summary: Some("Listo".into()),
+            link: Some("https://example.invalid/issues/2".into()),
+            by_agent: true,
+        };
+        let list_resp = Response::Tasks {
+            ok: true,
+            tasks: vec![min_entry, full_entry],
+        };
+        let list_json = serde_json::to_string(&list_resp).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Response>(&list_json).unwrap(),
+            list_resp
+        );
+
+        assert_eq!(
+            serde_json::from_str::<Response>(r#"{"ok":true}"#).unwrap(),
+            Response::Ok { ok: true }
+        );
+        assert_eq!(
+            serde_json::from_str::<Response>(r#"{"ok":false,"error":"x"}"#).unwrap(),
+            Response::Error {
+                ok: false,
+                error: "x".into(),
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Response>(r#"{"ok":true,"pane":4}"#).unwrap(),
+            Response::Pane { ok: true, pane: 4 }
+        );
+        assert_eq!(
+            serde_json::from_str::<Response>(
+                r#"{"ok":true,"number":12,"url":"https://example.invalid/pr/12"}"#
+            )
+            .unwrap(),
+            Response::Pr {
+                ok: true,
+                number: 12,
+                url: "https://example.invalid/pr/12".into(),
+                updated: false,
+            }
+        );
     }
 }

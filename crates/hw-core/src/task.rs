@@ -84,6 +84,10 @@ pub struct Task {
     pub ready: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 impl Task {
@@ -108,6 +112,8 @@ impl Task {
             notes: Vec::new(),
             ready: None,
             summary: None,
+            by_agent: false,
+            link: None,
         }
     }
 
@@ -316,6 +322,32 @@ pub fn sort_finished<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> Vec<&'a T
     let mut finished: Vec<&Task> = tasks.into_iter().filter(|t| t.is_closed()).collect();
     finished.sort_by_key(|t| std::cmp::Reverse((t.finished_at(), t.id)));
     finished
+}
+
+pub fn valid_link(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let bytes = trimmed.as_bytes();
+    let rest = if bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://") {
+        &trimmed[8..]
+    } else if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
+        &trimmed[7..]
+    } else {
+        return None;
+    };
+    if rest.is_empty()
+        || trimmed.chars().count() > 2000
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+pub fn agent_task_count<'a>(tasks: impl IntoIterator<Item = &'a Task>) -> usize {
+    tasks
+        .into_iter()
+        .filter(|t| t.by_agent && t.is_launched())
+        .count()
 }
 
 #[cfg(test)]
@@ -849,6 +881,78 @@ mod tests {
         let json = serde_json::to_string(&t).unwrap();
         assert!(json.contains(r#""ready":555"#));
         assert!(json.contains(r#""summary":"resumen""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+    }
+
+    #[test]
+    fn valid_link_acepta_y_rechaza_urls() {
+        assert_eq!(
+            valid_link("http://example.com/1"),
+            Some("http://example.com/1".into())
+        );
+        assert_eq!(
+            valid_link("  https://example.com/issues/42  "),
+            Some("https://example.com/issues/42".into())
+        );
+        assert_eq!(
+            valid_link("HTTPS://Example.COM/T-1"),
+            Some("HTTPS://Example.COM/T-1".into())
+        );
+        assert_eq!(
+            valid_link("Http://localhost:8080/x"),
+            Some("Http://localhost:8080/x".into())
+        );
+
+        assert_eq!(valid_link(""), None);
+        assert_eq!(valid_link("   "), None);
+        assert_eq!(valid_link("file:///etc/passwd"), None);
+        assert_eq!(valid_link("javascript:alert(1)"), None);
+        assert_eq!(valid_link("https://example.com/con espacio"), None);
+        assert_eq!(valid_link("https://example.com/a\nb"), None);
+        assert_eq!(valid_link("https://example.com/a\x00b"), None);
+        assert_eq!(valid_link("http://"), None);
+        assert_eq!(valid_link("https://"), None);
+        assert_eq!(valid_link("HTTPS://"), None);
+
+        let exacto = format!("https://{}", "a".repeat(2000 - 8));
+        assert_eq!(valid_link(&exacto), Some(exacto));
+        let demasiado_largo = format!("https://{}", "a".repeat(2001 - 8));
+        assert_eq!(valid_link(&demasiado_largo), None);
+    }
+
+    #[test]
+    fn agent_task_count_cuenta_solo_tareas_lanzadas_de_agente() {
+        let mut tareas = [
+            make_task(1, TaskStatus::Pending, 1),
+            make_task(2, TaskStatus::Active, 2),
+            make_task(3, TaskStatus::WithPr, 3),
+            make_task(4, TaskStatus::Closed, 4),
+            make_task(5, TaskStatus::Pending, 5),
+            make_task(6, TaskStatus::Active, 6),
+            make_task(7, TaskStatus::WithPr, 7),
+            make_task(8, TaskStatus::Closed, 8),
+        ];
+        for t in &mut tareas[0..4] {
+            t.by_agent = true;
+        }
+        assert_eq!(agent_task_count(&tareas), 2);
+    }
+
+    #[test]
+    fn tarea_sin_by_agent_ni_link_se_lee_y_no_escribe_esas_claves() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert!(!old.by_agent);
+        assert_eq!(old.link, None);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("by_agent"));
+        assert!(!json.contains("link"));
+
+        let mut t = old;
+        t.by_agent = true;
+        t.link = Some("https://example.invalid/issues/9".into());
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""by_agent":true"#));
+        assert!(json.contains(r#""link":"https://example.invalid/issues/9""#));
         assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
     }
 }
