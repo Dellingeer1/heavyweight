@@ -7,6 +7,7 @@ use hw_render::{FontStyle, Layer, Rgba};
 
 use super::{
     AgentRow, DASHBOARD_GAP, Hit, HitBox, SIDEBAR_ITEM_H, c, ca, elapsed, spinner, status_color,
+    subagents_label,
 };
 use crate::App;
 use crate::keys::Action;
@@ -47,6 +48,13 @@ fn draw_list_icon(l: &mut Layer, r: Rect, s: f32, color: Rgba) {
 
 fn sidebar_agent_tooltip(a: &AgentRow, title: &str) -> String {
     format!("{} · {title}", a.name)
+}
+
+fn agent_status_meta(since_text: &str, subagents: usize) -> String {
+    match subagents_label(subagents) {
+        Some(sub) => format!(" · {since_text} · {sub}"),
+        None => format!(" · {since_text}"),
+    }
 }
 
 fn rail_agent_tooltip(a: &AgentRow) -> String {
@@ -621,7 +629,7 @@ impl App {
                 c(col),
                 r.w * 0.6,
             );
-            let el = format!(" · {}", elapsed(a.since));
+            let el = agent_status_meta(&elapsed(a.since), a.subagents);
             let ts = self.ts();
             l.text(
                 ts,
@@ -630,7 +638,7 @@ impl App {
                 (status_y + sa).round(),
                 FontStyle::UiSmall,
                 c(t.text_dim),
-                60.0 * s,
+                (r.right() - tx - lw - 8.0 * s).max(0.0),
             );
             hits.push(HitBox {
                 rect: r,
@@ -798,7 +806,10 @@ mod tests {
 
     use hw_core::{AgentStatus, PaneId, Session, TaskStatus};
 
-    use super::{dashboard_tooltip, open_tasks_count, rail_agent_tooltip, sidebar_agent_tooltip};
+    use super::{
+        agent_status_meta, dashboard_tooltip, open_tasks_count, rail_agent_tooltip,
+        sidebar_agent_tooltip,
+    };
     use crate::view::AgentRow;
 
     fn sample_row(task: Option<&str>, title: Option<&str>) -> AgentRow {
@@ -811,6 +822,7 @@ mod tests {
             workspace: "heavyweight".into(),
             tab: 1,
             since: Instant::now(),
+            subagents: 0,
         }
     }
 
@@ -870,5 +882,12 @@ mod tests {
         session.workspaces[1].tasks[1].status = TaskStatus::Closed;
 
         assert_eq!(open_tasks_count(&session), 2);
+    }
+
+    #[test]
+    fn meta_de_estado_en_sidebar_incluye_subagentes() {
+        assert_eq!(agent_status_meta("5s", 0), " · 5s");
+        assert_eq!(agent_status_meta("5s", 1), " · 5s · 1 subagente");
+        assert_eq!(agent_status_meta("2m", 3), " · 2m · 3 subagentes");
     }
 }

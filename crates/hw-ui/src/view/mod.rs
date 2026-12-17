@@ -213,6 +213,15 @@ pub struct AgentRow {
     pub workspace: String,
     pub tab: usize,
     pub since: Instant,
+    pub subagents: usize,
+}
+
+pub(crate) fn subagents_label(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 subagente".into()),
+        n => Some(format!("{n} subagentes")),
+    }
 }
 
 impl AgentRow {
@@ -273,6 +282,7 @@ pub(crate) fn collect_agent_rows<'a>(
                         workspace: w.name.clone(),
                         tab: ti,
                         since: a.since,
+                        subagents: a.subagents.len(),
                     });
                 }
             }
@@ -1219,6 +1229,7 @@ mod tests {
             reported: true,
             since: now,
             unseen: false,
+            subagents: std::collections::HashSet::new(),
         };
         let agents: HashMap<PaneId, (AgentUi, Option<&str>)> = HashMap::from([
             (
@@ -1278,5 +1289,15 @@ mod tests {
         assert_eq!(rows[5].task, None);
         assert_eq!(rows[5].title, None);
         assert_eq!(rows[5].display_title(), None);
+    }
+
+    #[test]
+    fn subagents_label_formatea_cantidad() {
+        use super::subagents_label;
+
+        assert_eq!(subagents_label(0), None);
+        assert_eq!(subagents_label(1).as_deref(), Some("1 subagente"));
+        assert_eq!(subagents_label(2).as_deref(), Some("2 subagentes"));
+        assert_eq!(subagents_label(3).as_deref(), Some("3 subagentes"));
     }
 }

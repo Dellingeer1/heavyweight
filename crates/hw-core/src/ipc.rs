@@ -122,6 +122,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
     },
+    Subagent {
+        pane: u64,
+        id: String,
+        active: bool,
+    },
     Ping,
 }
 
@@ -521,5 +526,26 @@ mod tests {
             serde_json::from_str::<Response>(r#"{"ok":true,"pane":4}"#).unwrap(),
             Response::Pane { ok: true, pane: 4 }
         );
+    }
+
+    #[test]
+    fn subagent_request_ida_y_vuelta() {
+        let start = Request::Subagent {
+            pane: 3,
+            id: "a4f4".into(),
+            active: true,
+        };
+        let start_json = r#"{"cmd":"subagent","pane":3,"id":"a4f4","active":true}"#;
+        assert_eq!(serde_json::to_string(&start).unwrap(), start_json);
+        assert_eq!(serde_json::from_str::<Request>(start_json).unwrap(), start);
+
+        let stop = Request::Subagent {
+            pane: 3,
+            id: "a4f4".into(),
+            active: false,
+        };
+        let stop_json = r#"{"cmd":"subagent","pane":3,"id":"a4f4","active":false}"#;
+        assert_eq!(serde_json::to_string(&stop).unwrap(), stop_json);
+        assert_eq!(serde_json::from_str::<Request>(stop_json).unwrap(), stop);
     }
 }

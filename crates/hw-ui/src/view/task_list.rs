@@ -1,10 +1,13 @@
+use std::borrow::Cow;
+
 use hw_core::theme::{Color, Theme};
 use hw_core::{
-    AgentStatus, PrChecks, PrNeed, PrPhase, PrStatus, Rect, Task, TaskId, TaskOutcome, TaskStatus,
+    AgentStatus, PaneId, PrChecks, PrNeed, PrPhase, PrStatus, Rect, Task, TaskId, TaskOutcome,
+    TaskStatus,
 };
 use hw_render::{FontStyle, Layer};
 
-use super::{Hit, HitBox, RADIUS, c, ca};
+use super::{Hit, HitBox, RADIUS, c, ca, subagents_label};
 use crate::App;
 use crate::keys::{Action, Keymap};
 use crate::pr_merge::{MERGE_LABEL, MERGE_TIP, offers_merge};
@@ -158,6 +161,7 @@ pub(crate) struct RowStatusFlags {
     pub ready: bool,
     pub need: Option<PrNeed>,
     pub pr_closed: bool,
+    pub subagents: usize,
 }
 
 pub(crate) fn task_row_pitch(scale: f32) -> f32 {
@@ -185,26 +189,41 @@ fn task_age(task: &Task, now: u64) -> String {
     format_age(since, now)
 }
 
+pub(crate) fn main_tab_subagents(task: &Task, pane_subagents: impl Fn(PaneId) -> usize) -> usize {
+    let Some(tab) = task.tabs.iter().find(|t| Some(t.id) == task.main_tab) else {
+        return 0;
+    };
+    tab.tree.leaves().into_iter().map(pane_subagents).sum()
+}
+
 pub(crate) fn task_row_status(
     status: TaskStatus,
     live: Option<AgentStatus>,
     flags: RowStatusFlags,
     theme: &Theme,
-) -> (Color, &'static str, Color) {
+) -> (Color, Cow<'static, str>, Color) {
     if flags.launching {
-        return (theme.working, LAUNCHING_LABEL, theme.working);
+        return (theme.working, Cow::Borrowed(LAUNCHING_LABEL), theme.working);
     }
     if flags.creating_pr {
-        return (theme.working, CREATING_PR_LABEL, theme.working);
+        return (
+            theme.working,
+            Cow::Borrowed(CREATING_PR_LABEL),
+            theme.working,
+        );
     }
     if flags.merging {
-        return (theme.working, MERGING_LABEL, theme.working);
+        return (theme.working, Cow::Borrowed(MERGING_LABEL), theme.working);
     }
     if flags.closing {
-        return (theme.working, CLOSING_LABEL, theme.working);
+        return (theme.working, Cow::Borrowed(CLOSING_LABEL), theme.working);
     }
     if flags.missing_worktree {
-        return (theme.blocked, MISSING_WORKTREE_LABEL, theme.blocked);
+        return (
+            theme.blocked,
+            Cow::Borrowed(MISSING_WORKTREE_LABEL),
+            theme.blocked,
+        );
     }
     let (base_label, dot_color) = if flags.discarded {
         (DISCARDED_LABEL, theme.text_dim)
@@ -219,9 +238,21 @@ pub(crate) fn task_row_status(
         )
     };
     if flags.pending_delete {
-        (dot_color, PENDING_DELETE_LABEL, theme.blocked)
+        (
+            dot_color,
+            Cow::Borrowed(PENDING_DELETE_LABEL),
+            theme.blocked,
+        )
+    } else if base_label == "trabajando"
+        && let Some(sub) = subagents_label(flags.subagents)
+    {
+        (
+            dot_color,
+            Cow::Owned(format!("{base_label} · {sub}")),
+            dot_color,
+        )
     } else {
-        (dot_color, base_label, dot_color)
+        (dot_color, Cow::Borrowed(base_label), dot_color)
     }
 }
 
@@ -596,6 +627,15 @@ fn list_header_buttons(
 }
 
 impl App {
+    fn task_subagents(&self, task: &Task) -> usize {
+        main_tab_subagents(task, |p| {
+            self.panes
+                .get(&p)
+                .and_then(|pu| pu.agent.as_ref())
+                .map_or(0, |a| a.subagents.len())
+        })
+    }
+
     pub(super) fn draw_task_list(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>, main: Rect) {
         let s = self.scale;
         let t = self.theme.clone();
@@ -670,6 +710,7 @@ impl App {
                                 ready: task.ready.is_some(),
                                 need: pr_status.and_then(PrStatus::need),
                                 pr_closed: pr_status.is_some_and(|p| p.phase == PrPhase::Closed),
+                                subagents: self.task_subagents(task),
                             },
                             branch,
                             pr,
@@ -931,7 +972,7 @@ impl App {
             let branch_w = ts
                 .measure(&row.branch, FontStyle::UiSmall)
                 .min(branch_max_w);
-            let label_w = ts.measure(status_label, FontStyle::UiSmall);
+            let label_w = ts.measure(&status_label, FontStyle::UiSmall);
 
             let mut rx = rect.right() - right_pad;
             let min_left_end = left_start + 120.0 * s;
@@ -1000,7 +1041,7 @@ impl App {
             if label_avail > 8.0 * s {
                 l.text(
                     ts,
-                    status_label,
+                    &status_label,
                     label_x,
                     meta_baseline,
                     FontStyle::UiSmall,
@@ -1033,30 +1074,42 @@ impl App {
         let pr_status = self.pr_states.get(id);
         let need = pr_status.and_then(PrStatus::need);
         let pr_closed = pr_status.is_some_and(|p| p.phase == PrPhase::Closed);
-        let Some((title, description, summary, status, live, discarded, ready, meta, buttons)) =
-            self.session
-                .active_workspace()
-                .and_then(|ws| ws.tasks.iter().find(|task| task.id == id))
-                .map(|task| {
-                    (
-                        task.title.clone(),
-                        task.description.clone(),
-                        task.summary.clone(),
-                        task.status,
-                        self.task_live_status(task),
-                        is_discarded(task),
-                        task.ready.is_some(),
-                        detail_meta(task, pr_status, now, &t),
-                        task_detail_buttons(
-                            task,
-                            missing_worktree,
-                            busy,
-                            finish_armed,
-                            offers_merge(task, pr_status, merging),
-                            &self.keymap,
-                        ),
-                    )
-                })
+        let Some((
+            title,
+            description,
+            summary,
+            status,
+            live,
+            discarded,
+            ready,
+            subagents,
+            meta,
+            buttons,
+        )) = self
+            .session
+            .active_workspace()
+            .and_then(|ws| ws.tasks.iter().find(|task| task.id == id))
+            .map(|task| {
+                (
+                    task.title.clone(),
+                    task.description.clone(),
+                    task.summary.clone(),
+                    task.status,
+                    self.task_live_status(task),
+                    is_discarded(task),
+                    task.ready.is_some(),
+                    self.task_subagents(task),
+                    detail_meta(task, pr_status, now, &t),
+                    task_detail_buttons(
+                        task,
+                        missing_worktree,
+                        busy,
+                        finish_armed,
+                        offers_merge(task, pr_status, merging),
+                        &self.keymap,
+                    ),
+                )
+            })
         else {
             return;
         };
@@ -1075,6 +1128,7 @@ impl App {
                 ready,
                 need,
                 pr_closed,
+                subagents,
             },
             &t,
         );
@@ -1194,7 +1248,7 @@ impl App {
             let ts = self.ts();
             let drawn_status = l.text(
                 ts,
-                status_label,
+                &status_label,
                 status_x,
                 meta_baseline,
                 FontStyle::UiSmall,
@@ -1338,22 +1392,23 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::borrow::Cow;
+    use std::collections::{BTreeMap, HashMap};
     use std::path::PathBuf;
 
     use hw_core::theme::Theme;
     use hw_core::{
-        AgentStatus, PrChecks, PrInfo, PrNeed, PrPhase, PrStatus, Task, TaskId, TaskOutcome,
-        TaskStatus,
+        AgentStatus, PaneId, PaneTree, PrChecks, PrInfo, PrNeed, PrPhase, PrStatus, SplitDir, Tab,
+        TabId, Task, TaskId, TaskOutcome, TaskStatus,
     };
 
     use super::{
         CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL, ListRow,
         MERGING_LABEL, MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, READY_LABEL, RowStatusFlags,
         build_list_rows, dashboard_summary, detail_meta, flow_buttons, format_age, is_discarded,
-        list_header_buttons, pr_column, reveal_range, row_place, split_lines, task_age,
-        task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status, task_status_badge,
-        wrap_words,
+        list_header_buttons, main_tab_subagents, pr_column, reveal_range, row_place, split_lines,
+        task_age, task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status,
+        task_status_badge, wrap_words,
     };
     use crate::keys::Keymap;
 
@@ -1534,7 +1589,11 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.text_dim, PENDING_DELETE_LABEL, theme.blocked)
+            (
+                theme.text_dim,
+                Cow::Borrowed(PENDING_DELETE_LABEL),
+                theme.blocked
+            )
         );
         assert_eq!(
             task_row_status(
@@ -1546,7 +1605,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, LAUNCHING_LABEL, theme.working)
+            (theme.working, Cow::Borrowed(LAUNCHING_LABEL), theme.working)
         );
         assert_eq!(
             task_row_status(
@@ -1559,7 +1618,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, LAUNCHING_LABEL, theme.working)
+            (theme.working, Cow::Borrowed(LAUNCHING_LABEL), theme.working)
         );
         assert_eq!(
             task_row_status(
@@ -1571,7 +1630,11 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, CREATING_PR_LABEL, theme.working)
+            (
+                theme.working,
+                Cow::Borrowed(CREATING_PR_LABEL),
+                theme.working
+            )
         );
         assert_eq!(
             task_row_status(
@@ -1584,7 +1647,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, CLOSING_LABEL, theme.working)
+            (theme.working, Cow::Borrowed(CLOSING_LABEL), theme.working)
         );
         assert_eq!(
             task_row_status(
@@ -1597,7 +1660,11 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, CREATING_PR_LABEL, theme.working)
+            (
+                theme.working,
+                Cow::Borrowed(CREATING_PR_LABEL),
+                theme.working
+            )
         );
         assert_eq!(
             task_row_status(
@@ -1609,7 +1676,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, MERGING_LABEL, theme.working)
+            (theme.working, Cow::Borrowed(MERGING_LABEL), theme.working)
         );
         assert_eq!(
             task_row_status(
@@ -1622,7 +1689,11 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, CREATING_PR_LABEL, theme.working)
+            (
+                theme.working,
+                Cow::Borrowed(CREATING_PR_LABEL),
+                theme.working
+            )
         );
         assert_eq!(
             task_row_status(
@@ -1635,7 +1706,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, MERGING_LABEL, theme.working)
+            (theme.working, Cow::Borrowed(MERGING_LABEL), theme.working)
         );
         assert_eq!(
             task_row_status(
@@ -1647,7 +1718,11 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.blocked, MISSING_WORKTREE_LABEL, theme.blocked)
+            (
+                theme.blocked,
+                Cow::Borrowed(MISSING_WORKTREE_LABEL),
+                theme.blocked
+            )
         );
         assert_eq!(
             task_row_status(
@@ -1660,7 +1735,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, LAUNCHING_LABEL, theme.working)
+            (theme.working, Cow::Borrowed(LAUNCHING_LABEL), theme.working)
         );
         assert_eq!(
             task_row_status(
@@ -1673,7 +1748,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.working, CLOSING_LABEL, theme.working)
+            (theme.working, Cow::Borrowed(CLOSING_LABEL), theme.working)
         );
         assert_eq!(
             task_row_status(
@@ -1682,7 +1757,7 @@ mod tests {
                 RowStatusFlags::default(),
                 &theme
             ),
-            (theme.working, "trabajando", theme.working)
+            (theme.working, Cow::Borrowed("trabajando"), theme.working)
         );
         assert_eq!(
             task_row_status(
@@ -1694,7 +1769,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.done, READY_LABEL, theme.done)
+            (theme.done, Cow::Borrowed(READY_LABEL), theme.done)
         );
         assert_eq!(
             task_row_status(
@@ -1707,7 +1782,11 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.blocked, MISSING_WORKTREE_LABEL, theme.blocked)
+            (
+                theme.blocked,
+                Cow::Borrowed(MISSING_WORKTREE_LABEL),
+                theme.blocked
+            )
         );
     }
 
@@ -2024,8 +2103,14 @@ mod tests {
                 &theme,
             )
         };
-        assert_eq!(row(false), (theme.done, "terminada", theme.done));
-        assert_eq!(row(true), (theme.text_dim, "descartada", theme.text_dim));
+        assert_eq!(
+            row(false),
+            (theme.done, Cow::Borrowed("terminada"), theme.done)
+        );
+        assert_eq!(
+            row(true),
+            (theme.text_dim, Cow::Borrowed("descartada"), theme.text_dim)
+        );
 
         let mut task = launched_task(2, TaskStatus::Closed);
         task.created = 0;
@@ -2363,7 +2448,11 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.blocked, "con conflictos", theme.blocked)
+            (
+                theme.blocked,
+                Cow::Borrowed("con conflictos"),
+                theme.blocked
+            )
         );
         assert_eq!(
             task_row_status(
@@ -2375,7 +2464,7 @@ mod tests {
                 },
                 &theme
             ),
-            (theme.text_dim, "PR cerrado", theme.text_dim)
+            (theme.text_dim, Cow::Borrowed("PR cerrado"), theme.text_dim)
         );
     }
 
@@ -2574,5 +2663,123 @@ mod tests {
                 "1 necesita input · 1 para revisar · 1 PR con problemas · 2 mergeadas · 1 trabajando"
             )
         );
+    }
+
+    #[test]
+    fn etiqueta_de_fila_muestra_subagentes_solo_cuando_esta_trabajando() {
+        let theme = Theme::one_dark();
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                RowStatusFlags {
+                    subagents: 1,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (
+                theme.working,
+                Cow::Owned("trabajando · 1 subagente".into()),
+                theme.working
+            )
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                RowStatusFlags {
+                    subagents: 3,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (
+                theme.working,
+                Cow::Owned("trabajando · 3 subagentes".into()),
+                theme.working
+            )
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Blocked),
+                RowStatusFlags {
+                    subagents: 3,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (
+                theme.blocked,
+                Cow::Borrowed("necesita input"),
+                theme.blocked
+            )
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Idle),
+                RowStatusFlags {
+                    subagents: 2,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.idle, Cow::Borrowed("en reposo"), theme.idle)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                RowStatusFlags {
+                    pending_delete: true,
+                    subagents: 2,
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (
+                theme.working,
+                Cow::Borrowed(PENDING_DELETE_LABEL),
+                theme.blocked
+            )
+        );
+    }
+
+    #[test]
+    fn subagentes_de_la_tarea_suman_solo_la_tab_principal() {
+        let main_tab = Tab {
+            id: TabId(10),
+            name: None,
+            tree: PaneTree::Split {
+                dir: SplitDir::Horizontal,
+                ratio: 0.5,
+                a: Box::new(PaneTree::Leaf(PaneId(1))),
+                b: Box::new(PaneTree::Leaf(PaneId(2))),
+            },
+            focused: PaneId(1),
+            zoomed: false,
+            panes: BTreeMap::new(),
+        };
+        let extra_tab = Tab {
+            id: TabId(20),
+            name: None,
+            tree: PaneTree::Leaf(PaneId(3)),
+            focused: PaneId(3),
+            zoomed: false,
+            panes: BTreeMap::new(),
+        };
+        let mut task = Task::new(TaskId(1), "t".into(), String::new(), 0);
+        task.tabs = vec![main_tab, extra_tab];
+
+        let counts = HashMap::from([(PaneId(1), 2), (PaneId(2), 1), (PaneId(3), 5)]);
+        let lookup = |p: PaneId| counts.get(&p).copied().unwrap_or(0);
+
+        assert_eq!(main_tab_subagents(&task, lookup), 0);
+        task.main_tab = Some(TabId(99));
+        assert_eq!(main_tab_subagents(&task, lookup), 0);
+        task.main_tab = Some(TabId(10));
+        assert_eq!(main_tab_subagents(&task, lookup), 3);
     }
 }

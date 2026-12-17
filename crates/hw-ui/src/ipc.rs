@@ -1,5 +1,6 @@
 //! Peticiones IPC que atiende la UI (el reactor las recibe por el socket).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use hw_core::PaneId;
@@ -10,6 +11,16 @@ use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::task_modal::unix_now;
 use crate::{App, UpdateStatus, keys, png};
+
+const MAX_SUBAGENTS: usize = 200;
+
+fn update_subagent(subagents: &mut HashSet<String>, id: String, active: bool) -> bool {
+    if active {
+        subagents.len() < MAX_SUBAGENTS && subagents.insert(id)
+    } else {
+        subagents.remove(&id)
+    }
+}
 
 fn ipc_chord(token: &str) -> Option<keys::Chord> {
     let mut chars = token.chars();
@@ -218,6 +229,17 @@ impl App {
                 Response::ok()
             }
             Request::TaskDone { pane, summary } => self.task_done(PaneId(pane), summary),
+            Request::Subagent { pane, id, active } => {
+                if let Some(agent) = self
+                    .panes
+                    .get_mut(&PaneId(pane))
+                    .and_then(|pu| pu.agent.as_mut())
+                    && update_subagent(&mut agent.subagents, id, active)
+                {
+                    self.needs_redraw = true;
+                }
+                Response::ok()
+            }
             _ => Response::error("no soportado"),
         }
     }
@@ -262,5 +284,26 @@ mod tests {
         assert_eq!(chord_text(&c("j")).as_deref(), Some("j"));
         assert_eq!(chord_text(&c("esc")), None);
         assert_eq!(chord_text(&c("1")).as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn subagentes_insertan_quitan_y_respetan_limite() {
+        let mut set = HashSet::new();
+        assert!(update_subagent(&mut set, "a1".into(), true));
+        assert!(!update_subagent(&mut set, "a1".into(), true));
+        assert_eq!(set.len(), 1);
+        assert!(update_subagent(&mut set, "a1".into(), false));
+        assert!(!update_subagent(&mut set, "a1".into(), false));
+        assert!(set.is_empty());
+
+        for i in 0..MAX_SUBAGENTS {
+            assert!(update_subagent(&mut set, format!("id-{i}"), true));
+        }
+        assert_eq!(set.len(), MAX_SUBAGENTS);
+        assert!(!update_subagent(&mut set, "extra".into(), true));
+        assert_eq!(set.len(), MAX_SUBAGENTS);
+        assert!(update_subagent(&mut set, "id-0".into(), false));
+        assert!(update_subagent(&mut set, "extra".into(), true));
+        assert_eq!(set.len(), MAX_SUBAGENTS);
     }
 }

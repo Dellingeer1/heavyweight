@@ -41,7 +41,7 @@ mod text_area;
 mod update;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
@@ -104,6 +104,7 @@ pub struct AgentUi {
     pub reported: bool,
     pub since: Instant,
     pub unseen: bool,
+    pub subagents: HashSet<String>,
 }
 
 impl AgentUi {

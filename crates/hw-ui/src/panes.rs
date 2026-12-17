@@ -1,6 +1,7 @@
 //! Procesos de los panes y eventos del reactor: lanzar shells, escribir
 //! la entrada, procesar la salida y los cambios de estado de los agentes.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -420,6 +421,9 @@ impl App {
                                 a.unseen = false;
                             }
                         }
+                        if s.state == AgentState::Idle {
+                            a.subagents.clear();
+                        }
                         a.state = s.state;
                         a.kind = s.kind;
                         a.reported = s.reported;
@@ -432,6 +436,7 @@ impl App {
                             reported: s.reported,
                             since: now,
                             unseen: false,
+                            subagents: HashSet::new(),
                         });
                     }
                 }

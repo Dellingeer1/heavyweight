@@ -575,6 +575,17 @@ fn report(args: &[String]) -> i32 {
     )
 }
 
+fn has_running_subagents(json: &serde_json::Value) -> bool {
+    json.get("background_tasks")
+        .and_then(|v| v.as_array())
+        .is_some_and(|tasks| {
+            tasks.iter().any(|t| {
+                t.get("type").and_then(|v| v.as_str()) == Some("subagent")
+                    && t.get("status").and_then(|v| v.as_str()) == Some("running")
+            })
+        })
+}
+
 /// Construye la petición IPC para un evento de hook, o `None` si no corresponde
 /// enviar nada (p. ej. `SessionStart` con `source != "resume"` o evento desconocido).
 fn hook_request(event: &str, pane: u64, agent: &str, json: &serde_json::Value) -> Option<Request> {
@@ -604,7 +615,17 @@ fn hook_request(event: &str, pane: u64, agent: &str, json: &serde_json::Value) -
             cwd,
         },
         "working" | "post-tool" => report(AgentState::Working),
-        "stop" | "idle" => report(AgentState::Idle),
+        "stop" => report(if has_running_subagents(json) {
+            AgentState::Working
+        } else {
+            AgentState::Idle
+        }),
+        "idle" => report(AgentState::Idle),
+        "subagent-start" | "subagent-stop" => Request::Subagent {
+            pane,
+            id: str_field("agent_id")?,
+            active: event == "subagent-start",
+        },
         "blocked" => report(AgentState::Blocked),
         "start" | "session-start" => {
             if json.get("source").and_then(|v| v.as_str()) == Some("resume") {
@@ -863,6 +884,8 @@ fn apply_claude_hooks(
             ("PostToolUse", Some("*"), "post-tool"),
             ("Notification", None, "notification"),
             ("Stop", None, "stop"),
+            ("SubagentStart", None, "subagent-start"),
+            ("SubagentStop", None, "subagent-stop"),
             ("SessionEnd", None, "end"),
         ];
         for (event, matcher, arg) in entries {
@@ -991,10 +1014,24 @@ mod tests {
                 .unwrap()
                 .ends_with("hook prompt")
         );
+        assert!(
+            v["hooks"]["SubagentStart"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("hook subagent-start")
+        );
+        assert!(
+            v["hooks"]["SubagentStop"][0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .ends_with("hook subagent-stop")
+        );
         // Idempotente.
         apply_claude_hooks(&mut v, exe, true).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+        assert_eq!(v["hooks"]["SubagentStart"].as_array().unwrap().len(), 1);
+        assert_eq!(v["hooks"]["SubagentStop"].as_array().unwrap().len(), 1);
         // Desinstalar conserva lo del usuario.
         apply_claude_hooks(&mut v, exe, false).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
@@ -1004,6 +1041,8 @@ mod tests {
             "~/.claude/hooks/guard.sh"
         );
         assert!(v["hooks"].get("UserPromptSubmit").is_none());
+        assert!(v["hooks"].get("SubagentStart").is_none());
+        assert!(v["hooks"].get("SubagentStop").is_none());
         assert_eq!(v["model"], "opus");
     }
 
@@ -1076,6 +1115,111 @@ mod tests {
             Some(Request::Report {
                 pane: 7,
                 state: AgentState::Working,
+                agent: Some("claude".into()),
+                summary: None,
+                session: None,
+                cwd: None,
+            })
+        );
+    }
+
+    #[test]
+    fn has_running_subagents_detecta_solo_subagentes_activos() {
+        assert!(!has_running_subagents(&serde_json::json!({})));
+        assert!(!has_running_subagents(
+            &serde_json::json!({ "background_tasks": null })
+        ));
+        assert!(!has_running_subagents(
+            &serde_json::json!({ "background_tasks": [] })
+        ));
+        assert!(!has_running_subagents(&serde_json::json!({
+            "background_tasks": [
+                { "id": "a1", "type": "subagent", "status": "completed" }
+            ]
+        })));
+        assert!(!has_running_subagents(&serde_json::json!({
+            "background_tasks": [
+                { "id": "s1", "type": "shell", "status": "running" }
+            ]
+        })));
+        assert!(has_running_subagents(&serde_json::json!({
+            "background_tasks": [
+                { "id": "s1", "type": "shell", "status": "running" },
+                { "id": "a1", "type": "subagent", "status": "completed" },
+                { "id": "a4f4", "type": "subagent", "status": "running", "description": "buscar", "agent_type": "general-purpose" }
+            ]
+        })));
+    }
+
+    #[test]
+    fn hook_request_maneja_subagentes_y_stop_con_background_tasks() {
+        let with_id = serde_json::json!({ "agent_id": "a4f4" });
+        assert_eq!(
+            hook_request("subagent-start", 7, "claude", &with_id),
+            Some(Request::Subagent {
+                pane: 7,
+                id: "a4f4".into(),
+                active: true,
+            })
+        );
+        assert_eq!(
+            hook_request("subagent-stop", 7, "claude", &with_id),
+            Some(Request::Subagent {
+                pane: 7,
+                id: "a4f4".into(),
+                active: false,
+            })
+        );
+        for ev in ["subagent-start", "subagent-stop"] {
+            assert_eq!(hook_request(ev, 7, "claude", &serde_json::json!({})), None);
+            assert_eq!(
+                hook_request(ev, 7, "claude", &serde_json::json!({ "agent_id": "" })),
+                None
+            );
+            assert_eq!(
+                hook_request(ev, 7, "claude", &serde_json::json!({ "agent_id": 123 })),
+                None
+            );
+        }
+
+        let stop_running = serde_json::json!({
+            "background_tasks": [
+                { "id": "a4f4", "type": "subagent", "status": "running" }
+            ]
+        });
+        assert_eq!(
+            hook_request("stop", 7, "claude", &stop_running),
+            Some(Request::Report {
+                pane: 7,
+                state: AgentState::Working,
+                agent: Some("claude".into()),
+                summary: None,
+                session: None,
+                cwd: None,
+            })
+        );
+        assert_eq!(
+            hook_request("idle", 7, "claude", &stop_running),
+            Some(Request::Report {
+                pane: 7,
+                state: AgentState::Idle,
+                agent: Some("claude".into()),
+                summary: None,
+                session: None,
+                cwd: None,
+            })
+        );
+
+        let stop_shell = serde_json::json!({
+            "background_tasks": [
+                { "id": "s1", "type": "shell", "status": "running" }
+            ]
+        });
+        assert_eq!(
+            hook_request("stop", 7, "claude", &stop_shell),
+            Some(Request::Report {
+                pane: 7,
+                state: AgentState::Idle,
                 agent: Some("claude".into()),
                 summary: None,
                 session: None,
