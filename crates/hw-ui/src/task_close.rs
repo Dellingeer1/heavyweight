@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hw_core::ipc::Response;
 use hw_core::{
     AgentStatus, PaneId, PrInfo, Task, TaskId, TaskOutcome, TaskStatus, WorkspaceView, git,
 };
@@ -311,6 +312,31 @@ pub(crate) fn can_start_pr(task: &Task, in_progress: bool) -> bool {
         && !in_progress
 }
 
+pub(crate) fn can_request_pr(task: &Task, busy: bool) -> Result<(), &'static str> {
+    if !task.is_launched() {
+        return Err("la tarea no está en curso");
+    }
+    if !task.use_worktree
+        || task.worktree.is_none()
+        || task.branch.as_deref().is_none_or(str::is_empty)
+    {
+        return Err("la tarea no tiene rama propia: haz el push y el PR desde la terminal");
+    }
+    if busy {
+        return Err("la tarea tiene una operación en curso; vuelve a intentarlo");
+    }
+    Ok(())
+}
+
+fn text_or(value: Option<String>, fallback: &str) -> String {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
 struct TaskPrState {
     worktree: PathBuf,
     branch: String,
@@ -321,6 +347,7 @@ struct TaskPrState {
     remote_url: Option<String>,
     draft: bool,
     existing: Option<PrInfo>,
+    client: Option<u64>,
 }
 
 #[derive(Default)]
@@ -643,6 +670,7 @@ impl App {
             remote_url: None,
             draft: false,
             existing: None,
+            client: None,
         };
         self.pr_ops.tasks.insert(id, state);
         self.toast("Creando el PR…");
@@ -650,10 +678,56 @@ impl App {
         true
     }
 
+    pub(crate) fn request_pr(
+        &mut self,
+        id: TaskId,
+        title: Option<String>,
+        body: Option<String>,
+        client: u64,
+    ) -> Result<(), &'static str> {
+        let busy = self.task_busy(id);
+        let task = self.session.task(id).ok_or("la tarea ya no existe")?;
+        can_request_pr(task, busy)?;
+        let (Some(worktree), Some(branch)) = (task.worktree.clone(), task.branch.clone()) else {
+            return Err("la tarea no tiene rama propia: haz el push y el PR desde la terminal");
+        };
+        let state = TaskPrState {
+            worktree,
+            branch,
+            base: self.config.tasks.base.clone(),
+            remote: self.config.tasks.remote.clone(),
+            title: text_or(title, &task.title),
+            description: text_or(body, &task.description),
+            remote_url: None,
+            draft: true,
+            existing: task.pr.clone(),
+            client: Some(client),
+        };
+        self.pr_ops.tasks.insert(id, state);
+        self.needs_redraw = true;
+        self.run_pr_step(id, PrStep::Status);
+        Ok(())
+    }
+
+    fn pr_result(&mut self, client: Option<u64>, message: String, response: Response) {
+        match client {
+            Some(client) => self.reactor.ipc_reply(client, response),
+            None => self.toast(message),
+        }
+        self.needs_redraw = true;
+    }
+
+    fn drop_pr(&mut self, task_id: TaskId) {
+        if let Some(client) = self.pr_ops.tasks.remove(&task_id).and_then(|s| s.client) {
+            self.reactor
+                .ipc_reply(client, Response::error("la tarea ya no existe"));
+        }
+        self.needs_redraw = true;
+    }
+
     fn run_pr_step(&mut self, task_id: TaskId, step: PrStep) {
         if self.session.task(task_id).is_none() {
-            self.pr_ops.tasks.remove(&task_id);
-            self.needs_redraw = true;
+            self.drop_pr(task_id);
             return;
         }
         let Some((program, args, worktree)) = self.pr_ops.tasks.get(&task_id).map(|state| {
@@ -698,8 +772,7 @@ impl App {
             return false;
         };
         if self.session.task(task_id).is_none() {
-            self.pr_ops.tasks.remove(&task_id);
-            self.needs_redraw = true;
+            self.drop_pr(task_id);
             return true;
         }
         let result = StepResult {
@@ -732,8 +805,8 @@ impl App {
         match pr_next(step, &result, &ctx) {
             PrNext::Run(next_step) => self.run_pr_step(task_id, next_step),
             PrNext::Fail(msg) => {
-                self.pr_ops.tasks.remove(&task_id);
-                self.toast(msg);
+                let client = self.pr_ops.tasks.remove(&task_id).and_then(|s| s.client);
+                self.pr_result(client, msg.clone(), Response::error(msg));
             }
             PrNext::Done(done) => {
                 let Some(state) = self.pr_ops.tasks.remove(&task_id) else {
@@ -741,25 +814,67 @@ impl App {
                 };
                 match done {
                     PrDone::Created { number, url } => {
+                        let mut task_title = None;
                         if let Some(task) = self.session.task_mut(task_id) {
                             task.status = TaskStatus::WithPr;
-                            task.pr = Some(PrInfo { number, url });
+                            task.pr = Some(PrInfo {
+                                number,
+                                url: url.clone(),
+                            });
+                            task_title = Some(task.title.clone());
                         }
-                        self.toast(format!("PR #{number} creado"));
                         self.schedule_save();
+                        self.pr_result(
+                            state.client,
+                            format!("PR #{number} creado"),
+                            Response::Pr {
+                                ok: true,
+                                number,
+                                url,
+                                updated: false,
+                            },
+                        );
+                        if state.client.is_some()
+                            && let Some(title) = task_title
+                        {
+                            self.toast(format!("PR #{number} en borrador: {title}"));
+                        }
                     }
-                    PrDone::Updated { number, .. } => {
-                        self.toast(format!("Rama subida al PR #{number}"));
+                    PrDone::Updated { number, url } => {
+                        self.pr_result(
+                            state.client,
+                            format!("Rama subida al PR #{number}"),
+                            Response::Pr {
+                                ok: true,
+                                number,
+                                url,
+                                updated: true,
+                            },
+                        );
                     }
                     PrDone::OpenCompare(url) => {
-                        crate::macos::open_url(&url);
-                        self.toast("Abre la página de GitHub para crear el PR");
+                        if state.client.is_none() {
+                            crate::macos::open_url(&url);
+                        }
+                        self.pr_result(
+                            state.client,
+                            "Abre la página de GitHub para crear el PR".to_string(),
+                            Response::error(format!(
+                                "rama {} subida, pero gh no pudo abrir el PR: {}",
+                                state.branch,
+                                error_detail(&result)
+                            )),
+                        );
                     }
                     PrDone::PushedOnly => {
-                        self.toast(format!(
-                            "Rama {} subida; crea el PR en tu servidor",
-                            state.branch
-                        ));
+                        self.pr_result(
+                            state.client,
+                            format!("Rama {} subida; crea el PR en tu servidor", state.branch),
+                            Response::error(format!(
+                                "rama {} subida, pero el remoto no es de GitHub: el PR se crea en tu servidor",
+                                state.branch
+                            )),
+                        );
                     }
                 }
             }
@@ -1502,5 +1617,75 @@ mod tests {
 
         task.status = TaskStatus::Closed;
         assert!(!can_start_pr(&task, false));
+    }
+
+    #[test]
+    fn can_request_pr_valida_estado_worktree_rama_y_ocupada() {
+        let mut task = Task::new(TaskId(1), "Arreglar".into(), String::new(), 10);
+        assert_eq!(
+            can_request_pr(&task, false),
+            Err("la tarea no está en curso")
+        );
+
+        task.status = TaskStatus::Closed;
+        assert_eq!(
+            can_request_pr(&task, false),
+            Err("la tarea no está en curso")
+        );
+
+        task.status = TaskStatus::Active;
+        task.use_worktree = false;
+        task.worktree = Some(PathBuf::from("/tmp/wt"));
+        task.branch = Some("hw/arreglar".into());
+        assert_eq!(
+            can_request_pr(&task, false),
+            Err("la tarea no tiene rama propia: haz el push y el PR desde la terminal")
+        );
+
+        task.use_worktree = true;
+        task.worktree = None;
+        assert_eq!(
+            can_request_pr(&task, false),
+            Err("la tarea no tiene rama propia: haz el push y el PR desde la terminal")
+        );
+
+        task.worktree = Some(PathBuf::from("/tmp/wt"));
+        task.branch = None;
+        assert_eq!(
+            can_request_pr(&task, false),
+            Err("la tarea no tiene rama propia: haz el push y el PR desde la terminal")
+        );
+
+        task.branch = Some(String::new());
+        assert_eq!(
+            can_request_pr(&task, false),
+            Err("la tarea no tiene rama propia: haz el push y el PR desde la terminal")
+        );
+
+        task.branch = Some("hw/arreglar".into());
+        assert_eq!(
+            can_request_pr(&task, true),
+            Err("la tarea tiene una operación en curso; vuelve a intentarlo")
+        );
+        assert_eq!(can_request_pr(&task, false), Ok(()));
+
+        task.status = TaskStatus::WithPr;
+        assert_eq!(can_request_pr(&task, false), Ok(()));
+        assert_eq!(
+            can_request_pr(&task, true),
+            Err("la tarea tiene una operación en curso; vuelve a intentarlo")
+        );
+    }
+
+    #[test]
+    fn text_or_recorta_o_usa_fallback() {
+        assert_eq!(text_or(Some("Nuevo título".into()), "Base"), "Nuevo título");
+        assert_eq!(
+            text_or(Some("  Con espacios \n\t ".into()), "Base"),
+            "Con espacios"
+        );
+        assert_eq!(text_or(Some(String::new()), "Base"), "Base");
+        assert_eq!(text_or(Some("   \n\t ".into()), "Base"), "Base");
+        assert_eq!(text_or(None, "Base"), "Base");
     }
 }

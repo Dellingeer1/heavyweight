@@ -25,7 +25,16 @@ fn ipc_chord(token: &str) -> Option<keys::Chord> {
 }
 
 impl App {
-    pub(crate) fn ipc(&mut self, _client: u64, req: Request) -> Option<Response> {
+    pub(crate) fn ipc(&mut self, client: u64, req: Request) -> Option<Response> {
+        if let Request::TaskPr { pane, title, body } = req {
+            let Some(id) = self.task_of_pane(PaneId(pane)) else {
+                return Some(Response::error("este pane no pertenece a una tarea"));
+            };
+            return self
+                .request_pr(id, title, body, client)
+                .err()
+                .map(Response::error);
+        }
         Some(self.ipc_now(req))
     }
 
