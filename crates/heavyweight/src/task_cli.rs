@@ -4,21 +4,44 @@ use std::time::Duration;
 use hw_core::ipc::{Request, Response};
 
 pub(crate) const HELP: &str = "\
-hw task — comandos para el agente que trabaja dentro de una tarea
+hw task — tareas para los agentes
 
 USO:
   hw task pr [--title TÍTULO] [--body TEXTO | --body-file ARCHIVO] [--pane N]
       Sube la rama y abre el PR en borrador, o solo sube los commits nuevos si la tarea ya tiene uno.
   hw task done [--summary TEXTO] [--pane N]
       Marca la tarea «para revisar».
+  hw task new --title TÍTULO [--description TEXTO | --description-file ARCHIVO] [--launch] [--worktree | --no-worktree] [--link URL] [--pane N] [--json]
+      Crea una tarea en el proyecto del pane (y con --launch la lanza).
+  hw task list [--all] [--pane N] [--json]
+      Lista las tareas abiertas del proyecto del pane (o todas con --all o sin pane).
+  hw task show ID [--json]
+      Muestra la ficha completa de una tarea.
+  hw task wait ID [--timeout SEG] [--json]
+      Responde cuando la tarea queda para revisar, necesita input, queda en reposo o termina.
 
 OPCIONES:
-  --title TÍTULO         Título del PR (solo en pr)
+  --title TÍTULO         Título del PR o de la tarea
   --body TEXTO           Descripción del PR (solo en pr)
   --body-file ARCHIVO    Lee la descripción desde ARCHIVO, o desde la entrada estándar con - (solo en pr)
   --summary TEXTO        Resumen opcional al marcar la tarea para revisar (solo en done)
+  --description TEXTO    Descripción de la tarea (solo en new)
+  --description-file F   Lee la descripción desde F, o desde stdin con - (solo en new)
+  --launch               Lanza el agente al crear la tarea (solo en new)
+  --worktree             Crea un worktree para la tarea (solo en new)
+  --no-worktree          No crea worktree (solo en new)
+  --link URL             Enlace asociado a la tarea (solo en new)
+  --all                  Lista tareas de todos los proyectos (solo en list)
+  --timeout SEG          Tiempo máximo de espera en segundos (solo en wait)
+  --json                 Salida en JSON en una línea (new, list, show, wait)
   --pane N               Pane de la tarea (dentro de un pane de Heavyweight se deduce de HEAVYWEIGHT_PANE_ID)
-  -h, --help             Muestra esta ayuda";
+  -h, --help             Muestra esta ayuda
+
+CÓDIGOS DE SALIDA:
+  0  listo
+  1  error
+  2  uso incorrecto
+  3  tiempo agotado";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum TaskCmd {
@@ -44,13 +67,13 @@ pub(crate) fn parse(args: &[String]) -> Result<TaskCmd, String> {
     }
 }
 
-fn parse_pane(raw: &str) -> Result<u64, String> {
+pub(crate) fn parse_pane(raw: &str) -> Result<u64, String> {
     raw.trim()
         .parse::<u64>()
         .map_err(|_| "--pane debe ser un número".to_string())
 }
 
-fn next_value<'a>(
+pub(crate) fn next_value<'a>(
     args: &'a [String],
     index: &mut usize,
     opt: &str,
@@ -148,11 +171,11 @@ fn parse_done(args: &[String]) -> Result<TaskCmd, String> {
     Ok(TaskCmd::Done { summary, pane })
 }
 
-fn resolve_pane(pane: Option<u64>) -> Option<u64> {
+pub(crate) fn resolve_pane(pane: Option<u64>) -> Option<u64> {
     pane.or_else(|| hw_core::env::var("PANE_ID").and_then(|v| v.trim().parse::<u64>().ok()))
 }
 
-fn read_body_file(path: &str) -> std::io::Result<String> {
+pub(crate) fn read_body_file(path: &str) -> std::io::Result<String> {
     if path == "-" {
         let mut content = String::new();
         std::io::stdin().read_to_string(&mut content)?;
@@ -163,6 +186,17 @@ fn read_body_file(path: &str) -> std::io::Result<String> {
 }
 
 pub(crate) fn run(args: &[String]) -> i32 {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("new" | "list" | "show" | "wait")
+    ) {
+        if args[1..].iter().any(|a| a == "--help" || a == "-h") {
+            println!("{HELP}");
+            return 0;
+        }
+        return crate::task_delegate::run(args);
+    }
+
     let cmd = match parse(args) {
         Ok(cmd) => cmd,
         Err(e) => {

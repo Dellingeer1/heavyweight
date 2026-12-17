@@ -2,6 +2,7 @@
 //! CLI del socket IPC (lo usan los hooks de los agentes).
 
 mod task_cli;
+mod task_delegate;
 mod update;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -29,7 +30,8 @@ USO:
   hw rename-tab [--pane N] [NOMBRE]
                                     Renombra el tab (sin NOMBRE vuelve al automático)
   hw focus --pane N
-  hw task pr|done                Para el agente de una tarea (ver hw task help)
+  hw task pr|done|new|list|show|wait
+                                    Tareas para los agentes (ver hw task help)
   hw hook EVENTO [--agent A] [--json]
                                     Para hooks de agentes (lee JSON de stdin)
   hw integration install|uninstall claude|agy
