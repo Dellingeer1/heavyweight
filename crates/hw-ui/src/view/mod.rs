@@ -93,6 +93,7 @@ pub enum Hit {
     TaskOpenAgent(TaskId),
     TaskFinish(TaskId),
     TaskOpenPr(TaskId),
+    TaskOpenLink(TaskId),
     TaskMerge(TaskId),
     TaskReview(TaskId),
     TaskListMode,

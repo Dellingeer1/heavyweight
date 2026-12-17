@@ -146,6 +146,12 @@ pub(crate) enum CloseStep {
     Confirm(TaskId, CloseKind),
 }
 
+pub(crate) fn valid_selection(selected: Option<TaskId>, visible: &[TaskId]) -> Option<TaskId> {
+    selected
+        .filter(|id| visible.contains(id))
+        .or_else(|| visible.first().copied())
+}
+
 pub(crate) fn neighbor_after_removal(ids: &[TaskId], removed: TaskId) -> Option<TaskId> {
     let idx = ids.iter().position(|&id| id == removed)?;
     ids.get(idx + 1)
@@ -567,8 +573,13 @@ impl App {
         }
         self.task_list
             .set_show_finished(!self.task_list.show_finished);
-        let first = self.visible_tasks().first().map(|(t, _)| t.id);
-        self.task_list.select(first);
+        let visible: Vec<TaskId> = self
+            .visible_tasks()
+            .into_iter()
+            .map(|(t, _)| t.id)
+            .collect();
+        let next = valid_selection(self.task_list.selected, &visible);
+        self.task_list.select(next);
         self.after_layout_change();
     }
 
@@ -598,6 +609,17 @@ impl App {
             } else if let Some(ws) = self.session.active_workspace() {
                 self.task_list
                     .refresh_missing_worktrees(&ws.tasks, skip, Path::is_dir);
+            }
+        }
+        if self.in_task_list() {
+            let visible: Vec<TaskId> = self
+                .visible_tasks()
+                .into_iter()
+                .map(|(t, _)| t.id)
+                .collect();
+            let next = valid_selection(self.task_list.selected, &visible);
+            if next != self.task_list.selected {
+                self.task_list.select(next);
             }
         }
     }
@@ -1947,5 +1969,15 @@ mod tests {
         assert!(!st.sync_context(scope, Some(WorkspaceView::Principal), false));
         assert!(st.sync_context(scope, Some(WorkspaceView::List), false));
         assert!(!st.show_finished());
+    }
+
+    #[test]
+    fn seleccion_valida_en_lista_de_tareas() {
+        let visible = [TaskId(1), TaskId(2), TaskId(3)];
+        assert_eq!(valid_selection(None, &visible), Some(TaskId(1)));
+        assert_eq!(valid_selection(Some(TaskId(2)), &visible), Some(TaskId(2)));
+        assert_eq!(valid_selection(Some(TaskId(9)), &visible), Some(TaskId(1)));
+        assert_eq!(valid_selection(None, &[]), None);
+        assert_eq!(valid_selection(Some(TaskId(1)), &[]), None);
     }
 }

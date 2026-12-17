@@ -14,6 +14,7 @@ use crate::keys::{Action, Keymap};
 use crate::update::update_indicator;
 
 const BACK_TO_LIST_LABEL: &str = "← Tareas";
+const REVIEW_LABEL: &str = "Cambios";
 
 pub(crate) fn show_new_tab_button(session: &Session) -> bool {
     !session.dashboard
@@ -32,6 +33,45 @@ fn finishable_task(ws: &Workspace) -> Option<TaskId> {
         .iter()
         .any(|t| t.id == id && !t.is_closed() && !t.tabs.is_empty())
         .then_some(id)
+}
+
+fn reviewable_task(ws: &Workspace) -> Option<TaskId> {
+    let WorkspaceView::Task(id) = ws.view else {
+        return None;
+    };
+    ws.tasks
+        .iter()
+        .any(|t| t.id == id && !t.is_closed() && t.has_workdir())
+        .then_some(id)
+}
+
+pub(crate) fn review_task_tooltip(keymap: &Keymap) -> String {
+    match keymap.chord_for(Action::ReviewTask) {
+        Some(c) => format!("Ver los cambios ({})", c.to_symbols()),
+        None => "Ver los cambios".into(),
+    }
+}
+
+fn fit_task_bar_buttons(
+    review_w: Option<f32>,
+    finish_w: Option<f32>,
+    gap: f32,
+    avail: f32,
+) -> (bool, bool) {
+    match (review_w, finish_w) {
+        (Some(rw), Some(fw)) => {
+            if rw + gap + fw <= avail {
+                (true, true)
+            } else if fw <= avail {
+                (false, true)
+            } else {
+                (false, false)
+            }
+        }
+        (Some(rw), None) => (rw <= avail, false),
+        (None, Some(fw)) => (false, fw <= avail),
+        (None, None) => (false, false),
+    }
 }
 
 pub(crate) fn back_to_list_tooltip(keymap: &Keymap) -> String {
@@ -222,42 +262,85 @@ impl App {
                 }
             }
 
-            if let Some(id) = finishable_task(&ws).filter(|&id| !self.task_busy(id)) {
+            let pad_x = 8.0 * s;
+            let btn_gap = 6.0 * s;
+            let review_id = reviewable_task(&ws);
+            let finish_id = finishable_task(&ws).filter(|&id| !self.task_busy(id));
+            let review_info = review_id.map(|id| {
+                let text_w = self.ts().measure(REVIEW_LABEL, FontStyle::Ui);
+                let w = (text_w + 2.0 * pad_x).round();
+                (id, text_w, w)
+            });
+            let finish_info = finish_id.map(|id| {
                 let armed = self.finish_armed(id);
                 let label = finish_label(armed);
-                let pad_x = 8.0 * s;
                 let text_w = self.ts().measure(label, FontStyle::Ui);
                 let w = (text_w + 2.0 * pad_x).round();
-                let tabs_w = total_natural_w + new_tab_reserve + 8.0 * s;
-                if x + w + 8.0 * s + tabs_w <= max_right {
-                    let rect = Rect::new(x, y + 2.0 * s, w, pill_h - 4.0 * s);
-                    let hover =
-                        self.settings.is_none() && self.shortcuts.is_none() && self.hovered(rect);
-                    let (bg, border, fg) = if armed {
-                        (ca(t.blocked, 0.14), ca(t.blocked, 0.55), t.blocked)
-                    } else if hover {
-                        (c(t.hover_bg), ca(t.text_dim, 0.45), t.text_bright)
-                    } else {
-                        (ca(t.active_bg, 0.7), ca(t.text_dim, 0.25), t.text)
-                    };
-                    l.bordered(rect.x, rect.y, rect.w, rect.h, 6.0 * s, bg, 1.0 * s, border);
-                    let ts = self.ts();
-                    l.text(
-                        ts,
-                        label,
-                        rect.x + pad_x,
-                        baseline,
-                        FontStyle::Ui,
-                        c(fg),
-                        text_w + 2.0,
-                    );
-                    hits.push(HitBox {
-                        rect,
-                        hit: Hit::TaskFinish(id),
-                        tooltip: Some(FINISH_TIP.into()),
-                    });
-                    x = rect.right() + 8.0 * s;
-                }
+                (id, armed, label, text_w, w)
+            });
+            let tabs_w = total_natural_w + new_tab_reserve + 8.0 * s;
+            let avail_btns = max_right - x - tabs_w - 8.0 * s;
+            let (show_review, show_finish) = fit_task_bar_buttons(
+                review_info.map(|(_, _, w)| w),
+                finish_info.map(|(_, _, _, _, w)| w),
+                btn_gap,
+                avail_btns,
+            );
+            if show_review && let Some((id, text_w, w)) = review_info {
+                let rect = Rect::new(x, y + 2.0 * s, w, pill_h - 4.0 * s);
+                let hover =
+                    self.settings.is_none() && self.shortcuts.is_none() && self.hovered(rect);
+                let (bg, border, fg) = if hover {
+                    (c(t.hover_bg), ca(t.text_dim, 0.45), t.text_bright)
+                } else {
+                    (ca(t.active_bg, 0.7), ca(t.text_dim, 0.25), t.text)
+                };
+                l.bordered(rect.x, rect.y, rect.w, rect.h, 6.0 * s, bg, 1.0 * s, border);
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    REVIEW_LABEL,
+                    rect.x + pad_x,
+                    baseline,
+                    FontStyle::Ui,
+                    c(fg),
+                    text_w + 2.0,
+                );
+                hits.push(HitBox {
+                    rect,
+                    hit: Hit::TaskReview(id),
+                    tooltip: Some(review_task_tooltip(&self.keymap)),
+                });
+                x = rect.right() + if show_finish { btn_gap } else { 8.0 * s };
+            }
+            if show_finish && let Some((id, armed, label, text_w, w)) = finish_info {
+                let rect = Rect::new(x, y + 2.0 * s, w, pill_h - 4.0 * s);
+                let hover =
+                    self.settings.is_none() && self.shortcuts.is_none() && self.hovered(rect);
+                let (bg, border, fg) = if armed {
+                    (ca(t.blocked, 0.14), ca(t.blocked, 0.55), t.blocked)
+                } else if hover {
+                    (c(t.hover_bg), ca(t.text_dim, 0.45), t.text_bright)
+                } else {
+                    (ca(t.active_bg, 0.7), ca(t.text_dim, 0.25), t.text)
+                };
+                l.bordered(rect.x, rect.y, rect.w, rect.h, 6.0 * s, bg, 1.0 * s, border);
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    label,
+                    rect.x + pad_x,
+                    baseline,
+                    FontStyle::Ui,
+                    c(fg),
+                    text_w + 2.0,
+                );
+                hits.push(HitBox {
+                    rect,
+                    hit: Hit::TaskFinish(id),
+                    tooltip: Some(FINISH_TIP.into()),
+                });
+                x = rect.right() + 8.0 * s;
             }
 
             if !current_tabs.is_empty() || show_new_tab {
@@ -621,7 +704,10 @@ mod tests {
 
     use hw_core::{Session, WorkspaceView};
 
-    use super::{back_to_list_tooltip, finishable_task, show_new_tab_button};
+    use super::{
+        back_to_list_tooltip, finishable_task, fit_task_bar_buttons, review_task_tooltip,
+        reviewable_task, show_new_tab_button,
+    };
     use crate::keys::Keymap;
 
     #[test]
@@ -700,5 +786,82 @@ mod tests {
         assert_eq!(finishable_task(&session.workspaces[0]), Some(tid));
         session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Closed;
         assert_eq!(finishable_task(&session.workspaces[0]), None);
+    }
+
+    #[test]
+    fn tooltip_cambios_refleja_atajo_efectivo() {
+        let default_km = Keymap::new(&BTreeMap::new());
+        assert_eq!(review_task_tooltip(&default_km), "Ver los cambios (⌘⇧V)");
+
+        let mut custom = BTreeMap::new();
+        custom.insert("cmd+shift+v".into(), "none".into());
+        custom.insert("cmd+shift+d".into(), "review_task".into());
+        assert_eq!(
+            review_task_tooltip(&Keymap::new(&custom)),
+            "Ver los cambios (⌘⇧D)"
+        );
+
+        let mut unbound = BTreeMap::new();
+        unbound.insert("cmd+shift+v".into(), "none".into());
+        assert_eq!(
+            review_task_tooltip(&Keymap::new(&unbound)),
+            "Ver los cambios"
+        );
+    }
+
+    #[test]
+    fn boton_cambios_solo_en_tarea_abierta_con_carpeta() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session.add_task("t".into(), String::new(), 1).unwrap();
+        assert_eq!(reviewable_task(&session.workspaces[0]), None);
+
+        session.set_view(WorkspaceView::Task(tid));
+        assert_eq!(reviewable_task(&session.workspaces[0]), None);
+
+        session.task_mut(tid).unwrap().worktree = Some(PathBuf::from("/tmp/wt"));
+        assert_eq!(reviewable_task(&session.workspaces[0]), Some(tid));
+
+        let task = session.task_mut(tid).unwrap();
+        task.worktree = None;
+        task.use_worktree = false;
+        assert_eq!(reviewable_task(&session.workspaces[0]), None);
+        session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Active;
+        assert_eq!(reviewable_task(&session.workspaces[0]), Some(tid));
+
+        session.task_mut(tid).unwrap().status = hw_core::TaskStatus::Closed;
+        assert_eq!(reviewable_task(&session.workspaces[0]), None);
+    }
+
+    #[test]
+    fn botones_de_barra_de_tarea_omiten_cambios_antes_que_terminar() {
+        assert_eq!(
+            fit_task_bar_buttons(Some(70.0), Some(80.0), 6.0, 200.0),
+            (true, true)
+        );
+        assert_eq!(
+            fit_task_bar_buttons(Some(70.0), Some(80.0), 6.0, 156.0),
+            (true, true)
+        );
+        assert_eq!(
+            fit_task_bar_buttons(Some(70.0), Some(80.0), 6.0, 120.0),
+            (false, true)
+        );
+        assert_eq!(
+            fit_task_bar_buttons(Some(70.0), Some(80.0), 6.0, 79.0),
+            (false, false)
+        );
+        assert_eq!(
+            fit_task_bar_buttons(Some(70.0), None, 6.0, 70.0),
+            (true, false)
+        );
+        assert_eq!(
+            fit_task_bar_buttons(Some(70.0), None, 6.0, 69.0),
+            (false, false)
+        );
+        assert_eq!(
+            fit_task_bar_buttons(None, Some(80.0), 6.0, 80.0),
+            (false, true)
+        );
     }
 }

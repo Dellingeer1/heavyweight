@@ -948,6 +948,18 @@ impl App {
             None => self.toast("La tarea no tiene PR"),
         }
     }
+
+    pub(crate) fn open_task_link(&mut self, id: TaskId) {
+        let url = self
+            .session
+            .task(id)
+            .and_then(|task| task.link.as_deref())
+            .and_then(hw_core::task::valid_link);
+        match url {
+            Some(url) => crate::macos::open_url(&url),
+            None => self.toast("La tarea no tiene enlace"),
+        }
+    }
 }
 
 #[cfg(test)]

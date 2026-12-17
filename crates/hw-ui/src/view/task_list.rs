@@ -30,6 +30,9 @@ const FINISH_CONFIRM_LABEL: &str = "¿Terminar?";
 pub(super) const FINISH_TIP: &str = "Terminar la tarea, con o sin PR";
 const OPEN_PR_LABEL: &str = "Abrir PR";
 const OPEN_PR_TIP: &str = "Abrir el PR en el navegador (o)";
+const OPEN_LINK_LABEL: &str = "Abrir enlace";
+const BY_AGENT_ROW_LABEL: &str = "de un agente";
+const BY_AGENT_DETAIL_LABEL: &str = "creada por un agente";
 const DISCARDED_LABEL: &str = "descartada";
 const READY_LABEL: &str = "para revisar";
 const SUMMARY_LABEL: &str = "Resumen del agente";
@@ -274,11 +277,13 @@ fn detail_meta(
         .as_ref()
         .map(|p| pr_column(p.number, pr_status, theme).0);
     let age = task.is_closed().then(|| task_age(task, now));
+    let origin = task.by_agent.then(|| BY_AGENT_DETAIL_LABEL.to_string());
     let parts: Vec<String> = task_place(task)
         .map(str::to_string)
         .into_iter()
         .chain(pr)
         .chain(age)
+        .chain(origin)
         .collect();
     (!parts.is_empty()).then(|| parts.join("  ·  "))
 }
@@ -319,9 +324,24 @@ pub(crate) fn task_detail_buttons(
         return Vec::new();
     }
     let id = task.id;
+    let link_button = task
+        .link
+        .as_deref()
+        .and_then(hw_core::task::valid_link)
+        .map(|url| DetailButton::new(OPEN_LINK_LABEL, url, Hit::TaskOpenLink(id)));
     if task.is_closed() {
-        let open_pr = DetailButton::new(OPEN_PR_LABEL, OPEN_PR_TIP, Hit::TaskOpenPr(id));
-        return task.pr.iter().map(|_| open_pr.clone()).collect();
+        let mut buttons = Vec::new();
+        if task.pr.is_some() {
+            buttons.push(DetailButton::new(
+                OPEN_PR_LABEL,
+                OPEN_PR_TIP,
+                Hit::TaskOpenPr(id),
+            ));
+        }
+        if let Some(button) = link_button {
+            buttons.push(button);
+        }
+        return buttons;
     }
     let mut buttons = Vec::new();
     if can_relaunch(task, missing_worktree) {
@@ -364,6 +384,9 @@ pub(crate) fn task_detail_buttons(
             LAUNCH_NO_PROMPT_TIP,
             Hit::TaskLaunch { id, prompt: false },
         ));
+    }
+    if let Some(button) = link_button {
+        buttons.push(button);
     }
     buttons.push(DetailButton::new(
         finish_label(finish_armed),
@@ -590,6 +613,7 @@ struct TaskRowView {
     branch: String,
     pr: Option<(String, Color)>,
     age: String,
+    by_agent: bool,
     selected: bool,
 }
 
@@ -715,6 +739,7 @@ impl App {
                             branch,
                             pr,
                             age: task_age(task, now),
+                            by_agent: task.by_agent,
                             selected,
                         }
                     })
@@ -1039,7 +1064,7 @@ impl App {
             let label_x = left_start + drawn_title_w + label_gap;
             let label_avail = (left_end - label_x).max(0.0);
             if label_avail > 8.0 * s {
-                l.text(
+                let drawn_label_w = l.text(
                     ts,
                     &status_label,
                     label_x,
@@ -1048,6 +1073,21 @@ impl App {
                     c(status_color),
                     label_avail,
                 );
+                if row.by_agent {
+                    let origin_w = ts.measure(BY_AGENT_ROW_LABEL, FontStyle::UiSmall);
+                    let origin_x = label_x + drawn_label_w + label_gap;
+                    if origin_x + origin_w <= left_end {
+                        l.text(
+                            ts,
+                            BY_AGENT_ROW_LABEL,
+                            origin_x,
+                            meta_baseline,
+                            FontStyle::UiSmall,
+                            c(t.text_dim),
+                            origin_w + 1.0,
+                        );
+                    }
+                }
             }
         }
     }
@@ -2225,6 +2265,8 @@ mod tests {
         );
         assert!(Hit::TaskRelaunch(TaskId(1)).is_button());
         assert!(Hit::TaskOpenAgent(TaskId(1)).is_button());
+        assert!(Hit::TaskOpenPr(TaskId(1)).is_button());
+        assert!(Hit::TaskOpenLink(TaskId(1)).is_button());
         assert!(Hit::TaskMerge(TaskId(1)).is_button());
         assert!(Hit::TaskReview(TaskId(1)).is_button());
         assert!(Hit::BackToList.is_button());
@@ -2781,5 +2823,122 @@ mod tests {
         assert_eq!(main_tab_subagents(&task, lookup), 0);
         task.main_tab = Some(TabId(10));
         assert_eq!(main_tab_subagents(&task, lookup), 3);
+    }
+
+    #[test]
+    fn botones_de_la_ficha_con_y_sin_enlace() {
+        let km = Keymap::new(&BTreeMap::new());
+        let url = "https://linear.app/equipo/issue/ENG-42";
+
+        let mut pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        assert!(
+            task_detail_buttons(&pending, false, false, false, false, &km)
+                .iter()
+                .all(|b| b.hit != Hit::TaskOpenLink(TaskId(1)))
+        );
+
+        pending.link = Some(url.into());
+        let pending_buttons = task_detail_buttons(&pending, false, false, false, false, &km);
+        assert_eq!(
+            labels_and_hits(pending_buttons.clone()),
+            expected([
+                (
+                    "Lanzar",
+                    Hit::TaskLaunch {
+                        id: TaskId(1),
+                        prompt: true,
+                    }
+                ),
+                (
+                    "Lanzar sin prompt",
+                    Hit::TaskLaunch {
+                        id: TaskId(1),
+                        prompt: false,
+                    }
+                ),
+                ("Abrir enlace", Hit::TaskOpenLink(TaskId(1))),
+                ("Terminar", Hit::TaskFinish(TaskId(1))),
+            ])
+        );
+        assert_eq!(pending_buttons[2].tooltip, url);
+
+        let mut active = launched_task(2, TaskStatus::Active);
+        active.link = Some(url.into());
+        let active_buttons = task_detail_buttons(&active, false, false, false, false, &km);
+        assert_eq!(
+            labels_and_hits(active_buttons.clone()),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(TaskId(2))),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(TaskId(2))),
+                ("Abrir enlace", Hit::TaskOpenLink(TaskId(2))),
+                ("Terminar", Hit::TaskFinish(TaskId(2))),
+            ])
+        );
+        assert_eq!(active_buttons[3].tooltip, url);
+
+        let mut closed = launched_task(3, TaskStatus::Closed);
+        assert!(task_detail_buttons(&closed, false, false, false, false, &km).is_empty());
+
+        closed.link = Some(url.into());
+        let closed_only_link = task_detail_buttons(&closed, false, false, false, false, &km);
+        assert_eq!(
+            labels_and_hits(closed_only_link.clone()),
+            expected([("Abrir enlace", Hit::TaskOpenLink(TaskId(3)))])
+        );
+        assert_eq!(closed_only_link[0].tooltip, url);
+
+        closed.pr = Some(PrInfo {
+            number: 12,
+            url: "https://example.invalid/pr/12".into(),
+        });
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(
+                &closed, false, false, false, false, &km
+            )),
+            expected([
+                ("Abrir PR", Hit::TaskOpenPr(TaskId(3))),
+                ("Abrir enlace", Hit::TaskOpenLink(TaskId(3))),
+            ])
+        );
+
+        let mut invalid = Task::new(TaskId(4), "Invalido".into(), String::new(), 10);
+        invalid.link = Some("javascript:alert(1)".into());
+        assert!(
+            task_detail_buttons(&invalid, false, false, false, false, &km)
+                .iter()
+                .all(|b| b.hit != Hit::TaskOpenLink(TaskId(4)))
+        );
+    }
+
+    #[test]
+    fn metadatos_de_detalle_con_by_agent() {
+        let theme = Theme::one_dark();
+
+        let mut pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        assert_eq!(detail_meta(&pending, None, 7200, &theme), None);
+        pending.by_agent = true;
+        assert_eq!(
+            detail_meta(&pending, None, 7200, &theme).as_deref(),
+            Some("creada por un agente")
+        );
+
+        let mut active = launched_task(2, TaskStatus::Active);
+        active.by_agent = true;
+        assert_eq!(
+            detail_meta(&active, None, 7200, &theme).as_deref(),
+            Some("hw/activa  ·  creada por un agente")
+        );
+
+        active.pr = Some(PrInfo {
+            number: 18,
+            url: "https://example.invalid/pr/18".into(),
+        });
+        active.status = TaskStatus::Closed;
+        active.finished = Some(3600);
+        assert_eq!(
+            detail_meta(&active, None, 7200, &theme).as_deref(),
+            Some("hw/activa  ·  #18  ·  hace 1 h  ·  creada por un agente")
+        );
     }
 }
