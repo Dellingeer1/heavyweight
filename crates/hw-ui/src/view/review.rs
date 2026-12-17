@@ -21,6 +21,14 @@ fn files_label(count: usize) -> String {
     }
 }
 
+fn seen_label(seen: usize, total: usize) -> String {
+    if seen == 0 {
+        files_label(total)
+    } else {
+        format!("{seen} de {total} vistos")
+    }
+}
+
 fn send_label(count: usize) -> String {
     if count == 1 {
         "Enviar 1 comentario".to_string()
@@ -159,7 +167,7 @@ impl App {
         let hdr_h = bold_lh.max(small_lh);
         let stat_gap = 6.0 * s;
         if review.loaded && content_w > 0.0 {
-            let label = files_label(review.files.len());
+            let label = seen_label(review.seen_count(), review.files.len());
             let (added, removed) = review.totals();
             let added_text = count_label("+", added);
             let removed_text = count_label("−", removed);
@@ -249,6 +257,7 @@ impl App {
             let ry = (list_y + vis_i as f32 * row_h).round();
             let rect = Rect::new(x0, ry, content_w, row_h);
             let selected = i == review.selected;
+            let seen = review.is_seen(&file.path);
             let hover = allow_hover && self.hovered(rect);
 
             if selected {
@@ -274,13 +283,18 @@ impl App {
             let name_x = left + kind_slot;
             let ts = self.ts();
 
+            let kind_fg = if seen {
+                t.text_dim
+            } else {
+                kind_color(file.kind, &t)
+            };
             l.text(
                 ts,
                 kind_letter(file.kind),
                 left,
                 kind_base,
                 FontStyle::UiSmallBold,
-                c(kind_color(file.kind, &t)),
+                c(kind_fg),
                 (right - left).max(0.0),
             );
 
@@ -348,6 +362,23 @@ impl App {
                 }
             }
 
+            if seen {
+                let check_w = ts.measure("✓", FontStyle::UiSmall);
+                let check_x = (right_limit - check_w).round();
+                if check_x > name_x + 8.0 * s {
+                    l.text(
+                        ts,
+                        "✓",
+                        check_x,
+                        small_base,
+                        FontStyle::UiSmall,
+                        c(t.done),
+                        check_w + 1.0,
+                    );
+                    right_limit = check_x - 8.0 * s;
+                }
+            }
+
             let pending = review.pending_count(&file.path);
             if pending > 0 {
                 let pending_text = pending.to_string();
@@ -375,7 +406,11 @@ impl App {
             let name_avail = (right_limit - name_x).max(0.0);
             if name_avail > 0.0 {
                 let (dir, name) = split_path(&file.path);
-                let name_color = c(if selected || hover {
+                let name_color = c(if selected {
+                    t.text_bright
+                } else if seen {
+                    t.text_dim
+                } else if hover {
                     t.text_bright
                 } else {
                     t.text
@@ -801,6 +836,16 @@ mod tests {
         assert_eq!(files_label(0), "0 archivos");
         assert_eq!(files_label(1), "1 archivo");
         assert_eq!(files_label(3), "3 archivos");
+    }
+
+    #[test]
+    fn etiqueta_de_archivos_vistos() {
+        assert_eq!(seen_label(0, 0), "0 archivos");
+        assert_eq!(seen_label(0, 1), "1 archivo");
+        assert_eq!(seen_label(0, 14), "14 archivos");
+        assert_eq!(seen_label(1, 14), "1 de 14 vistos");
+        assert_eq!(seen_label(2, 14), "2 de 14 vistos");
+        assert_eq!(seen_label(14, 14), "14 de 14 vistos");
     }
 
     #[test]

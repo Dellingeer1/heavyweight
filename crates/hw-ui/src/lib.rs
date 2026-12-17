@@ -39,6 +39,7 @@ mod text_area;
 mod update;
 mod view;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
@@ -67,7 +68,7 @@ use crate::mouse::{LinkHover, Press};
 use crate::nav::NavMode;
 use crate::note_editor::NoteEditor;
 use crate::places::Places;
-use crate::review::ReviewState;
+use crate::review::{ReviewState, SeenFiles};
 use crate::session_io::mtime;
 use crate::settings::SettingsModal;
 use crate::shortcuts::ShortcutsPanel;
@@ -198,6 +199,7 @@ pub struct App {
     pub(crate) pr_ops: PrOps,
     pub(crate) close_ops: CloseOps,
     pub(crate) review: Option<ReviewState>,
+    pub(crate) review_seen: HashMap<TaskId, SeenFiles>,
     pub(crate) notes_queue: Vec<TaskId>,
     pub(crate) notes_confirm: Option<(TaskId, PaneId)>,
     pub(crate) notes_unconfirmed: Vec<(TaskId, PaneId, Vec<u64>)>,
@@ -329,6 +331,7 @@ pub fn run(
         pr_ops: PrOps::default(),
         close_ops: CloseOps::default(),
         review: None,
+        review_seen: HashMap::new(),
         notes_queue: Vec::new(),
         notes_confirm: None,
         notes_unconfirmed: Vec::new(),

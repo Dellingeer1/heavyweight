@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use hw_core::diff::{DiffLine, FileDiff, LineKind, parse_file_diff};
 use hw_core::git::{
@@ -22,6 +22,7 @@ const QUOTE_COMPARE_CHARS: usize = 300;
 pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("↑↓  jk", "Mover la línea actual"),
     ("←→  pn", "Archivo anterior o siguiente"),
+    ("m", "Marcar el archivo como visto y pasar al siguiente"),
     ("Espacio  ⇧Espacio", "Página siguiente o anterior"),
     ("g  G", "Ir al inicio o al final"),
     ("↩  c", "Comentar la línea actual"),
@@ -31,10 +32,53 @@ pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("Esc  q", "Cerrar el visor"),
 ];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileMark {
+    pub kind: ChangeKind,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    pub len: Option<u64>,
+    pub modified: Option<SystemTime>,
+}
+
+pub(crate) fn file_mark(file: &ChangedFile, meta: Option<&std::fs::Metadata>) -> FileMark {
+    FileMark {
+        kind: file.kind,
+        added: file.added,
+        removed: file.removed,
+        len: meta.map(std::fs::Metadata::len),
+        modified: meta.and_then(|m| m.modified().ok()),
+    }
+}
+
+pub(crate) type SeenFiles = HashMap<String, FileMark>;
+
+pub(crate) fn prune_seen(
+    seen: &mut SeenFiles,
+    files: &[ChangedFile],
+    mark_of: impl Fn(&ChangedFile) -> FileMark,
+) -> bool {
+    if seen.is_empty() {
+        return false;
+    }
+    let by_path: HashMap<&str, &ChangedFile> = files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    let before = seen.len();
+    seen.retain(|path, saved| {
+        by_path
+            .get(path.as_str())
+            .is_some_and(|file| mark_of(file) == *saved)
+    });
+    seen.len() != before
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReviewKey {
     Close,
     File(isize),
+    ToggleSeen,
     Rows(isize),
     Page(isize),
     Top,
@@ -110,6 +154,7 @@ pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Opt
         Some("j") => Some(ReviewKey::Rows(1)),
         Some("p") => Some(ReviewKey::File(-1)),
         Some("n") => Some(ReviewKey::File(1)),
+        Some("m") => Some(ReviewKey::ToggleSeen),
         Some("g") => Some(ReviewKey::Top),
         Some("G") => Some(ReviewKey::Bottom),
         Some("r") => Some(ReviewKey::Refresh),
@@ -140,8 +185,11 @@ pub(crate) struct ReviewState {
     pub workdir: PathBuf,
     pub base: Option<String>,
     pub files: Vec<ChangedFile>,
+    pub seen: SeenFiles,
     pub selected: usize,
     pub diff: Option<(String, FileDiff)>,
+    loading_mark: Option<(String, FileMark)>,
+    shown_mark: Option<(String, FileMark)>,
     pub loaded: bool,
     pub error: Option<String>,
     pub scroll: RowScroll,
@@ -167,8 +215,11 @@ impl ReviewState {
             workdir,
             base,
             files: Vec::new(),
+            seen: SeenFiles::new(),
             selected: 0,
             diff: None,
+            loading_mark: None,
+            shown_mark: None,
             loaded: false,
             error: None,
             scroll: RowScroll::default(),
@@ -232,10 +283,27 @@ impl ReviewState {
         self.files.get(self.selected)
     }
 
+    pub(crate) fn is_seen(&self, path: &str) -> bool {
+        self.seen.contains_key(path)
+    }
+
+    pub(crate) fn seen_count(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|file| self.seen.contains_key(&file.path))
+            .count()
+    }
+
     pub(crate) fn current_diff(&self) -> Option<&FileDiff> {
         let selected = self.current()?;
         let (path, diff) = self.diff.as_ref()?;
         (path == &selected.path).then_some(diff)
+    }
+
+    pub(crate) fn seen_mark(&self) -> Option<&FileMark> {
+        let selected = self.current()?;
+        let (path, mark) = self.shown_mark.as_ref()?;
+        (path == &selected.path).then_some(mark)
     }
 
     pub(crate) fn set_notes(&mut self, notes: Vec<ReviewNote>) {
@@ -555,6 +623,10 @@ impl ReviewState {
                     } else {
                         initial_cursor(&diff)
                     };
+                    self.shown_mark = self
+                        .loading_mark
+                        .take()
+                        .filter(|(path, _)| path == &file.path);
                     self.diff = Some((file.path, diff));
                     self.rows_cols = None;
                     self.error = None;
@@ -581,6 +653,7 @@ impl ReviewState {
         if self.files.is_empty() {
             self.selected = 0;
             self.diff = None;
+            self.shown_mark = None;
             self.cursor = None;
             self.reveal_cursor = false;
             if prev_path.is_some() {
@@ -786,7 +859,11 @@ impl App {
             }
         }
         self.session.open_review(id);
-        self.review = Some(ReviewState::new(id, workdir, base));
+        let mut review = ReviewState::new(id, workdir, base);
+        if let Some(seen) = self.review_seen.get(&id) {
+            review.seen = seen.clone();
+        }
+        self.review = Some(review);
         self.notes_confirm = None;
         self.sync_review_notes();
         self.refresh_review();
@@ -824,6 +901,11 @@ impl App {
         let Some((args, workdir, replaced)) = self.review.as_mut().map(|review| {
             let args = review.args(&cmd);
             let workdir = review.workdir.clone();
+            if let ReviewCmd::File(ref file) = cmd {
+                let meta = std::fs::symlink_metadata(workdir.join(&file.path)).ok();
+                let mark = file_mark(file, meta.as_ref());
+                review.loading_mark = Some((file.path.clone(), mark));
+            }
             let replaced = review.begin(cmd_id, cmd);
             (args, workdir, replaced)
         }) else {
@@ -847,13 +929,37 @@ impl App {
     }
 
     pub(crate) fn review_command_done(&mut self, id: u64, result: StepResult, truncated: bool) {
-        let Some(step) = self
-            .review
-            .as_mut()
-            .map(|review| review.finish(id, result, truncated))
-        else {
+        let Some((step, list_merged)) = self.review.as_mut().map(|review| {
+            let is_list_cmd = matches!(
+                review.in_flight.get(&id),
+                Some(ReviewCmd::Changed | ReviewCmd::Untracked)
+            );
+            let step = review.finish(id, result, truncated);
+            let list_merged = is_list_cmd
+                && review.changed.is_some()
+                && review.untracked.is_some()
+                && !matches!(step, ReviewStep::Ignored | ReviewStep::Waiting);
+            (step, list_merged)
+        }) else {
             return;
         };
+        if list_merged {
+            let update = self.review.as_mut().and_then(|review| {
+                let workdir = review.workdir.clone();
+                let changed = prune_seen(&mut review.seen, &review.files, |file| {
+                    let meta = std::fs::symlink_metadata(workdir.join(&file.path)).ok();
+                    file_mark(file, meta.as_ref())
+                });
+                changed.then(|| (review.task, review.seen.clone()))
+            });
+            if let Some((task_id, seen)) = update {
+                if seen.is_empty() {
+                    self.review_seen.remove(&task_id);
+                } else {
+                    self.review_seen.insert(task_id, seen);
+                }
+            }
+        }
         match step {
             ReviewStep::Ignored | ReviewStep::Waiting => {}
             ReviewStep::Updated => {
@@ -864,6 +970,37 @@ impl App {
                 self.needs_redraw = true;
             }
         }
+    }
+
+    pub(crate) fn review_toggle_seen(&mut self) {
+        let Some(outcome) = self.review.as_mut().and_then(|review| {
+            let path = review.current()?.path.clone();
+            if review.seen.remove(&path).is_some() {
+                return Some(Ok((review.task, review.seen.clone(), None)));
+            }
+            let Some(mark) = review.seen_mark().cloned() else {
+                return Some(Err(()));
+            };
+            review.seen.insert(path, mark);
+            let next_unseen = ((review.selected + 1)..review.files.len())
+                .find(|&idx| !review.is_seen(&review.files[idx].path));
+            Some(Ok((review.task, review.seen.clone(), next_unseen)))
+        }) else {
+            return;
+        };
+        let Ok((task_id, seen_copy, next_unseen)) = outcome else {
+            self.toast("Espera a que cargue el archivo");
+            return;
+        };
+        if seen_copy.is_empty() {
+            self.review_seen.remove(&task_id);
+        } else {
+            self.review_seen.insert(task_id, seen_copy);
+        }
+        if let Some(index) = next_unseen {
+            self.review_select(index);
+        }
+        self.needs_redraw = true;
     }
 
     pub(crate) fn review_select(&mut self, index: usize) {
@@ -897,6 +1034,8 @@ impl App {
         {
             self.session.close_review();
         }
+        self.review_seen
+            .retain(|&id, _| self.session.task(id).is_some_and(|task| !task.is_closed()));
         if self.review.as_ref().map(|r| r.task) != self.session.review {
             if let Some(review) = self.review.as_mut() {
                 for cmd_id in review.cancel_all() {
@@ -943,6 +1082,7 @@ impl App {
         match action {
             ReviewKey::Close => self.close_review(),
             ReviewKey::File(delta) => self.review_move(delta),
+            ReviewKey::ToggleSeen => self.review_toggle_seen(),
             ReviewKey::Rows(delta) => {
                 if self
                     .review
@@ -2155,5 +2295,180 @@ mod tests {
         );
         assert_eq!(pending_delete, None);
         assert_ne!(id1, id2);
+    }
+
+    fn make_file_counts(
+        path: &str,
+        kind: ChangeKind,
+        added: Option<u32>,
+        removed: Option<u32>,
+    ) -> ChangedFile {
+        ChangedFile {
+            path: path.to_string(),
+            old_path: None,
+            kind,
+            added,
+            removed,
+            binary: false,
+        }
+    }
+
+    fn make_mark(
+        kind: ChangeKind,
+        added: Option<u32>,
+        removed: Option<u32>,
+        len: Option<u64>,
+        modified: Option<SystemTime>,
+    ) -> FileMark {
+        FileMark {
+            kind,
+            added,
+            removed,
+            len,
+            modified,
+        }
+    }
+
+    #[test]
+    fn tecla_marcar_como_visto() {
+        assert_eq!(
+            review_key(0, Some("m"), Some("m")),
+            Some(ReviewKey::ToggleSeen)
+        );
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("m"), Some("M")), None);
+        for mods in [keys::MOD_CMD, keys::MOD_CTRL, keys::MOD_ALT] {
+            assert_eq!(review_key(mods, Some("m"), Some("m")), None);
+        }
+        let pos_archivo = REVIEW_KEYS
+            .iter()
+            .position(|(teclas, _)| *teclas == "←→  pn")
+            .unwrap();
+        assert_eq!(
+            REVIEW_KEYS[pos_archivo + 1],
+            ("m", "Marcar el archivo como visto y pasar al siguiente")
+        );
+    }
+
+    #[test]
+    fn prune_seen_conserva_sin_cambios_y_no_consulta_los_no_vistos() {
+        let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let files = vec![
+            make_file_counts("a.rs", ChangeKind::Modified, Some(3), Some(1)),
+            make_file_counts("b.rs", ChangeKind::Added, Some(5), Some(0)),
+            make_file_counts("c.rs", ChangeKind::Modified, Some(2), Some(2)),
+        ];
+        let mut seen = SeenFiles::new();
+        seen.insert(
+            "a.rs".to_string(),
+            make_mark(ChangeKind::Modified, Some(3), Some(1), Some(42), Some(t1)),
+        );
+
+        let consultados = std::cell::RefCell::new(Vec::new());
+        let quito = prune_seen(&mut seen, &files, |file| {
+            consultados.borrow_mut().push(file.path.clone());
+            make_mark(file.kind, file.added, file.removed, Some(42), Some(t1))
+        });
+
+        assert!(!quito);
+        assert!(seen.contains_key("a.rs"));
+        assert_eq!(consultados.into_inner(), vec!["a.rs".to_string()]);
+    }
+
+    #[test]
+    fn prune_seen_quita_por_cantidad_fecha_o_ausencia() {
+        let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let t2 = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
+        let files = vec![
+            make_file_counts("igual.rs", ChangeKind::Modified, Some(1), Some(1)),
+            make_file_counts("cantidad.rs", ChangeKind::Modified, Some(4), Some(1)),
+            make_file_counts("fecha.rs", ChangeKind::Modified, Some(2), Some(0)),
+            make_file_counts("no_visto.rs", ChangeKind::Modified, Some(9), Some(0)),
+        ];
+        let mut seen = SeenFiles::new();
+        seen.insert(
+            "igual.rs".to_string(),
+            make_mark(ChangeKind::Modified, Some(1), Some(1), Some(10), Some(t1)),
+        );
+        seen.insert(
+            "cantidad.rs".to_string(),
+            make_mark(ChangeKind::Modified, Some(2), Some(1), Some(10), Some(t1)),
+        );
+        seen.insert(
+            "fecha.rs".to_string(),
+            make_mark(ChangeKind::Modified, Some(2), Some(0), Some(10), Some(t1)),
+        );
+        seen.insert(
+            "borrado.rs".to_string(),
+            make_mark(ChangeKind::Modified, Some(1), Some(0), Some(10), Some(t1)),
+        );
+
+        let consultados = std::cell::RefCell::new(Vec::new());
+        let quito = prune_seen(&mut seen, &files, |file| {
+            consultados.borrow_mut().push(file.path.clone());
+            let fecha = if file.path == "fecha.rs" { t2 } else { t1 };
+            make_mark(file.kind, file.added, file.removed, Some(10), Some(fecha))
+        });
+
+        assert!(quito);
+        assert_eq!(seen.len(), 1);
+        assert!(seen.contains_key("igual.rs"));
+        assert!(!seen.contains_key("cantidad.rs"));
+        assert!(!seen.contains_key("fecha.rs"));
+        assert!(!seen.contains_key("borrado.rs"));
+        let mut consultados = consultados.into_inner();
+        consultados.sort();
+        assert_eq!(consultados, vec!["cantidad.rs", "fecha.rs", "igual.rs"]);
+    }
+
+    #[test]
+    fn marca_de_visto_usa_la_carga_mostrada_y_no_una_posterior_en_curso() {
+        let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let t2 = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
+        let mut state = make_state(None);
+        state.begin(1, ReviewCmd::Changed);
+        state.begin(2, ReviewCmd::Untracked);
+        state.finish(1, ok_result(&changed_raw(&["a.rs", "b.rs"])), false);
+        let ReviewStep::Load(primero) = state.finish(2, ok_result(""), false) else {
+            panic!("se esperaba Load");
+        };
+        assert_eq!(state.seen_mark(), None);
+
+        let marca_v1 = make_mark(
+            primero.kind,
+            primero.added,
+            primero.removed,
+            Some(10),
+            Some(t1),
+        );
+        state.loading_mark = Some((primero.path.clone(), marca_v1.clone()));
+        state.begin(3, ReviewCmd::File(primero.clone()));
+        assert_eq!(state.seen_mark(), None);
+
+        state.finish(3, ok_result("@@ -1 +1 @@\n-uno\n+dos\n"), false);
+        assert_eq!(state.seen_mark(), Some(&marca_v1));
+
+        let marca_v2 = make_mark(
+            primero.kind,
+            primero.added,
+            primero.removed,
+            Some(25),
+            Some(t2),
+        );
+        state.loading_mark = Some((primero.path.clone(), marca_v2.clone()));
+        state.begin(4, ReviewCmd::File(primero));
+        assert_eq!(state.seen_mark(), Some(&marca_v1));
+
+        state.finish(4, ok_result("@@ -1 +1 @@\n-uno\n+tres\n"), false);
+        assert_eq!(state.seen_mark(), Some(&marca_v2));
+
+        state.select(1).unwrap();
+        assert_eq!(state.seen_mark(), None);
+
+        state.begin(5, ReviewCmd::Changed);
+        state.begin(6, ReviewCmd::Untracked);
+        state.finish(5, ok_result(""), false);
+        state.finish(6, ok_result(""), false);
+        assert_eq!(state.shown_mark, None);
+        assert_eq!(state.seen_mark(), None);
     }
 }
