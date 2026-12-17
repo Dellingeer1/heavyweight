@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–M). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–N). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -2803,6 +2803,186 @@ $H stop; rm -rf $FK
 ```
 PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `zombies == 0`.
 
+## Bloque N: Delegar tareas y subagentes
+
+Prueba `hw task new`, `list`, `show` y `wait`, el límite `max_agent_tasks`, el
+arranque inmediato del pane en segundo plano, los errores del CLI, el conteo de
+subagentes con `hw hook` (`subagent-start`, `subagent-stop` y `stop` con
+`background_tasks`) y el reposo. Usa la instancia aislada con un `claude`
+simulado que reporta `working`, espera 3 s y llama a `hw task done`.
+
+### N0 Preparación
+Configura un `claude` simulado (que según el título reporta `blocked`, pasa a
+`idle` sin avisar o llama a `hw task done --summary "Listo: hecho"`), inicia la
+instancia aislada con `max_agent_tasks = 2` y abre un repositorio temporal con
+`origin` bare local.
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=/tmp/hw-test-fake-$USER
+$H stop; rm -rf $FK; mkdir -p $FK test-results/input
+ln -s "$PWD/target/release/heavyweight" $FK/hw
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' $FK > $FK/zsh
+cat > $FK/claude <<EOF
+#!/bin/sh
+printf "%s\n" "---" "\$@" >> $FK/claude.log
+hw report --state working --agent claude
+sleep 3
+case "\$*" in
+  *Bloquea*) hw report --state blocked --agent claude ;;
+  *Olvida*) hw report --state idle --agent claude ;;
+  *) hw task done --summary "Listo: hecho"; hw report --state idle --agent claude ;;
+esac
+sleep 600
+EOF
+chmod +x $FK/zsh $FK/claude
+cat > test-results/input/n-config.toml <<EOF
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+shell = "$FK/zsh"
+
+[tasks]
+agent = "claude"
+agent_args = ""
+max_agent_tasks = 2
+worktrees_dir = "$D/wt"
+EOF
+$H start --config test-results/input/n-config.toml; sleep 2; $H raise
+mkdir -p $D/fx; P=$D/fx/proj
+git init -q -b main $P; printf 'uno\n' > $P/a.txt
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git
+git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
+$H cli open $P; sleep 1
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+tid() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["id"] for t in json.load(sys.stdin) if t["title"].startswith(sys.argv[1])][0])' "$1"; }
+lista() { $H cli focus --pane $PP; sleep 0.3; $H cli key cmd+l; }
+```
+PASS: `proj` queda abierto en `$PP`, con el `claude` simulado en `$FK/claude` y `max_agent_tasks = 2`.
+
+### N1 Crear sin lanzar y listar
+Continúa desde N0. Crea una tarea pendiente con `--link` y verifica `list` y `show`.
+```sh
+$H cli task new --pane $PP --title "Pendiente" --link https://example.com/T-1
+$H cli task list --pane $PP
+P0=$(tid Pendiente)
+$H cli task show $P0
+```
+PASS: imprime `Tarea <id> creada: Pendiente`, `list` la muestra en estado
+`pendiente` y `show` incluye `Enlace: https://example.com/T-1` (sin crear worktree ni panes).
+
+### N2 Lanzar desde otra vista y esperar (`wait`)
+Continúa desde N1 con `$PP` a la vista. Crea y lanza una tarea con comillas y
+`$HOME` en la descripción, verifica que la vista no cambia y el pane arranca de
+inmediato, y espera el resultado con `wait`.
+```sh
+$H cli task new --pane $PP --title "Sumar números" --description "Detalle 'con comillas' y \$HOME" --launch
+$H cli panes --json | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["panes"]; print("visible:", [(p["pane"], p.get("task")) for p in d if p["visible"]], "spawned:", [p.get("task") for p in d if p["spawned"] and p.get("task")])'
+A=$(tid Sumar)
+t0=$(date +%s)
+$H cli task wait $A; echo "codigo=$? seg=$(($(date +%s)-t0))"
+$H cli panes --json | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["panes"]; print("visible:", [(p["pane"], p.get("task")) for p in d if p["visible"]])'
+```
+PASS: `visible` sigue en `$PP` (sin `"Sumar números"`), `"Sumar números"`
+aparece en `spawned` desde el arranque, y `task wait $A` responde en ~3 s con
+`codigo=0`, estado `para revisar` y `Resumen: Listo: hecho`.
+
+### N3 Bloqueada
+Continúa desde N2. Lanza una tarea cuyo título incluye `Bloquea` para que el
+agente simulado pase a `blocked` y espera con `#ID`.
+```sh
+$H cli task new --pane $PP --title "Bloquea algo" --launch
+B=$(tid Bloquea)
+$H cli task wait "#$B"
+```
+PASS: `task wait "#$B"` responde con código `0` y estado `necesita input`.
+
+### N4 Máximo de agentes en ráfaga
+Continúa desde N3. Descarta primero las dos tareas lanzadas (`Bloquea algo` y
+`Sumar números`) para dejar 0 abiertas lanzadas por agentes, y lanza 4 en ráfaga
+con `max_agent_tasks = 2`.
+```sh
+lista; sleep 0.5
+for _ in 1 2; do $H cli key x; sleep 0.4; $H cli key x; sleep 2; done
+$H cli focus --pane $PP; sleep 0.3
+ok=0; fail=0
+for i in 1 2 3 4; do
+  if $H cli task new --pane $PP --title "Olvida $i" --launch; then
+    ok=$((ok + 1))
+  else
+    fail=$((fail + 1))
+  fi
+done
+echo "creadas=$ok rechazadas=$fail"
+$H cli task list --pane $PP
+```
+PASS: `creadas=2 rechazadas=2`; las 2 rechazadas devuelven el error de límite
+(`máximo 2`) y `task list` muestra exactamente `Olvida 1`, `Olvida 2` y `Pendiente`.
+
+### N5 Termina sin avisar (`en reposo`)
+Continúa desde N4 sobre `Olvida 1` (el agente simulado pasa a `idle` sin llamar a `hw task done`).
+```sh
+O1=$(tid "Olvida 1")
+$H cli task wait $O1
+```
+PASS: `task wait $O1` responde con código `0` y estado `en reposo`.
+
+### N6 Tiempo agotado (código 3)
+Continúa desde N5. Vuelve a poner el pane de `Olvida 1` en `working` y espera con `--timeout 2`.
+```sh
+OP1=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Olvida 1"][0])')
+$H cli report --pane $OP1 --state working --agent claude
+rc=0; $H cli task wait $O1 --timeout 2 || rc=$?; echo "codigo=$rc"
+```
+PASS: imprime `hw: la tarea <id> sigue en curso tras 2 s` y termina con `codigo=3`.
+
+### N7 Errores de validación
+Continúa desde N6.
+```sh
+rc=0; $H cli task wait 9999 || rc=$?; echo "wait_9999=$rc"
+rc=0; $H cli task new --pane $PP --title "" || rc=$?; echo "sin_titulo=$rc"
+rc=0; $H cli task new --pane $PP --title "X" --link "file:///etc" || rc=$?; echo "link_file=$rc"
+```
+PASS: `wait 9999` falla con `no existe la tarea 9999` (`1`), `--title ""` con
+`falta --title` (`2`), y `--link "file:///etc"` con
+`el enlace debe empezar con http:// o https://` (`1`) sin crear la tarea.
+
+### N8 Subagentes con `hw hook`
+Continúa desde N7. Ejecuta `hw hook` dentro de `$PP` (con su `HEAVYWEIGHT_PANE_ID`
+propio) mientras la ventana muestra la lista de tareas (`cmd+l`, dejando `$PP`
+oculto).
+```sh
+mkfifo $FK/in
+$H run $PP "sh -c 'while IFS= read -r c; do printf \"%s\" \"\${c#* }\" | hw hook \${c%% *}; done <> $FK/in'"
+sleep 0.5
+$H cli key cmd+l; sleep 0.5
+echo 'prompt {}' > $FK/in; sleep 0.4
+echo 'subagent-start {"agent_id":"s1"}' > $FK/in
+echo 'subagent-start {"agent_id":"s2"}' > $FK/in; sleep 0.5
+$H snapshot n8-subagentes
+echo 'stop {"background_tasks":[{"id":"s1","type":"subagent","status":"running"}]}' > $FK/in; sleep 0.5
+$H cli agents
+echo 'subagent-stop {"agent_id":"s1"}' > $FK/in
+echo 'subagent-stop {"agent_id":"s2"}' > $FK/in
+echo 'stop {"background_tasks":[{"id":"sh1","type":"shell","status":"running"}]}' > $FK/in; sleep 0.5
+$H cli agents
+$H cli send --pane $PP $'\x03'; sleep 0.5; rm -f $FK/in
+```
+PASS: `n8-subagentes` muestra `working · … · 2 subagentes` en la barra lateral;
+tras `stop` con un subagente `running`, `$PP` sigue en `working`; tras los dos
+`subagent-stop` y `stop` con solo un `shell` `running`, `$PP` pasa a `listo`.
+
+### N9 Reposo
+Continúa desde N8. Devuelve `$OP1` a `idle`, cierra la lista y mide el reposo con la ventana visible.
+```sh
+$H cli report --pane $OP1 --state idle --agent claude
+$H cli key cmd+l; sleep 1
+$H raise; sleep 1
+for i in 1 2 3; do $H metrics 10; done
+$H stop; rm -rf $FK
+```
+PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `zombies == 0`, `occluded == false`.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -2871,6 +3051,7 @@ ejecutar; explicar por qué) y **OBS**.
 | K | Visor de cambios: reposo, contenido, navegación, visto, comentarios, envío, repo grande y recursos | ~25 min |
 | L | Cierre de la tarea por el agente: `hw task pr`, `hw task done`, errores, cliente cortado y reposo | ~10 min |
 | M | Estado del PR, aprobar y mergear: bloqueos, squash merge, rama tras merge, cola de merge, visor y reposo | ~10 min |
+| N | Delegar tareas y subagentes: `hw task new/list/show/wait`, límite de agentes, errores, hooks de subagentes y reposo | ~10 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".

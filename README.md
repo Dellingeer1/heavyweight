@@ -92,9 +92,13 @@ hw integration uninstall agy       # los quita y deja intacto lo demás
 ```
 
 Con los hooks, el estado working, blocked o idle es exacto y los de Claude también
-permiten reanudar chats (`resume_agents`). Si los instalaste antes de esta
-versión, vuelve a correr `hw integration install claude` para agregar el hook
-`SessionStart`. Sin ellos, Heavyweight lee la pantalla del agente con reglas en
+permiten reanudar chats (`resume_agents`) y contar subagentes activos mediante
+`SubagentStart` y `SubagentStop` (la barra lateral muestra
+`working · 3s · 2 subagentes` y la lista `trabajando · 2 subagentes`; si `Stop`
+llega con `background_tasks` que incluya subagentes `running`, sigue como
+working). Si los instalaste antes de esta versión, repite
+`hw integration install claude` para agregar `SessionStart`, `SubagentStart` y
+`SubagentStop`. Sin ellos, Heavyweight lee la pantalla del agente con reglas en
 `assets/manifests/*.toml`.
 
 ### Micrófono
@@ -547,6 +551,41 @@ agregar las reglas `Bash(hw task pr:*)` y `Bash(hw task done:*)` a sus
 permisos. Aprobar el PR, quitar el borrador y mergear siguen siendo acciones
 tuyas (desde la app con `M` o en GitHub).
 
+### Delegar en otros agentes
+
+Un agente puede crear y seguir tareas desde su terminal en el proyecto de su
+pane (`--pane` es opcional dentro de Heavyweight):
+
+- `hw task new --title T [--description D | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL]`:
+  crea la tarea; con `--launch`, arranca de inmediato su agente usando la
+  descripción como prompt aunque nadie esté mirando esa tarea. `--link` guarda
+  un enlace `http://` o `https://` a un ticket externo (sin sincronizar estados).
+- `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
+  `wait` espera sin polling hasta que la tarea queda para revisar, necesita
+  input, pasa a reposo tras haber trabajado o termina (código `3` si vence el
+  plazo, 24 h por defecto). Todos aceptan `--json`.
+
+Las tareas creadas por un agente aparecen en la lista como las demás (quedan
+marcadas internamente con `by_agent` y nunca cambian tu vista actual). El límite
+de tareas abiertas lanzadas por agentes se ajusta en `[tasks] max_agent_tasks`
+(`3` por defecto; `0` impide lanzar): al superarlo, `--launch` falla sin crear
+nada. Aprobar, mergear, descartar y borrar siguen siendo solo de la persona (no
+tienen comando en `hw task`).
+
+Ejemplo de orquestación (crear dos tareas, esperarlas y leer el resumen):
+
+```sh
+id1=$(hw task new --title "Validar tokens" --description "Revisar caducidad y tests" --launch --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+id2=$(hw task new --title "Cubrir casos borde" --description "Probar entradas vacías" --launch --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+hw task wait "$id1"          # devuelve estado y Resumen cuando termina o pide input
+hw task wait "$id2" --json   # o en JSON para leer state y summary
+```
+
+Si quieres evitar confirmaciones de permisos en Claude Code para todo `hw task`,
+puedes habilitar `Bash(hw task:*)` (en lugar de limitarte a `Bash(hw task pr:*)`
+y `Bash(hw task done:*)`). Conviene decidirlo a conciencia porque autoriza al
+agente a crear y lanzar otros agentes por su cuenta.
+
 ### Terminar y descartar
 
 - `c` termina cualquier tarea abierta (pendiente, activa o con PR; el PR no es
@@ -637,6 +676,9 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   - `base = "origin/main"`: rama base del worktree; si tiene la forma
     `remoto/rama`, el `git fetch` previo usa su remoto.
   - `remote = "origin"`: remoto para el `git push` del PR y para detectar si es GitHub.
+  - `max_agent_tasks = 3`: máximo de tareas abiertas lanzadas por agentes con
+    `hw task new --launch` (incluidas las que se están preparando); `0` impide
+    lanzar.
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
@@ -666,6 +708,11 @@ hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
 hw task done --summary "Arreglé el foco y pasaron los tests"                # marca la tarea «para revisar» (deduce la tarea del pane, o --pane N)
+hw task new --title "…" [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--pane N] [--json]
+                                          # crea una tarea en el proyecto del pane (con --launch arranca el agente)
+hw task list [--all] [--pane N] [--json]  # lista tareas abiertas del proyecto (o todas con --all o sin pane)
+hw task show ID [--json]                  # muestra la ficha completa de una tarea
+hw task wait ID [--timeout SEG] [--json]  # espera sin polling (24 h por defecto; código 3 si vence)
 hw snapshot /tmp/hw.png                   # depuración: PNG de la ventana
 hw key "cmd+t cmd+d"                      # automatización: atajos (con un campo abierto, enter/escape/backspace y alt+cmd+r; en modo navegación o panel de atajos las teclas van al modo/panel, p. ej. hw key "cmd+j j G")
 hw type "API"                             # pruebas: escribe en el campo de texto abierto; sin campo no hace nada

@@ -352,13 +352,16 @@ trayendo la ventana al frente (`raise_window`).
   worktree (`Session::add_task_tab`, que asigna `main_tab` también si la
   referencia previa ya no existe) y se guarda en `Launches.pending_first` el
   comando del agente (`git::agent_command`, con `task_prompt` cuando se pidió
-  enviar prompt; si el agente no está soportado se muestra un toast). Si el
-  proyecto de la tarea es el activo, no está `Session::dashboard` y está en
-  vista `List` o `Task(id)`, cambia a `Task(id)`; si no, avisa con un toast
-  `"Tarea lista: <título>"`. Cuando
-  `App::ensure_spawned` (`hw-ui/src/panes.rs`) lanza el pane por primera vez,
-  `Launches::take_first_command` (vía `choose_first_command`) consume
-  `pending_first` con prioridad sobre `resume`.
+  enviar prompt; si el agente no está soportado se muestra un toast). Enseguida,
+  `start_task_session` llama a `App::ensure_spawned` (`hw-ui/src/panes.rs`) con
+  `self.content_rect(self.main_rect())` —donde `Launches::take_first_command`
+  (vía `choose_first_command`) consume `pending_first` con prioridad sobre
+  `resume`—, de modo que el pane y el agente arrancan al lanzarse aunque la
+  tarea no esté a la vista (lo mismo hace `finish_relaunch` cuando la tarea no
+  tenía tabs). Si `!by_agent`, el proyecto de la tarea es el activo, no está
+  `Session::dashboard` y está en vista `List` o `Task(id)`, cambia a
+  `Task(id)`; en caso contrario (y siempre que `task.by_agent` sea `true`),
+  mantiene la vista actual y avisa con un toast `"Tarea lista: <título>"`.
 - **Worktrees faltantes, relanzamiento y apertura sin prompt**:
   `App::prune_task_list` (llamado al arrancar en `resumed` y en
   `after_layout_change`) sincroniza el contexto con `TaskListState::sync_context`
@@ -705,7 +708,7 @@ Prioridad de las señales:
 1. **Autorreporte** por hooks o CLI (`hw report`, `hw hook …`).
    `hw integration install claude|agy` instala los hooks de Claude Code
    (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`,
-   `SessionEnd`) y de Antigravity CLI. Reemplaza los propios y los de Vord o
+   `SubagentStart`, `SubagentStop`, `SessionEnd`) y de Antigravity CLI. Reemplaza los propios y los de Vord o
    GerTerm: entradas cuyo primer token es un ejecutable llamado `heavyweight`,
    `hw`, `vord` o `gerterm` seguido de ` hook ` (en agy, las claves
    `heavyweight` y `vord`). Antes de escribir deja una copia
@@ -716,6 +719,21 @@ Prioridad de las señales:
    conversación (sin repetir el mismo id) y `None` cuando recibe `Clear`
    (`SessionEnd`, p. ej. `/exit` o `/clear`). También se olvida si el agente
    sale (`Agent { agent: None }`).
+   `SubagentStart` (`hw hook subagent-start`) y `SubagentStop` (`hw hook subagent-stop`)
+   leen `agent_id` del JSON de stdin y envían la petición nueva
+   `Request::Subagent { pane, id, active }` (si la app abierta es anterior,
+   responde error y `hw hook` lo ignora). Además, `hw hook stop` inspecciona
+   `background_tasks` (`has_running_subagents` en `crates/heavyweight/src/main.rs`):
+   si hay alguna entrada con `type == "subagent"` y `status == "running"`,
+   reporta `AgentState::Working` en lugar de `Idle` (otros tipos, como
+   `"shell"`, no cuentan). En la UI, `App::ipc_now` actualiza
+   `AgentUi.subagents: HashSet<String>` (con tope `MAX_SUBAGENTS = 200`),
+   `App::agent_changed` (`hw-ui/src/panes.rs`) lo vacía al pasar a
+   `AgentState::Idle`, y `subagents_label` (`view/mod.rs`) formatea la cuenta
+   para la barra lateral (`agent_status_meta` en `view/sidebar.rs`, p. ej.
+   `working · 3s · 2 subagentes`) y la lista de tareas (`main_tab_subagents` y
+   `task_row_status` en `view/task_list.rs`, sumando los de `task.main_tab`
+   cuando la etiqueta es `"trabajando"`).
 2. **Proceso en primer plano**: `tcgetpgrp` y luego `proc_pidpath` y `KERN_PROCARGS2`.
    Se identifica por (pid, ejecutable) porque `zsh -c` hace `exec` del agente.
    Si el líder del grupo es un wrapper (`node` con flags, `env VAR=… claude`,
@@ -758,19 +776,42 @@ ni comandos), el nombre del agente o la carpeta del pane.
   ellas `open_project`, que valida que la ruta sea carpeta, aplica
   `open_folders` y trae la ventana al frente; ningún hook la usa, y una app
   anterior responde "petición inválida").
-  También atiende peticiones de tareas (`crates/heavyweight/src/task_cli.rs`,
-  que tampoco usan los hooks):
+  También atiende peticiones de tareas (`crates/heavyweight/src/task_cli.rs`
+  y `task_delegate.rs`, que tampoco usan los hooks):
   - `task_done` (`Request::TaskDone { pane, summary }`): se responde en el acto
-    en `App::ipc_now` (`hw-ui/src/ipc.rs`), marcando la tarea del pane como
-    lista para revisar (`Task::mark_ready`) si está lanzada y abierta.
+    en `App::ipc` (`hw-ui/src/ipc.rs`), marcando la tarea del pane como
+    lista para revisar (`Task::mark_ready`) si está lanzada y abierta, y
+    llamando después a `check_task_waiters`.
   - `task_pr` (`Request::TaskPr { pane, title, body }`): `App::ipc` inicia
     `App::request_pr` y devuelve `None` para responder de forma diferida por
     `Reactor::ipc_reply` al terminar el flujo (el CLI espera hasta 300 s en
     `task_pr`, frente a 5 s en `task_done`).
-  - `Response::Pr { ok, number, url, updated }` (`updated` con
-    `#[serde(default, skip_serializing_if = "is_false")]`): va antes de
-    `Response::Ok` y `Response::Error` en `Response` (`#[serde(untagged)]`) para
-    que no la capture `Ok`.
+  - `task_new`, `task_list` y `task_show` (`hw-ui/src/task_ipc.rs`): `App::task_new`
+    valida título (primera línea, ≤ `MAX_TASK_TITLE_CHARS` = 200), descripción
+    (≤ `MAX_DESCRIPTION_CHARS` = 20 000), enlace opcional con `valid_link`
+    (`http://` o `https://`, ≤ 2000 caracteres, sin espacios ni control) y, si
+    `launch` es `true`, comprueba `open_agent_tasks` (`agent_task_count` más las
+    tareas `by_agent` en `Launches`, sin duplicar) contra `config.tasks.max_agent_tasks`
+    (3 por defecto; 0 impide lanzar) antes de crear la tarea. Marca
+    `by_agent = true` y muestra un toast si se creó.
+  - `task_wait` (`Request::TaskWait { id }`, `hw-ui/src/task_ipc.rs`): `App::task_wait`
+    evalúa `wait_settled(task, live, launching, worked, seen_agent)` (`seen_agent`
+    arranca en `live.is_some()`): responde de inmediato con `Response::Task` si
+    `task.is_closed()`, o si `!launching` y (`live == Blocked`, `task.ready.is_some()`
+    sin `Working`, `Idle | DoneUnseen` con `main_agent_worked`, o `live == None`
+    cuando `seen_agent || task.status == Pending`). Si no resolvió todavía, guarda
+    `TaskWaiter { client, id, seen_agent }` en `self.task_waiters` (tope
+    `MAX_TASK_WAITERS = 32`) y devuelve `None` para mantener la conexión sin
+    polling ni timers (el CLI espera 86 400 s por defecto o `--timeout` y sale
+    con código `3` si vence). `App::check_task_waiters` reevalúa cada espera,
+    actualiza `seen_agent` y responde por `Reactor::ipc_reply`; se llama en tres
+    sitios: `App::ipc` tras `Request::TaskDone` (`hw-ui/src/ipc.rs`),
+    `App::drain_reactor` al final de procesar eventos y `App::after_layout_change`
+    (`hw-ui/src/panes.rs`).
+  - `Response::Pr { ok, number, url, updated }`, `Response::Task { ok, task }` y
+    `Response::Tasks { ok, tasks }`: van antes de `Response::Ok` y
+    `Response::Error` en `Response` (`#[serde(untagged)]`) para que no las
+    capture `Ok`.
 - Endurecimiento del socket (`hw-term/src/reactor.rs`):
   - `ensure_socket_dir` y `dir_owner_ok` crean el directorio del socket con
     `0700` si falta, o exigen que pertenezca al UID efectivo del proceso o a
@@ -828,9 +869,10 @@ cambios (`review`) tampoco se guardan en disco. Cada `Task` en `tasks.json`
 persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `worktree`, `base`, `tabs`, `active_tab`, `main_tab`, `pr`, `created`,
 `prompt_sent`, `finished`, `outcome`, `notes` (`Vec<ReviewNote>`, con
-`#[serde(default, skip_serializing_if = "Vec::is_empty")]`), `ready` (`Option<u64>`)
-y `summary` (`Option<String>`, ambos con
-`#[serde(default, skip_serializing_if = "Option::is_none")]`, de modo que una
+`#[serde(default, skip_serializing_if = "Vec::is_empty")]`), `ready` (`Option<u64>`),
+`summary` (`Option<String>`), `by_agent` (`bool`, con
+`#[serde(default, skip_serializing_if = "std::ops::Not::not")]`) y `link`
+(`Option<String>`, todos opcionales con `#[serde(default)]`, de modo que una
 versión anterior sigue leyendo `tasks.json`). Mientras `dashboard`
 o `review` están activas, `Session::active_tab()` devuelve `None`, así que
 ningún pane se lanza ni recibe teclas. Al arrancar (`Session::attach_tasks`), cada

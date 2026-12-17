@@ -1,9 +1,10 @@
 # Heavyweight como orquestador
 
-Estado (2026-12-16): las fases 1 (visor de diffs y comentarios) y 2 (`hw task pr`,
-`hw task done` y marca «para revisar») están implementadas; las fases 3 a 5
-siguen en diseño (acordado sobre `f1352c5`). Complementa
-[docs/TAREAS.md](TAREAS.md), que describe las tareas ya implementadas.
+Estado (2026-12-17): las fases 1 a 4 están implementadas (visor de diffs y
+comentarios, `hw task pr`/`done`, bandeja/PR/merge/subagentes y delegación con
+`hw task new`/`list`/`show`/`wait`); la fase 5 (perfiles) sigue en diseño
+(acordado sobre `f1352c5`). Complementa [docs/TAREAS.md](TAREAS.md), que
+describe el diseño base de las tareas.
 
 ## 1. Qué queremos
 
@@ -166,8 +167,9 @@ comentarios y correcciones del agente, sin salir de Heavyweight.
 
 ## 5. `hw task` para los agentes (fases 2 y 4)
 
-La fase 2 de `hw task` (`pr` y `done`, en `crates/heavyweight/src/task_cli.rs`)
-ya está implementada; los comandos de la fase 4 todavía no existen.
+Las fases 2 (`pr` y `done`, en `crates/heavyweight/src/task_cli.rs`) y 4
+(`new`, `list`, `show` y `wait`, en `crates/heavyweight/src/task_delegate.rs`)
+de `hw task` ya están implementadas.
 Son peticiones nuevas del IPC: ningún hook depende de ellas, cumpliendo las
 reglas de compatibilidad de [AGENTS.md](../AGENTS.md).
 
@@ -203,6 +205,19 @@ del visor y en la ficha de la tarea (también en el historial).
 
 ### 5.2 Fase 4: delegar
 
+**Implementado (2026-12-17):** `hw task new` (con `--title`, `--description` /
+`--description-file`, `--launch`, `--worktree` / `--no-worktree`, `--link`,
+`--pane` y `--json`), `hw task list [--all] [--pane] [--json]`,
+`hw task show ID [--json]` y `hw task wait ID [--timeout SEG] [--json]` (24 h por
+defecto; código `3` si se agota el tiempo). `wait` responde sin polling mediante
+`TaskWaiter` cuando la tarea queda para revisar, necesita input, pasa a reposo
+tras haber trabajado o termina. `[tasks] max_agent_tasks` (`3` por defecto; `0`
+impide lanzar) cuenta tareas abiertas lanzadas por agentes, incluidas las que se
+están preparando, y rechaza `--launch` sin crear la tarea si se supera. Las
+tareas creadas por agentes llevan `by_agent`, nunca cambian la vista de la
+persona y arrancan su pane al lanzarse aunque no esté a la vista. Aprobar,
+mergear, descartar y borrar siguen sin comando en `hw task`.
+
 - Comandos propuestos:
   `hw task new --title … --description … [--launch] [--link URL]`,
   `hw task list`, `hw task show` y `hw task wait`.
@@ -233,7 +248,16 @@ el borrador, ejecutando `gh pr merge --squash --match-head-commit <commit>` y
 dejando la tarea abierta si queda en cola (avisando si hay comentarios sin
 enviar); y limpieza de la rama local con `git update-ref -d refs/heads/<rama>
 <commit del PR>` al terminar cualquier tarea con PR mergeado (sin tocar la rama
-remota). Queda pendiente la parte de **Subagentes**.
+remota).
+
+**Implementado (2026-12-17) — Subagentes:** `hw integration install claude`
+instala además `SubagentStart` (`hw hook subagent-start`) y `SubagentStop`
+(`hw hook subagent-stop`), que envían la petición nueva `Request::Subagent` (en
+lugar de un campo en `Report`; si la app abierta es anterior, responde error y el
+hook lo ignora), y `Stop` mantiene `working` mientras `background_tasks`
+incluya subagentes `running` (otros tipos, como `shell`, no cuentan). Al pasar a
+reposo se vacía la cuenta. La barra lateral muestra
+`working · 3s · 2 subagentes` y la lista `trabajando · 2 subagentes`.
 
 - **Orden de la bandeja:** «Todas las tareas» se ordenará por lo que necesita
   a la persona: agente bloqueado, para revisar, CI en rojo y cambios pedidos;

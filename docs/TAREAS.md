@@ -79,6 +79,8 @@ Se crea sobre el proyecto activo (o, desde la vista global `Todas las tareas`, s
 
 Con «Lanzar ahora» encendido, confirmar lanza la tarea (§2.4). Apagado, la tarea queda pendiente y se puede lanzar después desde la lista o al entrar a ella.
 
+**Implementado (desde un agente con `hw task new`):** un agente puede crear tareas en el proyecto de su pane (`--title`, `--description` / `--description-file`, `--launch`, `--worktree` / `--no-worktree` y `--link` opcional sin sincronizar estados; el detalle técnico está en [docs/ARCHITECTURE.md](ARCHITECTURE.md)). Quedan registradas en la tarea con `by_agent`, se ven en la lista como las demás, nunca cambian la vista de la persona y el lanzamiento está acotado por `[tasks] max_agent_tasks` (`3` por defecto, incluidas las que se están preparando).
+
 ### 2.2 La lista de tareas
 
 Es la vista principal del proyecto: ocupa el área de las terminales (`main_rect`) cuando no estás dentro de una tarea.
@@ -109,7 +111,7 @@ Si `use_worktree` es `false`, la tarea trabaja en la carpeta del proyecto y en l
 2. **`git worktree add --no-track -b <rama> <ruta> <base>`** (`git::worktree_add_args`). `--no-track` evita que la rama nueva quede siguiendo a `origin/main`, lo que haría que un `git push` sin argumentos apuntara a la rama equivocada.
 3. **Nombre de rama:** `hw/<título en minúsculas con guiones>` (`git::branch_name`: sin tildes, máximo 48 caracteres), agregando `-2`, `-3`… si la rama ya existe.
 4. **Ruta del worktree:** **implementado** en `[tasks] worktrees_dir` (por defecto `~/heavyweight-worktrees`), como `<worktrees_dir>/<proyecto>/<nombre>`, donde `<nombre>` es la rama sin `hw/` (`git::worktree_path`). Está fuera del repo, así que `cargo` o `rg` no recorren los worktrees.
-5. **Arranque del agente:** se abre la tab principal con el agente y el prompt armado con el título, una línea en blanco y la descripción. **Implementado:** el prompt va entre comillas simples (`git::shell_quote`) y se envía como primer comando del pane (`git::agent_command`), así una descripción con `"`, `;` o `$(...)` no ejecuta nada. **Solo `claude`**: con otro valor de `agent` la tab queda como shell y avisa «Agente no soportado». Si estabas en la lista del proyecto o ya en esa tarea, la vista pasa a la tarea; desde la vista global (`Todas las tareas`) no cambia de vista y avisa «Tarea lista: …».
+5. **Arranque del agente:** se abre la tab principal con el agente y el prompt armado con el título, una línea en blanco y la descripción. **Implementado:** el prompt va entre comillas simples (`git::shell_quote`) y se envía como primer comando del pane (`git::agent_command`), así una descripción con `"`, `;` o `$(...)` no ejecuta nada. El pane arranca de inmediato al lanzarse aunque nadie esté mirando esa tarea. **Solo `claude`**: con otro valor de `agent` la tab queda como shell y avisa «Agente no soportado». Si estabas en la lista del proyecto o ya en esa tarea (salvo en tareas creadas por un agente), la vista pasa a la tarea; desde la vista global (`Todas las tareas`) o en tareas de agentes no cambia de vista y avisa «Tarea lista: …».
 
 ### 2.5 Terminar o crear PR
 
@@ -162,7 +164,7 @@ El estado vivo de la terminal principal sale de la detección existente por hook
 | `hw-core` | **Implementado:** modelo de tarea y estados (`task.rs`, incluidos `use_worktree`, `finished`, `outcome`, `TaskOutcome` y `sort_finished`), persistencia en `tasks.json` (`persist.rs`), config `[tasks]` y `set_bool_in` (`config.rs`), vista global y helpers de sesión (`model.rs`), ayudantes de git y armado de comandos (`git.rs`) |
 | `hw-term` | **Implementado:** ejecutor de comandos en el reactor (`run_command` en `reactor.rs`, con `EVFILT_PROC`) |
 | `hw-ui` | **Implementado:** lista, historial y vista global (`task_list.rs`, `view/task_list.rs`), detección y relanzamiento de worktrees faltantes (`task_list.rs`, `task_launch.rs`), modal (`task_modal.rs`, `view/task_modal.rs`), editor multilínea (`text_area.rs`), lanzamiento con o sin worktree y apertura de agente sin prompt (`task_launch.rs`), terminar, descartar y PR (`task_close.rs`), confirmación de `c`/`x` en `confirm_message` (`task_close.rs`) y del botón `Terminar` en `CloseGuard` (`close_guard.rs`), historial de lugares `⌘←`/`⌘→` (`places.rs`), `Worktree en tareas nuevas` en `⌘,` (`settings.rs`), tareas en `AGENTES` y fila `Todas las tareas` (`view/sidebar.rs`, `view/mod.rs`), `⌘L`, `⌘⇧L`, `⌘←`/`⌘→` y `finish_task` en el `Keymap`, hints en `nav`, botón `Terminar` y `+` oculto cuando no aplica (`view/tabs.rs`, `actions.rs`) |
-| CLI (`heavyweight`) | Sin cambios en la primera versión. `hw task` (para que un agente orquestador cree tareas) queda para después y debe cumplir las reglas de compatibilidad del IPC de `AGENTS.md` (petición nueva; ningún hook depende de ella) |
+| CLI (`heavyweight`) | **Implementado:** `hw task` (`pr`, `done`, `new`, `list`, `show`, `wait`) en `crates/heavyweight/src/{task_cli,task_delegate}.rs`, con peticiones IPC nuevas |
 | Documentación | Al implementar, actualizar `docs/ARCHITECTURE.md`, `README.md` y `docs/TEST_PLAN.md` |
 
 ## 6. Fases
@@ -189,7 +191,7 @@ Decisiones cerradas el 2026-12-13:
 | Base | `origin/main`, con fetch previo y respaldo sin red |
 | Worktrees | Fuera del repo, en una carpeta configurable |
 | Commits | Los hace el agente; Heavyweight hace push y crea el PR |
-| Merge | Squash en GitHub; borrar la rama local queda a cargo del usuario |
+| Merge | Squash en GitHub; al terminar la tarea, si el PR figura como mergeado se borra la rama local de forma segura (si no, o si tiene commits locales extra, queda a cargo del usuario) |
 | Etapas | No se modelan; viven dentro del agente de la terminal principal |
 | Archivos ignorados | No se copian por ahora |
 | Confianza de carpeta | Terminal al configurar el agente si la herencia funciona; si no, aceptar una vez por tarea |
