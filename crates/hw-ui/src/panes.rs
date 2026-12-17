@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::term::test::TermSize;
-use hw_core::{AgentState, PaneCtx, PaneId, Rect, TaskId, git, paths};
+use hw_core::{AgentState, PaneCtx, PaneId, Rect, Task, TaskId, git, paths};
 use hw_term::{ReactorEvent, SpawnOptions};
 
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
@@ -39,6 +39,17 @@ pub(crate) fn command_owner(
     } else {
         CommandOwner::None
     }
+}
+
+pub(crate) fn starts_new_work(prev: Option<AgentState>, next: AgentState) -> bool {
+    prev == Some(AgentState::Idle) && next == AgentState::Working
+}
+
+pub(crate) fn clears_ready(task: &Task, tab: usize) -> bool {
+    let Some(t) = task.tabs.get(tab) else {
+        return false;
+    };
+    task.main_tab.is_none() || task.main_tab == Some(t.id)
 }
 
 impl App {
@@ -238,8 +249,9 @@ impl App {
                     None => self.forget_resume(pane),
                 },
                 ReactorEvent::Ipc { client, request } => {
-                    let resp = self.ipc(request);
-                    self.reactor.ipc_reply(client, resp);
+                    if let Some(resp) = self.ipc(client, request) {
+                        self.reactor.ipc_reply(client, resp);
+                    }
                 }
                 ReactorEvent::CommandDone {
                     id,
@@ -335,6 +347,8 @@ impl App {
         let Some(pu) = self.panes.get_mut(&pane) else {
             return;
         };
+        let prev_state = pu.agent.as_ref().map(|a| a.state);
+        let next_state = snap.as_ref().map(|s| s.state);
         let mut attention = false;
         let mut settled = false;
         match snap {
@@ -388,6 +402,19 @@ impl App {
                     }
                 }
             }
+        }
+        let mut cleared_ready = false;
+        if let Some(next) = next_state
+            && starts_new_work(prev_state, next)
+            && let Some(l) = loc
+            && let PaneCtx::Task(i) = l.ctx
+            && let Some(task) = self.session.workspaces[l.workspace].tasks.get_mut(i)
+            && clears_ready(task, l.tab)
+        {
+            cleared_ready = task.clear_ready();
+        }
+        if cleared_ready {
+            self.schedule_save();
         }
         if attention {
             if notify_sound {
@@ -496,5 +523,50 @@ mod tests {
             command_owner(false, false, false, false),
             CommandOwner::None
         );
+    }
+
+    #[test]
+    fn starts_new_work_solo_cuenta_de_idle_a_working() {
+        let prevs = [
+            None,
+            Some(AgentState::Idle),
+            Some(AgentState::Working),
+            Some(AgentState::Blocked),
+        ];
+        let nexts = [AgentState::Working, AgentState::Idle, AgentState::Blocked];
+        for prev in prevs {
+            for next in nexts {
+                let esperado = prev == Some(AgentState::Idle) && next == AgentState::Working;
+                assert_eq!(starts_new_work(prev, next), esperado);
+            }
+        }
+    }
+
+    #[test]
+    fn clears_ready_respeta_tab_principal_e_indice() {
+        use hw_core::{PaneTree, Tab, TabId};
+        use std::collections::BTreeMap;
+
+        let make_tab = |id: u64, pane: u64| Tab {
+            id: TabId(id),
+            name: None,
+            tree: PaneTree::Leaf(PaneId(pane)),
+            focused: PaneId(pane),
+            zoomed: false,
+            panes: BTreeMap::new(),
+        };
+
+        let mut task = Task::new(TaskId(1), "t".into(), String::new(), 0);
+        task.tabs.push(make_tab(10, 1));
+        task.tabs.push(make_tab(20, 2));
+
+        assert!(clears_ready(&task, 0));
+        assert!(clears_ready(&task, 1));
+        assert!(!clears_ready(&task, 2));
+
+        task.main_tab = Some(TabId(10));
+        assert!(clears_ready(&task, 0));
+        assert!(!clears_ready(&task, 1));
+        assert!(!clears_ready(&task, 2));
     }
 }

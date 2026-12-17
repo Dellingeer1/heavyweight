@@ -8,6 +8,7 @@ use hw_core::ipc::{AgentEntry, PaneEntry, Request, Response};
 use crate::actions::viewed_task_tab_block;
 use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
+use crate::task_modal::unix_now;
 use crate::{App, UpdateStatus, keys, png};
 
 fn ipc_chord(token: &str) -> Option<keys::Chord> {
@@ -24,7 +25,11 @@ fn ipc_chord(token: &str) -> Option<keys::Chord> {
 }
 
 impl App {
-    pub(crate) fn ipc(&mut self, req: Request) -> Response {
+    pub(crate) fn ipc(&mut self, _client: u64, req: Request) -> Option<Response> {
+        Some(self.ipc_now(req))
+    }
+
+    fn ipc_now(&mut self, req: Request) -> Response {
         match req {
             Request::ListAgents => {
                 let agents = self
@@ -203,8 +208,25 @@ impl App {
                 });
                 Response::ok()
             }
+            Request::TaskDone { pane, summary } => self.task_done(PaneId(pane), summary),
             _ => Response::error("no soportado"),
         }
+    }
+
+    fn task_done(&mut self, pane: PaneId, summary: Option<String>) -> Response {
+        let Some(task_id) = self.task_of_pane(pane) else {
+            return Response::error("este pane no pertenece a una tarea");
+        };
+        let Some(task) = self.session.task_mut(task_id) else {
+            return Response::error("la tarea no está en curso");
+        };
+        if task.is_closed() || !task.is_launched() {
+            return Response::error("la tarea no está en curso");
+        }
+        task.mark_ready(summary.as_deref(), unix_now());
+        self.schedule_save();
+        self.needs_redraw = true;
+        Response::ok()
     }
 }
 
