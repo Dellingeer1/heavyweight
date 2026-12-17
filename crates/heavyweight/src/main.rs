@@ -1,6 +1,7 @@
 //! Binario de Heavyweight: sin argumentos abre la app; con subcomandos actúa como
 //! CLI del socket IPC (lo usan los hooks de los agentes).
 
+mod task_cli;
 mod update;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -28,6 +29,7 @@ USO:
   hw rename-tab [--pane N] [NOMBRE]
                                     Renombra el tab (sin NOMBRE vuelve al automático)
   hw focus --pane N
+  hw task pr|done                Para el agente de una tarea (ver hw task help)
   hw hook EVENTO [--agent A] [--json]
                                     Para hooks de agentes (lee JSON de stdin)
   hw integration install|uninstall claude|agy
@@ -132,6 +134,7 @@ fn main() {
             Some(pane) => cli(Request::Focus { pane }, false),
             None => missing_pane(),
         },
+        Some("task") => task_cli::run(&args[1..]),
         Some("snapshot") => match args.get(1) {
             Some(path) => {
                 let p = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
@@ -443,7 +446,7 @@ fn pane_arg(args: &[String]) -> Option<u64> {
         .and_then(|p| p.trim().parse().ok())
 }
 
-fn missing_pane() -> i32 {
+pub(crate) fn missing_pane() -> i32 {
     eprintln!("hw: falta --pane (o HEAVYWEIGHT_PANE_ID)");
     2
 }
