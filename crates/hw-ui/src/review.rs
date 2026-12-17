@@ -490,15 +490,10 @@ impl ReviewState {
         let Some(cursor_rows) = self.cursor_row_range(cursor) else {
             return window;
         };
-        let desired = if cursor_rows.len() > capacity {
-            cursor_rows.start..cursor_rows.start + 1
-        } else {
-            cursor_rows
-        };
-        let target = if desired.start < window.start {
-            desired.start
-        } else if desired.end > window.end {
-            desired.end.saturating_sub(capacity)
+        let target = if cursor_rows.len() > capacity || cursor_rows.start < window.start {
+            cursor_rows.start
+        } else if cursor_rows.end > window.end {
+            cursor_rows.end.saturating_sub(capacity)
         } else {
             return window;
         };
@@ -511,10 +506,20 @@ impl ReviewState {
             .rows
             .iter()
             .position(|row| row_line(row) == Some(cursor))?;
-        let end = start
+        let after_line = start
             + self.rows[start..]
                 .iter()
                 .take_while(|row| row_line(row) == Some(cursor))
+                .count();
+        let end = after_line
+            + self.rows[after_line..]
+                .iter()
+                .take_while(|row| {
+                    matches!(
+                        row.kind,
+                        RowKind::Comment | RowKind::CommentSent | RowKind::Note
+                    )
+                })
                 .count();
         Some(start..end)
     }
@@ -2018,12 +2023,88 @@ mod tests {
         assert_eq!(state.diff_window(2), 0..2);
         assert!(state.move_cursor(-1));
         assert!(state.move_cursor(1));
-        assert_eq!(state.diff_window(2), 2..4);
+        assert_eq!(state.diff_window(2), 3..5);
 
         assert!(state.cursor_to_row(1));
         assert_eq!(state.cursor(), Some((0, 0)));
         assert!(state.cursor_to_row(5));
         assert_eq!(state.cursor(), Some((0, 2)));
+    }
+
+    #[test]
+    fn diff_window_con_diff_cortado_muestra_el_aviso_al_ir_al_final() {
+        let mut state = make_state(None);
+        state.begin(1, ReviewCmd::Changed);
+        state.begin(2, ReviewCmd::Untracked);
+        state.finish(1, ok_result(&changed_raw(&["a.rs"])), false);
+        let ReviewStep::Load(file) = state.finish(2, ok_result(""), false) else {
+            panic!("se esperaba Load");
+        };
+        state.begin(3, ReviewCmd::File(file));
+        state.finish(
+            3,
+            ok_result("@@ -1,6 +1,6 @@\n+l0\n l1\n l2\n l3\n l4\n l5\n"),
+            true,
+        );
+        state.prepare_rows(80);
+        assert_eq!(state.rows().len(), 8);
+        assert_eq!(state.rows().last().unwrap().kind, RowKind::Note);
+
+        assert_eq!(state.diff_window(4), 0..4);
+        assert!(state.cursor_to_edge(true));
+        let window = state.diff_window(4);
+        assert_eq!(window, 4..8);
+        assert!(window.contains(&(state.rows().len() - 1)));
+    }
+
+    #[test]
+    fn diff_window_incluye_comentario_al_mover_el_cursor_a_su_linea() {
+        let mut state = load_single_diff(&["a.rs"], "@@ -1,5 +1,5 @@\n+l0\n l1\n l2\n l3\n l4\n");
+        state.set_notes(vec![make_note(
+            1,
+            "a.rs",
+            NoteSide::New,
+            3,
+            "l2",
+            "revisar esto",
+            None,
+        )]);
+        state.prepare_rows(80);
+        assert_eq!(state.rows().len(), 8);
+        assert_eq!(state.rows()[4].kind, RowKind::Comment);
+        assert_eq!(state.rows()[5].kind, RowKind::Comment);
+
+        assert_eq!(state.diff_window(4), 0..4);
+        assert!(state.move_cursor(2));
+        assert_eq!(state.cursor(), Some((0, 2)));
+        assert_eq!(state.diff_window(4), 2..6);
+    }
+
+    #[test]
+    fn diff_window_con_comentario_mas_alto_que_la_capacidad_empieza_en_la_linea() {
+        let mut state = load_single_diff(&["a.rs"], "@@ -1,5 +1,5 @@\n+l0\n l1\n l2\n l3\n l4\n");
+        state.set_notes(vec![make_note(
+            1,
+            "a.rs",
+            NoteSide::New,
+            3,
+            "l2",
+            "uno\ndos\ntres\ncuatro",
+            None,
+        )]);
+        state.prepare_rows(80);
+        assert_eq!(state.rows().len(), 11);
+        assert_eq!(row_line(&state.rows()[3]), Some((0, 2)));
+        assert!(
+            state.rows()[4..9]
+                .iter()
+                .all(|row| row.kind == RowKind::Comment)
+        );
+
+        assert_eq!(state.diff_window(4), 0..4);
+        assert!(state.move_cursor(2));
+        assert_eq!(state.cursor(), Some((0, 2)));
+        assert_eq!(state.diff_window(4), 3..7);
     }
 
     #[test]
