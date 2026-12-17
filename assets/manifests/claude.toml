@@ -13,4 +13,6 @@ blocked = [
   '(?m)^\s*[│ ]*\s*❯\s*1\.\s*Yes',
   '(?i)would you like to proceed',
   '(?i)allow .*(once|always)',
+  '(?i)yes, i trust this folder',
+  '(?im)^\s*enter to confirm\s*·\s*esc to ',
 ]

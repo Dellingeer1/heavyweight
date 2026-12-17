@@ -291,6 +291,24 @@ mod tests {
     }
 
     #[test]
+    fn claude_pantalla_confianza_y_pie_confirmacion() {
+        let r = Registry::bundled();
+        let m = r.by_name("claude").unwrap();
+        assert_eq!(
+            m.classify(&fixture("claude_trust.txt")),
+            AgentState::Blocked
+        );
+        assert_eq!(
+            m.classify(" enter to confirm · esc to cancel"),
+            AgentState::Blocked
+        );
+        assert_eq!(
+            m.classify("El diálogo dice: enter to confirm · esc to cancel"),
+            AgentState::Idle
+        );
+    }
+
+    #[test]
     fn codex_states() {
         let r = Registry::bundled();
         let m = r.by_name("codex").unwrap();
