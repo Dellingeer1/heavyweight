@@ -2856,7 +2856,6 @@ git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
 $H cli open $P; sleep 1
 PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
 tid() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["id"] for t in json.load(sys.stdin) if t["title"].startswith(sys.argv[1])][0])' "$1"; }
-lista() { $H cli focus --pane $PP; sleep 0.3; $H cli key cmd+l; }
 ```
 PASS: `proj` queda abierto en `$PP`, con el `claude` simulado en `$FK/claude` y `max_agent_tasks = 2`.
 
@@ -2873,10 +2872,12 @@ PASS: imprime `Tarea <id> creada: Pendiente`, `list` la muestra en estado
 
 ### N2 Lanzar desde otra vista y esperar (`wait`)
 Continúa desde N1 con `$PP` a la vista. Crea y lanza una tarea con comillas y
-`$HOME` en la descripción, verifica que la vista no cambia y el pane arranca de
-inmediato, y espera el resultado con `wait`.
+`$HOME` en la descripción, espera 1 s a que termine `git worktree add` en
+segundo plano, verifica que la vista no cambia y el pane ya arrancó, y espera
+el resultado con `wait`.
 ```sh
 $H cli task new --pane $PP --title "Sumar números" --description "Detalle 'con comillas' y \$HOME" --launch
+sleep 1   # esperar a que termine git worktree add en segundo plano
 $H cli panes --json | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["panes"]; print("visible:", [(p["pane"], p.get("task")) for p in d if p["visible"]], "spawned:", [p.get("task") for p in d if p["spawned"] and p.get("task")])'
 A=$(tid Sumar)
 t0=$(date +%s)
@@ -2884,7 +2885,7 @@ $H cli task wait $A; echo "codigo=$? seg=$(($(date +%s)-t0))"
 $H cli panes --json | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["panes"]; print("visible:", [(p["pane"], p.get("task")) for p in d if p["visible"]])'
 ```
 PASS: `visible` sigue en `$PP` (sin `"Sumar números"`), `"Sumar números"`
-aparece en `spawned` desde el arranque, y `task wait $A` responde en ~3 s con
+aparece en `spawned` desde el arranque (tras crearse el worktree), y `task wait $A` responde en ~2–3 s con
 `codigo=0`, estado `para revisar` y `Resumen: Listo: hecho`.
 
 ### N3 Bloqueada
@@ -2898,13 +2899,21 @@ $H cli task wait "#$B"
 PASS: `task wait "#$B"` responde con código `0` y estado `necesita input`.
 
 ### N4 Máximo de agentes en ráfaga
-Continúa desde N3. Descarta primero las dos tareas lanzadas (`Bloquea algo` y
-`Sumar números`) para dejar 0 abiertas lanzadas por agentes, y lanza 4 en ráfaga
-con `max_agent_tasks = 2`.
+Continúa desde N3. Reinicia la instancia y recrea el repo temporal repitiendo la
+preparación de N0 (reutilizando `$FK` y `test-results/input/n-config.toml`) para
+partir con 0 tareas lanzadas por agentes, vuelve a obtener `$PP` y lanza 4 en
+ráfaga con `max_agent_tasks = 2`.
 ```sh
-lista; sleep 0.5
-for _ in 1 2; do $H cli key x; sleep 0.4; $H cli key x; sleep 2; done
-$H cli focus --pane $PP; sleep 0.3
+$H stop
+$H start --config test-results/input/n-config.toml; sleep 2; $H raise
+mkdir -p $D/fx; P=$D/fx/proj
+git init -q -b main $P; printf 'uno\n' > $P/a.txt
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git
+git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
+$H cli open $P; sleep 1
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
 ok=0; fail=0
 for i in 1 2 3 4; do
   if $H cli task new --pane $PP --title "Olvida $i" --launch; then
@@ -2917,7 +2926,7 @@ echo "creadas=$ok rechazadas=$fail"
 $H cli task list --pane $PP
 ```
 PASS: `creadas=2 rechazadas=2`; las 2 rechazadas devuelven el error de límite
-(`máximo 2`) y `task list` muestra exactamente `Olvida 1`, `Olvida 2` y `Pendiente`.
+(`máximo 2`) y `task list` muestra exactamente `Olvida 1` y `Olvida 2`.
 
 ### N5 Termina sin avisar (`en reposo`)
 Continúa desde N4 sobre `Olvida 1` (el agente simulado pasa a `idle` sin llamar a `hw task done`).
