@@ -25,6 +25,7 @@ pub(crate) enum PrStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrDone {
     Created { number: u64, url: String },
+    Updated { number: u64, url: String },
     OpenCompare(String),
     PushedOnly,
 }
@@ -41,6 +42,8 @@ pub(crate) struct PrContext {
     pub base: String,
     pub branch: String,
     pub remote_url: Option<String>,
+    pub by_agent: bool,
+    pub existing: Option<(u64, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,9 +88,12 @@ pub(crate) fn pr_next(step: PrStep, r: &StepResult, ctx: &PrContext) -> PrNext {
             if !r.ok() {
                 PrNext::Fail("No se pudo leer el estado del worktree".to_string())
             } else if git::has_changes(&r.stdout) {
-                PrNext::Fail(
-                    "Hay cambios sin commitear: pide al agente que los commitee".to_string(),
-                )
+                let msg = if ctx.by_agent {
+                    "Hay cambios sin commitear: haz commit antes de abrir el PR"
+                } else {
+                    "Hay cambios sin commitear: pide al agente que los commitee"
+                };
+                PrNext::Fail(msg.to_string())
             } else {
                 PrNext::Run(PrStep::Ahead)
             }
@@ -104,7 +110,14 @@ pub(crate) fn pr_next(step: PrStep, r: &StepResult, ctx: &PrContext) -> PrNext {
         }
         PrStep::Push => {
             if r.ok() {
-                PrNext::Run(PrStep::RemoteUrl)
+                if let Some((number, url)) = &ctx.existing {
+                    PrNext::Done(PrDone::Updated {
+                        number: *number,
+                        url: url.clone(),
+                    })
+                } else {
+                    PrNext::Run(PrStep::RemoteUrl)
+                }
             } else {
                 PrNext::Fail(format!("No se pudo hacer push: {}", error_detail(r)))
             }
@@ -271,6 +284,7 @@ pub(crate) fn pr_step_command(
     branch: &str,
     title: &str,
     description: &str,
+    draft: bool,
 ) -> (&'static str, Vec<String>) {
     match step {
         PrStep::Status => ("git", git::status_porcelain_args()),
@@ -284,7 +298,7 @@ pub(crate) fn pr_step_command(
                 branch,
                 title,
                 &pr_body(description),
-                false,
+                draft,
             ),
         ),
     }
@@ -305,6 +319,8 @@ struct TaskPrState {
     title: String,
     description: String,
     remote_url: Option<String>,
+    draft: bool,
+    existing: Option<PrInfo>,
 }
 
 #[derive(Default)]
@@ -588,6 +604,7 @@ impl App {
             task.status = TaskStatus::Closed;
             task.finished = Some(unix_now());
             task.outcome = Some(kind.outcome());
+            task.clear_ready();
             task.tabs.clear();
             task.active_tab = 0;
             task.main_tab = None;
@@ -624,6 +641,8 @@ impl App {
             title: task.title.clone(),
             description: task.description.clone(),
             remote_url: None,
+            draft: false,
+            existing: None,
         };
         self.pr_ops.tasks.insert(id, state);
         self.toast("Creando el PR…");
@@ -645,6 +664,7 @@ impl App {
                 &state.branch,
                 &state.title,
                 &state.description,
+                state.draft,
             );
             (program, args, state.worktree.clone())
         }) else {
@@ -701,6 +721,11 @@ impl App {
             base: state.base.clone(),
             branch: state.branch.clone(),
             remote_url: state.remote_url.clone(),
+            by_agent: state.draft,
+            existing: state
+                .existing
+                .as_ref()
+                .map(|pr| (pr.number, pr.url.clone())),
         }) else {
             return true;
         };
@@ -722,6 +747,9 @@ impl App {
                         }
                         self.toast(format!("PR #{number} creado"));
                         self.schedule_save();
+                    }
+                    PrDone::Updated { number, .. } => {
+                        self.toast(format!("Rama subida al PR #{number}"));
                     }
                     PrDone::OpenCompare(url) => {
                         crate::macos::open_url(&url);
@@ -781,6 +809,8 @@ mod tests {
             base: "origin/main".to_string(),
             branch: "hw/arreglar-bug".to_string(),
             remote_url: Some("git@github.com:acme/heavyweight.git".to_string()),
+            by_agent: false,
+            existing: None,
         }
     }
 
@@ -795,6 +825,14 @@ mod tests {
         assert_eq!(
             pr_next(PrStep::Status, &ok_result(" M src/lib.rs\n"), &ctx),
             PrNext::Fail("Hay cambios sin commitear: pide al agente que los commitee".to_string())
+        );
+        let ctx_agente = PrContext {
+            by_agent: true,
+            ..sample_ctx()
+        };
+        assert_eq!(
+            pr_next(PrStep::Status, &ok_result(" M src/lib.rs\n"), &ctx_agente),
+            PrNext::Fail("Hay cambios sin commitear: haz commit antes de abrir el PR".to_string())
         );
         assert_eq!(
             pr_next(PrStep::Status, &ok_result(""), &ctx),
@@ -856,6 +894,20 @@ mod tests {
         assert_eq!(
             pr_next(PrStep::Push, &ok_result(""), &ctx),
             PrNext::Run(PrStep::RemoteUrl)
+        );
+        let ctx_con_pr = PrContext {
+            existing: Some((
+                42,
+                "https://github.com/acme/heavyweight/pull/42".to_string(),
+            )),
+            ..sample_ctx()
+        };
+        assert_eq!(
+            pr_next(PrStep::Push, &ok_result(""), &ctx_con_pr),
+            PrNext::Done(PrDone::Updated {
+                number: 42,
+                url: "https://github.com/acme/heavyweight/pull/42".to_string(),
+            })
         );
     }
 
@@ -1308,6 +1360,7 @@ mod tests {
                 "hw/fix",
                 "Arreglar",
                 "Detalle",
+                false,
             ),
             ("git", vec!["status".into(), "--porcelain".into()])
         );
@@ -1319,6 +1372,7 @@ mod tests {
                 "hw/fix",
                 "Arreglar",
                 "Detalle",
+                false,
             ),
             (
                 "git",
@@ -1337,6 +1391,7 @@ mod tests {
                 "hw/fix",
                 "Arreglar",
                 "Detalle",
+                false,
             ),
             (
                 "git",
@@ -1356,6 +1411,7 @@ mod tests {
                 "hw/fix",
                 "Arreglar",
                 "Detalle",
+                false,
             ),
             (
                 "git",
@@ -1370,6 +1426,7 @@ mod tests {
                 "hw/fix",
                 "Arreglar",
                 "   ",
+                false,
             ),
             (
                 "gh",
@@ -1384,6 +1441,33 @@ mod tests {
                     "Arreglar".into(),
                     "--body".into(),
                     "Tarea creada con Heavyweight.".into(),
+                ]
+            )
+        );
+        assert_eq!(
+            pr_step_command(
+                PrStep::GhCreate,
+                "origin/main",
+                "origin",
+                "hw/fix",
+                "Arreglar",
+                "Detalle",
+                true,
+            ),
+            (
+                "gh",
+                vec![
+                    "pr".into(),
+                    "create".into(),
+                    "--base".into(),
+                    "main".into(),
+                    "--head".into(),
+                    "hw/fix".into(),
+                    "--title".into(),
+                    "Arreglar".into(),
+                    "--body".into(),
+                    "Detalle".into(),
+                    "--draft".into(),
                 ]
             )
         );
