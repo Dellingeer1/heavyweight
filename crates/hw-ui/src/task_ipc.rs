@@ -14,7 +14,12 @@ pub(crate) struct TaskWaiter {
     seen_agent: bool,
 }
 
-pub(crate) fn task_state(task: &Task, live: Option<AgentStatus>, launching: bool) -> &'static str {
+pub(crate) fn task_state(
+    task: &Task,
+    live: Option<AgentStatus>,
+    launching: bool,
+    closing: bool,
+) -> &'static str {
     if task.is_closed() {
         return if task.outcome == Some(TaskOutcome::Discarded) {
             "descartada"
@@ -24,6 +29,9 @@ pub(crate) fn task_state(task: &Task, live: Option<AgentStatus>, launching: bool
     }
     if launching {
         return "preparando";
+    }
+    if closing {
+        return "terminando";
     }
     if live == Some(AgentStatus::Blocked) {
         return "necesita input";
@@ -72,14 +80,14 @@ fn open_agent_tasks<'a>(
 fn wait_settled(
     task: &Task,
     live: Option<AgentStatus>,
-    launching: bool,
+    busy: bool,
     worked: bool,
     seen_agent: bool,
 ) -> bool {
     if task.is_closed() {
         return true;
     }
-    if launching {
+    if busy {
         return false;
     }
     match live {
@@ -94,11 +102,12 @@ fn wait_settled(
 impl App {
     fn entry_for(&self, project: &str, task: &Task) -> TaskEntry {
         let live = self.main_agent_status(task);
+        let closing = self.is_closing(task.id) || self.merge_ops.is_merging(task.id);
         TaskEntry {
             id: task.id.0,
             project: project.to_string(),
             title: task.title.clone(),
-            state: task_state(task, live, self.is_launching(task.id)).to_string(),
+            state: task_state(task, live, self.is_launching(task.id), closing).to_string(),
             description: task.description.clone(),
             branch: task.branch.clone(),
             worktree: task.worktree.as_ref().map(|p| p.display().to_string()),
@@ -248,10 +257,12 @@ impl App {
             return Some(Response::error(format!("no existe la tarea {id}")));
         };
         let live = self.main_agent_status(task);
-        let launching = self.is_launching(task_id);
+        let busy = self.is_launching(task_id)
+            || self.is_closing(task_id)
+            || self.merge_ops.is_merging(task_id);
         let worked = self.main_agent_worked(task);
         let seen_agent = live.is_some();
-        if wait_settled(task, live, launching, worked, seen_agent) {
+        if wait_settled(task, live, busy, worked, seen_agent) {
             return Some(self.task_show(id));
         }
         if self.task_waiters.len() >= MAX_TASK_WAITERS {
@@ -280,9 +291,11 @@ impl App {
             if live.is_some() {
                 waiter.seen_agent = true;
             }
-            let launching = self.is_launching(waiter.id);
+            let busy = self.is_launching(waiter.id)
+                || self.is_closing(waiter.id)
+                || self.merge_ops.is_merging(waiter.id);
             let worked = self.main_agent_worked(task);
-            if wait_settled(task, live, launching, worked, waiter.seen_agent) {
+            if wait_settled(task, live, busy, worked, waiter.seen_agent) {
                 replies.push((waiter.client, self.task_show(waiter.id.0)));
             } else {
                 pending.push(waiter);
@@ -310,67 +323,72 @@ mod tests {
         let mut descartada = tarea(TaskStatus::Closed);
         descartada.outcome = Some(TaskOutcome::Discarded);
         assert_eq!(
-            task_state(&descartada, Some(AgentStatus::Working), true),
+            task_state(&descartada, Some(AgentStatus::Working), true, true),
             "descartada"
         );
 
         let mut terminada = tarea(TaskStatus::Closed);
         terminada.outcome = Some(TaskOutcome::Done);
-        assert_eq!(task_state(&terminada, None, false), "terminada");
+        assert_eq!(task_state(&terminada, None, false, true), "terminada");
         assert_eq!(
-            task_state(&tarea(TaskStatus::Closed), None, false),
+            task_state(&tarea(TaskStatus::Closed), None, false, false),
             "terminada"
         );
 
         let activa = tarea(TaskStatus::Active);
         assert_eq!(
-            task_state(&activa, Some(AgentStatus::Blocked), true),
+            task_state(&activa, Some(AgentStatus::Blocked), true, true),
             "preparando"
         );
         assert_eq!(
-            task_state(&activa, Some(AgentStatus::Blocked), false),
+            task_state(&activa, Some(AgentStatus::Blocked), false, true),
+            "terminando"
+        );
+        assert_eq!(task_state(&activa, None, false, true), "terminando");
+        assert_eq!(
+            task_state(&activa, Some(AgentStatus::Blocked), false, false),
             "necesita input"
         );
         assert_eq!(
-            task_state(&activa, Some(AgentStatus::Working), false),
+            task_state(&activa, Some(AgentStatus::Working), false, false),
             "trabajando"
         );
 
         let mut lista = tarea(TaskStatus::Active);
         lista.ready = Some(100);
         assert_eq!(
-            task_state(&lista, Some(AgentStatus::Blocked), false),
+            task_state(&lista, Some(AgentStatus::Blocked), false, false),
             "necesita input"
         );
         assert_eq!(
-            task_state(&lista, Some(AgentStatus::Working), false),
+            task_state(&lista, Some(AgentStatus::Working), false, false),
             "trabajando"
         );
         assert_eq!(
-            task_state(&lista, Some(AgentStatus::Idle), false),
+            task_state(&lista, Some(AgentStatus::Idle), false, false),
             "para revisar"
         );
-        assert_eq!(task_state(&lista, None, false), "para revisar");
+        assert_eq!(task_state(&lista, None, false, false), "para revisar");
 
         let pendiente = tarea(TaskStatus::Pending);
-        assert_eq!(task_state(&pendiente, None, false), "pendiente");
+        assert_eq!(task_state(&pendiente, None, false, false), "pendiente");
         assert_eq!(
-            task_state(&pendiente, Some(AgentStatus::Idle), false),
+            task_state(&pendiente, Some(AgentStatus::Idle), false, false),
             "pendiente"
         );
 
         assert_eq!(
-            task_state(&activa, Some(AgentStatus::Idle), false),
+            task_state(&activa, Some(AgentStatus::Idle), false, false),
             "en reposo"
         );
         assert_eq!(
-            task_state(&activa, Some(AgentStatus::DoneUnseen), false),
+            task_state(&activa, Some(AgentStatus::DoneUnseen), false, false),
             "en reposo"
         );
 
         let con_pr = tarea(TaskStatus::WithPr);
-        assert_eq!(task_state(&con_pr, None, false), "con PR");
-        assert_eq!(task_state(&activa, None, false), "sin agente");
+        assert_eq!(task_state(&con_pr, None, false, false), "con PR");
+        assert_eq!(task_state(&activa, None, false, false), "sin agente");
     }
 
     #[test]
@@ -383,6 +401,7 @@ mod tests {
             false,
             false
         ));
+        assert!(wait_settled(&cerrada, None, true, false, true));
 
         let activa = tarea(TaskStatus::Active);
         assert!(!wait_settled(
@@ -392,6 +411,7 @@ mod tests {
             true,
             true
         ));
+        assert!(!wait_settled(&activa, None, true, false, true));
         assert!(wait_settled(
             &activa,
             Some(AgentStatus::Blocked),
