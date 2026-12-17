@@ -391,8 +391,8 @@ trayendo la ventana al frente (`raise_window`).
 crean el PR con comandos en segundo plano del reactor. Comparten el contador único
 `App::next_command_id()` con `task_launch`, el cierre de tareas y el visor de
 cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
-`command_owner` elige primero `Launches`, luego `PrOps`, luego `CloseOps` y por
-último `ReviewState`.
+`command_owner` elige primero `Launches`, luego `PrOps`, luego `CloseOps`,
+`ReviewState`, `PrStates` y por último `MergeOps`.
 
 - **Origen y respuesta diferida**:
   - Desde la UI (`App::create_pr`), usa `task.title` y `task.description`,
@@ -441,6 +441,55 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   `Action::ReviewTask` (`⌘⇧V`) abren el visor integrado (ver **Visor de
   cambios y comentarios**). `App::open_task_pr` abre `pr.url` con
   `macos::open_url` o avisa `"La tarea no tiene PR"`.
+
+### Estado del PR y merge
+
+- **Modelo (`hw-core/src/pr.rs`)**: `PrStatus` guarda `phase` (`PrPhase::{Open,
+  Closed, Merged}`), `draft`, `checks` (`PrChecks::{None, Pending, Passed,
+  Failed}`), `changes_requested`, `approved`, `conflict` y `head` (`headRefOid`).
+  `pr::view_args` pide `state,isDraft,reviewDecision,mergeable,statusCheckRollup,headRefOid`
+  a `gh pr view`. En `parse_checks`, los `CheckRun` con nombre se agrupan por
+  `(workflowName, name)` conservando solo la ejecución con mayor `startedAt` (los
+  `StatusContext` y los `CheckRun` sin nombre se evalúan sin agrupar).
+  `PrStatus::need` devuelve `Option<PrNeed>` en orden `Merged` (si cerró
+  mergeado) o, si está abierto, `ChecksFailed`, `ChangesRequested`, `Conflict`.
+- **Consulta en segundo plano (`hw-ui/src/pr_status.rs`)**: `PrStates` mantiene
+  `known`, `checked`, `queue` e `in_flight` sin timers. `App::refresh_pr_states`
+  (llamado en `WindowEvent::Focused(true)` y `after_layout_change`) solo corre
+  si `in_task_list()` o `self.review.is_some()`: encola las tareas `WithPr` con
+  PR cuya última consulta tenga al menos `PR_REFRESH_MIN` (60 s) y ejecuta un
+  único `gh pr view` por vez (`GH_PROMPT_DISABLED=1`, timeout `PR_STATUS_TIMEOUT`
+  de 20 s). `recheck_pr` encola saltando el mínimo de 60 s tras `PrDone::Created |
+  Updated` (y tras `MergeNext::Queued | Fail`). Si `gh` falla o la salida no es
+  válida, registra en `debug!` y conserva `known` sin avisar en la UI.
+- **Orden, columna PR y botones (`hw-core/src/task.rs`, `view/task_list.rs`)**:
+  `list_rank` ordena las tareas abiertas de `0` a `10`: `Blocked` (0), `ready`
+  (1), `ChecksFailed` (2), `ChangesRequested` (3), `Conflict` (4), `Merged` (5)
+  —los puestos 1–5 ceden si el agente está `Working`—, `DoneUnseen` (6),
+  `Working` (7), `Active` (8), `WithPr` (9, con insignia `"PR cerrado"` cuando
+  `phase == Closed`) y `Pending` (10). `pr_column` muestra `#<n>` más
+  `borrador` y ` ✓` / ` ✗` / ` …` mientras `phase == Open`. `dashboard_summary`
+  cuenta también `PR con problemas` (`ChecksFailed | ChangesRequested |
+  Conflict`) y `mergeada`/`mergeadas`. `task_detail_buttons` agrega `Ver cambios`
+  (`Hit::TaskReview`) en tareas lanzadas sin tabs y, cuando `offers_merge` es
+  cierto (`WithPr`, sin merge en curso y `Open` o sin estado conocido),
+  `Aprobar y mergear` (`Hit::TaskMerge`, también en `view/review.rs`).
+- **Aprobar y mergear (`hw-ui/src/pr_merge.rs`)**: `request_merge` se dispara
+  con `M` (en la lista o el visor) o `Hit::TaskMerge`. `can_merge` exige tarea
+  abierta con `pr`, worktree activo, `!task_busy` y agente distinto de `Working`
+  y `Blocked`. Usa `CloseGuard::confirm(PendingClose::Merge(id))` (3 s;
+  `merge_confirm_message` antepone el conteo de `pending_notes` si hay
+  comentarios sin enviar) y luego encadena en `MergeOps`:
+  1. `Status` (`git status --porcelain`, cwd worktree, 15 s).
+  2. `Head` (`git rev-parse HEAD`, cwd worktree, 15 s).
+  3. `View` (`gh pr view`, 20 s): valida `PrStatus::merge_block(head, dirty)`
+     (abierto, sin cambios sin commitear, `headRefOid == head`, sin conflictos,
+     sin `changes_requested` y sin checks fallidos o en curso; permite `draft`).
+  4. `Ready` (solo si `draft`; `gh pr ready <url>`, 60 s).
+  5. `Merge` (`gh pr merge <url> --squash --match-head-commit <head>`, 60 s).
+  6. `Confirm` (`gh pr view`, 20 s): si `phase == Merged`, guarda en `pr_states`
+     y llama a `close_task(id, CloseKind::Close)`; si no, avisa que quedó en
+     cola (`MergeNext::Queued`), deja la tarea abierta y llama a `recheck_pr`.
 
 ### Visor de cambios y comentarios
 
@@ -516,8 +565,9 @@ carpeta del proyecto, compara contra `HEAD`.
 
 En la lista de tareas, `c` termina y `x` descarta la tarea seleccionada en dos
 pasos: la primera pulsación arma `TaskListState::pending_close` y muestra el
-toast de `confirm_message` (que antepone `"El agente está trabajando: "` o
-`"El agente necesita input: "` según `main_tab_agent_status`); la segunda llama a `App::close_task(id, kind)`
+toast de `confirm_message` (que incluye si la rama se conserva o se borra por
+PR mergeado, y antepone `"El agente está trabajando: "` o `"El agente necesita
+input: "` según `main_tab_agent_status`); la segunda llama a `App::close_task(id, kind)`
 (`hw-ui/src/task_close.rs`) y cualquier otra tecla, o salir de la lista o del
 proyecto, cancela. El botón `Terminar` (y `Action::FinishTask`) usa
 `request_finish_task` con `CloseGuard::confirm(PendingClose::Task(id))` (3 s).
@@ -547,8 +597,14 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
   commitear sugiere descartar). Si la falla es que el worktree ya no existe
   (`git::worktree_missing_error`), cuenta como éxito y además corre `git
   worktree prune` en la raíz, cuyo resultado solo va al log.
-- **Ramas**: nunca se borran; tras un squash merge la rama local se borra a mano
-  con `git branch -D`.
+- **Ramas** (`CloseCmd::DeleteBranch` en `close_command_done`): al terminar
+  (`CloseKind::Close`), si `pr_states` registra la tarea con
+  `phase == PrPhase::Merged` y `!head.is_empty()` y la tarea tiene `branch` no
+  vacía, tras quitar el worktree ejecuta `git update-ref -d refs/heads/<rama>
+  <head>` (`git::delete_branch_args`, 60 s) en la raíz del proyecto; si la rama
+  local apunta a otro commit, `git` se niega y se conserva (el resultado solo va
+  al log). La rama remota no se toca. Al descartar (`CloseKind::Discard`) o sin
+  PR mergeado, la rama local se conserva.
 - Si la tarea o su proyecto desaparecen antes de recibir el resultado, se
   descarta sin error.
 

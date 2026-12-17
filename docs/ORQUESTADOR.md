@@ -218,6 +218,23 @@ del visor y en la ficha de la tarea (también en el historial).
 
 ## 6. Bandeja y estado del PR (fase 3)
 
+**Implementado (2026-12-17):** orden extendido en `list_rank` (`necesita input`,
+`para revisar`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
+`mergeado`, `listo`, `trabajando`, `en reposo`, `con PR`/`PR cerrado`,
+`pendiente`) y conteo de PR con problemas y mergeadas en «Todas las tareas»;
+consulta en segundo plano con `gh pr view --json` (de a uno, al entrar a la
+lista, abrir el visor o volver a la ventana, con 60 s mínimos por tarea y
+reconsulta tras crear/actualizar el PR o intentar mergear; si falla conserva el
+estado anterior sin avisar, y en checks repetidos toma la ejecución más
+reciente), columna del PR (`#12`, `borrador`, `✓`/`✗`/`…`) y botón `Ver cambios`
+en la ficha de la tarea; aprobar y mergear con `M` dos veces o el botón
+`Aprobar y mergear` (visor y ficha), validando estado local y del PR, quitando
+el borrador, ejecutando `gh pr merge --squash --match-head-commit <commit>` y
+dejando la tarea abierta si queda en cola (avisando si hay comentarios sin
+enviar); y limpieza de la rama local con `git update-ref -d refs/heads/<rama>
+<commit del PR>` al terminar cualquier tarea con PR mergeado (sin tocar la rama
+remota). Queda pendiente la parte de **Subagentes**.
+
 - **Orden de la bandeja:** «Todas las tareas» se ordenará por lo que necesita
   a la persona: agente bloqueado, para revisar, CI en rojo y cambios pedidos;
   después lo que está trabajando, lo que espera a otros y lo pendiente.

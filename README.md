@@ -338,9 +338,11 @@ global; hasta 50 en memoria, sin incluir tabs). La lista se desplaza también co
 la rueda o el trackpad.
 
 Cada fila muestra el punto de estado, el título, la etiqueta (`necesita input`,
-`para revisar`, `listo`, `trabajando`, `en reposo`, `con PR`,
-`falta el worktree` o `pendiente`), la rama (`en el proyecto` si no usa worktree,
-o `sin lanzar`), el PR (`#N`) y la antigüedad. Dentro de la lista:
+`para revisar`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
+`mergeado`, `listo`, `trabajando`, `en reposo`, `con PR`, `PR cerrado`,
+`falta el worktree` o `pendiente`), la rama (`en el proyecto` si no usa
+worktree, o `sin lanzar`), el PR (`#12`, `borrador` y `✓`/`✗`/`…` según los
+checks mientras esté abierto) y la antigüedad. Dentro de la lista:
 
 | Tecla | Acción |
 |---|---|
@@ -351,14 +353,16 @@ o `sin lanzar`), el PR (`#N`) y la antigüedad. Dentro de la lista:
 | `r` | Crear el PR |
 | `v` | Ver los cambios en el visor |
 | `o` | Abrir el PR en GitHub |
+| `M` | Aprobar y mergear el PR (pide repetir) |
 | `p` | Ir a las terminales del proyecto |
 | `h` | Alternar entre tareas abiertas y terminadas (historial) |
 | `⌫` o `d` | Borrar tarea pendiente (pide repetir) |
 | `c` | Terminar la tarea (pide repetir) |
 | `x` | Descartar la tarea y sus cambios (pide repetir) |
 
-Las confirmaciones de `⌫`, `c` y `x` piden repetir la tecla; cualquier otra
-tecla cancela. Mientras `c` o `x` corren, la fila muestra `cerrando…`.
+Las confirmaciones de `⌫`, `c` y `x` piden repetir la tecla (cualquier otra
+tecla cancela); `M` pide repetir antes de 3 s. Mientras `c` o `x` corren, la
+fila muestra `cerrando…`, y durante el merge, `mergeando…`.
 
 Los botones de la vista de tareas muestran su atajo en el tooltip. Una tarea
 pendiente (sin lanzar) tiene su propia pantalla, con los botones `Lanzar` (`l`)
@@ -366,15 +370,17 @@ y `Lanzar sin prompt` (`a`; la barra de tabs oculta el `+`, y `⌘T` avisa
 `Lanza la tarea para abrir terminales`). Una tarea lanzada sin tabs muestra
 `Iniciar agente` (`a`, abre la terminal principal con el agente por defecto y
 sin prompt; `l` no hace nada ahí), `Nueva terminal` (`⌘T`, con el atajo
-configurado) y `Terminar`, o `Relanzar` (`l`) si falta la carpeta del worktree.
+configurado), `Ver cambios` (`v`), `Aprobar y mergear` (`M`, si tiene un PR
+abierto) y `Terminar`, o `Relanzar` (`l`) si falta la carpeta del worktree.
 
 ### Todas las tareas
 
 La fila `Todas las tareas` encima de `PROYECTOS` (con el número de tareas
 abiertas) y `⌘⇧L` (`dashboard` en `[keys]`) abren la vista global con las
-tareas de todos los proyectos agrupadas por proyecto y un resumen arriba
-(`1 necesita input · 2 listas · 3 trabajando · 4 pendientes`). Pulsando `⌘⇧L`
-otra vez vuelves al proyecto.
+tareas de todos los proyectos agrupadas por proyecto y un resumen arriba (que
+cuenta también `para revisar`, `PR con problemas` y `mergeadas`: p. ej.
+`1 necesita input · 1 PR con problemas · 2 listas · 3 trabajando`). Pulsando
+`⌘⇧L` otra vez vuelves al proyecto.
 
 Las teclas de la lista actúan sobre la tarea seleccionada, sea del proyecto que
 sea (`n` crea en ese proyecto y el modal muestra cuál; `p` va a sus terminales),
@@ -463,6 +469,7 @@ la app está abierta y vuelven a quedar sin ver si el archivo cambia después.
 | `↩` o `c` | Comentar la línea actual (`↩` o `⌘↩` guarda, `⇧↩` agrega línea, `Esc` cancela) |
 | `⌫` o `d` | Borrar el comentario pendiente de la línea (pide repetir) |
 | `s` | Enviar los comentarios pendientes al agente |
+| `M` | Aprobar y mergear el PR (pide repetir) |
 | `r` | Actualizar los cambios |
 | `Esc` o `q` | Cerrar el visor (también `⌘W`, `⌘←` y `⌘⇧V`) |
 
@@ -495,6 +502,22 @@ está bien:
 
 `o` abre el PR en el navegador; si la tarea no tiene PR, avisa.
 
+### Aprobar y mergear
+
+`M` dos veces (en 3 s) en la lista o en el visor de cambios, o el botón
+`Aprobar y mergear` (dos clics; en el visor y en la ficha de la tarea cuando
+tiene un PR abierto):
+
+1. Comprueba que la tarea tenga worktree activo, no tenga otra operación en curso
+   ni el agente esté trabajando o esperando input, que no haya cambios sin
+   commitear, que el commit local coincida con el del PR y que el PR esté abierto
+   sin conflictos, cambios pedidos ni checks fallidos o en curso. Si hay
+   comentarios sin enviar en el visor, lo avisa en la confirmación.
+2. Si el PR estaba en borrador lo marca listo (`gh pr ready`), ejecuta
+   `gh pr merge --squash --match-head-commit <commit>`, confirma que quedó
+   mergeado y termina la tarea (quitando el worktree y la rama local). Si
+   GitHub lo deja en cola, avisa y la tarea sigue abierta.
+
 ### Cuando el agente termina
 
 Al lanzar, relanzar o reanudar una tarea con Claude Code, Heavyweight le pasa
@@ -522,16 +545,16 @@ La primera vez, Claude Code puede pedir permiso para ejecutar `hw task …`
 (Heavyweight no lo preautoriza): puedes aceptarlo desde el propio aviso o
 agregar las reglas `Bash(hw task pr:*)` y `Bash(hw task done:*)` a sus
 permisos. Aprobar el PR, quitar el borrador y mergear siguen siendo acciones
-tuyas.
+tuyas (desde la app con `M` o en GitHub).
 
 ### Terminar y descartar
 
 - `c` termina cualquier tarea abierta (pendiente, activa o con PR; el PR no es
   obligatorio). Con worktree ejecuta `git worktree remove` y conserva la rama
-  local; si hay cambios sin commitear, no lo quita y avisa (`El worktree tiene
-  cambios sin commitear: haz commit antes de terminar, o descarta la tarea con
-  x`). Sin worktree solo cierra sus terminales y nunca toca archivos. Al acabar
-  avisa `Tarea terminada: <título>`.
+  local salvo que el PR figure como mergeado; si hay cambios sin commitear, no
+  lo quita y avisa (`El worktree tiene cambios sin commitear: haz commit antes de
+  terminar, o descarta la tarea con x`). Sin worktree solo cierra sus terminales
+  y nunca toca archivos. Al acabar avisa `Tarea terminada: <título>`.
 - También puedes terminar la tarea abierta desde dentro con el botón `Terminar`
   (en la barra de tabs junto al título cuando tiene terminales, o en su pantalla
   sin terminales; el primer clic cambia el texto a `¿Terminar?` durante 3
@@ -546,8 +569,13 @@ tuyas.
 - Si borraste a mano la carpeta del worktree, al abrir la lista la fila queda
   marcada como `falta el worktree` (puedes relanzarla con `l`), y `c` ejecuta
   `git worktree prune` y termina la tarea igual.
-- Heavyweight no borra la rama local. Tras un squash merge, `git branch -d` no la
-  reconoce como mergeada: bórrala a mano con `git branch -D <rama>`.
+- Si al terminar (`c` o `Terminar`) el PR figura como mergeado (desde la app o
+  desde la web), Heavyweight quita el worktree y borra la rama local de forma
+  segura con `git update-ref -d refs/heads/<rama> <commit del PR>`: si la rama
+  tiene algo más que no está en el PR, `git` se niega y la rama se conserva. La
+  rama remota no se toca. En los demás casos (sin PR mergeado o al descartar con
+  `x`) la rama local se conserva; tras un squash merge sin estado de PR,
+  bórrala a mano con `git branch -D <rama>`.
 
 ### Notas
 
