@@ -1,7 +1,7 @@
 # Plan maestro de Heavyweight
 
 Estado (2026-12-20): plan acordado en conversación y diseño de E2 acordado.
-**Siguiente: E2.2**, luego E2.1 como tarea real (cierra E2.5) y E2.4.
+**Siguiente: E2.1** como tarea real (cierra E2.5), luego E2.4.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -166,7 +166,7 @@ el 2026-12-20 (§6, «E2 · Cerrar lo abierto»). Orden: E2.3, E2.2, E2.1 como
 tarea real (cierra E2.5) y E2.4 al final.
 
 - [ ] **E2.1** Ficha de la tarea como pestaña: el título de la tarea pasa a ser la primera pestaña de la barra; con clic, `⌘I` o su hint `f`, el área principal muestra la ficha que ya existe para las tareas sin tabs (descripción, resumen, rama, worktree, PR y botones) en lugar de la terminal; cualquier tab, `⌘1`…`⌘9` o Esc vuelve a la terminal. Estado transitorio, fuera de `tasks.json` y del historial `⌘←`/`⌘→`
-- [ ] **E2.2** Dentro de una tarea con worktree, la ruta de la derecha de la barra muestra el worktree (en la tarea principal o sin worktree, la raíz del proyecto), recortada por el inicio y con la ruta completa en el tooltip
+- [x] **E2.2** Dentro de una tarea con worktree, la ruta de la derecha de la barra muestra el worktree (en la tarea principal o sin worktree, la raíz del proyecto), recortada por el inicio y con la ruta completa en el tooltip
 - [x] **E2.3** Los agentes que Heavyweight lanza o reanuda en una tarea reciben `--allowedTools` con `hw task pr`, `done`, `list`, `show` y `wait`; `hw task new` sigue pidiendo permiso. Opción `[tasks] allow_task_commands`, encendida por defecto. No se toca `~/.claude/settings.json`. Se prueba con Claude real antes de instalarla
 - [ ] **E2.4** Bloque nuevo de `docs/TEST_PLAN.md`, que corre `gemini-qa` con `hw-test.sh` y Claude real: prompt inicial tras la pantalla de confianza, lanzar sin worktree, `⌘←`/`⌘→` con Claude enfocado, reanudar la tab principal, pegado de varias líneas y teclas muertas en la descripción (salvo que la persona confirme que ya escribe tildes sin problemas), la preautorización (E2.3), la ficha (E2.1) y `git worktree add`/`fetch` en un repo grande sintético sin bloquear la UI. Descartados: la composición IME y la revisión visual de colores, toasts y etiquetas (§6)
 - [ ] **E2.5** Ciclo completo en una tarea real: E2.1 se hace como tarea de Heavyweight; la persona la crea con la descripción que prepara el agente de esta sesión, su agente abre el PR en borrador, la persona revisa con comentarios, el agente corrige, y se aprueba y mergea sin salir de la app

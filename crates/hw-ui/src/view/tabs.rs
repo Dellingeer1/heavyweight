@@ -81,6 +81,45 @@ pub(crate) fn back_to_list_tooltip(keymap: &Keymap) -> String {
     }
 }
 
+pub(crate) fn bar_path(ws: &Workspace) -> &std::path::Path {
+    if let WorkspaceView::Task(id) = ws.view
+        && let Some(p) = ws
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.worktree.as_deref())
+    {
+        return p;
+    }
+    &ws.root
+}
+
+pub(crate) fn fit_path_tail(
+    path: &str,
+    max_w: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> (String, bool) {
+    if measure(path) <= max_w {
+        return (path.to_string(), false);
+    }
+    for (idx, _) in path.match_indices('/') {
+        if idx == 0 {
+            continue;
+        }
+        let candidate = format!("…{}", &path[idx..]);
+        if measure(&candidate) <= max_w {
+            return (candidate, true);
+        }
+    }
+    for (idx, _) in path.char_indices().skip(1) {
+        let candidate = format!("…{}", &path[idx..]);
+        if measure(&candidate) <= max_w {
+            return (candidate, true);
+        }
+    }
+    ("…".to_string(), true)
+}
+
 impl App {
     pub(super) fn draw_tabs(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>, x0: f32, win_w: f32) {
         let s = self.scale;
@@ -642,22 +681,31 @@ impl App {
                     });
                 }
             } else if !global {
-                let path = hw_core::paths::tildify(&ws.root);
+                let path = hw_core::paths::tildify(bar_path(&ws));
                 let ts = self.ts();
                 let (sa, sh) = ts.ui_line(FontStyle::UiSmall);
-                let pw = ts.measure(&path, FontStyle::UiSmall).min(200.0 * s);
+                let (display, truncated) =
+                    fit_path_tail(&path, 200.0 * s, |t| ts.measure(t, FontStyle::UiSmall));
+                let pw = ts.measure(&display, FontStyle::UiSmall);
                 let px = win_w - GAP * s - 8.0 * s - pw;
                 if px > content_right + 12.0 * s {
                     let b = ((TITLE_H * s - sh) / 2.0 + sa).round();
                     l.text(
                         ts,
-                        &path,
+                        &display,
                         px,
                         b,
                         FontStyle::UiSmall,
                         c(t.text_dim),
                         200.0 * s,
                     );
+                    if truncated {
+                        hits.push(HitBox {
+                            rect: Rect::new(px, ((TITLE_H * s - sh) / 2.0).round(), pw, sh),
+                            hit: Hit::Titlebar,
+                            tooltip: Some(path),
+                        });
+                    }
                 }
             }
         }
@@ -702,11 +750,11 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use hw_core::{Session, WorkspaceView};
+    use hw_core::{Session, TaskId, WorkspaceView};
 
     use super::{
-        back_to_list_tooltip, finishable_task, fit_task_bar_buttons, review_task_tooltip,
-        reviewable_task, show_new_tab_button,
+        back_to_list_tooltip, bar_path, finishable_task, fit_path_tail, fit_task_bar_buttons,
+        review_task_tooltip, reviewable_task, show_new_tab_button,
     };
     use crate::keys::Keymap;
 
@@ -863,5 +911,55 @@ mod tests {
             fit_task_bar_buttons(None, Some(80.0), 6.0, 80.0),
             (false, true)
         );
+    }
+
+    #[test]
+    fn ruta_de_la_barra_es_el_worktree_de_la_tarea_abierta() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let tid = session.add_task("t".into(), String::new(), 1).unwrap();
+        let root = std::path::Path::new("/tmp/repo");
+        let wt = std::path::Path::new("/tmp/wt");
+
+        session.set_view(WorkspaceView::List);
+        assert_eq!(bar_path(&session.workspaces[0]), root);
+
+        session.set_view(WorkspaceView::Principal);
+        assert_eq!(bar_path(&session.workspaces[0]), root);
+
+        session.set_view(WorkspaceView::Task(tid));
+        assert_eq!(bar_path(&session.workspaces[0]), root);
+
+        session.task_mut(tid).unwrap().worktree = Some(wt.to_path_buf());
+        assert_eq!(bar_path(&session.workspaces[0]), wt);
+
+        session.workspaces[0].view = WorkspaceView::Task(TaskId(999));
+        assert_eq!(bar_path(&session.workspaces[0]), root);
+    }
+
+    #[test]
+    fn ruta_larga_se_recorta_por_el_inicio() {
+        let m = |t: &str| t.chars().count() as f32;
+        assert_eq!(
+            fit_path_tail("~/proj", 20.0, m),
+            ("~/proj".to_string(), false)
+        );
+        assert_eq!(
+            fit_path_tail(
+                "~/heavyweight-worktrees/heavyweight/hw-cerrar-pendientes",
+                25.0,
+                m,
+            ),
+            ("…/hw-cerrar-pendientes".to_string(), true)
+        );
+        assert_eq!(
+            fit_path_tail("~/a/abcdefghijklmnopqrstuvwxyz", 10.0, m),
+            ("…rstuvwxyz".to_string(), true)
+        );
+        assert_eq!(
+            fit_path_tail("~/ñandú/árbol-ñ", 6.0, m),
+            ("…bol-ñ".to_string(), true)
+        );
+        assert_eq!(fit_path_tail("~/abc", 0.5, m), ("…".to_string(), true));
     }
 }
