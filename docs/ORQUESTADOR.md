@@ -1,5 +1,7 @@
 # Heavyweight como orquestador
 
+> Diseño detallado de lo construido en la épica E0. El rumbo del proyecto está en [PLAN.md](PLAN.md).
+
 Estado (2026-12-17): plan terminado; las fases 1 a 4 están implementadas (visor
 de diffs y comentarios, `hw task pr`/`done`, bandeja/PR/merge/subagentes y
 delegación con `hw task new`/`list`/`show`/`wait`) y la fase 5 (perfiles) queda

@@ -1,5 +1,7 @@
 # Tareas: proyectos con worktrees
 
+> Diseño detallado de lo construido en la épica E0. El rumbo del proyecto está en [PLAN.md](PLAN.md).
+
 Punto de partida: `7510332` (2026-12-13), versión 1.2.0.
 
 Estado (2026-12-15): además de las fases 1–3 (commiteadas en `50d51b1`), esta rama agrega worktree opcional, terminar a mano, historial, vista global y atrás/adelante. La fase 4 sigue pendiente. Lo que falta probar en la app real está en §8.

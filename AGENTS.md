@@ -26,6 +26,15 @@ Revisar `git status`: puede haber cambios del usuario o de otro agente
 trabajando en el mismo árbol. No revertir, formatear ni commitear cambios que
 no hiciste. Si se cruzan con los tuyos, preguntar.
 
+## Plan maestro
+
+El rumbo del proyecto está en [docs/PLAN.md](docs/PLAN.md). Antes de
+empezar, lee su línea «Siguiente», la hoja de ruta (§4) y la épica en curso.
+Al terminar una pieza, márcala `[x]` en el mismo commit; si cambió una
+decisión, anótala en los acuerdos (§6) con su fecha y su porqué. Un pedido que
+no está en el plan se agrega como pieza de la épica en curso, o en las ideas
+(§7), antes de hacerlo.
+
 ## La instancia del usuario es intocable
 
 El usuario tiene su propio Heavyweight (o Vord, durante la transición)
@@ -120,6 +129,7 @@ ella. Durante la 1.1 también hay hooks que llaman al binario de Vord 1.0
 
 Actualizarla en el mismo cambio:
 
+- Rumbo, épicas, piezas o acuerdos → `docs/PLAN.md`.
 - Hilos, flujo de datos, render, detección de agentes o persistencia →
   `docs/ARCHITECTURE.md`.
 - Opciones de config → `Config::TEMPLATE` en `crates/hw-core/src/config.rs`

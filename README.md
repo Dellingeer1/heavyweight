@@ -801,6 +801,8 @@ Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para ver los requisitos, las
 comprobaciones antes de abrir un PR y las metas de eficiencia. Para reportar
 vulnerabilidades en privado, sigue [SECURITY.md](SECURITY.md).
 
+El rumbo del proyecto (qué se va a construir y en qué orden) está en [docs/PLAN.md](docs/PLAN.md).
+
 ## Licencia
 
 Heavyweight se distribuye bajo la licencia MIT (ver [LICENSE](LICENSE)).

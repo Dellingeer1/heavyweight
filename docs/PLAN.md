@@ -1,0 +1,586 @@
+# Plan maestro de Heavyweight
+
+Estado (2026-12-20): plan acordado en conversación. **Siguiente: E2.1.**
+
+Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
+qué sigue. Los diseños detallados de lo ya construido están en
+[TAREAS.md](TAREAS.md) y [ORQUESTADOR.md](ORQUESTADOR.md), y la arquitectura
+actual en [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## 1. Cómo se usa este plan
+
+El plan es orgánico, como el desarrollo:
+
+- **Fijo:** el norte (§2), los principios (§3) y los acuerdos (§6). Cambian
+  solo con una decisión nueva, anotada en §6 con su fecha y su porqué.
+- **Dirección:** las épicas de la hoja de ruta (§4), una línea cada una.
+  Pueden cambiar de orden, aparecer o desaparecer.
+- **Detalle:** solo la épica siguiente tiene sus piezas escritas. Al
+  empezarla se conversa su diseño con la persona; si necesita un diseño técnico
+  largo, va en `docs/diseno/E<n>-<nombre>.md`.
+
+**Unidades e ID:** épica (`E2`) y pieza (`E2.1`); una épica grande puede tener
+fases (`E5.1`, con piezas `E5.1.1`). Una pieza es un cambio del tamaño de un
+commit, que compila y pasa los tests por sí solo. Los ID nunca se renumeran ni
+se reutilizan.
+
+**Estados de una pieza:** `- [ ]` pendiente, `- [x]` hecha y `- [-]`
+descartada (con el motivo en la misma línea), con el ID en negrita
+(`- [ ] **E2.1** …`). Cuando Heavyweight lea planes (E9) se fijará el formato
+definitivo; mientras tanto, este.
+
+**En cada sesión:**
+
+1. Al empezar, leer «Siguiente», la tabla de §4 y la épica detallada.
+2. Al cerrar una pieza, marcarla `[x]` en el mismo commit que la termina.
+3. Si cambió una decisión, anotarla en §6. Un pedido nuevo se agrega como
+   pieza de la épica en curso o en §7 (Ideas) antes de hacerlo.
+4. Al cerrar una épica: una línea en la bitácora (§8), conversar y detallar la
+   siguiente, y actualizar «Siguiente».
+
+### Forma de trabajo
+
+| Rol | Qué hace |
+|---|---|
+| Persona | Decide el rumbo, aprueba el diseño de cada épica, revisa y mergea |
+| Agente de la tarea (la sesión con la que conversa la persona) | Diseña con la persona, escribe briefs, reparte en subagentes, revisa lo que entregan, decide las pruebas, commitea e instala |
+| Subagentes de desarrollo | Implementan una pieza por brief (uno o dos archivos por brief rinde mejor que uno grande) |
+| Subagente de documentación | Actualiza README y `docs/` según AGENTS.md |
+| Subagente de QA | Corre los bloques de `docs/TEST_PLAN.md` con `./scripts/hw-test.sh` al final de cada épica |
+
+### Definición de terminado
+
+- **Pieza:** `cargo fmt`, `clippy -D warnings` y `cargo test` en verde;
+  documentación al día según AGENTS.md; marcada `[x]` aquí.
+- **Épica:** sus bloques del plan de pruebas en PASS (bloque nuevo si hace
+  falta), instalada con `./scripts/bundle.sh --install` y anotada en la
+  bitácora.
+- **Pantalla nueva:** 0 fps y ningún timer mientras se mira; atajos en `⌘?`,
+  objetivos para los hints `f`, lugar en `⌘←`/`⌘→` y, cuando exista la paleta
+  (E7), entrada en ella.
+
+## 2. El norte
+
+Heavyweight es una **software factory nativa y local**: un desarrollador
+dirige varios agentes de IA desde su Mac, sin perder control ni orden. La
+persona decide qué se hace y qué se acepta; los agentes hacen el trabajo;
+Heavyweight mantiene el orden, muestra lo que necesita atención y hace barato
+revisar.
+
+Se orienta por las capas que tiene una software factory en la práctica. Cada
+épica debe fortalecer al menos una:
+
+1. **Intención:** qué hay que hacer y cómo saber que quedó bien.
+2. **Descomposición:** de una idea grande a tareas chicas e independientes.
+3. **Ejecución aislada:** cada agente en su worktree, en paralelo.
+4. **Verificación automática:** tests, lint, CI y agentes revisores, antes de
+   que el trabajo llegue a la persona.
+5. **Revisión humana:** diff, comentarios y aprobación.
+6. **Integración:** merge y limpieza.
+7. **Retroalimentación:** si algo falla, el agente corrige; el conocimiento del
+   proyecto mejora con el tiempo.
+8. **Visibilidad:** qué hace cada agente, dónde se trabó y cuánto cuesta.
+
+Hoy Heavyweight cubre la 3, la 5 y la 6, y parte de la 2 y la 8. Lo que más
+falta es la 1, la 4 y la 7.
+
+La fábrica es un **flujo, no un lote**: muchas tareas avanzan a la vez, cada
+una en su etapa; algunas se detienen (piden input, falla la verificación), se
+revisan y siguen; los requerimientos cambian y se itera.
+
+**Escala de referencia:** unas 5 tareas con agentes en paralelo, bien
+controladas. No es un límite, sino lo que una persona alcanza a revisar con
+comodidad; la app debe seguir liviana con muchas más. La persona seguirá
+siendo el cuello de botella, y está bien: aun así el desarrollo se acelera.
+
+**Lo que no es:** un editor de código (se integra Neovim), un navegador, una
+app móvil ni un servicio en la nube; un sistema de etapas; un sincronizador
+con Jira, Linear o GitHub Issues; una base de datos propia.
+
+## 3. Principios
+
+1. **Vista sobre lo que ya existe** (git, archivos, terminal, `gh`), no un
+   sistema propio: la configuración y las tareas viven en el equipo; los planes,
+   en el repo de cada proyecto.
+2. **Cero costo en reposo:** se lee al mostrarse, 0 fps y ningún timer sin
+   actividad. Dos hilos propios (UI y reactor), sin importar cuántas
+   terminales haya.
+3. **La persona decide:** aprobar, mergear y descartar son suyos. Los agentes
+   proponen (PR en borrador, `hw task done`).
+4. **Orgánico:** se avanza de a poco; primero lo barato y de solo lectura; lo
+   caro, solo cuando la práctica lo pida.
+5. **Varios agentes desde el principio:** ninguno es fijo; cada agente se
+   describe con datos (manifests) y cada rol usa un perfil configurable.
+6. **Configurable desde la app:** lo que a la persona le importa cambiar se
+   cambia en la pantalla de configuración, sin editar archivos ni pedírselo a
+   un agente.
+7. **Agnóstico al lenguaje:** lo que depende de cada lenguaje vive en recetas
+   guardadas como datos y en el conocimiento de los agentes, no en el código de
+   la app.
+8. **Teclado primero:** toda acción tiene atajo, está en `⌘?` (y en la paleta,
+   cuando exista) y todo lo clicable tiene hint.
+9. **Compatibilidad:** `tasks.json` e IPC solo crecen con campos opcionales;
+   los hooks no dependen de peticiones nuevas (AGENTS.md).
+10. **Sin dependencias pesadas:** cada dependencia nueva se justifica por su
+    costo en tamaño, hilos y wake-ups.
+
+## 4. Hoja de ruta
+
+| ID | Épica | Qué trae | Estado |
+|---|---|---|---|
+| E0 | Base existente | Terminal, tareas con worktrees, visor de cambios, PR y merge desde la app, delegación con `hw task` | hecha |
+| E1 | Plan maestro | Este plan, acordado en conversación | hecha |
+| E2 | Cerrar lo abierto | Lo que quedó pendiente de decidir o probar en E0 | **siguiente** |
+| E3 | Configuración | Pantalla de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | pendiente |
+| E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | pendiente |
+| E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | pendiente |
+| E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | pendiente |
+| E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
+| E8 | Atención y continuidad | Atajo «siguiente que necesita atención», Dock que cuenta todo, reanudar mejor, reiniciar en reposo, el Mac no se duerme | pendiente |
+| E9 | Planes y orquestador | La app entiende planes, tarea desde una pieza, orquestador de nivel 2 con sus frenos | pendiente |
+
+E8 son piezas chicas que se pueden intercalar en cualquier momento. La
+reorganización interna de la interfaz (pantallas y componentes reutilizables)
+no es una épica propia: se hace dentro de la primera épica que la necesite.
+
+### E0 · Base existente (hecha)
+
+- [x] **E0.1** Terminal 1.0: reactor, PTY nativo, render Metal, búsqueda, modo navegación ([PLAN_1.0.md](PLAN_1.0.md))
+- [x] **E0.2** Tareas con worktrees: lista, modal, lanzar, PR, terminar, historial, vista global, atrás/adelante ([TAREAS.md](TAREAS.md))
+- [x] **E0.3** Visor de cambios con comentarios al agente y marca de visto ([ORQUESTADOR.md](ORQUESTADOR.md) §4)
+- [x] **E0.4** `hw task pr` y `hw task done`, marca «para revisar» (ORQUESTADOR.md §5.1)
+- [x] **E0.5** Bandeja, estado del PR, aprobar y mergear, limpieza y subagentes (ORQUESTADOR.md §6)
+- [x] **E0.6** Delegación: `hw task new`, `list`, `show` y `wait` (ORQUESTADOR.md §5.2)
+
+### E1 · Plan maestro (hecha)
+
+- [x] **E1.1** Conversación del plan en 10 temas y este documento
+- [x] **E1.2** AGENTS.md remite al plan
+- [x] **E1.3** TAREAS.md y ORQUESTADOR.md quedan como diseño detallado de E0
+
+### E2 · Cerrar lo abierto
+
+Lo que quedó pendiente en TAREAS.md §8 y ORQUESTADOR.md §10.
+
+- [ ] **E2.1** El título de la tarea en la barra de tabs abre su ficha (descripción, rama, worktree, PR), o deja de parecer una pestaña
+- [ ] **E2.2** Dentro de una tarea, la ruta de la derecha de la barra muestra su worktree y no la raíz del proyecto
+- [ ] **E2.3** Decidir si `hw integration install claude` ofrece preautorizar `Bash(hw task pr:*)` y `Bash(hw task done:*)`
+- [ ] **E2.4** Probar con agentes reales lo que quedó sin probar: el prompt inicial tras aceptar la pantalla de confianza de Claude Code, lanzar sin worktree, `⌘←`/`⌘→` con Claude enfocado, pegado e IME en la descripción, reanudar la tab principal de una tarea
+- [ ] **E2.5** Ciclo completo en una tarea real: crear, PR en borrador, revisar con comentarios, corrección del agente, aprobar y mergear sin salir de la app
+
+## 5. Arquitectura en breve
+
+El detalle técnico de cada épica se diseña al empezarla. Lo que ya está
+decidido:
+
+**Procesos:** una sola app con dos hilos propios (UI y reactor), sin daemon.
+`git`, `gh`, `rg` y los comandos de verificación corren en segundo plano en el
+reactor (`Reactor::run_command`); los agentes, en sus PTY; los agentes y los
+hooks hablan con la app por IPC con `hw`.
+
+**Dos niveles de agentes:**
+
+```
+Persona
+├── Orquestador (opcional): maneja varias tareas con hw task new/list/wait
+└── Tarea: capturar → refinar → lanzar
+    ├── Refinador (antes de lanzar, sin worktree): idea → descripción clara
+    ├── Agente de la tarea (en su worktree): planifica, reparte, commitea, abre el PR
+    │   └── Subagentes: desarrollo, documentación, QA (los configura cada agente)
+    ├── Verificación (comandos del proyecto) ⇄ agente de la tarea, hasta 3 intentos
+    ├── Revisor (otro modelo): comentarios en el visor de cambios
+    └── Persona: revisa, aprueba y mergea
+```
+
+Los roles de la fábrica (orquestador, refinador, agente de la tarea y revisor)
+usan perfiles configurados en Heavyweight. Los subagentes se configuran en la
+herramienta de cada agente; Heavyweight solo los muestra.
+
+**Dónde vive cada dato:**
+
+| Dato | Dónde |
+|---|---|
+| Configuración general, perfiles y roles | `~/.config/heavyweight/config.toml` |
+| Configuración de cada proyecto (comandos de verificación) | En el equipo, en la configuración de Heavyweight, fuera del repo |
+| Tareas (tipo, orden, descripción, sesiones de agentes, PR, comentarios) | `~/.config/heavyweight/tasks.json` |
+| Planes de iniciativas grandes | Markdown en el repo del proyecto |
+| Manifests de agentes y recetas por ecosistema | Datos incluidos en la app y en `~/.config/heavyweight/` |
+| Subagentes | Configuración de cada agente (por ejemplo, Claude Code) |
+
+## 6. Acuerdos
+
+Lo decidido en la conversación del 2026-12-20, por tema y con su porqué. Las
+decisiones nuevas se agregan aquí con su fecha.
+
+### Tema 1 · Producto (2026-12-20)
+
+- **Qué es:** una software factory nativa y local: un desarrollador dirige
+  varios agentes de IA desde su Mac. Sin infraestructura en la nube ni
+  servicios remotos siempre encendidos.
+  *Por qué:* lo que distingue a Heavyweight de herramientas parecidas (casi
+  todas Electron o web) es ser nativa, liviana y centrada en la terminal.
+- **Para quién:** por ahora, para el flujo de trabajo de su autor, aunque el
+  repo sea público. Ante una duda entre lo general y ese flujo, gana el flujo
+  (por ejemplo, GitHub con `gh` y squash merge).
+  *Por qué:* la herramienta tiene que servir primero en el trabajo diario real.
+  Hacerla general viene después.
+- **Varios agentes desde el principio:** ninguno es «el» agente. El agente por
+  defecto es una opción de la configuración (hoy se usa Claude Code; mañana
+  puede ser otro) y cada tarea puede usar uno distinto.
+  *Por qué:* el autor usa varios agentes y quiere cambiar entre ellos sin
+  depender de cambios en el código. Corrige la primera versión de este
+  acuerdo, que dejaba Claude Code fijo por defecto.
+- **Configuración desde la app:** lo que a la persona le importa cambiar se
+  cambia desde la pantalla de configuración, sin editar archivos a mano ni
+  pedírselo a un agente. Lo configurable no se limita a lo que sale barato.
+  *Por qué:* hoy casi todo se configura pidiéndoselo a un agente, y es
+  engorroso. Corrige la primera versión, que decía «solo se deja configurable
+  lo que sale barato».
+- **Idioma:** interfaz y documentación en español. Los nombres que ya están en
+  inglés se mantienen (`hw task new`, worktree, PR). Pasar a inglés queda para
+  más adelante.
+- **Origen de las tareas:** no vienen de GitHub Issues. Son ideas, features y
+  fixes propios en varios proyectos, más encargos que llegan de afuera (tema 2).
+
+### Tema 2 · De dónde salen las tareas (2026-12-20)
+
+- **Heavyweight es el lugar donde viven las tareas:** las ideas, features y
+  fixes de todos los proyectos se anotan aquí; es el centro de desarrollo.
+  *Por qué:* hoy las ideas quedan en la cabeza o en notas sueltas, y las
+  exploraciones con un agente se pierden porque esa sesión no se retoma.
+- **Ciclo:** capturar → refinar → lanzar.
+- **Captura rápida:** anotar una idea en segundos desde cualquier lugar de la
+  app, eligiendo el proyecto en el momento.
+- **Tipo de tarea:** idea, feature o fix. Sirve para filtrar el backlog y para
+  nombrar la rama y el tipo de commit.
+- **Orden manual del backlog:** subir o bajar pendientes según lo que se quiere
+  hacer primero.
+- **Refinar con un agente, opcional:** un agente analiza la idea sin worktree
+  ni cambios, pregunta lo que necesite y deja en la descripción qué hacer,
+  cómo y los criterios de aceptación; la persona lo revisa antes de lanzar.
+  Escribir la descripción a mano sigue siendo el camino normal. Se prueba y se
+  ajusta según cómo funcione.
+  *Por qué:* lo que más influye en lo que entrega un agente es lo clara que
+  está la tarea; a la vez, la persona no quiere depender de la IA para todo.
+- **Planes solo para iniciativas grandes:** lo chico (un fix, una feature
+  acotada) va directo al backlog y se lanza. Lo grande (varias partes, varios
+  PR o decisiones de diseño antes de programar) se trabaja con un plan: un
+  Markdown en el repo con fases y piezas, donde cada pieza se vuelve una
+  tarea. Una idea puede crecer: si al refinarla resulta grande, el
+  refinamiento entrega un plan en vez de una descripción.
+  *Por qué:* planificar lo chico es burocracia; no planificar lo grande es lo
+  que hizo perder el contexto de este mismo proyecto.
+- **Conversaciones ligadas a la tarea:** la tarea guarda el ID de sesión de
+  cada agente que trabajó en ella (Claude Code, Codex, OpenCode u otro), para
+  retomar esas conversaciones desde la tarea. Explorar una idea con un agente
+  se hace dentro de su tarea.
+  *Por qué:* hoy una exploración con un agente se pierde si no se retoma esa
+  sesión, y no queda claro a qué tarea correspondía.
+
+### Tema 3 · Verificación y revisión (2026-12-20)
+
+- **Niveles antes de la persona:** el agente se verifica a sí mismo;
+  Heavyweight corre los comandos de verificación del proyecto (tests, lint,
+  formato) y devuelve los fallos al agente; el CI de GitHub se ve en la tarea;
+  un agente revisor revisa el diff; la persona hace la revisión final, ya sin
+  ruido.
+  *Por qué:* hoy el diff llega directo a la persona, sin filtro, y la
+  revisión es el cuello de botella.
+- **Diagnóstico del proyecto:** al agregar un proyecto (y en su ficha),
+  Heavyweight detecta si tiene tests, linter, formateador y CI, dónde están y
+  qué falta, y lo muestra como una vista previa. La detección sale de recetas
+  por ecosistema guardadas como datos (marcadores como `Cargo.toml`, `go.mod`,
+  `package.json`, `Makefile` o `.github/workflows`), igual que los manifests de
+  agentes, no de código escrito para cada lenguaje. Para lo que falta,
+  Heavyweight no crea carpetas ni archivos: ofrece crear una tarea para que un
+  agente lo agregue según las buenas prácticas de ese lenguaje.
+  *Por qué:* no se puede asumir que un proyecto declare sus comandos (por
+  ejemplo, los del trabajo), y la herramienta no debe casarse con ningún
+  lenguaje: las recetas son reemplazables y el conocimiento de cada lenguaje
+  lo pone el agente.
+- **Verificación visible en la tarea:** una sección desplegable con cada
+  comando de verificación y los checks del CI de GitHub, marcados ✓, ✗ o en
+  curso, como en GitHub.
+  *Por qué:* el estado tiene que verse de un vistazo, sin depender de que el
+  agente lo cuente.
+- **Puerta de `hw task done`:** cuando el agente dice que terminó, Heavyweight
+  corre la verificación; si falla, rechaza el `done` con el resumen del error y
+  el agente corrige en el mismo turno. Tras 3 intentos fallidos, la tarea llega
+  a la persona marcada «verificación fallida».
+  *Por qué:* es la capa 4 (verificación) unida a la 7 (retroalimentación), en el
+  momento natural en que el agente declara que terminó; equivale a los checks
+  obligatorios de un PR en GitHub, pero antes y en local. El tope evita que un
+  agente gaste tokens en círculo.
+- **Comandos de verificación editables desde la app:** con un formulario (una
+  lista de comandos con su nombre), no con un editor de texto, y con la opción
+  de abrir el archivo en el editor configurado.
+  *Por qué:* Heavyweight no será un editor; un formulario basta, como el de
+  `⌘,`.
+- **Criterios de aceptación opcionales y no bloqueantes:** una lista de
+  casillas en la descripción, que escribe la persona o el agente que refina;
+  el agente revisor dice cuáles se cumplen. Ni los criterios ni tests nuevos
+  son obligatorios en una tarea chica. Solo los comandos de verificación
+  bloquean.
+  *Por qué:* si bloquean o se exigen siempre, se vuelven engorrosos y frenan el
+  desarrollo.
+- **El agente revisor entra solo cuando la verificación pasa**, con un modelo
+  distinto del que programó.
+  *Por qué:* revisar código que no compila gasta tokens en balde, y un modelo
+  distinto encuentra errores que el que programó no ve.
+- **Los comandos de verificación se guardan en el equipo**, en la
+  configuración de Heavyweight y fuera del repo: la app va aprendiendo la
+  configuración de cada proyecto localmente.
+  *Por qué:* así no se toca el repo del proyecto; en uno del trabajo, un
+  archivo de Heavyweight puede no ser bienvenido.
+
+### Tema 4 · Agentes y autonomía (2026-12-20)
+
+- **Un perfil por rol:** refinador (convierte una idea en una tarea clara),
+  agente de la tarea (la lleva adelante; nombre fijado en el tema 9) y revisor
+  (revisa el diff antes que la persona),
+  cada uno con su perfil (agente + modelo) configurable y con la opción de
+  cambiarlo en una tarea.
+  *Por qué:* son roles que ya se usan en la práctica (por ejemplo, el modo
+  arquitecto/editor de aider, con un modelo que planifica y otro que edita, o
+  la revisión con un modelo distinto del que programó), no una invención, y
+  corresponden a las capas 1, 3 y 4 del norte.
+- **Autonomía hasta el nivel 2:** nivel 1, la persona lanza las tareas o se
+  las pide a un agente (`hw task new`), como hoy; nivel 2, el orquestador toma
+  solo las piezas de un plan y mantiene varias tareas en marcha. Sin nivel 3:
+  el merge nunca es automático.
+  *Por qué:* la persona decide; y una definición mal hecha no debe poder
+  escalar sin que nadie la vea.
+- **Frenos del nivel 2** (momentos en que el orquestador se detiene a
+  esperar a la persona): la persona aprueba qué piezas va a lanzar antes de
+  que empiece; aprobar y mergear el PR es de la persona; hay un botón para
+  pausar al orquestador. La pieza de prueba (lanzar una sola primero) y el
+  avance por lotes se agregan solo si en la práctica hacen falta.
+- **Sin tope fijo de tareas en paralelo:** las 5 tareas son una referencia, no
+  un freno; a veces se trabaja en más. El límite que existe hoy para tareas
+  lanzadas por agentes (`[tasks] max_agent_tasks`, 3 por defecto) se revisa
+  con este criterio (tema 8).
+  *Por qué:* un tope fijo frenaría el trabajo cuando la persona sí puede con
+  más tareas.
+- **Desarrollo orgánico e iterativo:** nunca una especificación completa al
+  inicio ni «de una sola vez»; se avanza de a poco y el diseño crece con cada
+  iteración, como creció Heavyweight (primero terminal, después tareas,
+  después orquestador). Cada tarea lleva la descripción que necesite: refinar
+  y escribir criterios siguen siendo opcionales (temas 2 y 3).
+  *Por qué:* iterar de a poco es como ha crecido siempre este proyecto, y el
+  spec-driven development con especificaciones completas desde el inicio
+  vuelve al modelo en cascada.
+- **La persona seguirá siendo el cuello de botella, y está bien:** aun así el
+  desarrollo se acelera. No se diseña para eliminarlo. Ideas de apoyo para el
+  tema 6: revisar según el riesgo de la tarea, preferir PR chicos y revisar en
+  bloques.
+- **«Organic Driven Development»:** no se encontró documentado con ese nombre
+  (búsqueda del 2026-12-20); la idea de fondo es la del diseño evolutivo o
+  emergente del desarrollo ágil.
+- **El plan mismo es orgánico:** el norte, los principios y los acuerdos son
+  fijos; las épicas son una dirección que puede cambiar, y solo la fase
+  siguiente se detalla.
+  *Por qué:* un plan con todas las piezas de todas las épicas detalladas desde
+  el inicio se parece al «de una sola vez» que se descartó.
+- **La fábrica es un flujo, no un lote:** muchas tareas avanzan a la vez, cada
+  una en su etapa; algunas se detienen (piden input, falla la verificación),
+  se revisan y siguen; los requerimientos cambian y se itera. Es el concepto
+  original de fábrica (flujo continuo, límite de trabajo en curso, detener la
+  línea ante un problema).
+  *Por qué:* así trabaja la persona, y confirma que el desarrollo orgánico
+  encaja con la software factory.
+
+### Tema 5 · Código y navegación (2026-12-20)
+
+- **Git y GitHub: solo ver.** Rama, cambios sin commitear, commits sin subir,
+  PR y checks, de un vistazo en la barra lateral y en cada tarea. Revisar
+  cambios como en IntelliJ: lista de archivos editados → abrir uno → saltar
+  de un cambio al siguiente. Sin commit, push ni pull desde la app.
+  *Por qué:* es lo que la persona usa hoy de su IDE; los commits los hacen los
+  agentes.
+- **Editor: Neovim, con LazyVim como punto de partida**, configurable (también
+  IntelliJ o Zed). Heavyweight no se vuelve editor.
+  *Por qué:* es lo más eficiente para navegar y editar desde la terminal, y la
+  persona quiere aprender a usarlo; LazyVim trae listos un árbol de archivos,
+  búsqueda difusa e integración con Git.
+- **Paleta de comandos con `⌘P` y buscar archivos con `⌘O`.**
+  *Por qué:* son los atajos a los que está acostumbrada la persona. Hoy
+  Heavyweight no usa ninguno de los dos; `⌘P` dejaría de llegar a los
+  programas de la terminal (se puede devolver en `[keys]`).
+- **Fuera:** «ir a la definición» y similares de un IDE dentro de
+  Heavyweight; para eso está Neovim.
+  *Por qué:* necesita un servidor de lenguaje por cada lenguaje y es pesado.
+- **Cambios del proyecto con el mismo visor:** no solo los de cada tarea,
+  también los de la carpeta principal del proyecto, como en IntelliJ.
+- **Ayudas para entender cambios en código existente:** mostrar en qué
+  función o método cae cada cambio (git ya lo entrega en el encabezado de cada
+  bloque: costo casi nulo) y resaltar lo que cambió dentro de una línea
+  (barato: se compara al dibujar, solo lo visible). Marcar el código que solo
+  se movió queda para después, solo si hace falta.
+  *Por qué:* en proyectos existentes que se mejoran con IA importa ver qué
+  método cambió o se refactorizó; pero no se agrega nada caro que no haga
+  falta.
+- **Neovim y LazyVim no vienen incluidos:** el diagnóstico detecta si están
+  instalados y ofrece instalarlos (por ejemplo, con Homebrew).
+  *Por qué:* así no hay que mantenerlos ni inflar la app.
+
+### Tema 6 · Atención (2026-12-20)
+
+- **Sin notificaciones de macOS:** se mantienen los avisos actuales (sonido
+  del sistema, rebote del ícono y número en el Dock). La persona va a buscar
+  qué atender.
+  *Por qué:* no le gustan los avisos en la esquina de la pantalla; prefiere
+  decidir ella cuándo mirar.
+- **Atajo «siguiente que necesita atención»:** salta a la tarea más urgente
+  según el orden que ya usa «Todas las tareas»; se resuelve y se vuelve a
+  pulsar.
+  *Por qué:* es la forma más rápida de vaciar la bandeja, y es barato porque
+  el orden ya existe.
+- **Descartado: marcar el riesgo de cada tarea.** La importancia de una tarea
+  ya la da el orden manual del backlog (tema 2).
+  *Por qué:* no hace falta por ahora.
+- **El número del Dock cuenta todo lo que necesita a la persona:** agente
+  esperando input, tarea para revisar y verificación o CI fallidos (hoy cuenta
+  solo los agentes que terminaron sin que se vieran).
+  *Por qué:* que ese número siempre signifique «hay algo para ti».
+- **CI de GitHub fallido, a la persona y al agente:** la persona lo ve en la
+  tarea y en el número del Dock; el agente recibe de forma automática el
+  resumen del error, con el mismo tope de 3 intentos del tema 3. Para notarlo
+  mientras nadie mira, la app deja a `gh` esperando que terminen los checks y
+  se entera cuando el proceso termina, sin timers propios.
+  *Por qué:* que el agente corrija mientras la persona no está; la
+  verificación local atrapa casi todo, pero el CI puede detectar lo que se
+  escapó en local.
+
+### Tema 7 · Agentes persistentes (2026-12-20)
+
+- **Sin daemon por ahora:** no se construye un proceso en segundo plano que
+  mantenga vivos los agentes con la app cerrada. Queda como idea (§7), solo si
+  algún día hace falta.
+  *Por qué:* a la persona no se le corta el trabajo; trabaja con la app
+  abierta y deja el equipo encendido. Era una idea traída de herdr, y es el
+  cambio más caro de la arquitectura.
+- **Reanudar mejor:** al reabrir la app, cada tarea se reconecta sola a las
+  conversaciones de sus agentes (con los ID de sesión del tema 2), de
+  cualquier agente que lo permita, no solo de Claude Code.
+- **Reiniciar en el momento justo:** al instalar una versión nueva, la app
+  avisa «actualización lista» y se reinicia sola cuando ningún agente está
+  trabajando; al volver, reanuda las conversaciones.
+  *Por qué:* resuelven lo que importa (no cortar a un agente a mitad de
+  trabajo) a una fracción del costo del daemon.
+- **El Mac no se duerme mientras haya agentes trabajando:** la app lo impide
+  con una sola llamada al sistema y lo libera cuando todos quedan en reposo,
+  sin timers.
+  *Por qué:* la persona deja el equipo encendido para que los agentes sigan
+  trabajando.
+
+### Tema 8 · Configuración (2026-12-20)
+
+- **Pantalla de configuración con secciones** a la izquierda (como la
+  Configuración del Sistema de macOS o la de IntelliJ), en lugar del modal de
+  `⌘,`, con controles de verdad: interruptores, listas desplegables y
+  formularios. Por debajo sigue escribiendo `config.toml` conservando los
+  comentarios; abrir el archivo queda para casos avanzados.
+- **Secciones:** Agentes (agente por defecto, perfiles y perfil por rol),
+  Tareas (worktree por defecto, carpeta de worktrees, rama base, intentos de
+  verificación, límite de tareas lanzadas por agentes), Proyectos (comandos de
+  verificación y diagnóstico), Editor, Apariencia, Avisos, Atajos y General.
+- **Atajos: solo verlos.** Se cambian en el archivo, como hoy; no se hace un
+  editor de atajos.
+  *Por qué:* es lo más caro de la configuración y no hace falta por ahora.
+- **Límite de tareas lanzadas por agentes, opcional:** por defecto no hay
+  límite; si la persona pone un número (por ejemplo, 5), se respeta.
+  *Por qué:* coherente con el tema 4: las 5 tareas son una referencia, no un
+  freno.
+
+### Tema 9 · Roles de la fábrica (2026-12-20)
+
+- **Dos niveles de agentes.**
+  - *Nivel fábrica (Heavyweight):* tareas, cada una con su agente de la
+    tarea. La app lanza los roles en momentos fijos: refinador (antes de
+    lanzar), agente de la tarea (en el worktree) y revisor (después de la
+    verificación); encima, opcional, el orquestador que maneja varias tareas.
+    Cada rol usa un perfil (agente + modelo).
+  - *Nivel equipo (dentro del agente):* el agente principal reparte trabajo
+    en sus propios subagentes (desarrollo, documentación, QA). Eso se
+    configura en la herramienta del agente (por ejemplo, los subagentes de
+    Claude Code); Heavyweight solo los muestra.
+  - *Regla para elegir:* una parte del mismo cambio va a un subagente (mismo
+    worktree, misma conversación); un cambio independiente, con su propio PR,
+    va a una tarea nueva (`hw task new`).
+- **Lo que la persona llamaba «orquestador» es el agente de la tarea:** el
+  agente con quien conversa (por ejemplo, Claude Opus en esfuerzo alto), que
+  no programa: planifica el cambio, lo reparte en sus subagentes, revisa lo
+  que le entregan, commitea y abre el PR.
+- **El orquestador de la fábrica es opcional y va un nivel más arriba:** no
+  trabaja dentro de una tarea, sino que maneja varias (crea, lanza, espera y
+  resume). Sin él, ese papel lo hace la persona, como hoy; hace falta para el
+  nivel 2 (avanzar un plan con varias tareas).
+- **La persona puede hablar con el agente de cada tarea en cualquier
+  momento:** entra a la tarea y le escribe, aunque la haya lanzado el
+  orquestador. Lo que afecta a una tarea se le dice a su agente; lo que afecta
+  a varias tareas o al plan, al orquestador. Las pruebas de concepto se
+  iteran en la misma conversación de la tarea.
+  *Por qué:* es la forma orgánica de trabajar del tema 4; nada queda
+  escondido detrás del orquestador.
+- **QA y documentación son subagentes del agente de la tarea;** la fábrica
+  solo agrega la verificación por comandos.
+- **Perfiles iniciales, cambiables por tarea:** orquestador, refinador y
+  agente de la tarea con un modelo fuerte en esfuerzo alto (por ejemplo,
+  Claude Opus); subagentes con modelos rápidos en esfuerzo medio (Gemini Neon
+  u Opus); revisor con un modelo distinto del que programó (por ejemplo,
+  Gemini Hydrogen o Codex). En una tarea fácil se puede elegir un perfil más
+  liviano. Los perfiles de los roles se configuran en Heavyweight; los
+  subagentes, en la herramienta de cada agente (Heavyweight solo los muestra).
+- **Coincide con patrones conocidos:** el agente de la tarea con sus
+  subagentes es el patrón *orchestrator-workers* (también llamado *lead agent*
+  con *subagents*); el ciclo de verificación, corrección y revisor es el
+  patrón *evaluator-optimizer*.
+- **Nombres:** «agente de la tarea» (con sus subagentes) y «orquestador» (el
+  que maneja varias tareas), los mismos que ya usa ORQUESTADOR.md.
+  «Implementador» no se usa.
+  *Por qué:* en la práctica «implementador» nombra a quien escribe el código,
+  que aquí es el subagente de desarrollo; y así no cambian los nombres de la
+  documentación.
+
+### Respuestas rápidas previas (2026-12-20)
+
+Se tomaron con preguntas cerradas antes de la conversación; cada una se revisó
+después en su tema:
+
+- **Código:** visor nativo de solo lectura (archivos, búsqueda de archivos,
+  búsqueda en el código, Git) y Neovim para editar. Heavyweight no será un
+  editor. (Tema 5, donde además `⌘O` quedó para buscar archivos y `⌘P` para la
+  paleta)
+- **Agentes persistentes:** épica final, activable y apagada por defecto, con
+  una prueba de concepto antes. Revisado en el tema 7: sin daemon por ahora.
+- **Otros agentes:** además de Claude Code, Antigravity CLI, Pi, Codex y
+  OpenCode, con agente y modelo elegibles por tarea. Reforzado en el tema 1.
+  (Tema 4)
+- **Planes en la app:** Markdown en el repo, sin base de datos; una pieza queda
+  hecha al mergear su PR. Confirmado en el tema 2, solo para iniciativas
+  grandes.
+
+## 7. Ideas
+
+Sin épica todavía. Pasan a una épica cuando se decidan.
+
+- Renombre y logo: aparcado, se retoma después.
+- Agentes persistentes con un daemon: solo si algún día se pierde trabajo al reiniciar (tema 7).
+- Marcar en el visor el código que solo se movió (tema 5).
+- Pieza de prueba y avance por lotes en el orquestador (tema 4).
+- Editor de atajos dentro de la configuración (tema 8).
+- Grupos de proyectos: abrir una carpeta cuyas subcarpetas son proyectos (pedido antes de esta conversación).
+- Inspector de lo que tiene cargado cada agente: skills, hooks, subagentes y MCP, sin mostrar tokens (pedido antes de esta conversación).
+- Revisar con el mismo visor un PR que no es una tarea.
+- Vista kanban como otra forma de la lista de tareas.
+- Worktrees: copiar archivos ignorados elegidos (`.env`), mostrar su uso de disco, limpiar huérfanos y evitar aceptar la confianza de carpeta de Claude Code en cada uno.
+- Correr comandos del proyecto (por ejemplo, levantar la app) desde la paleta.
+- Uso de tokens o costo por tarea, si los agentes lo exponen (capa 8).
+- Modelos locales como agente de una tarea (vía OpenCode o Pi).
+- Varias ventanas.
+
+## 8. Bitácora
+
+- 2026-12-20: se acuerda el plan en una conversación de 10 temas (§6). La
+  primera propuesta, con 12 épicas detalladas desde el inicio, se reemplaza por
+  este plan orgánico. E0 resume lo hecho hasta `25a6389`.
