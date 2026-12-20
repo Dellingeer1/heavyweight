@@ -45,7 +45,11 @@ impl ResumeInfo {
 }
 
 /// Arma el comando para reanudar el chat descrito por `info`.
-pub fn command(info: &ResumeInfo, instructions: Option<&str>) -> Option<String> {
+pub fn command(
+    info: &ResumeInfo,
+    instructions: Option<&str>,
+    allowed_tools: &[&str],
+) -> Option<String> {
     if info.agent != "claude" || !is_session_id(&info.session) {
         return None;
     }
@@ -53,6 +57,7 @@ pub fn command(info: &ResumeInfo, instructions: Option<&str>) -> Option<String> 
     if let Some(inst) = instructions
         && !inst.trim().is_empty()
     {
+        crate::git::push_allowed_tools(&mut cmd, allowed_tools);
         cmd.push_str(" --append-system-prompt ");
         cmd.push_str(&crate::git::shell_quote(inst));
     }
@@ -102,18 +107,28 @@ mod tests {
     fn arma_comando_de_reanudacion() {
         let info = ResumeInfo::new("claude", VALID_ID, PathBuf::from("/tmp/proyecto")).unwrap();
         assert_eq!(
-            command(&info, None).as_deref(),
+            command(&info, None, &[]).as_deref(),
             Some("claude --resume 550e8400-e29b-41d4-a716-446655440000")
         );
         assert_eq!(
-            command(&info, Some("")).as_deref(),
+            command(&info, Some(""), &[]).as_deref(),
             Some("claude --resume 550e8400-e29b-41d4-a716-446655440000")
         );
         assert_eq!(
-            command(&info, Some("Usa 'hw task done'\nal terminar")).as_deref(),
+            command(&info, Some("Usa 'hw task done'\nal terminar"), &[]).as_deref(),
             Some(
                 "claude --resume 550e8400-e29b-41d4-a716-446655440000 --append-system-prompt 'Usa '\\''hw task done'\\''\nal terminar'"
             )
+        );
+        assert_eq!(
+            command(&info, Some("Regla"), &["Bash(hw task pr:*)"]).as_deref(),
+            Some(
+                "claude --resume 550e8400-e29b-41d4-a716-446655440000 --allowedTools 'Bash(hw task pr:*)' --append-system-prompt 'Regla'"
+            )
+        );
+        assert_eq!(
+            command(&info, None, &["Bash(hw task pr:*)"]).as_deref(),
+            Some("claude --resume 550e8400-e29b-41d4-a716-446655440000")
         );
 
         let otro_agente = ResumeInfo {
@@ -121,15 +136,15 @@ mod tests {
             session: VALID_ID.into(),
             cwd: PathBuf::from("/tmp/proyecto"),
         };
-        assert_eq!(command(&otro_agente, None), None);
-        assert_eq!(command(&otro_agente, Some("Regla")), None);
+        assert_eq!(command(&otro_agente, None, &[]), None);
+        assert_eq!(command(&otro_agente, Some("Regla"), &[]), None);
 
         let id_invalido = ResumeInfo {
             agent: "claude".into(),
             session: "abc; rm -rf /".into(),
             cwd: PathBuf::from("/tmp/proyecto"),
         };
-        assert_eq!(command(&id_invalido, None), None);
-        assert_eq!(command(&id_invalido, Some("Regla")), None);
+        assert_eq!(command(&id_invalido, None, &[]), None);
+        assert_eq!(command(&id_invalido, Some("Regla"), &[]), None);
     }
 }

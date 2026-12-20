@@ -549,11 +549,13 @@ vuelve a trabajar por un mensaje nuevo (incluidos los comentarios enviados desde
 el visor) o al terminar la tarea; responder un permiso en el mismo turno no la
 quita. El resumen se conserva siempre.
 
-La primera vez, Claude Code puede pedir permiso para ejecutar `hw task …`
-(Heavyweight no lo preautoriza): puedes aceptarlo desde el propio aviso o
-agregar las reglas `Bash(hw task pr:*)` y `Bash(hw task done:*)` a sus
-permisos. Aprobar el PR, quitar el borrador y mergear siguen siendo acciones
-tuyas (desde la app con `M` o en GitHub).
+Heavyweight preautoriza con `--allowedTools` los comandos `hw task pr`, `done`,
+`list`, `show` y `wait` solo en los agentes que lanza o reanuda dentro de una
+tarea (sin tocar `~/.claude/settings.json`); `hw task new` sigue pidiendo
+permiso porque delega trabajo en otros agentes. Si prefieres que también pida
+permiso para esos comandos, pon `[tasks] allow_task_commands = false`. Aprobar
+el PR, quitar el borrador y mergear siguen siendo acciones tuyas (desde la app
+con `M` o en GitHub).
 
 ### Delegar en otros agentes
 
@@ -684,6 +686,9 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   - `max_agent_tasks = 3`: máximo de tareas abiertas lanzadas por agentes con
     `hw task new --launch` (incluidas las que se están preparando); `0` impide
     lanzar.
+  - `allow_task_commands = true`: preautoriza con `--allowedTools` en Claude
+    Code `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
+    reanudar una tarea (`hw task new` sigue pidiendo permiso).
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan

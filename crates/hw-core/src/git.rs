@@ -182,10 +182,34 @@ pub fn task_instructions(own_branch: bool) -> &'static str {
     }
 }
 
+pub const TASK_ALLOWED_TOOLS: &[&str] = &[
+    "Bash(hw task pr:*)",
+    "Bash(hw task done:*)",
+    "Bash(hw task list:*)",
+    "Bash(hw task show:*)",
+    "Bash(hw task wait:*)",
+];
+
+pub fn task_allowed_tools(enabled: bool) -> &'static [&'static str] {
+    if enabled { TASK_ALLOWED_TOOLS } else { &[] }
+}
+
+pub fn push_allowed_tools(cmd: &mut String, tools: &[&str]) {
+    if tools.is_empty() {
+        return;
+    }
+    cmd.push_str(" --allowedTools");
+    for tool in tools {
+        cmd.push(' ');
+        cmd.push_str(&shell_quote(tool));
+    }
+}
+
 pub fn agent_command(
     agent: &str,
     extra_args: &str,
     instructions: Option<&str>,
+    allowed_tools: &[&str],
     prompt: Option<&str>,
 ) -> Option<String> {
     if agent != "claude" {
@@ -195,6 +219,7 @@ pub fn agent_command(
     if let Some(inst) = instructions
         && !inst.trim().is_empty()
     {
+        push_allowed_tools(&mut cmd, allowed_tools);
         cmd.push_str(" --append-system-prompt ");
         cmd.push_str(&shell_quote(inst));
     }
@@ -774,11 +799,11 @@ mod tests {
     #[test]
     fn agent_command_soporta_claude_y_cita_prompt() {
         assert_eq!(
-            agent_command("claude", "--model opus", None, Some("Arreglar bug")),
+            agent_command("claude", "--model opus", None, &[], Some("Arreglar bug")),
             Some("claude --model opus 'Arreglar bug'".into())
         );
         assert_eq!(
-            agent_command("claude", "", None, Some("Arreglar bug")),
+            agent_command("claude", "", None, &[], Some("Arreglar bug")),
             Some("claude 'Arreglar bug'".into())
         );
         assert_eq!(
@@ -786,20 +811,21 @@ mod tests {
                 "claude",
                 "   ",
                 None,
+                &[],
                 Some("it's $(rm -rf /); echo ok\nlinea 2")
             ),
             Some("claude 'it'\\''s $(rm -rf /); echo ok\nlinea 2'".into())
         );
         assert_eq!(
-            agent_command("claude", "--model opus", None, None),
+            agent_command("claude", "--model opus", None, &[], None),
             Some("claude --model opus".into())
         );
         assert_eq!(
-            agent_command("claude", "", None, None),
+            agent_command("claude", "", None, &[], None),
             Some("claude".into())
         );
         assert_eq!(
-            agent_command("claude", "", Some(""), Some("Arreglar bug")),
+            agent_command("claude", "", Some(""), &[], Some("Arreglar bug")),
             Some("claude 'Arreglar bug'".into())
         );
         assert_eq!(
@@ -807,6 +833,7 @@ mod tests {
                 "claude",
                 "--model opus",
                 Some("Regla 'uno'\nRegla dos"),
+                &[],
                 Some("Arreglar bug")
             ),
             Some(
@@ -815,14 +842,62 @@ mod tests {
             )
         );
         assert_eq!(
-            agent_command("claude", "", Some("Solo instrucciones"), None),
+            agent_command("claude", "", Some("Solo instrucciones"), &[], None),
             Some("claude --append-system-prompt 'Solo instrucciones'".into())
         );
         assert_eq!(
-            agent_command("codex", "--model o3", Some("Regla"), Some("hola")),
+            agent_command("codex", "--model o3", Some("Regla"), &[], Some("hola")),
             None
         );
-        assert_eq!(agent_command("", "", None, None), None);
+        assert_eq!(agent_command("", "", None, &[], None), None);
+    }
+
+    #[test]
+    fn agent_command_preautoriza_comandos_de_tarea_solo_con_instrucciones() {
+        let rules = &["Bash(hw task pr:*)", "Bash(hw task done:*)"];
+        assert_eq!(
+            agent_command(
+                "claude",
+                "--model opus",
+                Some("Regla"),
+                rules,
+                Some("Arreglar bug")
+            ),
+            Some(
+                "claude --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' --append-system-prompt 'Regla' --model opus 'Arreglar bug'"
+                    .into()
+            )
+        );
+        assert_eq!(
+            agent_command("claude", "--model opus", None, rules, Some("Arreglar bug")),
+            Some("claude --model opus 'Arreglar bug'".into())
+        );
+        assert_eq!(
+            agent_command(
+                "claude",
+                "--model opus",
+                Some("   "),
+                rules,
+                Some("Arreglar bug")
+            ),
+            Some("claude --model opus 'Arreglar bug'".into())
+        );
+        assert_eq!(
+            agent_command(
+                "codex",
+                "--model o3",
+                Some("Regla"),
+                rules,
+                Some("Arreglar bug")
+            ),
+            None
+        );
+
+        let enabled = task_allowed_tools(true);
+        assert!(enabled.contains(&"Bash(hw task pr:*)"));
+        assert!(enabled.contains(&"Bash(hw task done:*)"));
+        assert!(!enabled.iter().any(|r| r.contains("hw task new")));
+        assert!(task_allowed_tools(false).is_empty());
     }
 
     #[test]

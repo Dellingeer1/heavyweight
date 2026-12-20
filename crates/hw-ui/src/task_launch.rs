@@ -381,6 +381,7 @@ impl App {
             &self.config.tasks.agent,
             &self.config.tasks.agent_args,
             Some(git::task_instructions(use_worktree)),
+            git::task_allowed_tools(self.config.tasks.allow_task_commands),
             None,
         ) {
             Some(cmd) => self.launches.set_first_command(pane, cmd),
@@ -637,6 +638,7 @@ impl App {
             &self.config.tasks.agent,
             &self.config.tasks.agent_args,
             Some(git::task_instructions(use_worktree)),
+            git::task_allowed_tools(self.config.tasks.allow_task_commands),
             prompt.as_deref(),
         ) {
             Some(cmd) => {
@@ -691,6 +693,7 @@ impl App {
                 &self.config.tasks.agent,
                 &self.config.tasks.agent_args,
                 Some(git::task_instructions(use_worktree)),
+                git::task_allowed_tools(self.config.tasks.allow_task_commands),
                 None,
             ) {
                 Some(cmd) => {

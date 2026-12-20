@@ -101,6 +101,7 @@ impl App {
             let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
             git::task_instructions(use_worktree)
         });
+        let allow_task_commands = self.config.tasks.allow_task_commands;
         let (cwd, resume_command) = if self.config.resume_agents
             && let Some(meta) = self.session.pane_meta_mut(pane)
             && let Some(r) = meta.resume.take()
@@ -108,7 +109,11 @@ impl App {
             let fallback = meta.cwd.clone();
             self.schedule_save();
             if r.cwd.is_dir()
-                && let Some(cmd) = hw_core::resume::command(&r, resume_instructions)
+                && let Some(cmd) = hw_core::resume::command(
+                    &r,
+                    resume_instructions,
+                    git::task_allowed_tools(allow_task_commands),
+                )
             {
                 (r.cwd, Some(cmd))
             } else {

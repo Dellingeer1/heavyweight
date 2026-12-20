@@ -39,6 +39,7 @@ pub struct TasksConfig {
     pub base: String,
     pub remote: String,
     pub max_agent_tasks: usize,
+    pub allow_task_commands: bool,
 }
 
 impl Default for TasksConfig {
@@ -51,6 +52,7 @@ impl Default for TasksConfig {
             base: "origin/main".into(),
             remote: "origin".into(),
             max_agent_tasks: 3,
+            allow_task_commands: true,
         }
     }
 }
@@ -224,6 +226,7 @@ worktrees_dir = "~/heavyweight-worktrees"  # ~ se expande al directorio personal
 base = "origin/main"                       # rama base del worktree; el fetch usa su remoto
 remote = "origin"                          # remoto para el push del PR y para detectar GitHub
 max_agent_tasks = 3                        # tareas abiertas que pueden lanzar los agentes con «hw task new»
+allow_task_commands = true                 # los agentes de las tareas usan hw task pr, done, list, show y wait sin pedir permiso
 "##;
 }
 
@@ -411,6 +414,7 @@ mod tests {
         assert_eq!(c.tasks.base, "origin/main");
         assert_eq!(c.tasks.remote, "origin");
         assert_eq!(c.tasks.max_agent_tasks, 3);
+        assert!(c.tasks.allow_task_commands);
     }
 
     #[test]
@@ -426,6 +430,7 @@ mod tests {
         assert_eq!(parcial.tasks.base, "origin/develop");
         assert_eq!(parcial.tasks.remote, "upstream");
         assert_eq!(parcial.tasks.max_agent_tasks, 3);
+        assert!(parcial.tasks.allow_task_commands);
 
         let home = Path::new("/Users/tester");
         assert_eq!(
@@ -461,6 +466,15 @@ mod tests {
     fn tasks_config_acepta_max_agent_tasks_cero() {
         let c = Config::parse("[tasks]\nmax_agent_tasks = 0").unwrap();
         assert_eq!(c.tasks.max_agent_tasks, 0);
+    }
+
+    #[test]
+    fn tasks_config_permite_apagar_comandos_de_tarea() {
+        let c = Config::parse("[tasks]\nallow_task_commands = false").unwrap();
+        assert!(!c.tasks.allow_task_commands);
+        assert_eq!(c.tasks.agent, "claude");
+        assert_eq!(c.tasks.max_agent_tasks, 3);
+        assert!(c.tasks.worktree);
     }
 
     #[test]

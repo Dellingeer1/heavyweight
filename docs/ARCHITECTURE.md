@@ -753,9 +753,18 @@ que no estás mirando queda en verde y suma al badge del Dock hasta que lo ves.
 
 Para las tareas, Claude Code recibe con `--append-system-prompt` las
 instrucciones de cierre (`git::task_instructions`, antes de `agent_args` en
-`git::agent_command`, y también al reanudar en `hw_core::resume::command`). Al
-ejecutar `hw task done`, la tarea marca `ready = Some(now)` y guarda el resumen
-en `summary` (hasta `MAX_SUMMARY_CHARS`, 2000 caracteres). En `App::agent_changed`
+`git::agent_command`, y también al reanudar en `hw_core::resume::command`).
+Las llamadas desde `hw-ui/src/task_launch.rs` y `hw-ui/src/panes.rs` pasan
+`git::task_allowed_tools(config.tasks.allow_task_commands)`
+(`TASK_ALLOWED_TOOLS`: `Bash(hw task pr:*)`, `done`, `list`, `show` y `wait`,
+sin `new`; `allow_task_commands` es `true` por defecto y se apaga en `[tasks]`),
+y `git::agent_command` y `hw_core::resume::command` agregan esas reglas con
+`git::push_allowed_tools` solo cuando también agregan instrucciones no vacías.
+Van justo antes de `--append-system-prompt` porque `--allowedTools` acepta
+varios valores y, sin una opción detrás, se tragaría el siguiente argumento
+(por ejemplo, el prompt). Al ejecutar `hw task done`, la tarea marca
+`ready = Some(now)` y guarda el resumen en `summary` (hasta
+`MAX_SUMMARY_CHARS`, 2000 caracteres). En `App::agent_changed`
 (`hw-ui/src/panes.rs`), la marca se quita con `Task::clear_ready` solo cuando el
 agente de la tab principal (`clears_ready`: `task.main_tab` o cualquier tab si
 `main_tab` es `None`) pasa de `AgentState::Idle` a `AgentState::Working`

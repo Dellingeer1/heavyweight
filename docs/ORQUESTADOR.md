@@ -181,11 +181,14 @@ reglas de compatibilidad de [AGENTS.md](../AGENTS.md).
 de cierre (`git::task_instructions`) se pasan con `--append-system-prompt`
 antes de `agent_args` al lanzar, relanzar o reanudar (`hw_core::resume::command`)
 una tarea (sin rama propia solo se menciona `hw task done`; si ya usas
-`--append-system-prompt` en `agent_args`, gana el tuyo); Heavyweight no
-preautoriza `hw task …` en Claude Code (la primera vez puede pedir permiso o
-permitirse con `Bash(hw task pr:*)` y `Bash(hw task done:*)`); si la tarea ya
-tiene PR, `hw task pr` solo sube los commits nuevos; y si `gh pr create --draft`
-falla (por ejemplo, si el repositorio no admite borradores) o el remoto no es de
+`--append-system-prompt` en `agent_args`, gana el tuyo); desde el 2026-12-20
+(E2.3 de [docs/PLAN.md](PLAN.md)), al lanzar, relanzar o reanudar con
+instrucciones, Heavyweight preautoriza con `--allowedTools` (antes de
+`--append-system-prompt`, sin tocar `~/.claude/settings.json`) `hw task pr`,
+`done`, `list`, `show` y `wait` (`hw task new` sigue pidiendo permiso y la
+preautorización se apaga con `[tasks] allow_task_commands = false`); si la
+tarea ya tiene PR, `hw task pr` solo sube los commits nuevos; y si `gh pr create --draft` falla
+(por ejemplo, si el repositorio no admite borradores) o el remoto no es de
 GitHub, la rama queda subida, no se abre el navegador ni se crea un PR normal y
 responde con error al agente (`hw task pr` acepta también `--body-file` y
 `--pane`). La marca «para revisar» se quita al pasar el agente de la tab
@@ -320,6 +323,10 @@ sintaxis, otros agentes además de Claude Code y selector de modelo por tarea.
   (2026-12-16):** si se rechaza, `hw task pr` devuelve error y no abre un PR
   normal.
 - Que `hw` esté en el `PATH` de los agentes (**resuelto en permisos
-  (2026-12-16):** Heavyweight no lo preautoriza; Claude Code pide permiso la
-  primera vez y puede habilitarse con `Bash(hw task pr:*)` y
-  `Bash(hw task done:*)`).
+  (2026-12-20, E2.3):** Heavyweight preautoriza con `--allowedTools` en los
+  agentes que lanza o reanuda dentro de una tarea `hw task pr`, `done`, `list`,
+  `show` y `wait` —`hw task new` sigue pidiendo permiso y no se toca
+  `~/.claude/settings.json`—; se apaga con `[tasks] allow_task_commands = false`.
+  Comprobado el 2026-12-20 con Claude Code 2.1.353 en modo `manual`: `hw task pr`
+  y `hw task done` corren sin aviso con la opción encendida, piden permiso si se
+  apaga y el comando al reanudar lleva las mismas reglas).
