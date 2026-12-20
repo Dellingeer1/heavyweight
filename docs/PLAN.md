@@ -1,6 +1,7 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-20): plan acordado en conversación. **Siguiente: E2.1.**
+Estado (2026-12-20): plan acordado en conversación y diseño de E2 acordado.
+**Siguiente: E2.3**, luego E2.2, E2.1 como tarea real (cierra E2.5) y E2.4.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -160,13 +161,15 @@ no es una épica propia: se hace dentro de la primera épica que la necesite.
 
 ### E2 · Cerrar lo abierto
 
-Lo que quedó pendiente en TAREAS.md §8 y ORQUESTADOR.md §10.
+Lo que quedó pendiente en TAREAS.md §8 y ORQUESTADOR.md §10. Diseño acordado
+el 2026-12-20 (§6, «E2 · Cerrar lo abierto»). Orden: E2.3, E2.2, E2.1 como
+tarea real (cierra E2.5) y E2.4 al final.
 
-- [ ] **E2.1** El título de la tarea en la barra de tabs abre su ficha (descripción, rama, worktree, PR), o deja de parecer una pestaña
-- [ ] **E2.2** Dentro de una tarea, la ruta de la derecha de la barra muestra su worktree y no la raíz del proyecto
-- [ ] **E2.3** Decidir si `hw integration install claude` ofrece preautorizar `Bash(hw task pr:*)` y `Bash(hw task done:*)`
-- [ ] **E2.4** Probar con agentes reales lo que quedó sin probar: el prompt inicial tras aceptar la pantalla de confianza de Claude Code, lanzar sin worktree, `⌘←`/`⌘→` con Claude enfocado, pegado e IME en la descripción, reanudar la tab principal de una tarea
-- [ ] **E2.5** Ciclo completo en una tarea real: crear, PR en borrador, revisar con comentarios, corrección del agente, aprobar y mergear sin salir de la app
+- [ ] **E2.1** Ficha de la tarea como pestaña: el título de la tarea pasa a ser la primera pestaña de la barra; con clic, `⌘I` o su hint `f`, el área principal muestra la ficha que ya existe para las tareas sin tabs (descripción, resumen, rama, worktree, PR y botones) en lugar de la terminal; cualquier tab, `⌘1`…`⌘9` o Esc vuelve a la terminal. Estado transitorio, fuera de `tasks.json` y del historial `⌘←`/`⌘→`
+- [ ] **E2.2** Dentro de una tarea con worktree, la ruta de la derecha de la barra muestra el worktree (en la tarea principal o sin worktree, la raíz del proyecto), recortada por el inicio y con la ruta completa en el tooltip
+- [ ] **E2.3** Los agentes que Heavyweight lanza o reanuda en una tarea reciben `--allowedTools` con `hw task pr`, `done`, `list`, `show` y `wait`; `hw task new` sigue pidiendo permiso. Opción `[tasks] allow_task_commands`, encendida por defecto. No se toca `~/.claude/settings.json`. Se prueba con Claude real antes de instalarla
+- [ ] **E2.4** Bloque nuevo de `docs/TEST_PLAN.md`, que corre `gemini-qa` con `hw-test.sh` y Claude real: prompt inicial tras la pantalla de confianza, lanzar sin worktree, `⌘←`/`⌘→` con Claude enfocado, reanudar la tab principal, pegado de varias líneas y teclas muertas en la descripción (salvo que la persona confirme que ya escribe tildes sin problemas), la preautorización (E2.3), la ficha (E2.1) y `git worktree add`/`fetch` en un repo grande sintético sin bloquear la UI. Descartados: la composición IME y la revisión visual de colores, toasts y etiquetas (§6)
+- [ ] **E2.5** Ciclo completo en una tarea real: E2.1 se hace como tarea de Heavyweight; la persona la crea con la descripción que prepara el agente de esta sesión, su agente abre el PR en borrador, la persona revisa con comentarios, el agente corrige, y se aprueba y mergea sin salir de la app
 
 ## 5. Arquitectura en breve
 
@@ -559,6 +562,43 @@ después en su tema:
 - **Planes en la app:** Markdown en el repo, sin base de datos; una pieza queda
   hecha al mergear su PR. Confirmado en el tema 2, solo para iniciativas
   grandes.
+
+### E2 · Cerrar lo abierto (2026-12-20)
+
+- **Ficha de la tarea como pestaña (E2.1):** el título de la tarea en la barra
+  deja de ser texto sin acción y pasa a ser una pestaña que muestra la ficha
+  que ya existe para las tareas sin tabs, con la ruta del worktree agregada.
+  No entra al historial `⌘←`/`⌘→`, igual que cambiar de tab. Se descartó
+  dejarlo como migas sin acción.
+  *Por qué:* el título parecía una pestaña que no respondía; además, releer la
+  descripción o el resumen a mitad del trabajo es útil y sale casi gratis
+  (reutiliza la ficha, sin timers ni datos nuevos).
+- **Preautorizar `hw task` solo en los agentes que lanza Heavyweight (E2.3):**
+  cambia la decisión del 2026-12-16 de no preautorizar. Se hace con
+  `--allowedTools` al lanzar y al reanudar, no editando
+  `~/.claude/settings.json`; fuera de Heavyweight, Claude sigue pidiendo
+  permiso. Entran `pr`, `done`, `list`, `show` y `wait`; `hw task new` queda
+  fuera. Se apaga con `[tasks] allow_task_commands`; en E3 pasa a la pantalla
+  de configuración y en E4 al manifest de cada agente.
+  *Por qué:* sin el permiso, el agente termina y espera un «sí» para abrir el
+  PR, así que la tarea no llega a «para revisar» mientras la persona no está.
+  Lo autorizado solo propone (subir la rama y abrir un PR en borrador); aprobar
+  y mergear sigue siendo de la persona. `hw task new` es delegar, uno de los
+  frenos del orquestador.
+  *Condición:* probarla con Claude real antes de instalarla, porque
+  `--allowedTools` acepta varios valores seguidos y podría tragarse el prompt
+  inicial.
+- **Alcance de las pruebas de E2.4:** las corre `gemini-qa` con Claude real.
+  Se descartan la composición IME, que la persona no usa, y la revisión visual
+  de colores, toasts y etiquetas de las filas, que ve a diario.
+  *Por qué:* la persona no hace pruebas manuales, y lo descartado no compensa
+  su costo.
+- **E2.5 con trabajo real:** el ciclo completo se prueba haciendo E2.1 como
+  tarea de Heavyweight. La persona la crea con la descripción que prepara el
+  agente de esta sesión, así que no hace falta autorizar `hw` contra su
+  instancia.
+  *Por qué:* el ciclo se prueba con trabajo real, incluida la parte que le
+  toca a la persona.
 
 ## 7. Ideas
 
