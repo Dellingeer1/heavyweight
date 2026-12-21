@@ -644,6 +644,13 @@ impl App {
             Some(Hit::TaskOpenLink(id)) => self.open_task_link(id),
             Some(Hit::TaskMerge(id)) => self.request_merge(id, REPEAT_CLICK),
             Some(Hit::TaskReview(id)) => self.open_review(id),
+            Some(Hit::TaskCard(_)) => {
+                if let Some(ws) = self.session.active_workspace_mut()
+                    && ws.open_task_card()
+                {
+                    self.after_layout_change();
+                }
+            }
             Some(Hit::TaskListMode) => self.toggle_finished_tasks(),
             Some(Hit::BackToList) => self.toggle_task_list(),
             Some(Hit::Dashboard) => self.open_dashboard(),

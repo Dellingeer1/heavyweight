@@ -51,11 +51,13 @@ un tema:
   texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) → visor
   de cambios (`session.review`, vía `review_input`) → lista de tareas
   (`task_list`, cuando `in_task_list()`, es decir, vista global o proyecto en
-  `WorkspaceView::List`) → pantalla de tarea sin tabs (`empty_task_view` /
-  `task_detail_input`, donde `decide_task_detail_action` y `task_detail_key`
-  lanzan con o sin prompt en una tarea pendiente, abren el agente sin prompt con
-  `a` en una lanzada sin tabs —`l` no hace nada ahí—, relanzan con `l` si falta
-  el worktree, abren el visor con `v` y descartan el resto) → `agent_keys` →
+  `WorkspaceView::List`) → pantalla de tarea sin tabs o con la ficha abierta
+  (`empty_task_view` / `task_detail_input`, donde `decide_task_detail_action` y
+  `task_detail_key` lanzan con o sin prompt en una tarea pendiente, abren el
+  agente sin prompt con `a` en una lanzada sin tabs —`l` no hace nada ahí—,
+  relanzan con `l` si falta el worktree, abren el visor con `v` y descartan el
+  resto; si la ficha está abierta sobre tabs con `Workspace::showing_task_card`,
+  `Esc` la cierra vía `DetailKey::Close` y `l`/`a` no actúan) → `agent_keys` →
   pane. `hw key` y `hw type` encolan su entrada (`PendingInput`) y siguen el
   mismo orden tras atender el socket, salvo que nunca llegan a `agent_keys` ni
   al pane.
@@ -869,7 +871,7 @@ Las tareas y la vista activa de cada proyecto se guardan aparte en
 `~/.config/heavyweight/tasks.json` (`paths::tasks_file()`,
 `persist::{load_tasks, save_tasks}`, también con escritura atómica tmp +
 `sync_data` + rename junto a `session.json`), porque `Workspace.tasks`,
-`Workspace.view`, `Session.dashboard`, `Session.review` y
+`Workspace.view`, `Workspace.task_card`, `Session.dashboard`, `Session.review` y
 `Session.detached_tasks` llevan `#[serde(skip)]`: así una versión anterior que
 lea y reescriba `session.json` no borra las tareas, y la vista global
 (`dashboard`, alternada con `Session::toggle_dashboard` y desactivada por
@@ -882,9 +884,9 @@ persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `summary` (`Option<String>`), `by_agent` (`bool`, con
 `#[serde(default, skip_serializing_if = "std::ops::Not::not")]`) y `link`
 (`Option<String>`, todos opcionales con `#[serde(default)]`, de modo que una
-versión anterior sigue leyendo `tasks.json`). Mientras `dashboard`
-o `review` están activas, `Session::active_tab()` devuelve `None`, así que
-ningún pane se lanza ni recibe teclas. Al arrancar (`Session::attach_tasks`), cada
+versión anterior sigue leyendo `tasks.json`). Mientras `dashboard`,
+`review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve
+`None`, así que ningún pane se lanza ni recibe teclas. Al arrancar (`Session::attach_tasks`), cada
 entrada se asocia por `WorkspaceId` o,
 si no coincide, por la raíz del proyecto (`root`); si dos entradas apuntan al
 mismo proyecto se concatenan sus tareas conservando la vista de la primera. Las

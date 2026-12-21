@@ -67,6 +67,8 @@ pub struct Workspace {
     pub view: WorkspaceView,
     #[serde(skip)]
     pub prev_view: WorkspaceView,
+    #[serde(skip)]
+    pub task_card: bool,
 }
 
 impl Workspace {
@@ -113,11 +115,49 @@ impl Workspace {
         }
     }
 
+    pub fn open_task_card(&mut self) -> bool {
+        let WorkspaceView::Task(id) = self.view else {
+            return false;
+        };
+        if self.task_card {
+            return false;
+        }
+        let has_tabs = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .is_some_and(|t| !t.tabs.is_empty());
+        if !has_tabs {
+            return false;
+        }
+        self.task_card = true;
+        true
+    }
+
+    pub fn close_task_card(&mut self) -> bool {
+        if !self.task_card {
+            return false;
+        }
+        self.task_card = false;
+        true
+    }
+
+    pub fn showing_task_card(&self) -> Option<TaskId> {
+        if !self.task_card {
+            return None;
+        }
+        match self.view {
+            WorkspaceView::Task(id) => Some(id),
+            WorkspaceView::Principal | WorkspaceView::List => None,
+        }
+    }
+
     pub fn set_current_active(&mut self, i: usize) -> bool {
         match self.view {
             WorkspaceView::Principal => {
                 if i < self.tabs.len() {
                     self.active_tab = i;
+                    self.task_card = false;
                     true
                 } else {
                     false
@@ -129,6 +169,7 @@ impl Workspace {
                 };
                 if i < task.tabs.len() {
                     task.active_tab = i;
+                    self.task_card = false;
                     true
                 } else {
                     false
@@ -294,18 +335,32 @@ impl Session {
         self.workspaces.get_mut(self.active)
     }
 
+    fn clear_task_cards(&mut self) {
+        for w in &mut self.workspaces {
+            w.task_card = false;
+        }
+    }
+
     pub fn active_tab(&self) -> Option<&Tab> {
         if self.dashboard || self.review.is_some() {
             return None;
         }
-        self.active_workspace().and_then(|w| w.active_tab())
+        let ws = self.active_workspace()?;
+        if ws.showing_task_card().is_some() {
+            return None;
+        }
+        ws.active_tab()
     }
 
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
         if self.dashboard || self.review.is_some() {
             return None;
         }
-        self.active_workspace_mut().and_then(|w| w.active_tab_mut())
+        let ws = self.active_workspace_mut()?;
+        if ws.showing_task_card().is_some() {
+            return None;
+        }
+        ws.active_tab_mut()
     }
 
     pub fn focused_pane(&self) -> Option<PaneId> {
@@ -387,6 +442,7 @@ impl Session {
         if let Some(i) = self.workspaces.iter().position(|w| w.root == root) {
             self.dashboard = false;
             self.review = None;
+            self.clear_task_cards();
             self.active = i;
             self.workspaces[i].view = WorkspaceView::Principal;
             if self.workspaces[i].tabs.is_empty() {
@@ -438,10 +494,12 @@ impl Session {
             tasks,
             view: WorkspaceView::Principal,
             prev_view: WorkspaceView::Principal,
+            task_card: false,
         });
         self.active = self.workspaces.len() - 1;
         self.dashboard = false;
         self.review = None;
+        self.clear_task_cards();
         if attached {
             self.sanitize();
         }
@@ -495,6 +553,7 @@ impl Session {
             self.dashboard = false;
         }
         self.review = None;
+        self.clear_task_cards();
         let ws = self.active_workspace_mut()?;
         match target {
             None => {
@@ -610,7 +669,9 @@ impl Session {
             .find_map(|(wi, w)| w.tasks.iter().position(|t| t.id == task).map(|ki| (wi, ki)))?;
         let (tab, pane) = self.new_tab(&cwd);
         let tab_id = tab.id;
-        let t = &mut self.workspaces[target.0].tasks[target.1];
+        let ws = &mut self.workspaces[target.0];
+        ws.task_card = false;
+        let t = &mut ws.tasks[target.1];
         let has_valid_main = t
             .main_tab
             .is_some_and(|main| t.tabs.iter().any(|existing| existing.id == main));
@@ -623,19 +684,24 @@ impl Session {
     }
 
     pub fn remove_task(&mut self, id: TaskId) -> Option<Task> {
+        let mut removed = None;
         for w in &mut self.workspaces {
             if let Some(idx) = w.tasks.iter().position(|t| t.id == id) {
                 let task = w.tasks.remove(idx);
                 if w.view == WorkspaceView::Task(id) {
                     w.view = WorkspaceView::List;
                 }
-                if self.review == Some(id) {
-                    self.review = None;
-                }
-                return Some(task);
+                removed = Some(task);
+                break;
             }
         }
-        None
+        if removed.is_some() {
+            if self.review == Some(id) {
+                self.review = None;
+            }
+            self.clear_task_cards();
+        }
+        removed
     }
 
     pub fn task(&self, id: TaskId) -> Option<&Task> {
@@ -664,6 +730,7 @@ impl Session {
         ws.view = view;
         self.dashboard = false;
         self.review = None;
+        self.clear_task_cards();
     }
 
     pub fn open_review(&mut self, id: TaskId) -> bool {
@@ -671,6 +738,7 @@ impl Session {
             return false;
         }
         self.review = Some(id);
+        self.clear_task_cards();
         true
     }
 
@@ -684,9 +752,11 @@ impl Session {
         }
         if self.review.take().is_some() {
             self.dashboard = true;
+            self.clear_task_cards();
             return true;
         }
         self.dashboard = !self.dashboard;
+        self.clear_task_cards();
         true
     }
 
@@ -698,6 +768,7 @@ impl Session {
         self.active = i;
         self.dashboard = false;
         self.review = None;
+        self.clear_task_cards();
         changed
     }
 
@@ -713,6 +784,7 @@ impl Session {
         self.workspaces[wi].view = WorkspaceView::Task(id);
         self.dashboard = false;
         self.review = None;
+        self.clear_task_cards();
         true
     }
 
@@ -728,6 +800,7 @@ impl Session {
             }
             self.dashboard = false;
             self.review = None;
+            self.clear_task_cards();
             return true;
         }
         if ws.view != WorkspaceView::List {
@@ -741,6 +814,7 @@ impl Session {
                 _ => WorkspaceView::Principal,
             };
         }
+        self.clear_task_cards();
         true
     }
 
@@ -813,6 +887,7 @@ impl Session {
             self.dashboard = false;
             self.review = None;
         }
+        self.clear_task_cards();
         true
     }
 
@@ -823,6 +898,7 @@ impl Session {
         };
         self.dashboard = false;
         self.review = None;
+        self.clear_task_cards();
         self.active = loc.workspace;
         let ws = &mut self.workspaces[loc.workspace];
         let tab = match loc.ctx {
@@ -853,6 +929,7 @@ impl Session {
             self.active = ((self.active as isize + delta).rem_euclid(n)) as usize;
             self.dashboard = false;
             self.review = None;
+            self.clear_task_cards();
         }
     }
 
@@ -2551,5 +2628,131 @@ mod tests {
 
         let loaded: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.review, None);
+    }
+
+    #[test]
+    fn ficha_de_tarea_solo_abre_en_vista_task_con_tabs() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
+
+        assert!(!s.workspaces[0].open_task_card());
+        assert!(!s.workspaces[0].task_card);
+
+        s.set_view(WorkspaceView::List);
+        assert!(!s.workspaces[0].open_task_card());
+        assert!(!s.workspaces[0].task_card);
+
+        s.set_view(WorkspaceView::Task(tid));
+        assert!(!s.workspaces[0].open_task_card());
+        assert!(!s.workspaces[0].task_card);
+
+        s.add_task_tab(tid, "/tmp/wt".into()).unwrap();
+        assert!(s.workspaces[0].open_task_card());
+        assert!(s.workspaces[0].task_card);
+        assert!(!s.workspaces[0].open_task_card());
+    }
+
+    #[test]
+    fn ficha_de_tarea_oculta_active_tab_y_restaura_al_cerrar() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
+        let pane = s.add_task_tab(tid, "/tmp/wt".into()).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+
+        assert_eq!(s.active_tab().map(|t| t.focused), Some(pane));
+        assert_eq!(s.workspaces[0].showing_task_card(), None);
+
+        assert!(s.workspaces[0].open_task_card());
+        assert_eq!(s.workspaces[0].showing_task_card(), Some(tid));
+        assert!(s.active_tab().is_none());
+        assert!(s.active_tab_mut().is_none());
+
+        assert!(s.workspaces[0].close_task_card());
+        assert!(!s.workspaces[0].close_task_card());
+        assert_eq!(s.workspaces[0].showing_task_card(), None);
+        assert_eq!(s.active_tab().map(|t| t.focused), Some(pane));
+        assert_eq!(s.active_tab_mut().map(|t| t.focused), Some(pane));
+    }
+
+    #[test]
+    fn ficha_de_tarea_se_cierra_con_set_current_active() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
+        s.add_task_tab(tid, "/tmp/wt1".into()).unwrap();
+        s.add_task_tab(tid, "/tmp/wt2".into()).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+
+        assert!(s.workspaces[0].open_task_card());
+        assert!(!s.workspaces[0].set_current_active(5));
+        assert!(s.workspaces[0].task_card);
+
+        assert!(s.workspaces[0].set_current_active(1));
+        assert!(!s.workspaces[0].task_card);
+        assert_eq!(s.workspaces[0].current_active_index(), Some(1));
+
+        assert!(s.workspaces[0].open_task_card());
+        assert!(s.workspaces[0].set_current_active(0));
+        assert!(!s.workspaces[0].task_card);
+        assert_eq!(s.workspaces[0].current_active_index(), Some(0));
+    }
+
+    #[test]
+    fn ficha_de_tarea_se_limpia_al_cambiar_de_vista_o_agregar_tab() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let t_a = s.add_task("ta".into(), String::new(), 1).unwrap();
+        s.add_task_tab(t_a, "/tmp/wta".into()).unwrap();
+        s.add_workspace("/tmp/beta".into());
+        let t_b = s.add_task("tb".into(), String::new(), 2).unwrap();
+        s.add_task_tab(t_b, "/tmp/wtb".into()).unwrap();
+
+        s.set_view(WorkspaceView::Task(t_b));
+        assert!(s.workspaces[1].open_task_card());
+        s.set_view(WorkspaceView::Principal);
+        assert!(!s.workspaces[1].task_card);
+
+        s.set_view(WorkspaceView::Task(t_b));
+        assert!(s.workspaces[1].open_task_card());
+        assert!(s.open_task_view(t_a));
+        assert!(!s.workspaces[1].task_card);
+        assert!(!s.workspaces[0].task_card);
+
+        assert!(s.workspaces[0].open_task_card());
+        assert!(s.activate_workspace(1));
+        assert!(!s.workspaces[0].task_card);
+
+        s.set_view(WorkspaceView::Task(t_b));
+        assert!(s.workspaces[1].open_task_card());
+        assert!(s.toggle_dashboard());
+        assert!(!s.workspaces[1].task_card);
+        assert!(s.toggle_dashboard());
+
+        assert!(s.workspaces[1].open_task_card());
+        assert!(s.open_review(t_b));
+        assert!(!s.workspaces[1].task_card);
+        assert!(s.close_review());
+
+        assert!(s.workspaces[1].open_task_card());
+        s.add_task_tab(t_b, "/tmp/wtb2".into()).unwrap();
+        assert!(!s.workspaces[1].task_card);
+    }
+
+    #[test]
+    fn ficha_de_tarea_no_se_serializa_en_json() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
+        s.add_task_tab(tid, "/tmp/wt".into()).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+        assert!(s.workspaces[0].open_task_card());
+
+        let json = serde_json::to_string(&s.workspaces[0]).unwrap();
+        assert!(!json.contains("task_card"));
+
+        let loaded: Workspace = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.task_card);
     }
 }

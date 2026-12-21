@@ -165,6 +165,7 @@ más de una vez por hora.
 | `⌘,` | Configuración (interruptores) |
 | `⌘⇧R` | Recargar `config.toml` |
 | `⌘L` | Abrir o cerrar la lista de tareas del proyecto |
+| `⌘I` | Abrir o cerrar la ficha de la tarea |
 | `⌘⇧L` | Abrir o cerrar «Todas las tareas» |
 | `⌘⇧V` | Ver los cambios de la tarea |
 | `⌘←` / `⌘→` | Ir atrás / adelante entre vistas visitadas (en campos de texto mueven el cursor) |
@@ -173,11 +174,11 @@ más de una vez por hora.
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
 Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
-`task_list` para `⌘L`, `dashboard` para `⌘⇧L`, `review_task` para `⌘⇧V`,
-`go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode` para `⌘J`, `shortcuts` para
-`⌘?`, y `finish_task` sin atajo por defecto); las teclas dentro del modo
-navegación, de la lista de tareas y del visor de cambios son fijas. El menú
-nativo y el panel de atajos se generan desde ese keymap.
+`task_list` para `⌘L`, `task_card` para `⌘I`, `dashboard` para `⌘⇧L`,
+`review_task` para `⌘⇧V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode`
+para `⌘J`, `shortcuts` para `⌘?`, y `finish_task` sin atajo por defecto); las
+teclas dentro del modo navegación, de la lista de tareas y del visor de cambios
+son fijas. El menú nativo y el panel de atajos se generan desde ese keymap.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -341,6 +342,14 @@ los lugares visitados (terminales de un proyecto, su lista, una tarea y la vista
 global; hasta 50 en memoria, sin incluir tabs). La lista se desplaza también con
 la rueda o el trackpad.
 
+Dentro de una tarea con tabs, el título en la barra (después de `← Tareas`) es
+una pestaña que muestra la ficha de la tarea en lugar de la terminal, sin
+interrumpir a los agentes; también se abre con `⌘I` (`task_card` en `[keys]`),
+**Archivo → Ficha de la tarea** o su hint `f` en modo navegación. `⌘I` otra
+vez, `Esc`, un clic en cualquier tab, `⌘1`…`⌘9`, una tab nueva o cambiar de
+vista vuelven a la terminal (estado transitorio, fuera de `tasks.json` y del
+historial `⌘←`/`⌘→`).
+
 Cada fila muestra el punto de estado, el título, la etiqueta (`necesita input`,
 `para revisar`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
 `mergeado`, `listo`, `trabajando`, `en reposo`, `con PR`, `PR cerrado`,
@@ -376,8 +385,11 @@ y `Lanzar sin prompt` (`a`; la barra de tabs oculta el `+`, y `⌘T` avisa
 `Iniciar agente` (`a`, abre la terminal principal con el agente por defecto y
 sin prompt; `l` no hace nada ahí), `Nueva terminal` (`⌘T`, con el atajo
 configurado), `Ver cambios` (`v`), `Aprobar y mergear` (`M`, si tiene un PR
-abierto) y `Terminar`, o `Relanzar` (`l`) si falta la carpeta del worktree. Si
-la tarea tiene un enlace, su ficha incluye el botón `Abrir enlace`.
+abierto) y `Terminar` (`c`), o `Relanzar` (`l`) si falta la carpeta del worktree.
+En tareas abiertas con worktree, la ficha muestra también su ruta (con `~`); si
+la tarea tiene tabs abiertas, no ofrece `Iniciar agente` y `l`/`a` no hacen nada
+(`v`, `c` y `o` siguen funcionando, y `Esc` vuelve a la terminal). Si la tarea
+tiene un enlace, su ficha incluye el botón `Abrir enlace`.
 
 ### Todas las tareas
 

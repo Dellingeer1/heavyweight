@@ -96,6 +96,7 @@ pub enum Hit {
     TaskOpenLink(TaskId),
     TaskMerge(TaskId),
     TaskReview(TaskId),
+    TaskCard(TaskId),
     TaskListMode,
     BackToList,
     ReviewFile(usize),
@@ -593,7 +594,9 @@ impl App {
         } else if let Some(ws) = self.session.active_workspace() {
             match ws.view {
                 WorkspaceView::List => self.draw_task_list(&mut base, &mut hits, main),
-                WorkspaceView::Task(id) if ws.active_tab().is_none() => {
+                WorkspaceView::Task(id)
+                    if ws.active_tab().is_none() || ws.showing_task_card() == Some(id) =>
+                {
                     self.draw_task_detail(&mut base, &mut hits, main, id);
                 }
                 WorkspaceView::Principal if ws.active_tab().is_none() => {

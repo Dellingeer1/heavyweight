@@ -278,7 +278,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                 (Hit::Dashboard, 0)
                     | (Hit::Workspace(_), 1)
                     | (Hit::Agent(_), 2)
-                    | (Hit::Tab(_), 3)
+                    | (Hit::TaskCard(_) | Hit::Tab(_), 3)
                     | (Hit::DashboardProject(_), 4)
                     | (Hit::TaskRow(_), 5)
                     | (Hit::TaskNew, 6)
@@ -524,6 +524,13 @@ impl App {
             }
             Hit::Agent(p) | Hit::Pane(p) => {
                 if self.session.focus_pane(p) {
+                    self.after_layout_change();
+                }
+            }
+            Hit::TaskCard(_) => {
+                if let Some(ws) = self.session.active_workspace_mut()
+                    && ws.open_task_card()
+                {
                     self.after_layout_change();
                 }
             }
@@ -821,6 +828,37 @@ mod tests {
                 Hit::ReviewClose,
                 Hit::Pane(PaneId(1)),
                 Hit::Pane(PaneId(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn collect_hint_targets_incluye_ficha_en_el_grupo_de_tabs() {
+        use hw_core::{Rect, TaskId};
+
+        let hb = |hit: Hit| HitBox {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            hit,
+            tooltip: None,
+        };
+        let hits = vec![
+            hb(Hit::BackToList),
+            hb(Hit::DashboardProject(0)),
+            hb(Hit::TaskCard(TaskId(7))),
+            hb(Hit::Tab(0)),
+            hb(Hit::Tab(1)),
+            hb(Hit::TaskCard(TaskId(7))),
+            hb(Hit::Agent(PaneId(3))),
+        ];
+        assert_eq!(
+            collect_hint_targets(&hits),
+            vec![
+                Hit::Agent(PaneId(3)),
+                Hit::TaskCard(TaskId(7)),
+                Hit::Tab(0),
+                Hit::Tab(1),
+                Hit::DashboardProject(0),
+                Hit::BackToList,
             ]
         );
     }

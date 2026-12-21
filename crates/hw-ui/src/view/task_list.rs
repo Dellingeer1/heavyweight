@@ -272,6 +272,10 @@ fn detail_meta(
     now: u64,
     theme: &Theme,
 ) -> Option<String> {
+    let worktree = (!task.is_closed())
+        .then_some(task.worktree.as_deref())
+        .flatten()
+        .map(hw_core::paths::tildify);
     let pr = task
         .pr
         .as_ref()
@@ -281,6 +285,7 @@ fn detail_meta(
     let parts: Vec<String> = task_place(task)
         .map(str::to_string)
         .into_iter()
+        .chain(worktree)
         .chain(pr)
         .chain(age)
         .chain(origin)
@@ -351,11 +356,13 @@ pub(crate) fn task_detail_buttons(
             Hit::TaskRelaunch(id),
         ));
     } else if !missing_worktree && task.has_workdir() {
-        buttons.push(DetailButton::new(
-            OPEN_AGENT_LABEL,
-            OPEN_AGENT_TIP,
-            Hit::TaskOpenAgent(id),
-        ));
+        if task.tabs.is_empty() {
+            buttons.push(DetailButton::new(
+                OPEN_AGENT_LABEL,
+                OPEN_AGENT_TIP,
+                Hit::TaskOpenAgent(id),
+            ));
+        }
         buttons.push(DetailButton::new(
             NEW_TERMINAL_LABEL,
             task_new_tab_tooltip(keymap),
@@ -2576,19 +2583,19 @@ mod tests {
 
         assert_eq!(
             detail_meta(&task, None, 7200, &theme).as_deref(),
-            Some("hw/activa  ·  #18")
+            Some("hw/activa  ·  /tmp/wt/activa  ·  #18")
         );
 
         let open_passed = make_pr_status(PrPhase::Open, false, PrChecks::Passed);
         assert_eq!(
             detail_meta(&task, Some(&open_passed), 7200, &theme).as_deref(),
-            Some("hw/activa  ·  #18 ✓")
+            Some("hw/activa  ·  /tmp/wt/activa  ·  #18 ✓")
         );
 
         let draft_failed = make_pr_status(PrPhase::Open, true, PrChecks::Failed);
         assert_eq!(
             detail_meta(&task, Some(&draft_failed), 7200, &theme).as_deref(),
-            Some("hw/activa  ·  #18 borrador ✗")
+            Some("hw/activa  ·  /tmp/wt/activa  ·  #18 borrador ✗")
         );
 
         task.status = TaskStatus::Closed;
@@ -2927,7 +2934,7 @@ mod tests {
         active.by_agent = true;
         assert_eq!(
             detail_meta(&active, None, 7200, &theme).as_deref(),
-            Some("hw/activa  ·  creada por un agente")
+            Some("hw/activa  ·  /tmp/wt/activa  ·  creada por un agente")
         );
 
         active.pr = Some(PrInfo {
@@ -2939,6 +2946,52 @@ mod tests {
         assert_eq!(
             detail_meta(&active, None, 7200, &theme).as_deref(),
             Some("hw/activa  ·  #18  ·  hace 1 h  ·  creada por un agente")
+        );
+    }
+
+    #[test]
+    fn botones_de_detalle_ocultan_iniciar_agente_con_tabs_abiertas() {
+        let km = Keymap::new(&BTreeMap::new());
+        let mut task = launched_task(10, TaskStatus::Active);
+
+        assert!(
+            task_detail_buttons(&task, false, false, false, false, &km)
+                .iter()
+                .any(|b| b.hit == Hit::TaskOpenAgent(TaskId(10)))
+        );
+
+        task.tabs.push(Tab {
+            id: TabId(1),
+            name: None,
+            tree: PaneTree::Leaf(PaneId(1)),
+            focused: PaneId(1),
+            zoomed: false,
+            panes: BTreeMap::new(),
+        });
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(&task, false, false, false, false, &km)),
+            expected([
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(TaskId(10))),
+                ("Terminar", Hit::TaskFinish(TaskId(10))),
+            ])
+        );
+    }
+
+    #[test]
+    fn metadatos_de_detalle_muestran_worktree_solo_si_esta_abierta() {
+        let theme = Theme::one_dark();
+        let mut task = launched_task(11, TaskStatus::Active);
+        assert_eq!(
+            detail_meta(&task, None, 7200, &theme).as_deref(),
+            Some("hw/activa  ·  /tmp/wt/activa")
+        );
+
+        task.status = TaskStatus::Closed;
+        task.finished = Some(3600);
+        assert_eq!(
+            detail_meta(&task, None, 7200, &theme).as_deref(),
+            Some("hw/activa  ·  hace 1 h")
         );
     }
 }

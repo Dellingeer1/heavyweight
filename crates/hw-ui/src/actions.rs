@@ -450,6 +450,18 @@ impl App {
                 }
             }
             Action::TaskList => self.toggle_task_list(),
+            Action::TaskCard => {
+                if !self.session.dashboard
+                    && self.session.review.is_none()
+                    && let Some(ws) = self.session.active_workspace_mut()
+                {
+                    if ws.close_task_card() || ws.open_task_card() {
+                        self.after_layout_change();
+                    } else if !matches!(ws.view, WorkspaceView::Task(_)) {
+                        self.toast("Entra a una tarea para ver su ficha");
+                    }
+                }
+            }
             Action::ReviewTask => {
                 if self.session.review.is_some() {
                     self.close_review();

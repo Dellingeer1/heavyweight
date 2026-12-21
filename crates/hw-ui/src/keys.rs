@@ -56,6 +56,7 @@ pub enum Action {
     GoForward,
     Dashboard,
     TaskList,
+    TaskCard,
     ReviewTask,
     FinishTask,
     NavMode,
@@ -119,6 +120,7 @@ impl Action {
             "go_forward" => Self::GoForward,
             "dashboard" => Self::Dashboard,
             "task_list" => Self::TaskList,
+            "task_card" => Self::TaskCard,
             "review_task" => Self::ReviewTask,
             "finish_task" => Self::FinishTask,
             "nav_mode" => Self::NavMode,
@@ -174,6 +176,7 @@ impl Action {
             Self::GoForward => "Adelante".into(),
             Self::Dashboard => "Todas las tareas".into(),
             Self::TaskList => "Lista de tareas".into(),
+            Self::TaskCard => "Ficha de la tarea".into(),
             Self::ReviewTask => "Ver cambios de la tarea".into(),
             Self::FinishTask => "Terminar tarea".into(),
             Self::NavMode => "Modo navegación".into(),
@@ -467,6 +470,7 @@ impl Keymap {
         bind("cmd+right", Action::GoForward);
         bind("cmd+shift+l", Action::Dashboard);
         bind("cmd+l", Action::TaskList);
+        bind("cmd+i", Action::TaskCard);
         bind("cmd+shift+v", Action::ReviewTask);
         bind("cmd+j", Action::NavMode);
         bind("cmd+shift+/", Action::Shortcuts);
@@ -1180,6 +1184,17 @@ mod tests {
         assert_eq!(kd.lookup(MOD_CMD, "right"), None);
         assert_eq!(kd.chord_for(Action::GoBack), None);
         assert_eq!(kd.chord_for(Action::GoForward), None);
+    }
+
+    #[test]
+    fn task_card_accion_y_atajo() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("task_card"), Some(Action::TaskCard));
+        assert_eq!(Action::TaskCard.label(), "Ficha de la tarea");
+        assert_eq!(k.lookup(MOD_CMD, "i"), Some(Action::TaskCard));
+        let ch = k.chord_for(Action::TaskCard).unwrap();
+        assert_eq!(ch.to_symbols(), "⌘I");
+        assert_eq!(ch.to_muda().unwrap(), "Cmd+I");
     }
 
     #[test]

@@ -66,6 +66,7 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
             Item::One(Action::GoForward),
             Item::One(Action::Dashboard),
             Item::One(Action::TaskList),
+            Item::One(Action::TaskCard),
             Item::One(Action::ReviewTask),
             Item::One(Action::FinishTask),
             Item::One(Action::NewProject),
@@ -339,8 +340,10 @@ mod tests {
         assert_eq!(s[2].rows[1].label, "Adelante");
         assert_eq!(s[2].rows[2].label, "Todas las tareas");
         assert_eq!(s[2].rows[3].label, "Lista de tareas");
-        assert_eq!(s[2].rows[4].label, "Ver cambios de la tarea");
+        assert_eq!(s[2].rows[4].label, "Ficha de la tarea");
+        assert_eq!(s[2].rows[5].label, "Ver cambios de la tarea");
         assert_eq!(find(&s, "Lista de tareas").unwrap().keys, "⌘L");
+        assert_eq!(find(&s, "Ficha de la tarea").unwrap().keys, "⌘I");
         assert_eq!(find(&s, "Ver cambios de la tarea").unwrap().keys, "⌘⇧V");
         assert_eq!(find(&s, "Modo navegación").unwrap().keys, "⌘J");
         assert_eq!(find(&s, "Tab N (9 = último)").unwrap().keys, "⌘1…9");

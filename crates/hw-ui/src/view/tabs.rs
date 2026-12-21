@@ -52,6 +52,13 @@ pub(crate) fn review_task_tooltip(keymap: &Keymap) -> String {
     }
 }
 
+pub(crate) fn task_card_tooltip(keymap: &Keymap) -> String {
+    match keymap.chord_for(Action::TaskCard) {
+        Some(c) => format!("Ficha de la tarea ({})", c.to_symbols()),
+        None => "Ficha de la tarea".into(),
+    }
+}
+
 fn fit_task_bar_buttons(
     review_w: Option<f32>,
     finish_w: Option<f32>,
@@ -207,7 +214,11 @@ impl App {
             x = back_r.right() + 6.0 * s;
 
             let current_tabs = ws.current_tabs();
-            let active_idx = ws.current_active_index();
+            let active_idx = if ws.showing_task_card().is_some() {
+                None
+            } else {
+                ws.current_active_index()
+            };
             let show_new_tab = show_new_tab_button(&self.session);
             let plus_w = if show_new_tab { pill_h } else { 0.0 };
 
@@ -287,17 +298,51 @@ impl App {
                         c(t.border),
                     );
                     x += 8.0 * s;
-                    let ts = self.ts();
-                    let drawn = l.text(
-                        ts,
-                        title,
-                        x,
-                        baseline,
-                        FontStyle::Ui,
-                        c(t.text_dim),
-                        title_cap,
-                    );
-                    x += drawn.min(title_cap) + 8.0 * s;
+                    if current_tabs.is_empty() {
+                        let ts = self.ts();
+                        let drawn = l.text(
+                            ts,
+                            title,
+                            x,
+                            baseline,
+                            FontStyle::Ui,
+                            c(t.text_dim),
+                            title_cap,
+                        );
+                        x += drawn.min(title_cap) + 8.0 * s;
+                    } else {
+                        let card_pad_x = 10.0 * s;
+                        let title_w = self.ts().measure(title, FontStyle::Ui).min(title_cap);
+                        let rect = Rect::new(x, y, (title_w + 2.0 * card_pad_x).round(), pill_h);
+                        let active = ws.showing_task_card() == Some(task_id);
+                        let hover = self.hovered(rect);
+                        if active {
+                            l.rounded(rect.x, rect.y, rect.w, rect.h, 7.0 * s, c(t.active_bg));
+                        } else if hover {
+                            l.rounded(rect.x, rect.y, rect.w, rect.h, 7.0 * s, c(t.hover_bg));
+                        }
+                        let fg = if active {
+                            c(t.text_bright)
+                        } else {
+                            c(t.text_dim)
+                        };
+                        let ts = self.ts();
+                        l.text(
+                            ts,
+                            title,
+                            rect.x + card_pad_x,
+                            baseline,
+                            FontStyle::Ui,
+                            fg,
+                            title_cap,
+                        );
+                        hits.push(HitBox {
+                            rect,
+                            hit: Hit::TaskCard(task_id),
+                            tooltip: Some(task_card_tooltip(&self.keymap)),
+                        });
+                        x = rect.right() + 8.0 * s;
+                    }
                 }
             }
 
@@ -754,7 +799,7 @@ mod tests {
 
     use super::{
         back_to_list_tooltip, bar_path, finishable_task, fit_path_tail, fit_task_bar_buttons,
-        review_task_tooltip, reviewable_task, show_new_tab_button,
+        review_task_tooltip, reviewable_task, show_new_tab_button, task_card_tooltip,
     };
     use crate::keys::Keymap;
 
@@ -854,6 +899,27 @@ mod tests {
         assert_eq!(
             review_task_tooltip(&Keymap::new(&unbound)),
             "Ver los cambios"
+        );
+    }
+
+    #[test]
+    fn tooltip_ficha_refleja_atajo_efectivo() {
+        let default_km = Keymap::new(&BTreeMap::new());
+        assert_eq!(task_card_tooltip(&default_km), "Ficha de la tarea (⌘I)");
+
+        let mut custom = BTreeMap::new();
+        custom.insert("cmd+i".into(), "none".into());
+        custom.insert("cmd+shift+i".into(), "task_card".into());
+        assert_eq!(
+            task_card_tooltip(&Keymap::new(&custom)),
+            "Ficha de la tarea (⌘⇧I)"
+        );
+
+        let mut unbound = BTreeMap::new();
+        unbound.insert("cmd+i".into(), "none".into());
+        assert_eq!(
+            task_card_tooltip(&Keymap::new(&unbound)),
+            "Ficha de la tarea"
         );
     }
 

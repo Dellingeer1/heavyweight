@@ -35,6 +35,7 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
     ("v", "Ver los cambios"),
     ("c", "Terminar la tarea"),
     ("o", "Abrir el PR"),
+    ("Esc", "Volver a la terminal desde la ficha"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +112,7 @@ pub(crate) enum DetailKey {
     Review,
     Finish,
     OpenPr,
+    Close,
 }
 
 pub(crate) fn can_review_in_detail(task: &Task) -> bool {
@@ -122,6 +124,9 @@ pub(crate) fn task_detail_key(
     key: Option<&str>,
     text: Option<&str>,
 ) -> Option<DetailKey> {
+    if mods == 0 && key == Some("escape") {
+        return Some(DetailKey::Close);
+    }
     match task_list_token(mods, key, text).as_deref() {
         Some("l") => Some(DetailKey::Launch { with_prompt: true }),
         Some("a") => Some(DetailKey::Launch { with_prompt: false }),
@@ -491,7 +496,11 @@ impl App {
         }
         let ws = self.session.active_workspace()?;
         match ws.view {
-            WorkspaceView::Task(id) if ws.active_tab().is_none() => Some(id),
+            WorkspaceView::Task(id)
+                if ws.active_tab().is_none() || ws.showing_task_card() == Some(id) =>
+            {
+                Some(id)
+            }
             _ => None,
         }
     }
@@ -519,8 +528,26 @@ impl App {
                 self.open_task_pr(id);
                 return;
             }
+            Some(DetailKey::Close) => {
+                if self
+                    .session
+                    .active_workspace_mut()
+                    .is_some_and(Workspace::close_task_card)
+                {
+                    self.after_layout_change();
+                }
+                return;
+            }
             None => return,
         };
+        if self
+            .session
+            .active_workspace()
+            .and_then(Workspace::showing_task_card)
+            == Some(id)
+        {
+            return;
+        }
         let busy = self.task_busy(id);
         let missing = self.task_list.is_missing(id);
         let Some(task) = self.session.task(id) else {
@@ -1460,7 +1487,17 @@ mod tests {
             assert_eq!(task_detail_key(mods, Some(key), text), None);
         }
         assert!(TASK_DETAIL_KEYS.contains(&("v", "Ver los cambios")));
-        assert_eq!(TASK_DETAIL_KEYS.len(), 5);
+        assert!(TASK_DETAIL_KEYS.contains(&("Esc", "Volver a la terminal desde la ficha")));
+        assert_eq!(TASK_DETAIL_KEYS.len(), 6);
+    }
+
+    #[test]
+    fn esc_cierra_la_ficha_de_tarea_sin_modificadores() {
+        assert_eq!(
+            task_detail_key(0, Some("escape"), None),
+            Some(DetailKey::Close)
+        );
+        assert_eq!(task_detail_key(keys::MOD_CMD, Some("escape"), None), None);
     }
 
     #[test]
