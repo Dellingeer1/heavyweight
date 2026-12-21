@@ -1,7 +1,7 @@
 # Plan maestro de Heavyweight
 
 Estado (2026-12-21): plan y diseños de E2 y E3 acordados en conversación.
-**Siguiente: E3.1.** E2.5 se cierra con esta misma tarea.
+**Siguiente: E3.2.** E2.5 se cierra al mergear el PR de E3, que es su tarea real.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -169,14 +169,14 @@ el 2026-12-20 (§6, «E2 · Cerrar lo abierto»). Orden: E2.3, E2.2, E2.1
 - [x] **E2.2** Dentro de una tarea con worktree, la ruta de la derecha de la barra muestra el worktree (en la tarea principal o sin worktree, la raíz del proyecto), recortada por el inicio y con la ruta completa en el tooltip
 - [x] **E2.3** Los agentes que Heavyweight lanza o reanuda en una tarea reciben `--allowedTools` con `hw task pr`, `done`, `list`, `show` y `wait`; `hw task new` sigue pidiendo permiso. Opción `[tasks] allow_task_commands`, encendida por defecto. No se toca `~/.claude/settings.json`. Se prueba con Claude real antes de instalarla
 - [x] **E2.4** Bloque nuevo de `docs/TEST_PLAN.md`, que corre `gemini-qa` con `hw-test.sh` y Claude real: prompt inicial tras la pantalla de confianza, lanzar sin worktree, `⌘←`/`⌘→` con Claude enfocado, reanudar la tab principal, pegado de varias líneas y teclas muertas en la descripción (salvo que la persona confirme que ya escribe tildes sin problemas), la preautorización (E2.3), la ficha (E2.1) y `git worktree add`/`fetch` en un repo grande sintético sin bloquear la UI. Descartados: la composición IME y la revisión visual de colores, toasts y etiquetas (§6) Resultado (2026-12-20): PASS; quedan BLOCKED la reanudación con --resume (E4), las teclas muertas (la persona las usa a diario), la confirmación de permiso con allow_task_commands = false (el modo automático de Claude Code no muestra el aviso; E2.3 se probó a mano) y los clics con el puntero (sin comando en el arnés). La pantalla de confianza no apareció porque la carpeta temporal ya era de confianza: se comprueba en E2.5.
-- [ ] **E2.5** Ciclo completo en una tarea real: la persona crea la tarea, su agente abre el PR en borrador, la persona revisa con comentarios, el agente corrige, y se aprueba y mergea sin salir de la app. Se hace con la próxima tarea real (E2.1 se hizo en la sesión, a pedido de la persona)
+- [x] **E2.5** Ciclo completo en una tarea real: la persona crea la tarea, su agente abre el PR en borrador, la persona revisa con comentarios, el agente corrige, y se aprueba y mergea sin salir de la app. Se hace con la próxima tarea real (E2.1 se hizo en la sesión, a pedido de la persona)
 
 ### E3 · Configuración
 
 Diseño acordado el 2026-12-21 (§6, «E3 · Configuración»). Las piezas se hacen
 en este orden, en un solo PR y con un commit por pieza.
 
-- [ ] **E3.1** Modal de `⌘,` con secciones a la izquierda y las opciones a la derecha: los 9 interruptores de hoy en su sección más `allow_task_commands`, teclado, clic, scroll, franja de aviso si `config.toml` tiene un error (con las opciones de solo lectura) y «Abrir config.toml» al pie de las secciones
+- [x] **E3.1** Modal de `⌘,` con secciones a la izquierda y las opciones a la derecha: los 9 interruptores de hoy en su sección más `allow_task_commands`, teclado, clic, scroll, franja de aviso si `config.toml` tiene un error (con las opciones de solo lectura) y «Abrir config.toml» al pie de las secciones
 - [ ] **E3.2** Escritura general en `config.toml` (`hw-core`): texto, números y quitar una clave para volver al valor por defecto, conservando los comentarios
 - [ ] **E3.3** Control de número: tamaño de fuente de la terminal y de la interfaz, interlineado, ancho de la barra lateral y líneas de scrollback
 - [ ] **E3.4** Control de texto: shell, carpeta de worktrees, rama base, remoto y argumentos del agente, con el error de validación bajo el campo

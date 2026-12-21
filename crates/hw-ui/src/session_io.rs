@@ -60,10 +60,18 @@ impl App {
         let cfg = match Config::load(&paths::config_file()) {
             Ok(c) => c,
             Err(e) => {
-                self.toast(format!("Config inválida: {e}"));
+                if let Some(m) = &mut self.settings {
+                    m.error = Some(crate::settings::config_error_summary(&e));
+                    self.needs_redraw = true;
+                } else {
+                    self.toast(format!("Config inválida: {e}"));
+                }
                 return;
             }
         };
+        if let Some(m) = &mut self.settings {
+            m.error = None;
+        }
         let fonts_changed = cfg.font_family != self.config.font_family
             || cfg.font_size != self.font_size_base
             || cfg.ui_font_size != self.config.ui_font_size

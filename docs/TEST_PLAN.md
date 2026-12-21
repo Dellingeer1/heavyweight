@@ -587,17 +587,29 @@ Cada cambio en el modal escribe `config.toml` al instante conservando el resto y
 ```sh
 $H start; sleep 2
 C=/tmp/hw-test-$USER/cfg/heavyweight/config.toml
-$H cli key 'cmd+,' space down space; sleep 0.5; $H snapshot E4.9-modal
+$H cli key 'cmd+,' space cmd+up down space; sleep 0.5; $H snapshot E4.9-modal
 grep -nE '^(resume_agents|confirm_quit)' "$C"
 $H cli key space; sleep 0.5; grep -nE '^confirm_quit' "$C"
+
+printf 'font_size = \n' >> "$C"
+$H cli key cmd+shift+r; sleep 0.3
+$H cli key escape 'cmd+,'; sleep 0.5; $H snapshot E4.9-error
+cp "$C" "$C.err"
+$H cli key space; sleep 0.5; diff -u "$C.err" "$C"
+grep -v '^font_size = $' "$C.err" > "$C" && rm -f "$C.err"
+$H cli key escape 'cmd+,'; sleep 0.5; $H snapshot E4.9-sin-error
 $H cli key escape
 $H log 50 | grep -iE 'recargada|WARN|ERROR' || true
 ```
 PASS: tras la primera tanda, `resume_agents = true` (insertada, no estaba) y
-`confirm_quit = true` (cambió de `false`); tras el segundo `space`,
-`confirm_quit = false`; el resto de `config.toml` no cambia; la captura
-muestra el modal con el foco en "Confirmar al salir"; el log no tiene
-"Configuración recargada" ni errores.
+`confirm_quit = true` (cambió de `false` en la config inicial del arnés); tras el
+segundo `space`, `confirm_quit = false`; el resto de `config.toml` no cambia;
+`E4.9-modal` muestra la sección General con el foco en «Confirmar al salir». En
+el segundo bloque, `cmd+shift+r` dentro del modal no recarga la config; tras
+cerrar y reabrir (`escape`, `cmd+,`), `E4.9-error` muestra la franja con el
+número de línea, `space` no cambia el archivo (`diff` sin diferencias) y, al
+quitar la línea inválida y reabrir, la franja desaparece en `E4.9-sin-error`; el
+log no tiene "Configuración recargada" ni errores.
 
 ```sh
 $H stop

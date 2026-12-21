@@ -75,7 +75,7 @@ use crate::pr_merge::MergeOps;
 use crate::pr_status::PrStates;
 use crate::review::{ReviewState, SeenFiles};
 use crate::session_io::mtime;
-use crate::settings::SettingsModal;
+use crate::settings::{Section, SettingsModal};
 use crate::shortcuts::ShortcutsPanel;
 use crate::stats::{InputProbe, UiStats};
 use crate::tab_edit::TabEdit;
@@ -196,6 +196,7 @@ pub struct App {
     find_memory: FindMemory,
     /// Modal de configuración (⌘,) abierto.
     pub(crate) settings: Option<SettingsModal>,
+    pub(crate) settings_section: Section,
     pub(crate) task_modal: Option<TaskModal>,
     pub(crate) note_editor: Option<NoteEditor>,
     pub(crate) nav: Option<NavMode>,
@@ -331,6 +332,7 @@ pub fn run(
         find: None,
         find_memory: FindMemory::default(),
         settings: None,
+        settings_section: Section::default(),
         task_modal: None,
         note_editor: None,
         nav: None,

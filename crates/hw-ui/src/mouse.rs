@@ -15,7 +15,7 @@ use winit::window::CursorIcon;
 
 use crate::close_guard::PendingClose;
 use crate::keys::Action;
-use crate::settings::FOCUS_OPEN_CONFIG;
+use crate::settings::section_items;
 use crate::task_close::REPEAT_CLICK;
 use crate::task_modal::ModalFocus;
 use crate::view::Hit;
@@ -438,15 +438,21 @@ impl App {
         if self.settings.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
                 match self.hit_at(x, y) {
-                    Some(Hit::SettingsToggle(i)) => {
-                        if let Some(m) = &mut self.settings {
-                            m.focus = i;
+                    Some(Hit::SettingsSection(section)) => {
+                        self.select_settings_section(section);
+                    }
+                    Some(Hit::SettingsRow(i)) => {
+                        if let Some(m) = &mut self.settings
+                            && let Some(pos) =
+                                section_items(m.section).iter().position(|&idx| idx == i)
+                        {
+                            m.focus = pos;
                         }
-                        self.toggle_setting(i);
+                        self.activate_setting(i);
                     }
                     Some(Hit::SettingsOpenConfig) => {
                         if let Some(m) = &mut self.settings {
-                            m.focus = FOCUS_OPEN_CONFIG;
+                            m.focus = section_items(m.section).len();
                         }
                         self.needs_redraw = true;
                         self.action(Action::OpenConfig, el);
@@ -778,7 +784,8 @@ impl App {
             Some(
                 Hit::SettingsBackdrop
                 | Hit::SettingsCard
-                | Hit::SettingsToggle(_)
+                | Hit::SettingsSection(_)
+                | Hit::SettingsRow(_)
                 | Hit::SettingsOpenConfig
                 | Hit::ShortcutsBackdrop
                 | Hit::ShortcutsCard
@@ -865,6 +872,14 @@ impl App {
     }
 
     pub(crate) fn wheel(&mut self, delta: MouseScrollDelta) {
+        if self.settings.is_some() {
+            let pt = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * crate::shortcuts::SCROLL_STEP_PT,
+                MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale,
+            };
+            self.scroll_settings(pt);
+            return;
+        }
         if self.shortcuts.is_some() {
             let pt = match delta {
                 MouseScrollDelta::LineDelta(_, y) => -y * crate::shortcuts::SCROLL_STEP_PT,
@@ -873,7 +888,7 @@ impl App {
             self.scroll_shortcuts(pt);
             return;
         }
-        if self.settings.is_some() || self.task_modal.is_some() || self.note_editor.is_some() {
+        if self.task_modal.is_some() || self.note_editor.is_some() {
             return;
         }
         if self.session.review.is_some() {

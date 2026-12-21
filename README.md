@@ -162,7 +162,7 @@ más de una vez por hora.
 | `⌘F` | Buscar en el scrollback (`↩`/`⇧↩` navegan, `⌥⌘R` alterna expresión regular, `Esc` cierra) |
 | `⌘G` / `⌘⇧G` | Buscar siguiente (más vieja) / anterior (más nueva); sin la barra, la abren |
 | `⌘=` `⌘-` `⌘0` | Tamaño de fuente |
-| `⌘,` | Configuración (interruptores) |
+| `⌘,` | Configuración |
 | `⌘⇧R` | Recargar `config.toml` |
 | `⌘L` | Abrir o cerrar la lista de tareas del proyecto |
 | `⌘I` | Abrir o cerrar la ficha de la tarea |
@@ -651,14 +651,24 @@ agente a crear y lanzar otros agentes por su cuenta.
 ## Configuración
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
-"Configuración…") con 9 interruptores (`resume_agents`, `confirm_quit`,
-`confirm_close_working`, `copy_on_select`, `notify_sound`, `notify_bounce`,
-`animations`, `check_updates` y `worktree` de `[tasks]`) y el botón "Abrir config.toml". Cada cambio se aplica al momento y
-escribe `~/.config/heavyweight/config.toml` de forma atómica conservando el
-resto del archivo y sus comentarios.
+"Configuración…"): una tarjeta de hasta 760×520 puntos con una columna de
+secciones a la izquierda (**Agentes**, **Tareas**, **Apariencia**, **Avisos** y
+**General**, con el botón "Abrir config.toml" al pie) y las opciones de la
+sección a la derecha, con scroll si no caben. Reúne 10 interruptores: en
+**Agentes**, `resume_agents`, `allow_task_commands` (de `[tasks]`) y
+`confirm_close_working`; en **Tareas**, `worktree` (de `[tasks]`); en
+**Apariencia**, `animations`; en **Avisos**, `notify_sound` y `notify_bounce`;
+y en **General**, `copy_on_select`, `confirm_quit` y `check_updates`. `↑`/`↓` y
+`Tab`/`⇧Tab` recorren las opciones y el botón, `⌘↑`/`⌘↓` cambian de sección,
+`Espacio` o `↩` activan, y `Esc`, `⌘,` o un clic fuera cierran (se abre en la
+última sección vista mientras siga abierta la app).
 
-`~/.config/heavyweight/config.toml` se crea la primera vez. Se recarga al volver a
-la ventana o con `⌘⇧R`. Las opciones principales son estas:
+Cada cambio se aplica al momento y escribe `~/.config/heavyweight/config.toml` de
+forma atómica conservando el resto del archivo y sus comentarios; el archivo se
+crea la primera vez y se recarga al volver a la ventana o con `⌘⇧R`. Si
+`config.toml` tiene un error, una franja en el modal lo avisa con el número de
+línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
+(fuera del modal avisa con un toast). Las opciones principales son estas:
 
 - `font_family`, `font_size`, `line_height`: por defecto MesloLGS Nerd Font Mono 14, sin interlineado extra (misma proporción de celda que Ghostty).
 - `option_as_alt = "none"`: deja Option libre para `@ [ ] { } \ | ~` en el
@@ -700,7 +710,8 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
     lanzar.
   - `allow_task_commands = true`: preautoriza con `--allowedTools` en Claude
     Code `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
-    reanudar una tarea (`hw task new` sigue pidiendo permiso).
+    reanudar una tarea (`hw task new` sigue pidiendo permiso; también editable
+    desde `⌘,` como «Comandos hw task sin permiso»).
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
