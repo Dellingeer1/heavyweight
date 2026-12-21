@@ -1,7 +1,7 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-20): plan acordado en conversación y diseño de E2 acordado.
-**Siguiente: E2.5**, con la tarea real de E3 (diseño y primera pieza).
+Estado (2026-12-21): plan y diseños de E2 y E3 acordados en conversación.
+**Siguiente: E3.1.** E2.5 se cierra con esta misma tarea.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -132,7 +132,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E0 | Base existente | Terminal, tareas con worktrees, visor de cambios, PR y merge desde la app, delegación con `hw task` | hecha |
 | E1 | Plan maestro | Este plan, acordado en conversación | hecha |
 | E2 | Cerrar lo abierto | Lo que quedó pendiente de decidir o probar en E0 | **siguiente** |
-| E3 | Configuración | Pantalla de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | pendiente |
+| E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | **en curso** |
 | E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | pendiente |
 | E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | pendiente |
 | E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | pendiente |
@@ -170,6 +170,21 @@ el 2026-12-20 (§6, «E2 · Cerrar lo abierto»). Orden: E2.3, E2.2, E2.1
 - [x] **E2.3** Los agentes que Heavyweight lanza o reanuda en una tarea reciben `--allowedTools` con `hw task pr`, `done`, `list`, `show` y `wait`; `hw task new` sigue pidiendo permiso. Opción `[tasks] allow_task_commands`, encendida por defecto. No se toca `~/.claude/settings.json`. Se prueba con Claude real antes de instalarla
 - [x] **E2.4** Bloque nuevo de `docs/TEST_PLAN.md`, que corre `gemini-qa` con `hw-test.sh` y Claude real: prompt inicial tras la pantalla de confianza, lanzar sin worktree, `⌘←`/`⌘→` con Claude enfocado, reanudar la tab principal, pegado de varias líneas y teclas muertas en la descripción (salvo que la persona confirme que ya escribe tildes sin problemas), la preautorización (E2.3), la ficha (E2.1) y `git worktree add`/`fetch` en un repo grande sintético sin bloquear la UI. Descartados: la composición IME y la revisión visual de colores, toasts y etiquetas (§6) Resultado (2026-12-20): PASS; quedan BLOCKED la reanudación con --resume (E4), las teclas muertas (la persona las usa a diario), la confirmación de permiso con allow_task_commands = false (el modo automático de Claude Code no muestra el aviso; E2.3 se probó a mano) y los clics con el puntero (sin comando en el arnés). La pantalla de confianza no apareció porque la carpeta temporal ya era de confianza: se comprueba en E2.5.
 - [ ] **E2.5** Ciclo completo en una tarea real: la persona crea la tarea, su agente abre el PR en borrador, la persona revisa con comentarios, el agente corrige, y se aprueba y mergea sin salir de la app. Se hace con la próxima tarea real (E2.1 se hizo en la sesión, a pedido de la persona)
+
+### E3 · Configuración
+
+Diseño acordado el 2026-12-21 (§6, «E3 · Configuración»). Las piezas se hacen
+en este orden, en un solo PR y con un commit por pieza.
+
+- [ ] **E3.1** Modal de `⌘,` con secciones a la izquierda y las opciones a la derecha: los 9 interruptores de hoy en su sección más `allow_task_commands`, teclado, clic, scroll, franja de aviso si `config.toml` tiene un error (con las opciones de solo lectura) y «Abrir config.toml» al pie de las secciones
+- [ ] **E3.2** Escritura general en `config.toml` (`hw-core`): texto, números y quitar una clave para volver al valor por defecto, conservando los comentarios
+- [ ] **E3.3** Control de número: tamaño de fuente de la terminal y de la interfaz, interlineado, ancho de la barra lateral y líneas de scrollback
+- [ ] **E3.4** Control de texto: shell, carpeta de worktrees, rama base, remoto y argumentos del agente, con el error de validación bajo el campo
+- [ ] **E3.5** Lista desplegable: Option como Alt, carpeta de las tabs nuevas, agente por defecto y fuente de la terminal
+- [ ] **E3.6** Límite opcional de tareas lanzadas por agentes: interruptor y número, sin límite por defecto
+- [ ] **E3.7** Colores: fondo, texto y acento, con muestra y código hex; vacío es el color del tema
+- [ ] **E3.8** Sección Atajos, de solo ver: los mismos de `⌘?` y las traducciones por agente
+- [ ] **E3.9** Bloque de pruebas del modal en `docs/TEST_PLAN.md`, que corre `gemini-qa` junto con los bloques A y D, e instalación
 
 ## 5. Arquitectura en breve
 
@@ -602,6 +617,37 @@ después en su tema:
   Cambio del mismo día: a pedido de la persona, E2.1 se hizo en la sesión con
   subagentes; E2.5 se hará con la próxima tarea real.
 
+### E3 · Configuración (2026-12-21)
+
+- **Modal, no pantalla:** la configuración sigue siendo el modal de `⌘,`, más
+  grande y con las secciones en una columna a la izquierda. Cambia el tema 8,
+  que la ponía en una pantalla en lugar del modal. Como los demás modales,
+  captura el teclado: no lleva hints `f` ni lugar en `⌘←`/`⌘→`, y se sale con
+  Esc, `⌘,` o un clic fuera.
+  *Por qué:* lo decidió la persona al revisar la propuesta, que la dibujaba en
+  el área principal.
+- **Solo lo que existe hoy:** una sección sin opciones no se muestra. Los
+  perfiles llegan con E4, los comandos e intentos de verificación con E6 y el
+  editor con E7.
+- **Secciones:** Agentes, Tareas, Apariencia, Avisos, Atajos y General, en el
+  orden del tema 8.
+- **Cada cambio se guarda al momento** en `config.toml`, sin botón «Guardar»,
+  conservando los comentarios, y se aplica con la recarga de siempre. Si el
+  archivo tiene un error, una franja lo dice y las opciones quedan de solo
+  lectura hasta arreglarlo.
+- **Teclado:** `⌘,` abre en la última sección vista; `↑`/`↓` y `⇥`/`⇧⇥`
+  recorren las opciones; `⌘↑`/`⌘↓` cambian de sección; espacio y `↩` activan;
+  `←`/`→` cambian un número o una lista.
+- **Lista desplegable para todas las opciones con valores fijos,** aunque sean
+  pocos valores. Se descartaron los botones uno al lado del otro.
+  *Por qué:* un solo control sirve también para las fuentes, los agentes y los
+  perfiles de E4.
+- **Sin límite de tareas de agentes por defecto (E3.6):** un `max_agent_tasks`
+  ya escrito en `config.toml` se respeta, y se apaga desde el modal.
+- **Gemini desde la shell:** el agente de la tarea lanza `agy` directamente,
+  sin un subagente intermediario.
+  *Por qué:* así ve todo lo que hacen.
+
 ## 7. Ideas
 
 Sin épica todavía. Pasan a una épica cuando se decidan.
@@ -611,6 +657,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
 - Marcar en el visor el código que solo se movió (tema 5).
 - Pieza de prueba y avance por lotes en el orquestador (tema 4).
 - Editor de atajos dentro de la configuración (tema 8).
+- Buscar una opción de la configuración escribiendo su nombre (E3).
 - Grupos de proyectos: abrir una carpeta cuyas subcarpetas son proyectos (pedido antes de esta conversación).
 - Inspector de lo que tiene cargado cada agente: skills, hooks, subagentes y MCP, sin mostrar tokens (pedido antes de esta conversación).
 - Revisar con el mismo visor un PR que no es una tarea.
