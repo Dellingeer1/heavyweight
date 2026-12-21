@@ -273,10 +273,154 @@ fn section_span(text: &str, section: Option<&str>) -> Option<(usize, usize)> {
     start.map(|start| (start, text.len()))
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigValue {
+    Bool(bool),
+    Integer(i64),
+    Float(f32),
+    Text(String),
+}
+
+fn format_config_value(value: &ConfigValue) -> Result<String, String> {
+    match value {
+        ConfigValue::Bool(v) => Ok(if *v { "true" } else { "false" }.into()),
+        ConfigValue::Integer(v) => Ok(v.to_string()),
+        ConfigValue::Float(v) => {
+            if !v.is_finite() {
+                return Err("el valor decimal debe ser finito".into());
+            }
+            Ok(format!("{v:?}"))
+        }
+        ConfigValue::Text(s) => {
+            if s.chars().any(char::is_control) {
+                return Err(
+                    "el texto no puede tener saltos de línea ni caracteres de control".into(),
+                );
+            }
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '\\' => out.push_str("\\\\"),
+                    '"' => out.push_str("\\\""),
+                    _ => out.push(ch),
+                }
+            }
+            out.push('"');
+            Ok(out)
+        }
+    }
+}
+
+fn value_len(rest_val: &str, key: &str) -> Result<usize, String> {
+    if rest_val.starts_with("\"\"\"")
+        || rest_val.starts_with("'''")
+        || rest_val.starts_with('[')
+        || rest_val.starts_with('{')
+    {
+        return Err(format!(
+            "`{key}` tiene un valor de varias líneas o compuesto: cámbialo en config.toml"
+        ));
+    }
+    if rest_val.starts_with('"') {
+        let mut escaped = false;
+        for (i, b) in rest_val.as_bytes().iter().enumerate().skip(1) {
+            if escaped {
+                escaped = false;
+            } else if *b == b'\\' {
+                escaped = true;
+            } else if *b == b'"' {
+                return Ok(i + 1);
+            }
+        }
+        return Ok(rest_val.len());
+    }
+    if let Some(after_open) = rest_val.strip_prefix('\'') {
+        return Ok(after_open
+            .find('\'')
+            .map(|i| i + 2)
+            .unwrap_or(rest_val.len()));
+    }
+    Ok(rest_val.find([' ', '\t', '#']).unwrap_or(rest_val.len()))
+}
+
+struct KeyMatch {
+    line_start: usize,
+    line_end: usize,
+    indent_end: usize,
+    val_start: usize,
+    val_end: usize,
+    content_end: usize,
+}
+
+struct SectionSearch {
+    found: Option<KeyMatch>,
+    last_kv_end: Option<usize>,
+}
+
+fn find_key_in_span(
+    text: &str,
+    span_start: usize,
+    span_end: usize,
+    key: &str,
+) -> Result<SectionSearch, String> {
+    let mut pos = span_start;
+    let mut found = None;
+    let mut last_kv_end = None;
+    for raw in text[span_start..span_end].split_inclusive('\n') {
+        let line_start = pos;
+        pos += raw.len();
+        let content = raw.strip_suffix('\n').unwrap_or(raw);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let trimmed = content.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix(key)
+            && rest.trim_start().starts_with('=')
+        {
+            let leading_ws = content.len() - trimmed.len();
+            let after_key = leading_ws + key.len();
+            let eq_rel = content[after_key..].find('=').expect("verificado arriba");
+            let eq_pos = after_key + eq_rel;
+            let after_eq = &content[eq_pos + 1..];
+            let val_ws = after_eq.len() - after_eq.trim_start_matches([' ', '\t']).len();
+            let val_rel = eq_pos + 1 + val_ws;
+            let len = value_len(&content[val_rel..], key)?;
+            found = Some(KeyMatch {
+                line_start,
+                line_end: pos,
+                indent_end: line_start + leading_ws,
+                val_start: line_start + val_rel,
+                val_end: line_start + val_rel + len,
+                content_end: line_start + content.len(),
+            });
+            break;
+        }
+
+        if is_kv_line(content) {
+            last_kv_end = Some(pos);
+        }
+    }
+    Ok(SectionSearch { found, last_kv_end })
+}
+
+fn matches_toml_value(parsed: Option<&toml::Value>, expected: &ConfigValue) -> bool {
+    match (parsed, expected) {
+        (Some(toml::Value::Boolean(a)), ConfigValue::Bool(b)) => a == b,
+        (Some(toml::Value::Integer(a)), ConfigValue::Integer(b)) => a == b,
+        (Some(toml::Value::Float(a)), ConfigValue::Float(b)) => (*a as f32) == *b,
+        (Some(toml::Value::Integer(a)), ConfigValue::Float(b)) => (*a as f32) == *b,
+        (Some(toml::Value::String(a)), ConfigValue::Text(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Cambia una clave booleana de primer nivel en `config.toml` conservando todo
 /// lo demás (comentarios, espacios, otras secciones) byte a byte.
 pub fn set_bool(text: &str, key: &str, value: bool) -> Result<String, String> {
-    set_bool_in(text, None, key, value)
+    set_value_in(text, None, key, &ConfigValue::Bool(value))
 }
 
 pub fn set_bool_in(
@@ -285,54 +429,30 @@ pub fn set_bool_in(
     key: &str,
     value: bool,
 ) -> Result<String, String> {
+    set_value_in(text, section, key, &ConfigValue::Bool(value))
+}
+
+pub fn set_value_in(
+    text: &str,
+    section: Option<&str>,
+    key: &str,
+    value: &ConfigValue,
+) -> Result<String, String> {
     if key.is_empty() {
         return Err("la clave de configuración no puede estar vacía".into());
     }
-    let val_str = if value { "true" } else { "false" };
+    let val_str = format_config_value(value)?;
     let new_line = format!("{key} = {val_str}\n");
     let mut nuevo = String::with_capacity(text.len() + new_line.len() + 16);
 
     if let Some((span_start, span_end)) = section_span(text, section) {
-        let mut pos = span_start;
-        let mut found_range: Option<(usize, usize)> = None;
-        let mut last_kv_end: Option<usize> = None;
-        for raw in text[span_start..span_end].split_inclusive('\n') {
-            let line_start = pos;
-            pos += raw.len();
-            let content = raw.strip_suffix('\n').unwrap_or(raw);
-            let content = content.strip_suffix('\r').unwrap_or(content);
-            let trimmed = content.trim_start();
-            if trimmed.starts_with('#') {
-                continue;
-            }
-
-            if let Some(rest) = trimmed.strip_prefix(key)
-                && rest.trim_start().starts_with('=')
-            {
-                let leading_ws = content.len() - trimmed.len();
-                let after_key = leading_ws + key.len();
-                let eq_rel = content[after_key..].find('=').expect("verificado arriba");
-                let eq_pos = after_key + eq_rel;
-                let after_eq = &content[eq_pos + 1..];
-                let val_ws = after_eq.len() - after_eq.trim_start_matches([' ', '\t']).len();
-                let val_start = eq_pos + 1 + val_ws;
-                let rest_val = &content[val_start..];
-                let val_len = rest_val.find([' ', '\t', '#']).unwrap_or(rest_val.len());
-                found_range = Some((line_start + val_start, line_start + val_start + val_len));
-                break;
-            }
-
-            if is_kv_line(content) {
-                last_kv_end = Some(pos);
-            }
-        }
-
-        if let Some((start, end)) = found_range {
-            nuevo.push_str(&text[..start]);
-            nuevo.push_str(val_str);
-            nuevo.push_str(&text[end..]);
+        let search = find_key_in_span(text, span_start, span_end, key)?;
+        if let Some(m) = search.found {
+            nuevo.push_str(&text[..m.val_start]);
+            nuevo.push_str(&val_str);
+            nuevo.push_str(&text[m.val_end..]);
         } else {
-            let insert_at = last_kv_end.unwrap_or(if section.is_some() {
+            let insert_at = search.last_kv_end.unwrap_or(if section.is_some() {
                 span_start
             } else {
                 span_end
@@ -362,8 +482,45 @@ pub fn set_bool_in(
         Some(name) => root.get(name).and_then(toml::Value::as_table),
         None => Some(&root),
     };
-    if table.and_then(|t| t.get(key)) != Some(&toml::Value::Boolean(value)) {
+    if !matches_toml_value(table.and_then(|t| t.get(key)), value) {
         return Err(format!("la opción `{key}` no quedó con el valor esperado"));
+    }
+    Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
+    Ok(nuevo)
+}
+
+pub fn remove_key_in(text: &str, section: Option<&str>, key: &str) -> Result<String, String> {
+    if key.is_empty() {
+        return Err("la clave de configuración no puede estar vacía".into());
+    }
+    let Some((span_start, span_end)) = section_span(text, section) else {
+        return Ok(text.to_string());
+    };
+    let search = find_key_in_span(text, span_start, span_end, key)?;
+    let Some(m) = search.found else {
+        return Ok(text.to_string());
+    };
+
+    let has_comment = text[m.val_end..m.content_end].trim_start().starts_with('#');
+    let mut nuevo = String::with_capacity(text.len() + 2);
+    if has_comment {
+        nuevo.push_str(&text[..m.indent_end]);
+        nuevo.push_str("# ");
+        nuevo.push_str(&text[m.indent_end..]);
+    } else {
+        nuevo.push_str(&text[..m.line_start]);
+        nuevo.push_str(&text[m.line_end..]);
+    }
+
+    let root = nuevo
+        .parse::<toml::Table>()
+        .map_err(|e| format!("no se pudo verificar config.toml: {e}"))?;
+    let table = match section {
+        Some(name) => root.get(name).and_then(toml::Value::as_table),
+        None => Some(&root),
+    };
+    if table.is_some_and(|t| t.contains_key(key)) {
+        return Err(format!("la opción `{key}` no pudo quitarse de config.toml"));
     }
     Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
     Ok(nuevo)
@@ -682,5 +839,251 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn assert_solo_cambia_una_linea(original: &str, nuevo: &str, key: &str) -> (String, String) {
+        let orig_lines: Vec<&str> = original.lines().collect();
+        let new_lines: Vec<&str> = nuevo.lines().collect();
+        assert_eq!(orig_lines.len(), new_lines.len(), "clave {key}");
+        let mut changed = Vec::new();
+        for (a, b) in orig_lines.iter().zip(&new_lines) {
+            if a != b {
+                changed.push(((*a).to_string(), (*b).to_string()));
+            }
+        }
+        assert_eq!(changed.len(), 1, "solo debe cambiar la línea de {key}");
+        assert!(
+            changed[0].0.trim_start().starts_with(key),
+            "línea cambiada: {}",
+            changed[0].0
+        );
+        changed.pop().unwrap()
+    }
+
+    #[test]
+    fn set_value_in_cambia_cada_tipo_en_template_y_conserva_comentario() {
+        let con_scrollback = set_value_in(
+            Config::TEMPLATE,
+            None,
+            "scrollback",
+            &ConfigValue::Integer(12_000),
+        )
+        .unwrap();
+        let (antes, despues) =
+            assert_solo_cambia_una_linea(Config::TEMPLATE, &con_scrollback, "scrollback");
+        assert_eq!(Config::parse(&con_scrollback).unwrap().scrollback, 12_000);
+        assert_eq!(
+            despues,
+            "scrollback = 12000          # líneas por terminal (cada 1000 líneas ≈ 3 MB a 120 columnas)"
+        );
+        assert_eq!(
+            antes.split_once('#').map(|(_, c)| c),
+            despues.split_once('#').map(|(_, c)| c)
+        );
+
+        let con_font = set_value_in(
+            Config::TEMPLATE,
+            None,
+            "font_size",
+            &ConfigValue::Float(13.5),
+        )
+        .unwrap();
+        let (_, despues_font) =
+            assert_solo_cambia_una_linea(Config::TEMPLATE, &con_font, "font_size");
+        assert_eq!(Config::parse(&con_font).unwrap().font_size, 13.5);
+        assert_eq!(despues_font, "font_size = 13.5");
+
+        let con_font_entero = set_value_in(
+            Config::TEMPLATE,
+            None,
+            "font_size",
+            &ConfigValue::Float(16.0),
+        )
+        .unwrap();
+        let (_, despues_font_entero) =
+            assert_solo_cambia_una_linea(Config::TEMPLATE, &con_font_entero, "font_size");
+        assert_eq!(Config::parse(&con_font_entero).unwrap().font_size, 16.0);
+        assert_eq!(despues_font_entero, "font_size = 16.0");
+
+        let con_shell = set_value_in(
+            Config::TEMPLATE,
+            None,
+            "shell",
+            &ConfigValue::Text("/bin/zsh".into()),
+        )
+        .unwrap();
+        let (antes_shell, despues_shell) =
+            assert_solo_cambia_una_linea(Config::TEMPLATE, &con_shell, "shell");
+        assert_eq!(Config::parse(&con_shell).unwrap().shell, "/bin/zsh");
+        assert_eq!(
+            despues_shell,
+            "shell = \"/bin/zsh\"                 # vacío = $SHELL"
+        );
+        assert_eq!(
+            antes_shell.split_once('#').map(|(_, c)| c),
+            despues_shell.split_once('#').map(|(_, c)| c)
+        );
+
+        let con_args = set_value_in(
+            Config::TEMPLATE,
+            Some("tasks"),
+            "agent_args",
+            &ConfigValue::Text("--model sonnet".into()),
+        )
+        .unwrap();
+        let (_, despues_args) =
+            assert_solo_cambia_una_linea(Config::TEMPLATE, &con_args, "agent_args");
+        assert_eq!(
+            Config::parse(&con_args).unwrap().tasks.agent_args,
+            "--model sonnet"
+        );
+        assert_eq!(despues_args, "agent_args = \"--model sonnet\"");
+    }
+
+    #[test]
+    fn set_value_in_texto_con_numeral_comillas_y_barras_ida_y_vuelta() {
+        let valor = r#"--prompt "a # b" --dir C:\trabajo\repo"#;
+        let nuevo = set_value_in(
+            Config::TEMPLATE,
+            Some("tasks"),
+            "agent_args",
+            &ConfigValue::Text(valor.into()),
+        )
+        .unwrap();
+        assert_eq!(Config::parse(&nuevo).unwrap().tasks.agent_args, valor);
+
+        let vuelta = set_value_in(
+            &nuevo,
+            Some("tasks"),
+            "agent_args",
+            &ConfigValue::Text("--model opus".into()),
+        )
+        .unwrap();
+        assert_eq!(vuelta, Config::TEMPLATE);
+    }
+
+    #[test]
+    fn set_value_in_reemplaza_cadena_con_numeral_interno_sin_romper_comentario() {
+        let src = "shell = \"/bin/zsh # raro \\\"x\\\" \\\\ y\"  # nota final\n";
+        let nuevo =
+            set_value_in(src, None, "shell", &ConfigValue::Text("/bin/bash".into())).unwrap();
+        assert_eq!(nuevo, "shell = \"/bin/bash\"  # nota final\n");
+        assert_eq!(Config::parse(&nuevo).unwrap().shell, "/bin/bash");
+    }
+
+    #[test]
+    fn set_value_in_reemplaza_cadena_literal() {
+        let src = "shell = '/bin/zsh # literal'  # nota\n";
+        let nuevo =
+            set_value_in(src, None, "shell", &ConfigValue::Text("/bin/fish".into())).unwrap();
+        assert_eq!(nuevo, "shell = \"/bin/fish\"  # nota\n");
+        assert_eq!(Config::parse(&nuevo).unwrap().shell, "/bin/fish");
+    }
+
+    #[test]
+    fn set_value_in_inserta_accent_en_colors_del_template() {
+        let nuevo = set_value_in(
+            Config::TEMPLATE,
+            Some("colors"),
+            "accent",
+            &ConfigValue::Text("#e06c75".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            Config::parse(&nuevo).unwrap().colors.accent.as_deref(),
+            Some("#e06c75")
+        );
+        assert!(nuevo.contains("[colors]\naccent = \"#e06c75\"\n# background = \"#282c34\"\n"));
+    }
+
+    #[test]
+    fn set_value_in_rechaza_valores_compuestos_y_multilinea() {
+        let casos = [
+            ("shell", "shell = \"\"\"\n/bin/zsh\n\"\"\"\n"),
+            ("shell", "shell = '''\n/bin/zsh\n'''\n"),
+            ("shell", "shell = [\"/bin/zsh\"]\n"),
+            ("shell", "shell = { path = \"/bin/zsh\" }\n"),
+        ];
+        for (key, src) in casos {
+            let err =
+                set_value_in(src, None, key, &ConfigValue::Text("/bin/bash".into())).unwrap_err();
+            assert_eq!(
+                err,
+                format!(
+                    "`{key}` tiene un valor de varias líneas o compuesto: cámbialo en config.toml"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn set_value_in_rechaza_texto_con_salto_de_linea_o_control() {
+        for malo in ["a\nb", "a\rb", "a\tb", "a\x07b"] {
+            let err = set_value_in(
+                Config::TEMPLATE,
+                None,
+                "shell",
+                &ConfigValue::Text(malo.into()),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                "el texto no puede tener saltos de línea ni caracteres de control"
+            );
+        }
+    }
+
+    #[test]
+    fn set_value_in_rechaza_float_no_finito() {
+        for valor in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                set_value_in(
+                    Config::TEMPLATE,
+                    None,
+                    "font_size",
+                    &ConfigValue::Float(valor)
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn remove_key_in_ausente_sin_comentario_con_comentario_y_con_numeral_interno() {
+        assert_eq!(
+            remove_key_in(Config::TEMPLATE, Some("colors"), "accent").unwrap(),
+            Config::TEMPLATE
+        );
+        assert_eq!(
+            remove_key_in(Config::TEMPLATE, Some("inexistente"), "accent").unwrap(),
+            Config::TEMPLATE
+        );
+
+        let sin_comentario = "[colors]\naccent = \"#61afef\"\n";
+        let quitada = remove_key_in(sin_comentario, Some("colors"), "accent").unwrap();
+        assert_eq!(quitada, "[colors]\n");
+        assert!(Config::parse(&quitada).unwrap().colors.accent.is_none());
+
+        let con_comentario = "font_size = 14.0\n  scrollback = 5000  # líneas\nanimations = true\n";
+        let comentada = remove_key_in(con_comentario, None, "scrollback").unwrap();
+        assert_eq!(
+            comentada,
+            "font_size = 14.0\n  # scrollback = 5000  # líneas\nanimations = true\n"
+        );
+        assert_eq!(
+            Config::parse(&comentada).unwrap().scrollback,
+            Config::default().scrollback
+        );
+
+        let repuesta =
+            set_value_in(&comentada, None, "scrollback", &ConfigValue::Integer(8000)).unwrap();
+        assert_eq!(Config::parse(&repuesta).unwrap().scrollback, 8000);
+        let quitada_de_nuevo = remove_key_in(&repuesta, None, "scrollback").unwrap();
+        assert_eq!(quitada_de_nuevo, comentada);
+
+        let con_numeral_en_cadena = "shell = \"/bin/zsh # no es comentario\"\n";
+        let borrada = remove_key_in(con_numeral_en_cadena, None, "shell").unwrap();
+        assert_eq!(borrada, "");
+        assert_eq!(Config::parse(&borrada).unwrap().shell, "");
     }
 }
