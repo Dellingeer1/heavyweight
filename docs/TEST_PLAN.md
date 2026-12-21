@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–N). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–O). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -2992,6 +2992,422 @@ $H stop; rm -rf $FK
 ```
 PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`, `zombies == 0`, `occluded == false`.
 
+## Bloque O: Agentes reales y ficha de la tarea (E2)
+
+Prueba los flujos con Claude Code real que quedaron pendientes al cerrar E0 y
+las piezas de E2: ficha de la tarea como pestaña (E2.1), ruta del worktree en
+la barra (E2.2), preautorización de `hw task` (E2.3) y creación de worktree sin
+bloquear la UI en un repositorio grande.
+
+### O0 Preparación
+Inicia la instancia aislada con `./scripts/hw-test.sh` usando el `claude` real
+del `PATH` (no un script simulado), crea un repositorio temporal con un commit
+y `origin` bare local, y configura `[tasks]` con `agent = "claude"`,
+`agent_args = "--model haiku"`, `worktrees_dir` en `$D/wt` y
+`allow_task_commands = true`.
+
+**Reglas y bloqueos:**
+- Nunca ejecutar `hw integration install` con el `HOME` real ni modificar
+  `~/.claude` o `~/.config/heavyweight`.
+- Nunca tocar la instancia real de Heavyweight/Vord del usuario ni ejecutar
+  `hw` o `vord` fuera de `$H cli`.
+- Si `claude` no está en el `PATH` o no puede autenticarse (por ejemplo, dentro
+  de un sandbox sin acceso al llavero de macOS), marcar como **BLOCKED** (no
+  **FAIL**) las pruebas que requieren una sesión activa de Claude (O1–O4, O6 y
+  la comprobación con agente trabajando de O7), explicando el motivo.
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER
+$H stop
+command -v claude
+mkdir -p test-results/input
+cat > test-results/input/o-config.toml <<EOF
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+scrollback = 5000
+
+[tasks]
+agent = "claude"
+agent_args = "--model haiku"
+worktrees_dir = "$D/wt"
+allow_task_commands = true
+EOF
+$H start --config test-results/input/o-config.toml; sleep 2; $H raise
+mkdir -p $D/fx; P=$D/fx/proj
+git init -q -b main $P; printf 'uno\n' > $P/a.txt
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git
+git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
+$H cli open $P; sleep 1
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+```
+PASS: `proj` queda abierto en `$PP`, con `claude` disponible en el `PATH` y
+`allow_task_commands = true` en `test-results/input/o-config.toml`.
+
+### O1 Prompt inicial tras la pantalla de confianza
+Continúa desde O0. Crea y lanza una tarea con worktree desde la lista para que
+la vista cambie a la tarea; como el worktree es una carpeta nueva, Claude muestra
+la pantalla de confianza («Yes, I trust this folder») antes de recibir el
+prompt. Acepta esa pantalla enviando Enter al pane (`cli send`), ya que
+`cli key` no llega al proceso dentro del pane.
+```sh
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Saludo O1"; $H cli key tab
+$H cli type "Responde exactamente: OK_O1"; $H cli key enter; sleep 0.5
+$H cli key l; sleep 6
+$H cli agents --json
+$H cli task list --pane $PP --json
+$H snapshot o1-confianza
+TP1=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Saludo O1"][0])')
+$H cli send --pane $TP1 $'\r'
+sleep 4
+$H cli agents --json
+$H snapshot o1-prompt
+```
+PASS: antes de aceptar, `$H cli agents --json` muestra `$TP1` en `blocked`,
+`$H cli task list --pane $PP --json` muestra «Saludo O1» en `necesita input` y
+`o1-confianza` muestra la pantalla «Yes, I trust this folder». Tras enviar
+`$'\r'` al pane, Claude pasa a `working` (y después a `idle` con su respuesta en
+`o1-prompt`) trabajando el prompt inicial de la tarea.
+
+### O2 Lanzar sin worktree
+Continúa desde O1. Crea y lanza una tarea con `--no-worktree` mediante
+`hw task new` y comprueba que arranca en la raíz del proyecto sin ejecutar `git`.
+Si `$D/fx/proj` muestra la pantalla de confianza por ser carpeta nueva para
+Claude, acéptala con `$H cli send --pane $TP2 $'\r'`.
+```sh
+LOG0=$($H log 500 | wc -l | tr -d ' ')
+$H cli task new --pane $PP --title "Sin worktree O2" --description "Indica tu cwd y responde OK_O2" --no-worktree --launch
+sleep 3
+TP2=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Sin worktree O2"][0])')
+$H cli focus --pane $TP2; sleep 1
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p.get("task")) for p in json.load(sys.stdin)["panes"] if p["pane"]=='"$TP2"'])'
+git -C $P worktree list
+git -C $P branch --list
+$H log 500 | tail -n +$((LOG0 + 1)) | grep -E 'git |worktree|fetch' || true
+# Si cli agents --json muestra $TP2 en blocked por la pantalla de confianza:
+$H cli agents --json
+# $H cli send --pane $TP2 $'\r'; sleep 4
+sleep 4
+$H snapshot o2-sin-worktree
+```
+PASS: `cli panes --json` muestra como `cwd` de `$TP2` la raíz del proyecto
+(`…/fx/proj`); `git worktree list` sigue con un único worktree (el de O1, sin
+ninguno para «Sin worktree O2») y `git branch --list` no crea ninguna rama nueva;
+el log desde `LOG0` no registra comandos `git fetch` ni `git worktree`; y Claude
+trabaja el prompt en `o2-sin-worktree` (`working` / respuesta).
+
+### O3 `⌘←`/`⌘→` con Claude enfocado
+Continúa desde O2 (entra desde la lista de tareas a «Saludo O1» para que la lista
+quede en el historial de lugares antes de la tarea). Con el pane de Claude `$TP1`
+enfocado y en su prompt de entrada, navega atrás (`cmd+left`) y adelante
+(`cmd+right`).
+```sh
+$H cli key cmd+l; sleep 0.5
+# Asegúrate en snapshot o con j/k de que «Saludo O1» está seleccionada antes de enter
+$H cli key enter; sleep 0.5
+$H snapshot o3-antes
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["focused"], p.get("task")) for p in json.load(sys.stdin)["panes"] if p["focused"] or p["visible"]])'
+$H cli key cmd+left; sleep 0.5
+$H snapshot o3-lista
+$H cli key cmd+right; sleep 0.5
+$H snapshot o3-vuelta
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["focused"], p.get("task")) for p in json.load(sys.stdin)["panes"] if p["focused"] or p["visible"]])'
+```
+PASS: `cmd+left` vuelve a la lista de tareas (`o3-lista`), `cmd+right` regresa
+a «Saludo O1» con `$TP1` enfocado (`o3-vuelta`), y el prompt de entrada de
+Claude no recibe caracteres ni secuencias de escape entre `o3-antes` y
+`o3-vuelta`. (Nota: `cli key` prueba la ruta IPC de la app; para verificar
+además la intercepción de eventos reales de teclado de macOS sobre Claude,
+pulsar físicamente `⌘←` y `⌘→` con el pane enfocado.)
+
+### O4 Reanudar la tab principal
+Continúa sobre «Saludo O1» (con una respuesta previa de Claude en `$TP1` y el
+agente en reposo). Cierra la tab principal (`cmd+w`) y, en la vista de la tarea
+sin tabs, pulsa `a` («Iniciar agente»).
+```sh
+$H cli key cmd+w; sleep 0.5
+$H snapshot o4-sin-tabs
+$H cli key a; sleep 4
+$H snapshot o4-iniciar-agente
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p.get("task")) for p in json.load(sys.stdin)["panes"] if p.get("task")=="Saludo O1"])'
+```
+**Nota de implementación actual:** al cerrar la tab (`remove_pane` en
+`crates/hw-core/src/model.rs`), se descarta el `PaneMeta.resume` de ese pane, y
+«Iniciar agente» (`App::open_task_agent` en `crates/hw-ui/src/task_launch.rs`)
+abre una sesión nueva de `claude` con `--allowedTools` y
+`--append-system-prompt`, **sin `--resume`** (guardar el `session_id` en cada
+tarea corresponde a la épica E4 de [PLAN.md](PLAN.md)). Hoy el comando
+`claude --resume <uuid>` (`hw_core::resume::command`) solo se ejecuta al
+reabrir Heavyweight con `resume_agents = true` y `--keep-session` cuando la tab
+seguía abierta y los hooks reportaron la sesión.
+
+PASS (comportamiento actual) / **BLOCKED** (reanudación automática tras `cmd+w`):
+al cerrar con `cmd+w` aparece la vista sin tabs (`o4-sin-tabs`) con «Iniciar
+agente», y `a` abre una tab nueva de Claude en el worktree de «Saludo O1». La
+comprobación de que la conversación anterior aparezca automáticamente vía
+`--resume` al pulsar `a` queda **BLOCKED** hasta que se guarde el `session_id`
+en la tarea (E4); mientras tanto, puede verificarse por separado reanudando una
+sesión con `claude --resume <id>` en una terminal nueva (`cmd+t`) o con
+`resume_agents = true` y reinicio `--keep-session` sin cerrar la tab.
+
+### O5 Descripción del modal
+Respalda el portapapeles según el §0, pega una descripción de varias líneas en el
+modal de nueva tarea (`cmd+v`) y restaura el portapapeles inmediatamente.
+```sh
+pbpaste > $D/clip.bak
+trap 'pbcopy < $D/clip.bak' EXIT
+printf 'primera línea\nsegunda línea\ntercera línea' | pbcopy
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Pegado multilínea"; $H cli key tab
+$H cli key cmd+v; sleep 0.3
+$H snapshot o5-modal-pegado
+$H cli key enter; sleep 0.5
+pbcopy < $D/clip.bak
+trap - EXIT
+ID5=$($H cli task list --pane $PP --json | python3 -I -c 'import json,sys; print([t["id"] for t in json.load(sys.stdin) if t["title"]=="Pegado multilínea"][0])')
+$H cli task show $ID5 --json
+```
+- **Teclas muertas (tildes):** `cli key` y `cli type` no pasan por la composición
+  de teclado de macOS (`NSTextInputClient` / `Ime::Preedit`), así que las
+  teclas muertas (`´` + `a`, `¨` + `u`, `~` + `n`) no pueden simularse con el
+  arnés. Marcar esa subprueba como **BLOCKED** y anotar en el reporte que la
+  persona las usa a diario (salvo confirmación manual de que ya escribe tildes
+  sin problemas).
+
+PASS (pegado): `$H cli task show $ID5 --json` conserva literalmente los dos
+saltos de línea (`"primera línea\nsegunda línea\ntercera línea"` en
+`description`) y el portapapeles original queda restaurado.
+
+### O6 Preautorización (E2.3)
+Comprueba `allow_task_commands = true` (preautoriza `hw task pr`, `done`, `list`,
+`show` y `wait`; `hw task new` sigue pidiendo permiso) y luego
+`allow_task_commands = false`.
+```sh
+# 1) allow_task_commands = true: hw task done corre sin pedir permiso.
+$H cli task new --pane $PP --title "Preauth O6" --description 'Ejecuta exactamente en Bash: hw task done --summary "listo"' --launch
+sleep 4
+ID6=$($H cli task list --pane $PP --json | python3 -I -c 'import json,sys; print([t["id"] for t in json.load(sys.stdin) if t["title"]=="Preauth O6"][0])')
+TP6=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Preauth O6"][0])')
+$H cli focus --pane $TP6; sleep 0.5
+$H cli send --pane $TP6 $'\r'                  # acepta pantalla de confianza del worktree nuevo
+$H cli task wait $ID6 --timeout 60
+$H cli task show $ID6 --json
+$H snapshot o6-done-sin-permiso
+
+# 2) hw task new siempre pide permiso incluso con allow_task_commands = true.
+$H cli send --pane $TP6 'Ejecuta exactamente en Bash: hw task new --title "Subtarea O6"'; sleep 0.2
+$H cli send --pane $TP6 $'\r'
+sleep 6
+$H cli agents --json                            # debe aparecer blocked pidiendo permiso
+$H snapshot o6-new-pide-permiso
+$H cli send --pane $TP6 $'\x1b'                 # cancela la petición de permiso en Claude
+sleep 1
+
+# 3) allow_task_commands = false: recargar config, reiniciar el agente de la tarea y pedir hw task done.
+python3 -I -c 'import sys; p=sys.argv[1]; s=open(p).read().replace("allow_task_commands = true","allow_task_commands = false"); open(p,"w").write(s)' test-results/input/o-config.toml
+cp test-results/input/o-config.toml $D/cfg/heavyweight/config.toml
+$H cli key cmd+shift+r; sleep 0.5
+$H log 30 | grep "Configuración recargada"
+$H cli key cmd+w; sleep 0.5                     # cierra la tab (si está trabajando, cmd+w otra vez)
+$H cli key a; sleep 4                           # vuelve a lanzar Claude leyendo allow_task_commands = false
+TP6B=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Preauth O6"][0])')
+$H cli send --pane $TP6B 'Ejecuta exactamente en Bash: hw task done --summary "sin preauth"'; sleep 0.2
+$H cli send --pane $TP6B $'\r'
+sleep 6
+$H cli agents --json                            # debe aparecer blocked pidiendo permiso para hw task done
+$H snapshot o6-done-pide-permiso
+$H cli send --pane $TP6B $'\x1b'
+
+# Restaurar allow_task_commands = true para las pruebas siguientes.
+python3 -I -c 'import sys; p=sys.argv[1]; s=open(p).read().replace("allow_task_commands = false","allow_task_commands = true"); open(p,"w").write(s)' test-results/input/o-config.toml
+cp test-results/input/o-config.toml $D/cfg/heavyweight/config.toml
+$H cli key cmd+shift+r; sleep 0.5
+```
+PASS:
+1. Con `allow_task_commands = true`, tras aceptar la confianza de carpeta,
+   Claude ejecuta `hw task done --summary "listo"` sin detenerse a pedir
+   permiso y `hw task show $ID6 --json` muestra estado `para revisar` y
+   `summary: "listo"`.
+2. Con `allow_task_commands = true`, al pedir `hw task new` Claude se detiene en
+   `blocked` pidiendo permiso (`o6-new-pide-permiso`).
+3. Con `allow_task_commands = false`, tras recargar la config (`cmd+shift+r`) y
+   volver a lanzar el agente en la tarea, Claude se detiene en `blocked`
+   pidiendo permiso para `hw task done` (`o6-done-pide-permiso`).
+
+### O7 Ficha de la tarea (E2.1)
+Sobre una tarea con tabs y worktree («Saludo O1» o «Preauth O6»): prueba la
+ficha como pestaña (`⌘I`, hint en modo navegación, `Esc`, `⌘1`), el estado del
+agente mientras la ficha está abierta y el reposo.
+
+**Nota sobre el arnés:** `hw-test.sh` no tiene comando de clic (`cli mouse` solo
+mueve el puntero), por lo que el clic en el título de la barra y el clic en una
+tab se verifican manualmente con el puntero (o se anotan aparte si la corrida es
+solo por CLI). Asimismo, la letra del hint de la ficha en `cmd+j f` depende de
+cuántos elementos precedan en el panel lateral (`Todas las tareas`, proyectos y
+agentes listados): inspeccionar `o7-hints` para enviar su letra (por ejemplo `f`
+sin agentes en la barra lateral, o `g` si hay 1 agente).
+```sh
+$H cli focus --pane $TP1; sleep 0.5
+$H raise; sleep 0.5
+
+# Abrir con ⌘I y cerrar con ⌘I
+$H cli key cmd+i; sleep 0.5
+$H snapshot o7-ficha-cmd-i
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["visible"], p["focused"]) for p in json.load(sys.stdin)["panes"] if p["pane"]=='"$TP1"'])'
+$H cli key cmd+i; sleep 0.5
+$H snapshot o7-vuelta-cmd-i
+
+# Abrir con hint de navegación (cmd+j f) y cerrar con Esc
+$H cli key "cmd+j f"; sleep 0.5
+$H snapshot o7-hints
+# Sustituir <LETRA> por la etiqueta mostrada sobre el título de la tarea en o7-hints
+$H cli key <LETRA>; sleep 0.5
+$H snapshot o7-ficha-hint
+$H cli key escape; sleep 0.5
+$H snapshot o7-vuelta-esc
+
+# Volver desde la ficha con ⌘1
+$H cli key cmd+i; sleep 0.5
+$H cli key cmd+1; sleep 0.5
+$H snapshot o7-vuelta-cmd1
+
+# Mientras la ficha está abierta, el agente sigue trabajando sin perder estado
+$H cli send --pane $TP1 'Cuenta despacio del 1 al 5 explicando cada número'; sleep 0.2
+$H cli send --pane $TP1 $'\r'; sleep 2
+$H cli key cmd+i; sleep 0.5
+$H cli agents --json
+sleep 2
+$H cli agents --json
+$H snapshot o7-ficha-agente-trabajando
+
+# Esperar a que Claude vuelva a reposo (idle) antes de medir el reposo de la ficha.
+# Ningún agente de la instancia puede estar en `working` (el spinner de la barra
+# lateral dibuja a ~4 fps mientras cualquiera trabaja); si quedan tareas de
+# pruebas anteriores trabajando, terminarlas, esperar a que pasen a reposo o
+# medir en una tarea cuyo pane sea un shell sin agente.
+for _ in $(seq 1 30); do
+  st=$($H cli agents --json | python3 -I -c 'import json,sys; print(next((a["status"] for a in json.load(sys.stdin)["agents"] if a["pane"]=='"$TP1"'), "idle"))')
+  [ "$st" != "working" ] && break
+  sleep 1
+done
+$H raise; sleep 1
+for i in 1 2 3; do $H metrics 10; done
+$H cli key escape; sleep 0.5
+```
+PASS:
+- Con la ficha abierta (`o7-ficha-cmd-i`, `o7-ficha-hint`), el título de la tarea
+  en la barra se ve resaltado, ninguna tab está activa (`visible == false` en
+  `panes --json`), no aparece el botón «Iniciar agente» y se muestra la ruta del
+  worktree en los metadatos de la ficha.
+- `⌘I`, `Esc` y `⌘1` vuelven a la terminal (`o7-vuelta-cmd-i`, `o7-vuelta-esc`,
+  `o7-vuelta-cmd1`).
+- Con Claude trabajando y la ficha abierta, `$H cli agents --json` mantiene el
+  agente en `working` hasta que termina su respuesta.
+- Con la ficha abierta y ningún agente de la instancia en `working` (terminar o
+  esperar a cualquier agente de pruebas anteriores, o medir sobre una tarea con
+  shell sin agente, ya que el spinner de la barra lateral dibuja a ~4 fps
+  mientras cualquiera trabaja), la mediana de `$H metrics 10` cumple los
+  umbrales del bloque A: `frames == 0`, `cpu_pct <= 0.5`,
+  `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`.
+  Referencia: con la ficha abierta y sin agentes, 0 frames y 0 wake-ups en 10 s.
+
+### O8 Ruta del worktree en la barra (E2.2)
+Continúa desde O7. Lanza una tarea con título largo para asegurar que la ruta
+del worktree exceda los 200 pt de la barra y comprueba la ruta mostrada a la
+derecha en la tarea con worktree y en la tarea principal del proyecto.
+```sh
+$H cli task new --pane $PP --title "Ruta larga para verificar recorte en la barra E2" --launch
+sleep 4
+TP8=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Ruta larga para verificar recorte en la barra E2"][0])')
+$H cli focus --pane $TP8; sleep 0.5
+$H snapshot o8-worktree
+$H cli focus --pane $PP; sleep 0.5
+$H snapshot o8-principal
+```
+PASS: en `o8-worktree`, la derecha de la barra muestra la ruta del worktree
+recortada por el inicio con `…` (p. ej. `…/wt/proj/ruta-larga-para-…`); en
+`o8-principal`, muestra la raíz del proyecto (`…/fx/proj` o completa si cabe).
+
+### O9 Worktree y fetch en un repo grande
+Crea un repositorio sintético grande local (~20 000 archivos y un `origin` bare
+local con commits nuevos para que `git fetch` transfiera objetos), lanza una
+tarea con worktree y mide la capacidad de respuesta de la UI mientras corren
+`git fetch` y `git worktree add`.
+```sh
+G=$D/fx/grande; GO=$D/fx/grande-origin.git; G2=$D/fx/grande-push
+rm -rf $G $GO $G2
+git init -q -b main $G
+git -C $G config user.name qa; git -C $G config user.email qa@example.invalid
+python3 -I -c '
+import os, sys
+root = sys.argv[1]
+for d in range(200):
+    sub = os.path.join(root, f"dir_{d:03d}")
+    os.makedirs(sub, exist_ok=True)
+    for f in range(100):
+        with open(os.path.join(sub, f"f_{f:03d}.txt"), "w") as fp:
+            fp.write(f"archivo {d}-{f}\n" * 8)
+' $G
+git -C $G add .
+git -C $G commit -q -m "chore: 20k archivos"
+git clone -q --bare $G $GO
+git -C $G remote add origin $GO
+git -C $G fetch -q origin
+git -C $G branch -u origin/main main
+
+# Empujar commits nuevos al bare desde un clon auxiliar para que fetch trabaje
+git clone -q $GO $G2
+git -C $G2 config user.name qa; git -C $G2 config user.email qa@example.invalid
+python3 -I -c '
+import os, sys
+root = sys.argv[1]
+for i in range(2000):
+    with open(os.path.join(root, f"dir_{i%200:03d}", f"extra_{i:04d}.txt"), "w") as fp:
+        fp.write(f"extra {i}\n" * 20)
+' $G2
+git -C $G2 add .
+git -C $G2 commit -q -m "feat: 2k archivos adicionales"
+git -C $G2 push -q origin main
+rm -rf $G2
+
+$H cli open $G; sleep 1
+GP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="grande" and not p.get("task")][0])')
+$H cli key cmd+l; sleep 0.5
+$H cli key n; $H cli type "Repo grande O9"; $H cli key enter; sleep 0.5
+$H cli key l                                    # inicia git fetch y git worktree add en segundo plano
+sleep 0.3
+$H cli task list --pane $GP --json
+$H snapshot o9-preparando
+python3 -I - <<'PY'
+import os, socket, time
+path = f"/tmp/hw-test-{os.environ['USER']}/gt.sock"
+lat = []
+for _ in range(20):
+    t = time.time(); s = socket.socket(socket.AF_UNIX); s.connect(path)
+    s.sendall(b'{"cmd":"ping"}\n'); s.recv(100); s.close()
+    lat.append((time.time() - t) * 1000); time.sleep(0.2)
+lat.sort(); print("ping ms: mediana %.1f  p95 %.1f  max %.1f" % (lat[10], lat[18], lat[-1]))
+PY
+# Esperar a que termine git worktree add (hasta 30 s)
+for _ in $(seq 1 60); do
+  st=$($H cli task list --pane $GP --json | python3 -I -c 'import json,sys; print(next((t["state"] for t in json.load(sys.stdin) if t["title"]=="Repo grande O9"), ""))')
+  [ "$st" != "preparando" ] && break
+  sleep 0.5
+done
+$H cli task list --pane $GP --json
+git -C $G worktree list
+$H stop
+rm -rf $G $GO $D/wt/grande
+```
+PASS: mientras corren `git fetch` y `git worktree add`, el estado de «Repo
+grande O9» es `"preparando"` en `cli task list --json` (y la fila en
+`o9-preparando` muestra `preparando…`), `ping` responde sin bloqueos (p95
+`<= 50 ms`) y la tarea termina lanzada (`state` pasa de `"preparando"` a
+`necesita input`, `trabajando` o `en reposo`, con el worktree listado en
+`git worktree list`).
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -3061,6 +3477,7 @@ ejecutar; explicar por qué) y **OBS**.
 | L | Cierre de la tarea por el agente: `hw task pr`, `hw task done`, errores, cliente cortado y reposo | ~10 min |
 | M | Estado del PR, aprobar y mergear: bloqueos, squash merge, rama tras merge, cola de merge, visor y reposo | ~10 min |
 | N | Delegar tareas y subagentes: `hw task new/list/show/wait`, límite de agentes, errores, hooks de subagentes y reposo | ~10 min |
+| O | Agentes reales y ficha de la tarea (E2): pantalla de confianza, sin worktree, `⌘←`/`⌘→`, reanudar, modal, preautorización, ficha, ruta en barra y repo grande | ~25 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
