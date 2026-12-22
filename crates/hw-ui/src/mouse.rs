@@ -15,7 +15,7 @@ use winit::window::CursorIcon;
 
 use crate::close_guard::PendingClose;
 use crate::keys::Action;
-use crate::settings::FOCUS_OPEN_CONFIG;
+use crate::settings::section_items;
 use crate::task_close::REPEAT_CLICK;
 use crate::task_modal::ModalFocus;
 use crate::view::Hit;
@@ -437,21 +437,92 @@ impl App {
         let (x, y) = self.mouse;
         if self.settings.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
-                match self.hit_at(x, y) {
-                    Some(Hit::SettingsToggle(i)) => {
-                        if let Some(m) = &mut self.settings {
-                            m.focus = i;
-                        }
-                        self.toggle_setting(i);
+                let hit = self.hit_at(x, y);
+                if self.settings.as_ref().is_some_and(|m| m.menu.is_some()) {
+                    match hit {
+                        Some(Hit::SettingsMenuItem(idx)) => self.choose_menu_item(idx),
+                        Some(Hit::SettingsMenu) => {}
+                        _ => self.close_choice_menu(),
                     }
-                    Some(Hit::SettingsOpenConfig) => {
-                        if let Some(m) = &mut self.settings {
-                            m.focus = FOCUS_OPEN_CONFIG;
+                    return;
+                }
+                let editing = self
+                    .settings
+                    .as_ref()
+                    .and_then(|m| m.edit.as_ref().map(|e| e.setting));
+                match hit {
+                    Some(Hit::SettingsField(i)) => {
+                        if editing == Some(i) {
+                            return;
                         }
-                        self.needs_redraw = true;
-                        self.action(Action::OpenConfig, el);
+                        if editing.is_some() && !self.commit_settings_edit() {
+                            return;
+                        }
+                        if let Some(m) = &mut self.settings
+                            && let Some(pos) =
+                                section_items(m.section).iter().position(|&idx| idx == i)
+                        {
+                            m.focus = pos;
+                            self.needs_redraw = true;
+                        }
+                        self.start_settings_edit(i, None);
                     }
-                    Some(Hit::SettingsCard) => {}
+                    Some(
+                        Hit::SettingsSection(_)
+                        | Hit::SettingsRow(_)
+                        | Hit::SettingsStep { .. }
+                        | Hit::SettingsChoice(_)
+                        | Hit::SettingsOpenConfig
+                        | Hit::SettingsCard,
+                    ) => {
+                        if editing.is_some() && !self.commit_settings_edit() {
+                            return;
+                        }
+                        match hit {
+                            Some(Hit::SettingsSection(section)) => {
+                                self.select_settings_section(section);
+                            }
+                            Some(Hit::SettingsRow(i)) => {
+                                if let Some(m) = &mut self.settings
+                                    && let Some(pos) =
+                                        section_items(m.section).iter().position(|&idx| idx == i)
+                                {
+                                    m.focus = pos;
+                                    self.needs_redraw = true;
+                                }
+                                self.activate_setting(i);
+                            }
+                            Some(Hit::SettingsChoice(i)) => {
+                                if let Some(m) = &mut self.settings
+                                    && let Some(pos) =
+                                        section_items(m.section).iter().position(|&idx| idx == i)
+                                {
+                                    m.focus = pos;
+                                    self.needs_redraw = true;
+                                }
+                                self.open_choice_menu(i);
+                            }
+                            Some(Hit::SettingsStep { setting, delta }) => {
+                                if let Some(m) = &mut self.settings
+                                    && let Some(pos) = section_items(m.section)
+                                        .iter()
+                                        .position(|&idx| idx == setting)
+                                {
+                                    m.focus = pos;
+                                    self.needs_redraw = true;
+                                }
+                                self.step_setting(setting, delta);
+                            }
+                            Some(Hit::SettingsOpenConfig) => {
+                                if let Some(m) = &mut self.settings {
+                                    m.focus = section_items(m.section).len();
+                                }
+                                self.needs_redraw = true;
+                                self.action(Action::OpenConfig, el);
+                            }
+                            _ => {}
+                        }
+                    }
                     _ => self.close_settings(),
                 }
             }
@@ -778,7 +849,13 @@ impl App {
             Some(
                 Hit::SettingsBackdrop
                 | Hit::SettingsCard
-                | Hit::SettingsToggle(_)
+                | Hit::SettingsSection(_)
+                | Hit::SettingsRow(_)
+                | Hit::SettingsStep { .. }
+                | Hit::SettingsField(_)
+                | Hit::SettingsChoice(_)
+                | Hit::SettingsMenu
+                | Hit::SettingsMenuItem(_)
                 | Hit::SettingsOpenConfig
                 | Hit::ShortcutsBackdrop
                 | Hit::ShortcutsCard
@@ -865,6 +942,26 @@ impl App {
     }
 
     pub(crate) fn wheel(&mut self, delta: MouseScrollDelta) {
+        if self.settings.is_some() {
+            if self.settings.as_ref().is_some_and(|m| m.menu.is_some()) {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                };
+                if dy > 0.0 {
+                    self.scroll_choice_menu(-1);
+                } else if dy < 0.0 {
+                    self.scroll_choice_menu(1);
+                }
+                return;
+            }
+            let pt = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * crate::shortcuts::SCROLL_STEP_PT,
+                MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale,
+            };
+            self.scroll_settings(pt);
+            return;
+        }
         if self.shortcuts.is_some() {
             let pt = match delta {
                 MouseScrollDelta::LineDelta(_, y) => -y * crate::shortcuts::SCROLL_STEP_PT,
@@ -873,7 +970,7 @@ impl App {
             self.scroll_shortcuts(pt);
             return;
         }
-        if self.settings.is_some() || self.task_modal.is_some() || self.note_editor.is_some() {
+        if self.task_modal.is_some() || self.note_editor.is_some() {
             return;
         }
         if self.session.review.is_some() {

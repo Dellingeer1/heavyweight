@@ -10,6 +10,7 @@ use hw_render::{FontStyle, Layer, Rgba, Scene};
 
 use crate::App;
 use crate::keys::Action;
+use crate::settings::Section;
 use crate::task_modal::ModalFocus;
 use crate::term_view::{self, Ctx};
 
@@ -67,8 +68,16 @@ pub enum Hit {
     SettingsBackdrop,
     /// Tarjeta del modal de configuración.
     SettingsCard,
-    /// Fila de un interruptor en el modal de configuración.
-    SettingsToggle(usize),
+    SettingsSection(Section),
+    SettingsRow(usize),
+    SettingsStep {
+        setting: usize,
+        delta: i8,
+    },
+    SettingsField(usize),
+    SettingsChoice(usize),
+    SettingsMenu,
+    SettingsMenuItem(usize),
     /// Botón "Abrir config.toml" del modal de configuración.
     SettingsOpenConfig,
     ShortcutsBackdrop,
@@ -146,12 +155,16 @@ impl Hit {
             | Hit::TaskModalBackdrop
             | Hit::NoteBackdrop => 10,
             Hit::SettingsCard | Hit::ShortcutsCard | Hit::TaskModalCard | Hit::NoteCard => 11,
-            Hit::SettingsToggle(_)
+            Hit::SettingsSection(_)
+            | Hit::SettingsRow(_)
             | Hit::SettingsOpenConfig
             | Hit::TaskModalField(_)
             | Hit::TaskModalToggle(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
+            Hit::SettingsStep { .. } | Hit::SettingsField(_) | Hit::SettingsChoice(_) => 13,
+            Hit::SettingsMenu => 14,
+            Hit::SettingsMenuItem(_) => 15,
             _ => 4,
         }
     }
@@ -635,6 +648,9 @@ impl App {
             let mut modal = Layer::default();
             self.draw_settings(&mut modal, &mut hits);
             layers.push(modal);
+            let mut menu = Layer::default();
+            self.draw_settings_menu(&mut menu, &mut hits);
+            layers.push(menu);
         } else if self.task_modal.is_some() {
             let mut modal = Layer::default();
             self.draw_task_modal(&mut modal, &mut hits);
@@ -1025,7 +1041,14 @@ mod tests {
         let mut with_modal = hits;
         with_modal.push(hb(0.0, 0.0, 200.0, 140.0, Hit::SettingsBackdrop));
         with_modal.push(hb(30.0, 20.0, 140.0, 100.0, Hit::SettingsCard));
-        with_modal.push(hb(40.0, 50.0, 120.0, 20.0, Hit::SettingsToggle(2)));
+        with_modal.push(hb(
+            35.0,
+            25.0,
+            40.0,
+            20.0,
+            Hit::SettingsSection(crate::settings::Section::Agents),
+        ));
+        with_modal.push(hb(40.0, 50.0, 120.0, 20.0, Hit::SettingsRow(2)));
         with_modal.push(hb(100.0, 95.0, 60.0, 18.0, Hit::SettingsOpenConfig));
         assert_eq!(
             hit_test(&with_modal, 10.0, 80.0),
@@ -1035,18 +1058,20 @@ mod tests {
             hit_test(&with_modal, 175.0, 50.0),
             Some(Hit::SettingsBackdrop)
         );
-        assert_eq!(hit_test(&with_modal, 50.0, 30.0), Some(Hit::SettingsCard));
+        assert_eq!(hit_test(&with_modal, 100.0, 30.0), Some(Hit::SettingsCard));
         assert_eq!(
-            hit_test(&with_modal, 80.0, 60.0),
-            Some(Hit::SettingsToggle(2))
+            hit_test(&with_modal, 50.0, 30.0),
+            Some(Hit::SettingsSection(crate::settings::Section::Agents))
         );
+        assert_eq!(hit_test(&with_modal, 80.0, 60.0), Some(Hit::SettingsRow(2)));
         assert_eq!(
             hit_test(&with_modal, 120.0, 100.0),
             Some(Hit::SettingsOpenConfig)
         );
         assert!(!Hit::SettingsBackdrop.is_button());
         assert!(!Hit::SettingsCard.is_button());
-        assert!(Hit::SettingsToggle(0).is_button());
+        assert!(Hit::SettingsSection(crate::settings::Section::Agents).is_button());
+        assert!(Hit::SettingsRow(0).is_button());
         assert!(Hit::SettingsOpenConfig.is_button());
     }
 

@@ -198,13 +198,17 @@ impl App {
             self.close_guard.cancel();
         }
         self.task_list.cancel_delete();
-        if self.settings.is_some()
-            && !matches!(
+        if self.settings.is_some() {
+            if self.settings.as_ref().is_some_and(|m| m.edit.is_some()) && self.text_field_action(a)
+            {
+                return;
+            }
+            if !matches!(
                 a,
                 Action::Settings | Action::OpenConfig | Action::ReloadConfig | Action::Quit
-            )
-        {
-            self.close_settings();
+            ) {
+                self.close_settings();
+            }
         }
         if self.task_modal.is_some() {
             if a == Action::Quit {

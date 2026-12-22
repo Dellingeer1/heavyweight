@@ -162,7 +162,7 @@ más de una vez por hora.
 | `⌘F` | Buscar en el scrollback (`↩`/`⇧↩` navegan, `⌥⌘R` alterna expresión regular, `Esc` cierra) |
 | `⌘G` / `⌘⇧G` | Buscar siguiente (más vieja) / anterior (más nueva); sin la barra, la abren |
 | `⌘=` `⌘-` `⌘0` | Tamaño de fuente |
-| `⌘,` | Configuración (interruptores) |
+| `⌘,` | Configuración |
 | `⌘⇧R` | Recargar `config.toml` |
 | `⌘L` | Abrir o cerrar la lista de tareas del proyecto |
 | `⌘I` | Abrir o cerrar la ficha de la tarea |
@@ -178,7 +178,8 @@ Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
 `review_task` para `⌘⇧V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode`
 para `⌘J`, `shortcuts` para `⌘?`, y `finish_task` sin atajo por defecto); las
 teclas dentro del modo navegación, de la lista de tareas y del visor de cambios
-son fijas. El menú nativo y el panel de atajos se generan desde ese keymap.
+son fijas. El menú nativo y el panel de atajos se generan desde ese keymap;
+también se ven en `⌘,` → **Atajos**.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -584,11 +585,12 @@ pane (`--pane` es opcional dentro de Heavyweight):
   plazo, 24 h por defecto). Todos aceptan `--json`.
 
 Las tareas creadas por un agente aparecen en la lista como las demás y nunca
-cambian tu vista actual. El límite
-de tareas abiertas lanzadas por agentes se ajusta en `[tasks] max_agent_tasks`
-(`3` por defecto; `0` impide lanzar): al superarlo, `--launch` falla sin crear
-nada. Aprobar, mergear, descartar y borrar siguen siendo solo de la persona (no
-tienen comando en `hw task`).
+cambian tu vista actual. Por defecto no hay límite para las tareas que lanzan;
+si quieres acotar cuántas pueden estar abiertas a la vez, fija
+`[tasks] max_agent_tasks` (o «Limitar tareas lanzadas por agentes» en `⌘,`;
+`0` impide lanzar): al superarlo, `--launch` falla sin crear nada. Aprobar,
+mergear, descartar y borrar siguen siendo solo de la persona (no tienen comando
+en `hw task`).
 
 Ejemplo de orquestación (crear dos tareas, esperarlas y leer el resumen):
 
@@ -651,14 +653,61 @@ agente a crear y lanzar otros agentes por su cuenta.
 ## Configuración
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
-"Configuración…") con 9 interruptores (`resume_agents`, `confirm_quit`,
-`confirm_close_working`, `copy_on_select`, `notify_sound`, `notify_bounce`,
-`animations`, `check_updates` y `worktree` de `[tasks]`) y el botón "Abrir config.toml". Cada cambio se aplica al momento y
-escribe `~/.config/heavyweight/config.toml` de forma atómica conservando el
-resto del archivo y sus comentarios.
+"Configuración…"): una tarjeta de hasta 760×520 puntos con una columna de
+secciones a la izquierda (**Agentes**, **Tareas**, **Apariencia**, **Avisos**,
+**Atajos** y **General**, con el botón "Abrir config.toml" al pie) y las opciones de la
+sección a la derecha, con scroll si no caben. Se cierra con `Esc`, `⌘,` o un
+clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 
-`~/.config/heavyweight/config.toml` se crea la primera vez. Se recarga al volver a
-la ventana o con `⌘⇧R`. Las opciones principales son estas:
+| Sección | Opciones |
+|---|---|
+| **Agentes** | Agente por defecto (`[tasks] agent`), Reanudar chats de Claude (`resume_agents`), Argumentos del agente (`[tasks] agent_args`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
+| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
+| **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
+| **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
+| **Atajos** | Solo lectura: los mismos grupos de `⌘?` y, al final, «Solo con <agente>» con las traducciones de `[agent_keys]` (de fábrica, Claude). Se cambian en `config.toml`, en `[keys]` y `[agent_keys]` |
+| **General** | Shell (`shell`), Carpeta de las tabs nuevas (`new_tab_cwd`), Option como Alt (`option_as_alt`), Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
+
+Con el teclado, `⌘↑`/`⌘↓` cambian de sección. En las demás secciones, `↑`/`↓` y
+`Tab`/`⇧Tab` recorren las opciones y el botón; en **Atajos**, `↑`/`↓` y
+`RePág`/`AvPág` desplazan y `↩` abre `config.toml`:
+
+- **Interruptor**: `Espacio` o `↩` activan o desactivan la opción.
+- **Número**: llevan botones `−` y `+` (`←`/`→` bajan o suben un paso). `↩`,
+  `Espacio`, un clic en el número o escribir una cifra abren la edición (se
+  aceptan coma y punto decimal); al editar, `↩` guarda, `Tab` o `↑`/`↓` guardan
+  y pasan a otra opción, y `Esc` descarta.
+- **Texto**: llevan un campo bajo su etiqueta. `↩`, `Espacio` o un clic abren
+  la edición con todo seleccionado, con las mismas teclas para guardar o
+  descartar.
+- **Lista**: `↩`, `Espacio` o un clic abren la lista; `↑`/`↓` eligen, una letra
+  salta a la siguiente opción que empieza así, `↩` guarda y `Esc` cierra sin
+  cambiar. `←`/`→` cambian al valor anterior o siguiente sin abrirla. Si el
+  valor escrito en el archivo no está en la lista, se agrega al principio
+  («Agente por defecto» lista los agentes que Heavyweight conoce, con `claude`
+  primero —solo Claude recibe la tarea; los demás abren un shell por ahora—, y
+  «Fuente de la terminal», las fuentes monoespaciadas instaladas).
+- **Límite**: un interruptor que al encenderlo muestra un número (empieza en
+  `5`, de `0` a `99`) y al apagarlo quita la clave. `Espacio` o `↩` lo alternan;
+  cuando está encendido, `←`/`→` y las cifras cambian el número.
+- **Color**: llevan una muestra y un campo con el hex; se editan como un
+  texto. Acepta 6 cifras hex con o sin `#` y guarda `#rrggbb`; vacío quita la
+  clave y vuelve al color del tema. Si no es un hex de 6 cifras, muestra el
+  error y no se guarda.
+
+Un valor inválido o fuera de rango muestra el error debajo y no se guarda: la
+carpeta debe ser una ruta completa o empezar con `~/`; la rama y el remoto no
+pueden quedar vacíos, llevar espacios ni empezar con `-`; y `shell` debe estar
+vacío (usa `$SHELL`) o ser la ruta de un programa ejecutable. Cambiar otra
+opción conserva el zoom temporal de `⌘+`/`⌘−`, y `shell` y `scrollback` valen
+para las terminales que se abran después.
+
+Cada cambio se aplica al momento y escribe `~/.config/heavyweight/config.toml` de
+forma atómica conservando el resto del archivo y sus comentarios; el archivo se
+crea la primera vez y se recarga al volver a la ventana o con `⌘⇧R`. Si
+`config.toml` tiene un error, una franja en el modal lo avisa con el número de
+línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
+(fuera del modal avisa con un toast). Las opciones principales son estas:
 
 - `font_family`, `font_size`, `line_height`: por defecto MesloLGS Nerd Font Mono 14, sin interlineado extra (misma proporción de celda que Ghostty).
 - `option_as_alt = "none"`: deja Option libre para `@ [ ] { } \ | ~` en el
@@ -695,12 +744,16 @@ la ventana o con `⌘⇧R`. Las opciones principales son estas:
   - `base = "origin/main"`: rama base del worktree; si tiene la forma
     `remoto/rama`, el `git fetch` previo usa su remoto.
   - `remote = "origin"`: remoto para el `git push` del PR y para detectar si es GitHub.
-  - `max_agent_tasks = 3`: máximo de tareas abiertas lanzadas por agentes con
-    `hw task new --launch` (incluidas las que se están preparando); `0` impide
-    lanzar.
+  - `max_agent_tasks` (sin límite si falta en `config.toml`): máximo de tareas
+    abiertas a la vez lanzadas por agentes con `hw task new --launch`
+    (incluidas las que se están preparando); `0` impide lanzar. Un valor ya
+    escrito en `config.toml` se respeta; también editable desde `⌘,` como
+    «Limitar tareas lanzadas por agentes» (al encenderlo empieza en `5`, de
+    `0` a `99`, y al apagarlo quita la clave).
   - `allow_task_commands = true`: preautoriza con `--allowedTools` en Claude
     Code `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
-    reanudar una tarea (`hw task new` sigue pidiendo permiso).
+    reanudar una tarea (`hw task new` sigue pidiendo permiso; también editable
+    desde `⌘,` como «Comandos hw task sin permiso»).
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan

@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–O). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–P). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -587,17 +587,29 @@ Cada cambio en el modal escribe `config.toml` al instante conservando el resto y
 ```sh
 $H start; sleep 2
 C=/tmp/hw-test-$USER/cfg/heavyweight/config.toml
-$H cli key 'cmd+,' space down space; sleep 0.5; $H snapshot E4.9-modal
+$H cli key 'cmd+,' down space cmd+up down down down down down space; sleep 0.5; $H snapshot E4.9-modal
 grep -nE '^(resume_agents|confirm_quit)' "$C"
 $H cli key space; sleep 0.5; grep -nE '^confirm_quit' "$C"
+
+printf 'font_size = \n' >> "$C"
+$H cli key cmd+shift+r; sleep 0.3
+$H cli key escape 'cmd+,'; sleep 0.5; $H snapshot E4.9-error
+cp "$C" "$C.err"
+$H cli key space; sleep 0.5; diff -u "$C.err" "$C"
+grep -v '^font_size = $' "$C.err" > "$C" && rm -f "$C.err"
+$H cli key escape 'cmd+,'; sleep 0.5; $H snapshot E4.9-sin-error
 $H cli key escape
 $H log 50 | grep -iE 'recargada|WARN|ERROR' || true
 ```
 PASS: tras la primera tanda, `resume_agents = true` (insertada, no estaba) y
-`confirm_quit = true` (cambió de `false`); tras el segundo `space`,
-`confirm_quit = false`; el resto de `config.toml` no cambia; la captura
-muestra el modal con el foco en "Confirmar al salir"; el log no tiene
-"Configuración recargada" ni errores.
+`confirm_quit = true` (cambió de `false` en la config inicial del arnés); tras el
+segundo `space`, `confirm_quit = false`; el resto de `config.toml` no cambia;
+`E4.9-modal` muestra la sección General con el foco en «Confirmar al salir». En
+el segundo bloque, `cmd+shift+r` dentro del modal no recarga la config; tras
+cerrar y reabrir (`escape`, `cmd+,`), `E4.9-error` muestra la franja con el
+número de línea, `space` no cambia el archivo (`diff` sin diferencias) y, al
+quitar la línea inválida y reabrir, la franja desaparece en `E4.9-sin-error`; el
+log no tiene "Configuración recargada" ni errores.
 
 ```sh
 $H stop
@@ -3408,6 +3420,318 @@ grande O9» es `"preparando"` en `cli task list --json` (y la fila en
 `necesita input`, `trabajando` o `en reposo`, con el worktree listado en
 `git worktree list`).
 
+## Bloque P: Modal de configuración (E3)
+
+Prueba la edición completa desde el modal de configuración (`⌘,`): preservación
+de comentarios, claves desconocidas y `[keys]` en `config.toml`, campos
+numéricos (flechas, coma decimal, rango y zoom `⌘+`), texto con validación y
+comillas/barras invertidas, listas desplegables, límite de tareas de agentes,
+colores, sección de atajos, archivo con error, reposo y fuente grande de UI.
+
+Se opera con `$H cli key …` y `$H cli type '…'`, y se verifica leyendo
+`$C` (`/tmp/hw-test-$USER/cfg/heavyweight/config.toml`) y con `$H snapshot`.
+No usa el portapapeles. Cada prueba que navega a otra sección vuelve a
+`Agentes` antes de cerrar con `escape` para que la siguiente parta de un estado
+conocido (`settings_section` se recuerda mientras la app sigue abierta).
+
+### P0 Preparación
+Inicia una instancia limpia con una configuración inicial que incluye
+comentarios propios (de cabecera, de sección y en línea), una clave desconocida
+y una tabla `[keys]` con un atajo personalizado, y guarda una marca de esas
+líneas para comprobar al final del bloque que se conservaron sin cambios.
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; C=$D/cfg/heavyweight/config.toml
+$H stop; mkdir -p test-results/input
+cat > test-results/input/p-config.toml <<'EOF'
+# comentario propio P0: cabecera
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+scrollback = 5000 # comentario en linea
+font_size = 14.0
+ui_font_size = 13.0
+clave_desconocida = "valor_p0"
+
+[keys]
+# comentario en keys
+"cmd+k" = "none"
+
+[tasks]
+# comentario en tasks
+agent = "claude"
+worktrees_dir = "~/heavyweight-worktrees"
+base = "origin/main"
+EOF
+$H start --config test-results/input/p-config.toml; sleep 2; $H raise
+grep -E '^(#|clave_desconocida|\[keys\]|"cmd\+k"|scrollback)' "$C" > test-results/input/p0-marca.txt
+cat test-results/input/p0-marca.txt
+```
+PASS: la instancia arranca en limpio y `p0-marca.txt` registra los 4
+comentarios, `clave_desconocida = "valor_p0"`, `[keys]` y `"cmd+k" = "none"`.
+
+### P1 Número
+Continúa desde P0 en `Agentes`. Baja dos secciones a `Apariencia` y pasa a
+`Tamaño de la fuente` (`font_size`, fila 1: 1 `down`). Prueba `←`/`→`, escritura
+con coma decimal, valor fuera de rango y conservación del zoom `⌘+` al cambiar
+`Tamaño de la interfaz` (`ui_font_size`, fila 3: 3 `down`).
+```sh
+$H cli key 'cmd+,' cmd+down cmd+down down; sleep 0.3
+$H cli key right; sleep 0.3; grep -E '^font_size' "$C"
+$H cli key left; sleep 0.3; grep -E '^font_size' "$C"
+
+# Coma decimal (15,5)
+$H cli key enter cmd+a backspace; $H cli type '15,5'; $H cli key enter; sleep 0.3
+grep -E '^font_size' "$C"
+
+# Fuera de rango (6..72): no cambia config.toml y muestra el error
+$H cli key enter cmd+a backspace; $H cli type '99'; $H cli key enter; sleep 0.3
+$H snapshot p1-numero-error
+grep -E '^font_size' "$C"
+$H cli key escape; sleep 0.2
+$H cli key enter cmd+a backspace; $H cli type '14'; $H cli key enter; sleep 0.2
+$H cli key escape; sleep 0.2
+
+# Zoom temporal ⌘+ conservado al cambiar otra opción
+$H cli stats | grep -E '"cell_h"'
+$H cli key "cmd+= cmd+="; sleep 0.3
+$H cli stats | grep -E '"cell_h"'
+$H cli key 'cmd+,' down down down right left cmd+up cmd+up escape; sleep 0.3
+$H cli stats | grep -E '"cell_h"'
+grep -E '^(font_size|ui_font_size)' "$C"
+$H cli key cmd+0; sleep 0.3
+$H cli stats | grep -E '"cell_h"'
+```
+PASS: `right` sube a `15.0` y `left` vuelve a `14.0`; `15,5` guarda
+`font_size = 15.5`; `99` mantiene `font_size = 15.5` en `$C` y muestra `Entre 6 y 72`
+en `p1-numero-error`; `cmd+= cmd+=` agranda `cell_h`, ese `cell_h` se mantiene
+tras cambiar `ui_font_size` en el modal (con `font_size = 14.0` intacto en `$C`)
+y `cmd+0` lo devuelve al valor inicial.
+
+### P2 Texto
+Continúa desde P1 en `Agentes`. En `Tareas` (`cmd+down`), prueba `Carpeta de
+worktrees` (`worktrees_dir`, fila 1: 1 `down`) inválida, válida con comillas y
+barra invertida, `Esc` descartando cambios y `Rama base` (`base`, fila 2: 1
+`down` más) vacía; luego en `General` (`cmd+up cmd+up`), `Shell` (`shell`, fila
+0) con una ruta que no existe.
+```sh
+$H cli key 'cmd+,' cmd+down down; sleep 0.3
+
+# Carpeta de worktrees inválida
+$H cli key enter cmd+a backspace; $H cli type 'relativa/wt'; $H cli key enter; sleep 0.3
+$H snapshot p2-worktrees-error
+grep -E '^worktrees_dir' "$C"
+$H cli key escape; sleep 0.2
+
+# Válida con comillas y barra invertida
+$H cli key enter cmd+a backspace; $H cli type '/tmp/wt-"a"\b'; $H cli key enter; sleep 0.3
+grep -E '^worktrees_dir' "$C"
+
+# Esc descarta una edición sin confirmar
+$H cli key enter cmd+a backspace; $H cli type '/tmp/descartado'; $H cli key escape; sleep 0.3
+grep -E '^worktrees_dir' "$C"
+
+# Rama base vacía
+$H cli key down enter cmd+a backspace enter; sleep 0.3
+$H snapshot p2-rama-vacia
+grep -E '^base' "$C"
+$H cli key escape; sleep 0.2
+
+# Shell que no existe (General, fila 0)
+$H cli key cmd+up cmd+up enter cmd+a backspace; $H cli type '/ruta/que/no/existe/shell'; $H cli key enter; sleep 0.3
+$H snapshot p2-shell-error
+grep -E '^shell' "$C" || true
+$H cli key escape cmd+down escape; sleep 0.2
+```
+PASS: `p2-worktrees-error` muestra `Usa una ruta completa o que empiece con ~/`
+sin tocar `$C`; la ruta válida queda guardada como
+`worktrees_dir = "/tmp/wt-\"a\"\\b"`; `escape` descarta `/tmp/descartado`;
+`p2-rama-vacia` muestra `No puede quedar vacía` con `base = "origin/main"`
+intacto; `p2-shell-error` muestra `No es la ruta de un programa ejecutable` sin
+agregar `shell` a `$C`.
+
+### P3 Lista
+Continúa desde P2 en `Agentes`. En `Apariencia` (`cmd+down cmd+down`), abre la
+lista de `Fuente de la terminal` (`font_family`, fila 0), elige otra fuente con
+una letra (`m` vía `cli key`) y `↩`, comprueba la fuente nueva en el log y prueba
+`Esc` sin cambiar; luego vuelve a `Agentes` (`cmd+up cmd+up`) y prueba `Agente
+por defecto` (`agent`, fila 0) y `Esc` sin cambiar.
+```sh
+$H cli key 'cmd+,' cmd+down cmd+down; sleep 0.3
+$H cli key space m enter; sleep 0.5
+grep -E '^font_family' "$C"
+$H log 30 | grep 'celda .* fuente'
+
+# Esc sin cambiar la fuente
+$H cli key space down escape; sleep 0.3
+grep -E '^font_family' "$C"
+
+# Agente por defecto (Agentes, fila 0) y Esc sin cambiar
+$H cli key cmd+up cmd+up; sleep 0.3
+$H cli key space down enter; sleep 0.3
+grep -E '^agent =' "$C"
+$H cli key space down escape; sleep 0.3
+grep -E '^agent =' "$C"
+$H cli key space home enter escape; sleep 0.3
+grep -E '^agent =' "$C"
+```
+PASS: `font_family` cambia en `$C` y el log muestra `celda … fuente …` con la
+fuente elegida; `Esc` deja intacto `font_family`; en `Agentes`, `agent` cambia
+al segundo agente, `Esc` no lo modifica y `home enter` vuelve a `agent = "claude"`.
+
+### P4 Límite
+Reutiliza el repositorio `$D/fx/proj` y el `claude` simulado de **N0** (sin
+repetir su preparación: si `$D/fx/proj` no existe todavía, créalo antes según N0
+sin modificar `$C`). Abre `$D/fx/proj` en la instancia actual, navega a
+`Tareas` (`cmd+down`) → `Limitar tareas lanzadas por agentes` (`max_agent_tasks`,
+fila 4: 4 `down`), enciende el límite, bájalo a `0`, comprueba que
+`hw task new --launch` lo rechaza y apágalo.
+```sh
+$H cli open $D/fx/proj; sleep 1
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+$H cli key 'cmd+,' cmd+down down down down down; sleep 0.3
+
+# Encender (5), cambiar (4 -> 0)
+$H cli key space; sleep 0.3; grep -E '^max_agent_tasks' "$C"
+$H cli key left; sleep 0.2; grep -E '^max_agent_tasks' "$C"
+$H cli key left left left left; sleep 0.3; grep -E '^max_agent_tasks' "$C"
+
+# max_agent_tasks = 0 rechaza hw task new --launch
+rc=0; $H cli task new --pane $PP --title "Rechazada P4" --launch || rc=$?; echo "codigo=$rc"
+$H cli task list --pane $PP
+
+# Apagar: la clave desaparece y los comentarios de [tasks] siguen
+$H cli key space; sleep 0.3
+grep -E 'max_agent_tasks|comentario en tasks' "$C"
+$H cli key cmd+up escape; sleep 0.2
+```
+PASS: al encender aparece `max_agent_tasks = 5`, baja a `4` y luego a `0`; con
+`max_agent_tasks = 0`, `hw task new --launch` falla (`codigo != 0`, `máximo 0`)
+sin crear la tarea en `task list`; al apagar, `max_agent_tasks` desaparece de
+`$C` y `# comentario en tasks` se conserva.
+
+### P5 Color
+Continúa desde P4 en `Agentes`. Ve a `Apariencia` (`cmd+down cmd+down`) y baja
+7 filas hasta `Color de acento` (`accent`, fila 7). Prueba un hex válido sin
+`#`, uno inválido y dejarlo vacío para quitar la clave.
+```sh
+$H cli key 'cmd+,' cmd+down cmd+down down down down down down down down; sleep 0.3
+
+# Válido sin #
+$H cli key enter cmd+a backspace; $H cli type 'ff5500'; $H cli key enter; sleep 0.3
+grep -nE '^(\[colors\]|accent)' "$C"
+$H snapshot p5-color-valido
+
+# Inválido
+$H cli key enter cmd+a backspace; $H cli type '12345'; $H cli key enter; sleep 0.3
+$H snapshot p5-color-error
+grep -E '^accent' "$C"
+$H cli key escape; sleep 0.2
+
+# Vacío: quita la clave
+$H cli key enter cmd+a backspace enter; sleep 0.3
+grep -E '^accent' "$C" || true
+$H snapshot p5-color-vacio
+$H cli key cmd+up cmd+up escape; sleep 0.2
+```
+PASS: `ff5500` guarda `accent = "#ff5500"` bajo `[colors]` y se refleja en
+`p5-color-valido`; `12345` muestra `Escribe un color como #61afef` en
+`p5-color-error` sin cambiar `$C`; vacío elimina la clave `accent` de `$C` y
+`p5-color-vacio` recupera el acento del tema.
+
+### P6 Atajos
+Continúa desde P5 en `Agentes`. Abre la sección `Atajos` (`cmd+up cmd+up`),
+desplázate dentro de ella, cambia de sección y vuelve para comprobar que
+`config.toml` no cambia. **No pulsar `enter` ni `space` en `Atajos`**: abrirían
+`config.toml` en el editor configurado en macOS.
+```sh
+cp "$C" "$C.p6"
+$H cli key 'cmd+,' cmd+up cmd+up; sleep 0.3
+$H snapshot p6-atajos-inicio
+$H cli key pagedown pagedown; sleep 0.3
+$H snapshot p6-atajos-scroll
+$H cli key cmd+down; sleep 0.3
+$H cli key cmd+up; sleep 0.3
+$H cli key cmd+down cmd+down escape; sleep 0.2
+diff -u "$C.p6" "$C" && rm -f "$C.p6"
+```
+PASS: `p6-atajos-inicio` muestra la sección `Atajos` (incluidos los atajos de
+`[keys]` y `[agent_keys]`), `p6-atajos-scroll` aparece desplazada hacia abajo y
+`diff -u` no muestra diferencias en `$C`.
+
+### P7 Archivo con error
+Continúa desde P6 en `Agentes`. Agrega una línea inválida (`font_size = `) a
+`$C`, verifica que el modal muestre la franja ámbar y no modifique el archivo, y
+comprueba que al corregirlo y reabrir el modal (o volver a enfocar la ventana)
+todo vuelve a funcionar.
+```sh
+cp "$C" "$C.ok"
+printf 'font_size = \n' >> "$C"
+$H cli key 'cmd+,'; sleep 0.5
+$H snapshot p7-error
+cp "$C" "$C.err"
+$H cli key down space down enter; sleep 0.3
+diff -u "$C.err" "$C"
+
+# Corregir el archivo y reabrir el modal
+mv "$C.ok" "$C" && rm -f "$C.err"
+$H cli key escape 'cmd+,'; sleep 0.5
+$H snapshot p7-recuperado
+$H cli key down space; sleep 0.3; grep -E '^resume_agents' "$C"
+$H cli key space escape; sleep 0.2
+```
+PASS: `p7-error` muestra la franja `config.toml: error en la línea …`; las
+teclas dentro del modal con error no alteran `$C` (`diff -u` sin diferencias);
+tras corregir `$C` y reabrir el modal (`p7-recuperado`), la franja desaparece y
+`resume_agents` vuelve a escribirse en `$C`.
+
+### P8 Reposo
+Reinicia con el mismo `$C` para limpiar memoria de capturas anteriores y mide
+**antes de hacer capturas** (cada captura deja ~30 MB en `MALLOC_LARGE`) en
+tres estados: modal abierto, campo en edición (`Argumentos del agente`, fila 2
+de `Agentes`) y lista abierta (`Agente por defecto`, fila 0).
+```sh
+cp "$C" test-results/input/p8-config.toml
+$H stop
+$H start --keep-session --config test-results/input/p8-config.toml; sleep 2; $H raise; sleep 1
+
+# 1) Modal abierto
+$H cli key 'cmd+,'; sleep 0.5
+for i in 1 2 3; do $H metrics 10; done
+
+# 2) Campo en edición
+$H cli key down down enter; sleep 0.5
+for i in 1 2 3; do $H metrics 10; done
+$H cli key escape; sleep 0.3
+
+# 3) Lista abierta
+$H cli key up up space; sleep 0.5
+for i in 1 2 3; do $H metrics 10; done
+$H cli key escape escape; sleep 0.3
+```
+PASS (mediana en los tres estados): `frames == 0`, `cpu_pct <= 0.5`,
+`idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`.
+
+### P9 Letra grande
+Continúa desde P8 en `Agentes`. En `Apariencia` (`cmd+down cmd+down`), cambia
+`Tamaño de la interfaz` (`ui_font_size`, fila 3: 3 `down`) a `32`, toma una
+captura para verificar que ningún texto se pisa y vuelve a `13` desde el modal;
+por último comprueba que los comentarios, la clave desconocida y `[keys]` de P0
+siguen idénticos en `$C`.
+```sh
+$H cli key 'cmd+,' cmd+down cmd+down down down down; sleep 0.3
+$H cli key enter cmd+a backspace; $H cli type '32'; $H cli key enter; sleep 0.5
+grep -E '^ui_font_size' "$C"
+$H snapshot p9-letra-grande
+$H cli key enter cmd+a backspace; $H cli type '13'; $H cli key enter; sleep 0.5
+grep -E '^ui_font_size' "$C"
+$H cli key escape; sleep 0.3
+grep -E '^(#|clave_desconocida|\[keys\]|"cmd\+k"|scrollback)' "$C" | diff -u test-results/input/p0-marca.txt -
+$H stop
+```
+PASS: `ui_font_size` pasa a `32.0`, `p9-letra-grande` no muestra textos
+superpuestos ni cortados sobre controles vecinos, vuelve a `13.0` desde el
+modal y `diff -u` contra `p0-marca.txt` termina sin diferencias.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -3478,6 +3802,7 @@ ejecutar; explicar por qué) y **OBS**.
 | M | Estado del PR, aprobar y mergear: bloqueos, squash merge, rama tras merge, cola de merge, visor y reposo | ~10 min |
 | N | Delegar tareas y subagentes: `hw task new/list/show/wait`, límite de agentes, errores, hooks de subagentes y reposo | ~10 min |
 | O | Agentes reales y ficha de la tarea (E2): pantalla de confianza, sin worktree, `⌘←`/`⌘→`, reanudar, modal, preautorización, ficha, ruta en barra y repo grande | ~25 min |
+| P | Modal de configuración (E3): preservación de `config.toml`, números y zoom, texto, listas, límite de agentes, colores, atajos, errores, reposo y letra grande | ~15 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".

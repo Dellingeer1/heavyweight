@@ -17,7 +17,7 @@
 |---|---|---|
 | `hw-core` | Modelo (proyecto → tabs de la tarea principal y lista de tareas con sus propias tabs → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
 | `hw-term` | Reactor de E/S, PTY nativo (`openpty`), `Term` de alacritty_terminal, socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
-| `hw-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
+| `hw-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes (`monospaced_families`), fallback, atlas | macOS |
 | `hw-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
 | `heavyweight` | Binario `heavyweight` (alias `hw` y `vord`): app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
 
@@ -139,10 +139,38 @@ un tema:
   `nav` si estaba activo.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
-- `settings` (estado del modal ⌘,, tabla `TOGGLES` de los 9 interruptores —incluido
-  `[tasks] worktree`—, guardado atómico en `config.toml` con
-  `config::set_bool_in` y navegación por teclado; con el modal abierto ninguna
-  tecla llega al pane).
+- `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
+  `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
+  más `App::settings_section` para conservar la última sección), secciones
+  `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `Atajos`, `General`),
+  tabla `SETTINGS` de las 28 opciones —10 interruptores, 5 números, 5 textos, 4
+  listas, 1 límite y 3 colores— (`Setting`, `Control::Toggle`, `Control::Number`
+  con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
+  `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
+  (`Fixed`, `Agents`, `Fonts`), `Control::Limit` con `LimitSpec` y
+  `Control::Color` con `ColorSpec`, incluidos
+  `[tasks] agent`, `[tasks] allow_task_commands`, `[tasks] worktree`,
+  `[tasks] agent_args`, `[tasks] worktrees_dir`, `[tasks] base`,
+  `[tasks] remote`, `[tasks] max_agent_tasks`, `[colors] background`,
+  `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd` y
+  `option_as_alt`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
+  que es de solo lectura y `draw_settings_shortcuts` en `view/settings.rs` arma
+  sus grupos con `shortcuts::sections` y `shortcuts::agent_key_sections`),
+  campo en edición (`FieldEdit`, sobre `LineEdit`),
+  `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
+  `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
+  aplica con `App::apply_config`, que comparte con `reload_config` para rehacer
+  solo lo que cambió) y navegación por teclado (`settings_input`, que recibe
+  también el texto de la tecla y, con un campo en edición, decide mediante
+  `decide_edit_input`, o mediante `decide_shortcuts_section_input` en
+  `Section::Shortcuts`; con el modal abierto ninguna tecla llega al pane). Los
+  agentes (`Registry::names`) y las fuentes (`hw_render::monospaced_families`,
+  ~20 ms la primera vez) se leen la primera vez que hacen falta, nunca al abrir
+  el modal ni al dibujar. La lista abierta (`ChoiceMenu`) se dibuja en su propia
+  capa con `draw_settings_menu` y se ubica con `menu_rect` (`view/settings.rs`),
+  los altos del modal crecen con `ui_font_size` (`ui_factor`), y
+  `section_row_height` reparte el alto de las secciones para que quepan con la
+  letra grande.
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -193,7 +221,10 @@ un tema:
   task_new_tab_tooltip, task_status_badge, task_row_status, wrap_words}`,
   `view/titles`, `view/find_bar::{bar_rect, covered_cells}`, `find`, las reglas
   de `find_bar` (`should_close`, `status_text`, `step_index`), `settings`
-  (`step_focus` y la tabla de interruptores `TOGGLES`), `task_list`
+  (`step_focus`, `Section`, `Setting`, `Control`, `SETTINGS`, `section_items`,
+  `config_error_summary`, `format_number`, `parse_number`, `step_number` y
+  `color_value`),
+  `task_list`
   (`TaskListState` con `ListScope`, `visible_rows`, `first_visible_row`,
   `request_delete`, `request_close`, `refresh_missing_worktrees` y
   `sync_context`, `session_task_groups`, `decide_launch`,
@@ -210,7 +241,10 @@ un tema:
   `view/review::empty_message`, `panes::command_owner`, `task_modal`
   (`TaskModal`, `ModalFocus`, `ModalOutcome` y `TASK_MODAL_KEYS`), `text_area`
   (`TextArea`, `AreaKey`, `AreaOutcome`), `nav` (`nav_step`, `nav_token`,
-  `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`) y `view/shortcuts`
+  `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`,
+  `agent_key_sections`), `view/settings` (`layout_rows`, `menu_rect`,
+  `section_row_height`, `swatch_color` y `ui_factor`, funciones puras del
+  dibujo) y `view/shortcuts`
   (`columns_for`, `distribute`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
@@ -629,6 +663,9 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
     cachés por fila y, si pasó a mitad de un frame, lo vuelve a armar.
 - Los glifos se rasterizan con Core Text y con el suavizado nativo de macOS,
   usando un canal como cobertura.
+- `hw_render::monospaced_families` consulta Core Text para listar las familias
+  monoespaciadas utilizables (excluye las ocultas con prefijo `.`, las
+  simbólicas y las que no mapean `i`, `M` y `0`), ordenadas por nombre.
 - El dibujo de cajas y bloques (U+2500–U+259F) es procedural: no deja huecos
   aunque haya interlineado.
 - Los glifos ASCII de los 4 estilos de terminal se buscan en una tabla directa,
@@ -803,7 +840,8 @@ ni comandos), el nombre del agente o la carpeta del pane.
     (`http://` o `https://`, ≤ 2000 caracteres, sin espacios ni control) y, si
     `launch` es `true`, comprueba `open_agent_tasks` (`agent_task_count` más las
     tareas `by_agent` en `Launches`, sin duplicar) contra `config.tasks.max_agent_tasks`
-    (3 por defecto; 0 impide lanzar) antes de crear la tarea. Marca
+    (`Option<usize>`, `None` por defecto —sin límite—; `Some(0)` impide lanzar)
+    antes de crear la tarea. Marca
     `by_agent = true` y muestra un toast si se creó.
   - `task_wait` (`Request::TaskWait { id }`, `hw-ui/src/task_ipc.rs`): `App::task_wait`
     evalúa `wait_settled(task, live, launching, worked, seen_agent)` (`seen_agent`

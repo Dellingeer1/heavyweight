@@ -56,7 +56,8 @@ pub(crate) fn task_state(
     }
 }
 
-fn launch_limit_error(open: usize, max: usize) -> Option<String> {
+fn launch_limit_error(open: usize, max: Option<usize>) -> Option<String> {
+    let max = max?;
     (open >= max).then(|| {
         format!(
             "ya hay {open} tareas abiertas lanzadas por agentes (máximo {max}): espera a que la persona las revise"
@@ -488,15 +489,16 @@ mod tests {
 
     #[test]
     fn launch_limit_error_respeta_el_tope() {
-        assert_eq!(launch_limit_error(0, 3), None);
+        assert_eq!(launch_limit_error(100, None), None);
+        assert_eq!(launch_limit_error(0, Some(3)), None);
         assert_eq!(
-            launch_limit_error(3, 3).as_deref(),
+            launch_limit_error(3, Some(3)).as_deref(),
             Some(
                 "ya hay 3 tareas abiertas lanzadas por agentes (máximo 3): espera a que la persona las revise"
             )
         );
         assert_eq!(
-            launch_limit_error(0, 0).as_deref(),
+            launch_limit_error(0, Some(0)).as_deref(),
             Some(
                 "ya hay 0 tareas abiertas lanzadas por agentes (máximo 0): espera a que la persona las revise"
             )

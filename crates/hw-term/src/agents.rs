@@ -196,6 +196,10 @@ impl Registry {
         self.manifests.iter().find(|m| m.name == name)
     }
 
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.manifests.iter().map(|m| m.name.as_str())
+    }
+
     /// Identifica el agente del proceso `pid`, si es uno conocido.
     pub fn identify(&self, pid: i32) -> Option<&Manifest> {
         let exe = proc::exe_path(pid)?;

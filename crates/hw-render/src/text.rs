@@ -6,22 +6,23 @@ use std::ptr::NonNull;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::{
-    CFAttributedString, CFDictionary, CFRange, CFRetained, CFString, CFType, CGFloat, CGPoint,
-    CGRect, CGSize, kCFBooleanTrue,
+    CFAttributedString, CFDictionary, CFNumber, CFRange, CFRetained, CFSet, CFString, CFType,
+    CGFloat, CGPoint, CGRect, CGSize, kCFBooleanTrue, kCFTypeSetCallBacks,
 };
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_core_text::{
-    CTFont, CTFontOrientation, CTFontSymbolicTraits, CTFontUIFontType, CTLine,
-    kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
+    CTFont, CTFontDescriptor, CTFontOrientation, CTFontStylisticClass, CTFontSymbolicTraits,
+    CTFontUIFontType, CTLine, kCTFontAttributeName, kCTFontFamilyNameAttribute,
+    kCTFontSymbolicTrait, kCTFontTraitsAttribute, kCTForegroundColorFromContextAttributeName,
 };
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice,
     MTLOrigin, MTLPixelFormat, MTLRegion, MTLSize, MTLStorageMode, MTLTexture,
     MTLTextureDescriptor, MTLTextureUsage,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Estilo de fuente. Los cuatro primeros son de terminal; `Ui*` usan la del sistema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -913,4 +914,89 @@ fn with_traits(font: &CTFont, px: CGFloat, traits: CTFontSymbolicTraits) -> CFRe
 fn is_color_font(font: &CTFont) -> bool {
     let t = unsafe { font.symbolic_traits() };
     t.0 & CTFontSymbolicTraits::TraitColorGlyphs.0 != 0
+}
+
+pub fn monospaced_families() -> Vec<String> {
+    let mono_trait = CFNumber::new_i32(CTFontSymbolicTraits::TraitMonoSpace.0 as i32);
+    let mono_ty: &CFType = &mono_trait;
+    let trait_key: [&CFString; 1] = [unsafe { kCTFontSymbolicTrait }];
+    let traits_dict = CFDictionary::<CFString, CFType>::from_slices(&trait_key, &[mono_ty]);
+    let traits_ty: &CFType = &traits_dict;
+    let attr_key: [&CFString; 1] = [unsafe { kCTFontTraitsAttribute }];
+    let attrs = CFDictionary::<CFString, CFType>::from_slices(&attr_key, &[traits_ty]);
+    let query = unsafe { CTFontDescriptor::with_attributes(attrs.as_opaque()) };
+    let mut mandatory_key: [*const c_void; 1] = [std::ptr::from_ref(attr_key[0]).cast::<c_void>()];
+    let mandatory =
+        unsafe { CFSet::new(None, mandatory_key.as_mut_ptr(), 1, &kCFTypeSetCallBacks) };
+    let Some(matches) = (unsafe { query.matching_font_descriptors(mandatory.as_deref()) }) else {
+        return Vec::new();
+    };
+
+    let count = matches.count();
+    let mut seen = FxHashSet::default();
+    let mut families = Vec::new();
+    for i in 0..count {
+        let Some(ptr) = NonNull::new(unsafe { matches.value_at_index(i) } as *mut CTFontDescriptor)
+        else {
+            continue;
+        };
+        let desc = unsafe { ptr.as_ref() };
+        let Some(family_val) = (unsafe { desc.attribute(kCTFontFamilyNameAttribute) }) else {
+            continue;
+        };
+        let Ok(cf_name) = family_val.downcast::<CFString>() else {
+            continue;
+        };
+        let name = cf_name.to_string();
+        if name.starts_with('.') || !seen.insert(name.clone()) {
+            continue;
+        }
+        let font = unsafe { CTFont::with_font_descriptor(desc, 12.0, std::ptr::null()) };
+        if is_usable_monospaced_font(&font) {
+            families.push(name);
+        }
+    }
+    families.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+    families
+}
+
+fn is_usable_monospaced_font(font: &CTFont) -> bool {
+    let traits = unsafe { font.symbolic_traits() };
+    if traits.0 & CTFontSymbolicTraits::ClassMaskTrait.0 == CTFontStylisticClass::SymbolicClass.0 {
+        return false;
+    }
+    let sample_chars: [u16; 3] = ['i' as u16, 'M' as u16, '0' as u16];
+    let mut glyphs = [0u16; 3];
+    let mapped_all = unsafe {
+        font.glyphs_for_characters(
+            NonNull::new(sample_chars.as_ptr() as *mut u16).unwrap(),
+            NonNull::new(glyphs.as_mut_ptr()).unwrap(),
+            sample_chars.len() as _,
+        )
+    };
+    mapped_all && !glyphs.contains(&0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::monospaced_families;
+
+    #[test]
+    fn monospaced_families_filters_and_sorts() {
+        let families = monospaced_families();
+        assert!(families.iter().any(|name| name == "Menlo"));
+        assert!(!families.iter().any(|name| name == "Helvetica"));
+        assert!(!families.iter().any(|name| name == "Apple Color Emoji"));
+        assert!(!families.iter().any(|name| name == "Webdings"));
+        assert!(families.iter().all(|name| !name.starts_with('.')));
+        for pair in families.windows(2) {
+            let left = pair[0].to_lowercase();
+            let right = pair[1].to_lowercase();
+            assert!(left < right || (left == right && pair[0] < pair[1]));
+        }
+    }
 }
