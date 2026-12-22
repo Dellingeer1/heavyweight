@@ -1,7 +1,8 @@
 # Plan maestro de Heavyweight
 
 Estado (2026-12-21): plan y diseños de E2 y E3 acordados en conversación.
-**Siguiente: E3.9.** E2.5 se cierra al mergear el PR de E3, que es su tarea real.
+**Siguiente: E4**, que empieza por conversar su diseño. E2.5 se cierra al mergear
+el PR de E3, que es su tarea real.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -131,9 +132,9 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 |---|---|---|---|
 | E0 | Base existente | Terminal, tareas con worktrees, visor de cambios, PR y merge desde la app, delegación con `hw task` | hecha |
 | E1 | Plan maestro | Este plan, acordado en conversación | hecha |
-| E2 | Cerrar lo abierto | Lo que quedó pendiente de decidir o probar en E0 | **siguiente** |
-| E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | **en curso** |
-| E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | pendiente |
+| E2 | Cerrar lo abierto | Lo que quedó pendiente de decidir o probar en E0 | hecha |
+| E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | hecha |
+| E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | **siguiente** |
 | E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | pendiente |
 | E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | pendiente |
 | E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
@@ -184,7 +185,7 @@ en este orden, en un solo PR y con un commit por pieza.
 - [x] **E3.6** Límite opcional de tareas lanzadas por agentes: interruptor y número, sin límite por defecto
 - [x] **E3.7** Colores: fondo, texto y acento, con muestra y código hex; vacío es el color del tema
 - [x] **E3.8** Sección Atajos, de solo ver: los mismos de `⌘?` y las traducciones por agente
-- [ ] **E3.9** Bloque de pruebas del modal en `docs/TEST_PLAN.md`, que corre `gemini-qa` junto con los bloques A y D, e instalación
+- [x] **E3.9** Bloque de pruebas del modal (P) en `docs/TEST_PLAN.md`, que se corre junto con los bloques A y D, e instalación. Resultado (2026-12-21): PASS en los tres. Gemini midió el bloque A y se cortó por errores de conexión antes de escribir el reporte; D y P los corrió el agente de la tarea con los comandos del plan
 
 ## 5. Arquitectura en breve
 
@@ -673,3 +674,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
 - 2026-12-20: se acuerda el plan en una conversación de 10 temas (§6). La
   primera propuesta, con 12 épicas detalladas desde el inicio, se reemplaza por
   este plan orgánico. E0 resume lo hecho hasta `25a6389`.
+- 2026-12-21: se cierran E2 y E3 en un solo PR, hecho desde una tarea de
+  Heavyweight: `⌘,` es un modal con seis secciones que cambia 28 opciones de
+  `config.toml` sin perder los comentarios, y los agentes ya no tienen límite de
+  tareas por defecto.
