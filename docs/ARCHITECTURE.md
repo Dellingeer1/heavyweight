@@ -142,10 +142,12 @@ un tema:
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
   `focus`, `scroll`, `max_scroll`, `reveal` y `error`, más `App::settings_section`
   para conservar la última sección), secciones `Section` (`Agentes`, `Tareas`,
-  `Apariencia`, `Avisos`, `General`), tabla `SETTINGS` de las 15 opciones —10
-  interruptores y 5 números— (`Setting`, `Control::Toggle` y `Control::Number`
-  con `NumberSpec`, incluidos `[tasks] allow_task_commands` y
-  `[tasks] worktree`), campo en edición (`FieldEdit`, sobre `LineEdit`),
+  `Apariencia`, `Avisos`, `General`), tabla `SETTINGS` de las 20 opciones —10
+  interruptores, 5 números y 5 textos— (`Setting`, `Control::Toggle`,
+  `Control::Number` con `NumberSpec` y `Control::Text` con `TextSpec` (`get`,
+  `check`, `placeholder`), incluidos `[tasks] allow_task_commands`,
+  `[tasks] worktree`, `[tasks] agent_args`, `[tasks] worktrees_dir`,
+  `[tasks] base` y `[tasks] remote`), campo en edición (`FieldEdit`, sobre `LineEdit`),
   `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
   `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
   aplica con `App::apply_config`, que comparte con `reload_config` para rehacer

@@ -26,6 +26,7 @@ const RIGHT_PAD_Y: f32 = 14.0;
 const SECTION_TITLE_GAP: f32 = 10.0;
 const ROW_INNER_PAD: f32 = 8.0;
 const ROW_H: f32 = 46.0;
+const TEXT_ROW_H: f32 = 82.0;
 const FIELD_ERROR_H: f32 = 18.0;
 const ROW_GAP: f32 = 2.0;
 const ROW_VISIBILITY_EPS: f32 = 0.5;
@@ -314,11 +315,14 @@ impl App {
             );
 
             let text_x = content_row.x + row_inner;
-            let text_max_w = (control_x - 12.0 * s - text_x).max(0.0);
+            let text_max_w = match control_x {
+                Some(cx) => (cx - 12.0 * s - text_x).max(0.0),
+                None => (content_row.w - 2.0 * row_inner).max(0.0),
+            };
             let ts = self.ts();
             let text_gap = 2.0 * s;
             let block_h = ui_lh + text_gap + small_lh;
-            let top_y = content_row.y + (content_row.h - block_h) / 2.0;
+            let top_y = content_row.y + (ROW_H * u - block_h) / 2.0;
             let label_color = if has_error {
                 c(t.text_dim)
             } else {
@@ -387,7 +391,7 @@ impl App {
         setting_idx: usize,
         row: Rect,
         dimmed: bool,
-    ) -> f32 {
+    ) -> Option<f32> {
         let s = self.scale;
         let t = self.theme.clone();
         let row_inner = ROW_INNER_PAD * s;
@@ -419,7 +423,7 @@ impl App {
                     c(t.text_bright)
                 };
                 l.rounded(knob_x, sw_y + knob_m, knob_d, knob_d, 8.0 * s, knob_color);
-                sw_x
+                Some(sw_x)
             }
             Control::Number(spec) => {
                 let u = s * ui_factor(self.config.ui_font_size);
@@ -505,7 +509,48 @@ impl App {
                     tooltip: None,
                 });
 
-                minus_x
+                Some(minus_x)
+            }
+            Control::Text(spec) => {
+                let u = s * ui_factor(self.config.ui_font_size);
+                let h = (NUM_H * u).round();
+                let field_x = row.x + row_inner;
+                let field_w = (row.w - 2.0 * row_inner).max(0.0);
+                let y = (row.bottom() - row_inner - h).round();
+                let field_rect = Rect::new(field_x, y, field_w, h);
+
+                let view = match self
+                    .settings
+                    .as_ref()
+                    .and_then(|m| m.edit.as_ref())
+                    .filter(|e| e.setting == setting_idx)
+                {
+                    Some(edit) => FieldView {
+                        text: edit.line.text().to_string(),
+                        placeholder: spec.placeholder,
+                        cursor: Some(edit.line.cursor()),
+                        all_selected: edit.line.is_all_selected(),
+                        has_error: edit.error.is_some(),
+                        centered: false,
+                        dimmed,
+                    },
+                    None => FieldView {
+                        text: (spec.get)(cfg),
+                        placeholder: spec.placeholder,
+                        cursor: None,
+                        all_selected: false,
+                        has_error: false,
+                        centered: false,
+                        dimmed,
+                    },
+                };
+                self.draw_field(l, field_rect, &view);
+                hits.push(HitBox {
+                    rect: field_rect,
+                    hit: Hit::SettingsField(setting_idx),
+                    tooltip: None,
+                });
+                None
             }
         }
     }
@@ -744,6 +789,7 @@ fn ui_factor(ui_font_size: f32) -> f32 {
 fn row_height(setting: &Setting, with_error: bool) -> f32 {
     let base = match setting.control {
         Control::Toggle { .. } | Control::Number(_) => ROW_H,
+        Control::Text(_) => TEXT_ROW_H,
     };
     if with_error {
         base + FIELD_ERROR_H
@@ -813,9 +859,10 @@ fn layout_rows(
 #[cfg(test)]
 mod tests {
     use super::{
-        FIELD_ERROR_H, ROW_H, RowsLayout, layout_rows, row_height, scrollbar_thumb, ui_factor,
+        FIELD_ERROR_H, ROW_H, RowsLayout, TEXT_ROW_H, layout_rows, row_height, scrollbar_thumb,
+        ui_factor,
     };
-    use crate::settings::SETTINGS;
+    use crate::settings::{Control, SETTINGS};
 
     #[test]
     fn layout_rows_todo_cabe() {
@@ -927,16 +974,32 @@ mod tests {
     }
 
     #[test]
-    fn row_height_actual_es_46() {
+    fn row_height_segun_control() {
+        let mut saw_text = false;
+        let mut saw_other = false;
         for setting in &SETTINGS {
-            assert_eq!(row_height(setting, false), ROW_H);
+            let expected = match setting.control {
+                Control::Text(_) => {
+                    saw_text = true;
+                    TEXT_ROW_H
+                }
+                Control::Toggle { .. } | Control::Number(_) => {
+                    saw_other = true;
+                    ROW_H
+                }
+            };
+            assert_eq!(row_height(setting, false), expected);
         }
+        assert!(saw_text && saw_other);
     }
 
     #[test]
     fn row_height_con_error_suma_franja() {
         for setting in &SETTINGS {
-            assert_eq!(row_height(setting, true), ROW_H + FIELD_ERROR_H);
+            assert_eq!(
+                row_height(setting, true),
+                row_height(setting, false) + FIELD_ERROR_H
+            );
         }
     }
 

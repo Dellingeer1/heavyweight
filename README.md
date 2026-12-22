@@ -659,20 +659,25 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 
 | Sección | Opciones |
 |---|---|
-| **Agentes** | Reanudar chats de Claude (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
-| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`) |
+| **Agentes** | Reanudar chats de Claude (`resume_agents`), Argumentos del agente (`[tasks] agent_args`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
+| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`) |
 | **Apariencia** | Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
-| **General** | Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
+| **General** | Shell (`shell`), Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
 
 Con el teclado, `↑`/`↓` y `Tab`/`⇧Tab` recorren las opciones y el botón,
 `⌘↑`/`⌘↓` cambian de sección y `Espacio` o `↩` activan un interruptor. Los
-números llevan botones `−` y `+`: `←`/`→` bajan o suben un paso, y `↩`,
-`Espacio`, un clic en el número o empezar a escribir una cifra abren la
-edición (se aceptan coma y punto decimal); `↩` guarda, `Tab` o `↑`/`↓` guardan y
-pasan a otra opción, y `Esc` descarta. Un valor fuera de rango muestra el error
-bajo la opción y no se guarda; cambiar otra opción conserva el zoom temporal de
-`⌘+`/`⌘−`, y `scrollback` vale para las terminales que se abran después.
+números llevan botones `−` y `+` (`←`/`→` bajan o suben un paso); los textos,
+un campo bajo su etiqueta. En ambos, `↩`, `Espacio` o un clic en el número o
+campo abren la edición. En números también empieza al escribir una cifra (se
+aceptan coma y punto decimal); en textos abre con todo seleccionado. Al editar,
+`↩` guarda, `Tab` o `↑`/`↓` guardan y pasan a otra opción, y `Esc` descarta.
+Un valor inválido o fuera de rango muestra el error debajo y no se guarda: la
+carpeta debe ser una ruta completa o empezar con `~/`; la rama y el remoto no
+pueden quedar vacíos, llevar espacios ni empezar con `-`; y `shell` debe estar
+vacío (usa `$SHELL`) o ser la ruta de un programa ejecutable. Cambiar otra
+opción conserva el zoom temporal de `⌘+`/`⌘−`, y `shell` y `scrollback` valen
+para las terminales que se abran después.
 
 Cada cambio se aplica al momento y escribe `~/.config/heavyweight/config.toml` de
 forma atómica conservando el resto del archivo y sus comentarios; el archivo se

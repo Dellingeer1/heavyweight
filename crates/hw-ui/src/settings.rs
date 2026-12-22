@@ -1,6 +1,9 @@
 //! Modal de configuración (⌘,): estado, interruptores, guardado en `config.toml`
 //! y navegación por teclado.
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
 use hw_core::config::{self, Config, ConfigValue};
 use hw_core::paths;
 use winit::event_loop::ActiveEventLoop;
@@ -56,9 +59,17 @@ pub(crate) struct NumberSpec {
     pub integer: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TextSpec {
+    pub get: fn(&Config) -> String,
+    pub check: fn(&str) -> Result<(), &'static str>,
+    pub placeholder: &'static str,
+}
+
 pub(crate) enum Control {
     Toggle { get: fn(&Config) -> bool },
     Number(NumberSpec),
+    Text(TextSpec),
 }
 
 pub(crate) struct Setting {
@@ -70,7 +81,57 @@ pub(crate) struct Setting {
     pub control: Control,
 }
 
-pub(crate) const SETTINGS: [Setting; 15] = [
+fn check_any(_: &str) -> Result<(), &'static str> {
+    Ok(())
+}
+
+fn check_worktrees_dir(text: &str) -> Result<(), &'static str> {
+    if text == "~" || text.starts_with('/') || text.starts_with("~/") {
+        Ok(())
+    } else {
+        Err("Usa una ruta completa o que empiece con ~/")
+    }
+}
+
+fn check_branch(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() {
+        return Err("No puede quedar vacía");
+    }
+    if text.starts_with('-') || text.chars().any(char::is_whitespace) {
+        return Err("No es un nombre de rama válido");
+    }
+    Ok(())
+}
+
+fn check_remote(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() {
+        return Err("No puede quedar vacío");
+    }
+    if text.starts_with('-') || text.chars().any(char::is_whitespace) {
+        return Err("No es un nombre de remoto válido");
+    }
+    Ok(())
+}
+
+fn check_shell(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let path = Path::new(text);
+    if !path.is_absolute() {
+        return Err("No es la ruta de un programa ejecutable");
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Err("No es la ruta de un programa ejecutable");
+    };
+    if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+        Ok(())
+    } else {
+        Err("No es la ruta de un programa ejecutable")
+    }
+}
+
+pub(crate) const SETTINGS: [Setting; 20] = [
     Setting {
         section: Section::Agents,
         table: None,
@@ -80,6 +141,18 @@ pub(crate) const SETTINGS: [Setting; 15] = [
         control: Control::Toggle {
             get: |c| c.resume_agents,
         },
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some("tasks"),
+        key: "agent_args",
+        label: "Argumentos del agente",
+        help: "Se agregan tal cual al comando de Claude",
+        control: Control::Text(TextSpec {
+            get: |c| c.tasks.agent_args.clone(),
+            check: check_any,
+            placeholder: "sin argumentos",
+        }),
     },
     Setting {
         section: Section::Agents,
@@ -110,6 +183,42 @@ pub(crate) const SETTINGS: [Setting; 15] = [
         control: Control::Toggle {
             get: |c| c.tasks.worktree,
         },
+    },
+    Setting {
+        section: Section::Tasks,
+        table: Some("tasks"),
+        key: "worktrees_dir",
+        label: "Carpeta de worktrees",
+        help: "~ es tu carpeta personal",
+        control: Control::Text(TextSpec {
+            get: |c| c.tasks.worktrees_dir.clone(),
+            check: check_worktrees_dir,
+            placeholder: "",
+        }),
+    },
+    Setting {
+        section: Section::Tasks,
+        table: Some("tasks"),
+        key: "base",
+        label: "Rama base",
+        help: "De aquí salen los worktrees; con remoto/rama se actualiza antes",
+        control: Control::Text(TextSpec {
+            get: |c| c.tasks.base.clone(),
+            check: check_branch,
+            placeholder: "",
+        }),
+    },
+    Setting {
+        section: Section::Tasks,
+        table: Some("tasks"),
+        key: "remote",
+        label: "Remoto",
+        help: "Para subir la rama y abrir el PR",
+        control: Control::Text(TextSpec {
+            get: |c| c.tasks.remote.clone(),
+            check: check_remote,
+            placeholder: "",
+        }),
     },
     Setting {
         section: Section::Appearance,
@@ -196,6 +305,18 @@ pub(crate) const SETTINGS: [Setting; 15] = [
         control: Control::Toggle {
             get: |c| c.notify_bounce,
         },
+    },
+    Setting {
+        section: Section::General,
+        table: None,
+        key: "shell",
+        label: "Shell",
+        help: "Para las terminales que abras desde ahora",
+        control: Control::Text(TextSpec {
+            get: |c| c.shell.clone(),
+            check: check_shell,
+            placeholder: "$SHELL",
+        }),
     },
     Setting {
         section: Section::General,
@@ -569,7 +690,7 @@ impl App {
         };
         match setting.control {
             Control::Toggle { .. } => self.toggle_setting(i),
-            Control::Number(_) => {}
+            Control::Number(_) | Control::Text(_) => {}
         }
     }
 
@@ -580,10 +701,11 @@ impl App {
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
-        let Control::Number(spec) = setting.control else {
-            return;
+        let current = match setting.control {
+            Control::Number(spec) => format_number((spec.get)(&self.saved_config()), spec.integer),
+            Control::Text(spec) => (spec.get)(&self.saved_config()),
+            Control::Toggle { .. } => return,
         };
-        let current = format_number((spec.get)(&self.saved_config()), spec.integer);
         let mut line = LineEdit::new(&current, 400);
         if let Some(t) = typed {
             line.insert(t);
@@ -599,6 +721,23 @@ impl App {
         }
     }
 
+    fn clear_settings_edit(&mut self) {
+        if let Some(m) = &mut self.settings {
+            m.edit = None;
+        }
+        self.needs_redraw = true;
+    }
+
+    fn set_settings_edit_error(&mut self, msg: String) {
+        if let Some(m) = &mut self.settings {
+            if let Some(edit) = &mut m.edit {
+                edit.error = Some(msg);
+            }
+            m.reveal = true;
+        }
+        self.needs_redraw = true;
+    }
+
     pub(crate) fn commit_settings_edit(&mut self) -> bool {
         let Some((setting_idx, text)) = self
             .settings
@@ -608,50 +747,45 @@ impl App {
         else {
             return true;
         };
-        let Some(Control::Number(spec)) = SETTINGS.get(setting_idx).map(|s| &s.control) else {
-            if let Some(m) = &mut self.settings {
-                m.edit = None;
-            }
-            self.needs_redraw = true;
-            return true;
-        };
-        let value = match parse_number(&text, spec) {
-            Ok(v) => v,
-            Err(msg) => {
-                if let Some(m) = &mut self.settings {
-                    if let Some(edit) = &mut m.edit {
-                        edit.error = Some(msg);
+        let config_value = match SETTINGS.get(setting_idx).map(|s| &s.control) {
+            Some(Control::Number(spec)) => {
+                let value = match parse_number(&text, spec) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        self.set_settings_edit_error(msg);
+                        return false;
                     }
-                    m.reveal = true;
+                };
+                if value == (spec.get)(&self.saved_config()) {
+                    self.clear_settings_edit();
+                    return true;
                 }
-                self.needs_redraw = true;
-                return false;
+                number_value(value, spec)
+            }
+            Some(Control::Text(spec)) => {
+                let trimmed = text.trim();
+                if let Err(msg) = (spec.check)(trimmed) {
+                    self.set_settings_edit_error(msg.to_string());
+                    return false;
+                }
+                if trimmed == (spec.get)(&self.saved_config()) {
+                    self.clear_settings_edit();
+                    return true;
+                }
+                ConfigValue::Text(trimmed.to_string())
+            }
+            _ => {
+                self.clear_settings_edit();
+                return true;
             }
         };
-        let current = (spec.get)(&self.saved_config());
-        if value == current {
-            if let Some(m) = &mut self.settings {
-                m.edit = None;
-            }
-            self.needs_redraw = true;
-            return true;
-        }
-        match self.save_setting(setting_idx, Some(number_value(value, spec))) {
+        match self.save_setting(setting_idx, Some(config_value)) {
             Ok(()) => {
-                if let Some(m) = &mut self.settings {
-                    m.edit = None;
-                }
-                self.needs_redraw = true;
+                self.clear_settings_edit();
                 true
             }
             Err(msg) => {
-                if let Some(m) = &mut self.settings {
-                    if let Some(edit) = &mut m.edit {
-                        edit.error = Some(msg);
-                    }
-                    m.reveal = true;
-                }
-                self.needs_redraw = true;
+                self.set_settings_edit_error(msg);
                 false
             }
         }
@@ -765,7 +899,10 @@ impl App {
                 {
                     let items = section_items(section);
                     if let Some(&setting_idx) = items.get(focus) {
-                        if matches!(SETTINGS[setting_idx].control, Control::Number(_)) {
+                        if matches!(
+                            SETTINGS[setting_idx].control,
+                            Control::Number(_) | Control::Text(_)
+                        ) {
                             self.start_settings_edit(setting_idx, None);
                         } else {
                             self.activate_setting(setting_idx);
@@ -1170,5 +1307,133 @@ mod tests {
         assert_eq!(number_start_text(keys::MOD_CMD, Some("-")), None);
         assert_eq!(number_start_text(keys::MOD_CTRL, Some("1")), None);
         assert_eq!(number_start_text(keys::MOD_ALT, Some("1")), None);
+    }
+
+    #[test]
+    fn check_any_acepta_vacio_y_cualquier_texto() {
+        assert_eq!(check_any(""), Ok(()));
+        assert_eq!(check_any("--model opus"), Ok(()));
+        assert_eq!(check_any("--flag \"con espacios\""), Ok(()));
+    }
+
+    #[test]
+    fn check_worktrees_dir_valida_rutas_absolutas_o_tilde() {
+        assert_eq!(check_worktrees_dir("~"), Ok(()));
+        assert_eq!(check_worktrees_dir("~/"), Ok(()));
+        assert_eq!(check_worktrees_dir("~/heavyweight-worktrees"), Ok(()));
+        assert_eq!(check_worktrees_dir("/"), Ok(()));
+        assert_eq!(check_worktrees_dir("/tmp/worktrees"), Ok(()));
+
+        let err = Err("Usa una ruta completa o que empiece con ~/");
+        assert_eq!(check_worktrees_dir(""), err);
+        assert_eq!(check_worktrees_dir("worktrees"), err);
+        assert_eq!(check_worktrees_dir("./worktrees"), err);
+        assert_eq!(check_worktrees_dir("../worktrees"), err);
+        assert_eq!(check_worktrees_dir("~otro/worktrees"), err);
+    }
+
+    #[test]
+    fn check_branch_valida_vacio_espacios_y_guion_inicial() {
+        assert_eq!(check_branch("main"), Ok(()));
+        assert_eq!(check_branch("origin/main"), Ok(()));
+        assert_eq!(check_branch("feat/mi-rama"), Ok(()));
+
+        assert_eq!(check_branch(""), Err("No puede quedar vacía"));
+        assert_eq!(check_branch("-main"), Err("No es un nombre de rama válido"));
+        assert_eq!(check_branch("-"), Err("No es un nombre de rama válido"));
+        assert_eq!(
+            check_branch("origin main"),
+            Err("No es un nombre de rama válido")
+        );
+        assert_eq!(
+            check_branch("origin\tmain"),
+            Err("No es un nombre de rama válido")
+        );
+    }
+
+    #[test]
+    fn check_remote_valida_vacio_espacios_y_guion_inicial() {
+        assert_eq!(check_remote("origin"), Ok(()));
+        assert_eq!(check_remote("upstream"), Ok(()));
+        assert_eq!(check_remote("mi-remoto"), Ok(()));
+
+        assert_eq!(check_remote(""), Err("No puede quedar vacío"));
+        assert_eq!(
+            check_remote("-origin"),
+            Err("No es un nombre de remoto válido")
+        );
+        assert_eq!(check_remote("-"), Err("No es un nombre de remoto válido"));
+        assert_eq!(
+            check_remote("mi remoto"),
+            Err("No es un nombre de remoto válido")
+        );
+        assert_eq!(
+            check_remote("mi\tremoto"),
+            Err("No es un nombre de remoto válido")
+        );
+    }
+
+    #[test]
+    fn check_shell_valida_vacio_y_ejecutable_absoluto() {
+        assert_eq!(check_shell(""), Ok(()));
+        assert_eq!(check_shell("/bin/sh"), Ok(()));
+
+        let err = Err("No es la ruta de un programa ejecutable");
+        assert_eq!(check_shell("sh"), err);
+        assert_eq!(check_shell("bin/sh"), err);
+        assert_eq!(check_shell("/bin"), err);
+        assert_eq!(check_shell("/ruta/que/no/existe/shell"), err);
+
+        let dir = std::env::temp_dir().join(format!("hw-check-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let no_exec = dir.join("no-exec");
+        std::fs::write(&no_exec, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&no_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let exec = dir.join("exec");
+        std::fs::write(&exec, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(check_shell(no_exec.to_str().unwrap()), err);
+        assert_eq!(check_shell(exec.to_str().unwrap()), Ok(()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn textos_van_y_vuelven_por_template_y_get() {
+        let mut count = 0usize;
+        for s in &SETTINGS {
+            let Control::Text(spec) = s.control else {
+                continue;
+            };
+            count += 1;
+            let valores: &[&str] = match s.key {
+                "agent_args" => &["", "--model sonnet --verbose"],
+                "worktrees_dir" => &["~", "~/otros-worktrees", "/tmp/wt"],
+                "base" => &["main", "upstream/develop"],
+                "remote" => &["upstream", "mi-remoto"],
+                "shell" => &["", "/bin/sh"],
+                other => panic!("clave de texto sin casos de prueba: {other}"),
+            };
+            for &v in valores {
+                assert_eq!(
+                    (spec.check)(v),
+                    Ok(()),
+                    "check falló para {} = {v:?}",
+                    s.key
+                );
+                let nuevo = config::set_value_in(
+                    Config::TEMPLATE,
+                    s.table,
+                    s.key,
+                    &ConfigValue::Text(v.to_string()),
+                )
+                .unwrap_or_else(|e| panic!("set_value_in falló para {} = {v:?}: {e}", s.key));
+                let parsed = Config::parse(&nuevo)
+                    .unwrap_or_else(|e| panic!("Config::parse falló para {} = {v:?}: {e}", s.key));
+                assert_eq!((spec.get)(&parsed), v, "clave {} con valor {v:?}", s.key);
+            }
+        }
+        assert_eq!(count, 5);
     }
 }
