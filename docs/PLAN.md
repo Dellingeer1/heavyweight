@@ -1,7 +1,7 @@
 # Plan maestro de Heavyweight
 
 Estado (2026-12-21): plan y diseños de E2 y E3 acordados en conversación.
-**Siguiente: E3.8.** E2.5 se cierra al mergear el PR de E3, que es su tarea real.
+**Siguiente: E3.9.** E2.5 se cierra al mergear el PR de E3, que es su tarea real.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -183,7 +183,7 @@ en este orden, en un solo PR y con un commit por pieza.
 - [x] **E3.5** Lista desplegable: Option como Alt, carpeta de las tabs nuevas, agente por defecto y fuente de la terminal
 - [x] **E3.6** Límite opcional de tareas lanzadas por agentes: interruptor y número, sin límite por defecto
 - [x] **E3.7** Colores: fondo, texto y acento, con muestra y código hex; vacío es el color del tema
-- [ ] **E3.8** Sección Atajos, de solo ver: los mismos de `⌘?` y las traducciones por agente
+- [x] **E3.8** Sección Atajos, de solo ver: los mismos de `⌘?` y las traducciones por agente
 - [ ] **E3.9** Bloque de pruebas del modal en `docs/TEST_PLAN.md`, que corre `gemini-qa` junto con los bloques A y D, e instalación
 
 ## 5. Arquitectura en breve

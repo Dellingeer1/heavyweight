@@ -142,8 +142,8 @@ un tema:
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
   `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
   más `App::settings_section` para conservar la última sección), secciones
-  `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `General`), tabla
-  `SETTINGS` de las 28 opciones —10 interruptores, 5 números, 5 textos, 4
+  `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `Atajos`, `General`),
+  tabla `SETTINGS` de las 28 opciones —10 interruptores, 5 números, 5 textos, 4
   listas, 1 límite y 3 colores— (`Setting`, `Control::Toggle`, `Control::Number`
   con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
   `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
@@ -153,18 +153,24 @@ un tema:
   `[tasks] agent_args`, `[tasks] worktrees_dir`, `[tasks] base`,
   `[tasks] remote`, `[tasks] max_agent_tasks`, `[colors] background`,
   `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd` y
-  `option_as_alt`), campo en edición (`FieldEdit`, sobre `LineEdit`),
+  `option_as_alt`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
+  que es de solo lectura y `draw_settings_shortcuts` en `view/settings.rs` arma
+  sus grupos con `shortcuts::sections` y `shortcuts::agent_key_sections`),
+  campo en edición (`FieldEdit`, sobre `LineEdit`),
   `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
   `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
   aplica con `App::apply_config`, que comparte con `reload_config` para rehacer
   solo lo que cambió) y navegación por teclado (`settings_input`, que recibe
   también el texto de la tecla y, con un campo en edición, decide mediante
-  `decide_edit_input`; con el modal abierto ninguna tecla llega al pane). Los
+  `decide_edit_input`, o mediante `decide_shortcuts_section_input` en
+  `Section::Shortcuts`; con el modal abierto ninguna tecla llega al pane). Los
   agentes (`Registry::names`) y las fuentes (`hw_render::monospaced_families`,
   ~20 ms la primera vez) se leen la primera vez que hacen falta, nunca al abrir
   el modal ni al dibujar. La lista abierta (`ChoiceMenu`) se dibuja en su propia
   capa con `draw_settings_menu` y se ubica con `menu_rect` (`view/settings.rs`),
-  y los altos del modal crecen con `ui_font_size` (`ui_factor`).
+  los altos del modal crecen con `ui_font_size` (`ui_factor`), y
+  `section_row_height` reparte el alto de las secciones para que quepan con la
+  letra grande.
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -216,8 +222,8 @@ un tema:
   `view/titles`, `view/find_bar::{bar_rect, covered_cells}`, `find`, las reglas
   de `find_bar` (`should_close`, `status_text`, `step_index`), `settings`
   (`step_focus`, `Section`, `Setting`, `Control`, `SETTINGS`, `section_items`,
-  `config_error_summary`, `format_number`, `parse_number`, `step_number`,
-  `color_value` y `swatch_color`),
+  `config_error_summary`, `format_number`, `parse_number`, `step_number` y
+  `color_value`),
   `task_list`
   (`TaskListState` con `ListScope`, `visible_rows`, `first_visible_row`,
   `request_delete`, `request_close`, `refresh_missing_worktrees` y
@@ -235,8 +241,10 @@ un tema:
   `view/review::empty_message`, `panes::command_owner`, `task_modal`
   (`TaskModal`, `ModalFocus`, `ModalOutcome` y `TASK_MODAL_KEYS`), `text_area`
   (`TextArea`, `AreaKey`, `AreaOutcome`), `nav` (`nav_step`, `nav_token`,
-  `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`), `view/settings`
-  (`layout_rows`, `menu_rect` y `ui_factor`, funciones puras del dibujo) y `view/shortcuts`
+  `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`,
+  `agent_key_sections`), `view/settings` (`layout_rows`, `menu_rect`,
+  `section_row_height`, `swatch_color` y `ui_factor`, funciones puras del
+  dibujo) y `view/shortcuts`
   (`columns_for`, `distribute`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),

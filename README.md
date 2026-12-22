@@ -178,7 +178,8 @@ Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
 `review_task` para `⌘⇧V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode`
 para `⌘J`, `shortcuts` para `⌘?`, y `finish_task` sin atajo por defecto); las
 teclas dentro del modo navegación, de la lista de tareas y del visor de cambios
-son fijas. El menú nativo y el panel de atajos se generan desde ese keymap.
+son fijas. El menú nativo y el panel de atajos se generan desde ese keymap;
+también se ven en `⌘,` → **Atajos**.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -653,8 +654,8 @@ agente a crear y lanzar otros agentes por su cuenta.
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
 "Configuración…"): una tarjeta de hasta 760×520 puntos con una columna de
-secciones a la izquierda (**Agentes**, **Tareas**, **Apariencia**, **Avisos** y
-**General**, con el botón "Abrir config.toml" al pie) y las opciones de la
+secciones a la izquierda (**Agentes**, **Tareas**, **Apariencia**, **Avisos**,
+**Atajos** y **General**, con el botón "Abrir config.toml" al pie) y las opciones de la
 sección a la derecha, con scroll si no caben. Se cierra con `Esc`, `⌘,` o un
 clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 
@@ -664,10 +665,12 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
+| **Atajos** | Solo lectura: los mismos grupos de `⌘?` y, al final, «Solo con <agente>» con las traducciones de `[agent_keys]` (de fábrica, Claude). Se cambian en `config.toml`, en `[keys]` y `[agent_keys]` |
 | **General** | Shell (`shell`), Carpeta de las tabs nuevas (`new_tab_cwd`), Option como Alt (`option_as_alt`), Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
 
-Con el teclado, `↑`/`↓` y `Tab`/`⇧Tab` recorren las opciones y el botón, y
-`⌘↑`/`⌘↓` cambian de sección:
+Con el teclado, `⌘↑`/`⌘↓` cambian de sección. En las demás secciones, `↑`/`↓` y
+`Tab`/`⇧Tab` recorren las opciones y el botón; en **Atajos**, `↑`/`↓` y
+`RePág`/`AvPág` desplazan y `↩` abre `config.toml`:
 
 - **Interruptor**: `Espacio` o `↩` activan o desactivan la opción.
 - **Número**: llevan botones `−` y `+` (`←`/`→` bajan o suben un paso). `↩`,

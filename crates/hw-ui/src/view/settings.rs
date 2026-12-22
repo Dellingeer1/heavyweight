@@ -15,6 +15,7 @@ use crate::settings::{
     Control, MENU_ROWS, SETTINGS, Section, Setting, choice_label, color_value, format_number,
     section_items,
 };
+use crate::shortcuts;
 
 const CARD_MAX_W: f32 = 760.0;
 const CARD_MAX_H: f32 = 520.0;
@@ -57,11 +58,16 @@ const MENU_CHECK: &str = "✓";
 const MENU_GAP: f32 = 4.0;
 const MENU_PAD_Y: f32 = 4.0;
 const MENU_INSET_X: f32 = 4.0;
+const SHORTCUT_TITLE_H: f32 = 28.0;
+const SHORTCUT_ROW_H: f32 = 24.0;
+const SHORTCUT_GROUP_GAP: f32 = 10.0;
+const SHORTCUT_KEYS_W: f32 = 150.0;
 
 const CARD_BG: Color = Color::hex(0x111318);
 const BACKDROP_BG: Color = Color::hex(0x000000);
 const OPEN_CONFIG_LABEL: &str = "Abrir config.toml";
 const ERROR_OPEN_LABEL: &str = "Abrir";
+const SHORTCUTS_HINT: &str = "Se cambian en config.toml, en [keys] y [agent_keys]";
 
 struct FieldView {
     text: String,
@@ -254,121 +260,132 @@ impl App {
             rows_top = (banner.bottom() + SECTION_TITLE_GAP * s).round();
         }
 
-        // Filas de interruptores.
-        let row_gap = ROW_GAP * s;
-        let row_inner = ROW_INNER_PAD * s;
         let rows_bottom = right_col.bottom() - RIGHT_PAD_Y * s;
-        let view_h = (rows_bottom - rows_top).max(0.0);
-        let heights: Vec<f32> = items
-            .iter()
-            .map(|&i| {
-                let has_field_error = edit_error.as_ref().is_some_and(|(idx, _)| *idx == i);
-                row_height(&SETTINGS[i], has_field_error) * u
-            })
-            .collect();
-        let reveal = (modal_reveal && focus < items.len()).then_some(focus);
-        let layout = layout_rows(&heights, row_gap, view_h, scroll, reveal);
-        if let Some(m) = &mut self.settings {
-            m.scroll = layout.scroll;
-            m.max_scroll = layout.max_scroll;
-            m.reveal = false;
-        }
-
-        let saved = self.saved_config();
-        let has_error = error.is_some();
-        for (row_idx, &setting_idx) in items.iter().enumerate() {
-            let offset = layout.offsets[row_idx];
-            let row_h = heights[row_idx];
-            if offset < -ROW_VISIBILITY_EPS || offset + row_h > view_h + ROW_VISIBILITY_EPS {
-                continue;
+        let (scroll_top, view_h, layout) = if section == Section::Shortcuts {
+            let area = Rect::new(
+                content_x,
+                rows_top,
+                content_w,
+                (rows_bottom - rows_top).max(0.0),
+            );
+            self.draw_settings_shortcuts(l, area, scroll)
+        } else {
+            // Filas de interruptores.
+            let row_gap = ROW_GAP * s;
+            let row_inner = ROW_INNER_PAD * s;
+            let view_h = (rows_bottom - rows_top).max(0.0);
+            let heights: Vec<f32> = items
+                .iter()
+                .map(|&i| {
+                    let has_field_error = edit_error.as_ref().is_some_and(|(idx, _)| *idx == i);
+                    row_height(&SETTINGS[i], has_field_error) * u
+                })
+                .collect();
+            let reveal = (modal_reveal && focus < items.len()).then_some(focus);
+            let layout = layout_rows(&heights, row_gap, view_h, scroll, reveal);
+            if let Some(m) = &mut self.settings {
+                m.scroll = layout.scroll;
+                m.max_scroll = layout.max_scroll;
+                m.reveal = false;
             }
-            let setting = &SETTINGS[setting_idx];
-            let field_error = edit_error
-                .as_ref()
-                .filter(|(idx, _)| *idx == setting_idx)
-                .map(|(_, msg)| msg.as_str());
-            let row = Rect::new(content_x, (rows_top + offset).round(), content_w, row_h);
-            let content_row = Rect::new(row.x, row.y, row.w, row_height(setting, false) * u);
-            let is_focused = focus == row_idx;
-            let is_hover = self.hovered(row);
-            if is_focused {
-                l.bordered(
-                    row.x,
-                    row.y,
-                    row.w,
-                    row.h,
-                    8.0 * s,
-                    c(t.hover_bg),
-                    1.0 * s,
-                    ca(t.accent, 0.6),
+
+            let saved = self.saved_config();
+            let has_error = error.is_some();
+            for (row_idx, &setting_idx) in items.iter().enumerate() {
+                let offset = layout.offsets[row_idx];
+                let row_h = heights[row_idx];
+                if offset < -ROW_VISIBILITY_EPS || offset + row_h > view_h + ROW_VISIBILITY_EPS {
+                    continue;
+                }
+                let setting = &SETTINGS[setting_idx];
+                let field_error = edit_error
+                    .as_ref()
+                    .filter(|(idx, _)| *idx == setting_idx)
+                    .map(|(_, msg)| msg.as_str());
+                let row = Rect::new(content_x, (rows_top + offset).round(), content_w, row_h);
+                let content_row = Rect::new(row.x, row.y, row.w, row_height(setting, false) * u);
+                let is_focused = focus == row_idx;
+                let is_hover = self.hovered(row);
+                if is_focused {
+                    l.bordered(
+                        row.x,
+                        row.y,
+                        row.w,
+                        row.h,
+                        8.0 * s,
+                        c(t.hover_bg),
+                        1.0 * s,
+                        ca(t.accent, 0.6),
+                    );
+                } else if is_hover && !has_error {
+                    l.rounded(row.x, row.y, row.w, row.h, 8.0 * s, c(t.hover_bg));
+                }
+
+                hits.push(HitBox {
+                    rect: row,
+                    hit: Hit::SettingsRow(setting_idx),
+                    tooltip: None,
+                });
+
+                let control_x = self.draw_setting_control(
+                    l,
+                    hits,
+                    &saved,
+                    setting,
+                    setting_idx,
+                    content_row,
+                    has_error,
                 );
-            } else if is_hover && !has_error {
-                l.rounded(row.x, row.y, row.w, row.h, 8.0 * s, c(t.hover_bg));
-            }
 
-            hits.push(HitBox {
-                rect: row,
-                hit: Hit::SettingsRow(setting_idx),
-                tooltip: None,
-            });
-
-            let control_x = self.draw_setting_control(
-                l,
-                hits,
-                &saved,
-                setting,
-                setting_idx,
-                content_row,
-                has_error,
-            );
-
-            let text_x = content_row.x + row_inner;
-            let text_max_w = match control_x {
-                Some(cx) => (cx - 12.0 * s - text_x).max(0.0),
-                None => (content_row.w - 2.0 * row_inner).max(0.0),
-            };
-            let ts = self.ts();
-            let text_gap = 2.0 * s;
-            let block_h = ui_lh + text_gap + small_lh;
-            let top_y = content_row.y + (ROW_H * u - block_h) / 2.0;
-            let label_color = if has_error {
-                c(t.text_dim)
-            } else {
-                c(t.text_bright)
-            };
-            l.text(
-                ts,
-                setting.label,
-                text_x,
-                (top_y + ui_a).round(),
-                FontStyle::Ui,
-                label_color,
-                text_max_w,
-            );
-            l.text(
-                ts,
-                setting.help,
-                text_x,
-                (top_y + ui_lh + text_gap + small_a).round(),
-                FontStyle::UiSmall,
-                c(t.text_dim),
-                text_max_w,
-            );
-            if let Some(msg) = field_error {
-                let err_h = (row.bottom() - content_row.bottom()).max(0.0);
-                let err_y = (content_row.bottom() + (err_h - small_lh) / 2.0 + small_a).round();
-                let err_max_w = (row.w - 2.0 * row_inner).max(0.0);
+                let text_x = content_row.x + row_inner;
+                let text_max_w = match control_x {
+                    Some(cx) => (cx - 12.0 * s - text_x).max(0.0),
+                    None => (content_row.w - 2.0 * row_inner).max(0.0),
+                };
+                let ts = self.ts();
+                let text_gap = 2.0 * s;
+                let block_h = ui_lh + text_gap + small_lh;
+                let top_y = content_row.y + (ROW_H * u - block_h) / 2.0;
+                let label_color = if has_error {
+                    c(t.text_dim)
+                } else {
+                    c(t.text_bright)
+                };
                 l.text(
                     ts,
-                    msg,
+                    setting.label,
                     text_x,
-                    err_y,
-                    FontStyle::UiSmall,
-                    c(t.blocked),
-                    err_max_w,
+                    (top_y + ui_a).round(),
+                    FontStyle::Ui,
+                    label_color,
+                    text_max_w,
                 );
+                l.text(
+                    ts,
+                    setting.help,
+                    text_x,
+                    (top_y + ui_lh + text_gap + small_a).round(),
+                    FontStyle::UiSmall,
+                    c(t.text_dim),
+                    text_max_w,
+                );
+                if let Some(msg) = field_error {
+                    let err_h = (row.bottom() - content_row.bottom()).max(0.0);
+                    let err_y = (content_row.bottom() + (err_h - small_lh) / 2.0 + small_a).round();
+                    let err_max_w = (row.w - 2.0 * row_inner).max(0.0);
+                    l.text(
+                        ts,
+                        msg,
+                        text_x,
+                        err_y,
+                        FontStyle::UiSmall,
+                        c(t.blocked),
+                        err_max_w,
+                    );
+                }
             }
-        }
+            (rows_top, view_h, layout)
+        };
 
         if let Some((thumb_offset, thumb_h)) = scrollbar_thumb(
             view_h,
@@ -380,13 +397,135 @@ impl App {
             let bar_x = (card.right() - SCROLLBAR_MARGIN_RIGHT * s - bar_w).round();
             l.rounded(
                 bar_x,
-                (rows_top + thumb_offset).round(),
+                (scroll_top + thumb_offset).round(),
                 bar_w,
                 thumb_h.round(),
                 bar_w / 2.0,
                 ca(t.text_dim, 0.6),
             );
         }
+    }
+
+    fn draw_settings_shortcuts(
+        &mut self,
+        l: &mut Layer,
+        area: Rect,
+        scroll: f32,
+    ) -> (f32, f32, RowsLayout) {
+        let s = self.scale;
+        let u = s * ui_factor(self.config.ui_font_size);
+        let t = self.theme.clone();
+        let (ui_a, ui_lh, sm_a, sm_lh, small_a, small_lh) = {
+            let ts = self.ts();
+            let (ua, ulh) = ts.ui_line(FontStyle::Ui);
+            let (sma, smlh) = ts.ui_line(FontStyle::UiSmallBold);
+            let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
+            (ua, ulh, sma, smlh, sa, slh)
+        };
+
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                SHORTCUTS_HINT,
+                area.x,
+                (area.y + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                area.w,
+            );
+        }
+
+        let list_top = (area.y + small_lh + SECTION_TITLE_GAP * s).round();
+        let view_h = (area.bottom() - list_top).max(0.0);
+
+        let mut groups = shortcuts::sections(&self.keymap);
+        groups.extend(shortcuts::agent_key_sections(&self.agent_keys));
+
+        let title_h = SHORTCUT_TITLE_H * u;
+        let row_h = SHORTCUT_ROW_H * u;
+        let group_gap = SHORTCUT_GROUP_GAP * s;
+
+        enum ShortcutItem<'a> {
+            Spacer,
+            Title(&'a str),
+            Row(&'a str, &'a str),
+        }
+
+        let mut items = Vec::new();
+        let mut heights = Vec::new();
+        for (gi, group) in groups.iter().enumerate() {
+            if gi > 0 {
+                items.push(ShortcutItem::Spacer);
+                heights.push(group_gap);
+            }
+            items.push(ShortcutItem::Title(&group.title));
+            heights.push(title_h);
+            for row in &group.rows {
+                items.push(ShortcutItem::Row(&row.keys, &row.label));
+                heights.push(row_h);
+            }
+        }
+
+        let layout = layout_rows(&heights, 0.0, view_h, scroll, None);
+        if let Some(m) = &mut self.settings {
+            m.scroll = layout.scroll;
+            m.max_scroll = layout.max_scroll;
+            m.reveal = false;
+        }
+
+        let keys_col_w = (SHORTCUT_KEYS_W * u).round().min(area.w);
+        let keys_max_w = (keys_col_w - 8.0 * s).max(0.0);
+        let label_x = area.x + keys_col_w;
+        let label_max_w = (area.w - keys_col_w).max(0.0);
+
+        for (idx, item) in items.iter().enumerate() {
+            let offset = layout.offsets[idx];
+            let h = heights[idx];
+            if offset < -ROW_VISIBILITY_EPS || offset + h > view_h + ROW_VISIBILITY_EPS {
+                continue;
+            }
+            let y = list_top + offset;
+            match item {
+                ShortcutItem::Spacer => {}
+                ShortcutItem::Title(title) => {
+                    let ts = self.ts();
+                    l.text(
+                        ts,
+                        &title.to_uppercase(),
+                        area.x,
+                        (y + (h - sm_lh) / 2.0 + sm_a).round(),
+                        FontStyle::UiSmallBold,
+                        c(t.accent),
+                        area.w,
+                    );
+                }
+                ShortcutItem::Row(keys, label) => {
+                    let base = (y + (h - ui_lh) / 2.0 + ui_a).round();
+                    let ts = self.ts();
+                    l.text(
+                        ts,
+                        keys,
+                        area.x,
+                        base,
+                        FontStyle::UiBold,
+                        c(t.text_bright),
+                        keys_max_w,
+                    );
+                    l.text(
+                        ts,
+                        label,
+                        label_x,
+                        base,
+                        FontStyle::Ui,
+                        c(t.text),
+                        label_max_w,
+                    );
+                }
+            }
+        }
+
+        (list_top, view_h, layout)
     }
 
     pub(super) fn draw_settings_menu(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>) {
@@ -928,9 +1067,13 @@ impl App {
 
         let pad_x = SECTION_PAD_X * s;
         let row_w = (col.w - 2.0 * pad_x).max(0.0);
-        let row_h = (SECTION_ROW_H * u).round();
         let row_gap = ROW_GAP * s;
+        let btn_h = (BTN_H * u).round();
+        let btn_y = (col.bottom() - SECTION_PAD_Y * s - btn_h).round();
         let mut y = (col.y + SECTION_PAD_Y * s).round();
+        let available = (btn_y - y - SECTION_PAD_Y * s).max(0.0);
+        let row_h =
+            section_row_height(SECTION_ROW_H * u, row_gap, Section::ALL.len(), available).floor();
 
         for sec in Section::ALL {
             let row = Rect::new(col.x + pad_x, y, row_w, row_h);
@@ -978,10 +1121,8 @@ impl App {
             y += row_h + row_gap;
         }
 
-        let btn_h = (BTN_H * u).round();
         let btn_w = (col.w - 2.0 * pad_x).max(0.0);
         let btn_x = col.x + pad_x;
-        let btn_y = (col.bottom() - SECTION_PAD_Y * s - btn_h).round();
         let btn = Rect::new(btn_x, btn_y, btn_w, btn_h);
         let btn_hover = self.hovered(btn);
         let btn_fill = if btn_hover || button_focused {
@@ -1147,6 +1288,15 @@ fn swatch_color(text: &str, fallback: Color) -> Color {
         .unwrap_or(fallback)
 }
 
+fn section_row_height(preferred: f32, gap: f32, count: usize, available: f32) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    let total_gap = gap * (count - 1) as f32;
+    let distributed = ((available - total_gap) / count as f32).max(0.0);
+    preferred.max(0.0).min(distributed)
+}
+
 fn row_height(setting: &Setting, with_error: bool) -> f32 {
     let base = match setting.control {
         Control::Toggle { .. }
@@ -1254,7 +1404,8 @@ mod tests {
 
     use super::{
         FIELD_ERROR_H, ROW_H, RowsLayout, TEXT_ROW_H, format_hex, layout_rows, menu_rect,
-        row_height, scrollbar_thumb, settings_card_rect, swatch_color, ui_factor,
+        row_height, scrollbar_thumb, section_row_height, settings_card_rect, swatch_color,
+        ui_factor,
     };
     use crate::settings::{Control, SETTINGS};
 
@@ -1492,5 +1643,13 @@ mod tests {
         assert_eq!(format_hex(Color::hex(0x000000)), "#000000");
         assert_eq!(format_hex(Color::hex(0x61afef)), "#61afef");
         assert_eq!(format_hex(Color::hex(0xffffff)), "#ffffff");
+    }
+
+    #[test]
+    fn section_row_height_respeta_preferido_o_reparte_disponible() {
+        assert_eq!(section_row_height(30.0, 2.0, 6, 300.0), 30.0);
+        assert_eq!(section_row_height(75.0, 2.0, 6, 310.0), 50.0);
+        assert_eq!(section_row_height(30.0, 2.0, 0, 300.0), 0.0);
+        assert_eq!(section_row_height(30.0, 5.0, 6, 10.0), 0.0);
     }
 }

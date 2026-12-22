@@ -1,7 +1,7 @@
 use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
-use crate::keys::{Action, Chord, Keymap};
+use crate::keys::{Action, AgentKeys, Chord, Keymap};
 use crate::nav::{HINT_KEYS, NAV_KEYS, nav_token};
 use crate::review::REVIEW_KEYS;
 use crate::task_list::{TASK_DETAIL_KEYS, TASK_LIST_KEYS};
@@ -240,6 +240,24 @@ pub(crate) fn sections(keymap: &Keymap) -> Vec<ShortcutSection> {
     out
 }
 
+pub(crate) fn agent_key_sections(agent_keys: &AgentKeys) -> Vec<ShortcutSection> {
+    agent_keys
+        .map
+        .iter()
+        .filter(|(_, binds)| !binds.is_empty())
+        .map(|(agent, binds)| ShortcutSection {
+            title: format!("Solo con {}", hw_core::agent::display_name(agent)),
+            rows: binds
+                .iter()
+                .map(|(from, to)| ShortcutRow {
+                    keys: format!("{} → {}", from.to_symbols(), to.to_symbols()),
+                    label: "Se traduce al enviarlo".to_string(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 pub(crate) const SCROLL_STEP_PT: f32 = 24.0;
 
 impl App {
@@ -409,5 +427,65 @@ mod tests {
         assert!(find(&s, "Tab N (9 = último)").is_none());
         assert_eq!(find(&s, "Tab 1").unwrap().keys, "⌘1");
         assert!(find(&s, "Tab 3").is_none());
+    }
+
+    #[test]
+    fn agent_key_sections_por_defecto_incluye_claude_con_ctrl_m() {
+        let ak = AgentKeys::new(&hw_core::config::Config::default().agent_keys);
+        let s = agent_key_sections(&ak);
+        let claude = s
+            .iter()
+            .find(|sec| sec.title == "Solo con Claude")
+            .expect("falta el grupo de Claude");
+        let row = claude
+            .rows
+            .iter()
+            .find(|r| r.keys.starts_with("⌃M → "))
+            .expect("falta la traducción de ⌃M");
+        assert_eq!(row.label, "Se traduce al enviarlo");
+    }
+
+    #[test]
+    fn agent_key_sections_omite_none_y_ordena_estable() {
+        let mut cfg = BTreeMap::new();
+        cfg.insert(
+            "codex".to_string(),
+            BTreeMap::from([("ctrl+m".to_string(), "none".to_string())]),
+        );
+        cfg.insert(
+            "opencode".to_string(),
+            BTreeMap::from([
+                ("ctrl+n".to_string(), "alt+n".to_string()),
+                ("ctrl+a".to_string(), "alt+a".to_string()),
+                ("ctrl+x".to_string(), "none".to_string()),
+            ]),
+        );
+        cfg.insert(
+            "claude".to_string(),
+            BTreeMap::from([("ctrl+m".to_string(), "alt+p".to_string())]),
+        );
+        let s = agent_key_sections(&AgentKeys::new(&cfg));
+        let titles: Vec<&str> = s.iter().map(|sec| sec.title.as_str()).collect();
+        assert_eq!(titles, vec!["Solo con Claude", "Solo con OpenCode"]);
+        assert_eq!(
+            s[0].rows,
+            vec![ShortcutRow {
+                keys: "⌃M → ⌥P".to_string(),
+                label: "Se traduce al enviarlo".to_string(),
+            }]
+        );
+        assert_eq!(
+            s[1].rows,
+            vec![
+                ShortcutRow {
+                    keys: "⌃A → ⌥A".to_string(),
+                    label: "Se traduce al enviarlo".to_string(),
+                },
+                ShortcutRow {
+                    keys: "⌃N → ⌥N".to_string(),
+                    label: "Se traduce al enviarlo".to_string(),
+                },
+            ]
+        );
     }
 }

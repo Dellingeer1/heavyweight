@@ -14,6 +14,7 @@ use crate::keys::{self, Action, Keymap};
 use crate::line_edit::{EditKey, EditOutcome, LineEdit};
 use crate::macos;
 use crate::session_io::mtime;
+use crate::shortcuts::SCROLL_STEP_PT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -22,15 +23,17 @@ pub enum Section {
     Tasks,
     Appearance,
     Alerts,
+    Shortcuts,
     General,
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 5] = [
+    pub(crate) const ALL: [Section; 6] = [
         Section::Agents,
         Section::Tasks,
         Section::Appearance,
         Section::Alerts,
+        Section::Shortcuts,
         Section::General,
     ];
 
@@ -40,6 +43,7 @@ impl Section {
             Section::Tasks => "Tareas",
             Section::Appearance => "Apariencia",
             Section::Alerts => "Avisos",
+            Section::Shortcuts => "Atajos",
             Section::General => "General",
         }
     }
@@ -884,6 +888,51 @@ fn step_focus(focus: usize, count: usize, delta: isize) -> usize {
     (focus as isize + delta).rem_euclid(count as isize) as usize
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ShortcutsSectionDecision {
+    CloseModal,
+    Section(isize),
+    Scroll(isize),
+    OpenConfig,
+    Quit,
+    Ignore,
+}
+
+fn decide_shortcuts_section_input(
+    mods: u8,
+    key: &str,
+    keymap: &Keymap,
+) -> ShortcutsSectionDecision {
+    if mods == 0 && key == "escape" {
+        return ShortcutsSectionDecision::CloseModal;
+    }
+    if mods == keys::MOD_CMD && key == "up" {
+        return ShortcutsSectionDecision::Section(-1);
+    }
+    if mods == keys::MOD_CMD && key == "down" {
+        return ShortcutsSectionDecision::Section(1);
+    }
+    if mods == 0 {
+        match key {
+            "up" => return ShortcutsSectionDecision::Scroll(-1),
+            "down" => return ShortcutsSectionDecision::Scroll(1),
+            "pageup" => return ShortcutsSectionDecision::Scroll(-10),
+            "pagedown" => return ShortcutsSectionDecision::Scroll(10),
+            "tab" => return ShortcutsSectionDecision::Ignore,
+            "enter" | "space" | " " => return ShortcutsSectionDecision::OpenConfig,
+            _ => {}
+        }
+    }
+    if mods == keys::MOD_SHIFT && key == "tab" {
+        return ShortcutsSectionDecision::Ignore;
+    }
+    match keymap.lookup(mods, key) {
+        Some(Action::Settings) => ShortcutsSectionDecision::CloseModal,
+        Some(Action::Quit) => ShortcutsSectionDecision::Quit,
+        _ => ShortcutsSectionDecision::Ignore,
+    }
+}
+
 impl App {
     pub(crate) fn open_settings(&mut self) {
         self.press = None;
@@ -1407,6 +1456,27 @@ impl App {
             }
             return;
         }
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|m| m.section == Section::Shortcuts)
+        {
+            if let Some(k) = key {
+                match decide_shortcuts_section_input(mods, k, &self.keymap) {
+                    ShortcutsSectionDecision::CloseModal => self.close_settings(),
+                    ShortcutsSectionDecision::Section(delta) => {
+                        self.select_settings_section(Section::Shortcuts.step(delta));
+                    }
+                    ShortcutsSectionDecision::Scroll(steps) => {
+                        self.scroll_settings(SCROLL_STEP_PT * steps as f32);
+                    }
+                    ShortcutsSectionDecision::OpenConfig => self.action(Action::OpenConfig, el),
+                    ShortcutsSectionDecision::Quit => self.action(Action::Quit, el),
+                    ShortcutsSectionDecision::Ignore => {}
+                }
+            }
+            return;
+        }
         if let Some(k) = key {
             if mods == 0 && k == "escape" {
                 self.close_settings();
@@ -1514,10 +1584,13 @@ mod tests {
         assert_eq!(Section::Agents.step(1), Section::Tasks);
         assert_eq!(Section::Tasks.step(1), Section::Appearance);
         assert_eq!(Section::Appearance.step(1), Section::Alerts);
-        assert_eq!(Section::Alerts.step(1), Section::General);
+        assert_eq!(Section::Alerts.step(1), Section::Shortcuts);
+        assert_eq!(Section::Shortcuts.step(1), Section::General);
         assert_eq!(Section::General.step(1), Section::Agents);
         assert_eq!(Section::Agents.step(-1), Section::General);
-        assert_eq!(Section::General.step(-1), Section::Alerts);
+        assert_eq!(Section::General.step(-1), Section::Shortcuts);
+        assert_eq!(Section::Shortcuts.step(-1), Section::Alerts);
+        assert_eq!(Section::Shortcuts.title(), "Atajos");
     }
 
     #[test]
@@ -1525,6 +1598,10 @@ mod tests {
         let mut counts = vec![0usize; SETTINGS.len()];
         for section in Section::ALL {
             let items = section_items(section);
+            if section == Section::Shortcuts {
+                assert!(items.is_empty());
+                continue;
+            }
             assert!(
                 !items.is_empty(),
                 "la sección {} no tiene opciones",
@@ -1541,6 +1618,71 @@ mod tests {
                 SETTINGS[idx].key
             );
         }
+    }
+
+    #[test]
+    fn decide_shortcuts_section_input_maneja_scroll_config_y_cambio_de_seccion() {
+        let km = Keymap::new(&std::collections::BTreeMap::new());
+        assert_eq!(
+            decide_shortcuts_section_input(0, "up", &km),
+            ShortcutsSectionDecision::Scroll(-1)
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, "down", &km),
+            ShortcutsSectionDecision::Scroll(1)
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, "pageup", &km),
+            ShortcutsSectionDecision::Scroll(-10)
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, "pagedown", &km),
+            ShortcutsSectionDecision::Scroll(10)
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, "tab", &km),
+            ShortcutsSectionDecision::Ignore
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(keys::MOD_SHIFT, "tab", &km),
+            ShortcutsSectionDecision::Ignore
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, "enter", &km),
+            ShortcutsSectionDecision::OpenConfig
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, "space", &km),
+            ShortcutsSectionDecision::OpenConfig
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, " ", &km),
+            ShortcutsSectionDecision::OpenConfig
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(keys::MOD_CMD, "up", &km),
+            ShortcutsSectionDecision::Section(-1)
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(keys::MOD_CMD, "down", &km),
+            ShortcutsSectionDecision::Section(1)
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, "escape", &km),
+            ShortcutsSectionDecision::CloseModal
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(keys::MOD_CMD, ",", &km),
+            ShortcutsSectionDecision::CloseModal
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(keys::MOD_CMD, "q", &km),
+            ShortcutsSectionDecision::Quit
+        );
+        assert_eq!(
+            decide_shortcuts_section_input(0, "left", &km),
+            ShortcutsSectionDecision::Ignore
+        );
     }
 
     #[test]
