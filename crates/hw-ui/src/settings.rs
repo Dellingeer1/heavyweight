@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use hw_core::config::{self, Config, ConfigValue, NewTabCwd, OptionAsAlt};
+use hw_core::theme::{Color, Theme};
 use hw_core::{Rect, paths};
 use winit::event_loop::ActiveEventLoop;
 
@@ -87,12 +88,19 @@ pub(crate) struct ChoiceSpec {
     pub options: ChoiceOptions,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ColorSpec {
+    pub get: fn(&Config) -> Option<String>,
+    pub default: fn(&Theme) -> Color,
+}
+
 pub(crate) enum Control {
     Toggle { get: fn(&Config) -> bool },
     Number(NumberSpec),
     Limit(LimitSpec),
     Text(TextSpec),
     Choice(ChoiceSpec),
+    Color(ColorSpec),
 }
 
 pub(crate) struct Setting {
@@ -154,7 +162,7 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 25] = [
+pub(crate) const SETTINGS: [Setting; 28] = [
     Setting {
         section: Section::Agents,
         table: Some("tasks"),
@@ -336,6 +344,39 @@ pub(crate) const SETTINGS: [Setting; 25] = [
     },
     Setting {
         section: Section::Appearance,
+        table: Some("colors"),
+        key: "background",
+        label: "Fondo de la terminal",
+        help: "Hex, como #61afef; vacío usa el del tema",
+        control: Control::Color(ColorSpec {
+            get: |c| c.colors.background.clone(),
+            default: |t| t.term_bg,
+        }),
+    },
+    Setting {
+        section: Section::Appearance,
+        table: Some("colors"),
+        key: "foreground",
+        label: "Texto de la terminal",
+        help: "Hex, como #61afef; vacío usa el del tema",
+        control: Control::Color(ColorSpec {
+            get: |c| c.colors.foreground.clone(),
+            default: |t| t.term_fg,
+        }),
+    },
+    Setting {
+        section: Section::Appearance,
+        table: Some("colors"),
+        key: "accent",
+        label: "Color de acento",
+        help: "Hex, como #61afef; vacío usa el del tema",
+        control: Control::Color(ColorSpec {
+            get: |c| c.colors.accent.clone(),
+            default: |t| t.accent,
+        }),
+    },
+    Setting {
+        section: Section::Appearance,
         table: None,
         key: "animations",
         label: "Animaciones",
@@ -475,7 +516,20 @@ pub(crate) fn number_spec(control: &Control, cfg: &Config) -> Option<(NumberSpec
                 v as f32,
             )
         }),
-        Control::Toggle { .. } | Control::Text(_) | Control::Choice(_) => None,
+        Control::Toggle { .. } | Control::Text(_) | Control::Choice(_) | Control::Color(_) => None,
+    }
+}
+
+pub(crate) fn color_value(text: &str) -> Result<Option<String>, &'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(Some(format!("#{}", hex.to_ascii_lowercase())))
+    } else {
+        Err("Escribe un color como #61afef")
     }
 }
 
@@ -1028,7 +1082,7 @@ impl App {
         match setting.control {
             Control::Toggle { .. } | Control::Limit(_) => self.toggle_setting(i),
             Control::Choice(_) => self.open_choice_menu(i),
-            Control::Number(_) | Control::Text(_) => {}
+            Control::Number(_) | Control::Text(_) | Control::Color(_) => {}
         }
     }
 
@@ -1117,6 +1171,8 @@ impl App {
             format_number(value, spec.integer)
         } else if let Control::Text(spec) = setting.control {
             (spec.get)(&cfg)
+        } else if let Control::Color(spec) = setting.control {
+            (spec.get)(&cfg).unwrap_or_default()
         } else {
             return;
         };
@@ -1162,7 +1218,7 @@ impl App {
             return true;
         };
         let cfg = self.saved_config();
-        let config_value = if let Some((spec, current)) = SETTINGS
+        let next_value = if let Some((spec, current)) = SETTINGS
             .get(setting_idx)
             .and_then(|s| number_spec(&s.control, &cfg))
         {
@@ -1177,7 +1233,7 @@ impl App {
                 self.clear_settings_edit();
                 return true;
             }
-            number_value(value, &spec)
+            Some(number_value(value, &spec))
         } else if let Some(Control::Text(spec)) = SETTINGS.get(setting_idx).map(|s| &s.control) {
             let trimmed = text.trim();
             if let Err(msg) = (spec.check)(trimmed) {
@@ -1188,12 +1244,25 @@ impl App {
                 self.clear_settings_edit();
                 return true;
             }
-            ConfigValue::Text(trimmed.to_string())
+            Some(ConfigValue::Text(trimmed.to_string()))
+        } else if let Some(Control::Color(spec)) = SETTINGS.get(setting_idx).map(|s| &s.control) {
+            let value = match color_value(&text) {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_settings_edit_error(msg.to_string());
+                    return false;
+                }
+            };
+            if value == (spec.get)(&cfg) {
+                self.clear_settings_edit();
+                return true;
+            }
+            value.map(ConfigValue::Text)
         } else {
             self.clear_settings_edit();
             return true;
         };
-        match self.save_setting(setting_idx, Some(config_value)) {
+        match self.save_setting(setting_idx, next_value) {
             Ok(()) => {
                 self.clear_settings_edit();
                 true
@@ -1386,7 +1455,7 @@ impl App {
                     if let Some(&setting_idx) = items.get(focus) {
                         if matches!(
                             SETTINGS[setting_idx].control,
-                            Control::Number(_) | Control::Text(_)
+                            Control::Number(_) | Control::Text(_) | Control::Color(_)
                         ) {
                             self.start_settings_edit(setting_idx, None);
                         } else {
@@ -2261,5 +2330,85 @@ mod tests {
             let parsed = Config::parse(&nuevo).unwrap();
             assert_eq!((spec.get)(&parsed), Some(v));
         }
+    }
+
+    #[test]
+    fn color_value_normaliza_acepta_vacio_y_rechaza_invalidos() {
+        assert_eq!(color_value(""), Ok(None));
+        assert_eq!(color_value("   \t\n "), Ok(None));
+        assert_eq!(color_value("#61afef"), Ok(Some("#61afef".to_string())));
+        assert_eq!(color_value("#61AFEF"), Ok(Some("#61afef".to_string())));
+        assert_eq!(color_value("61afef"), Ok(Some("#61afef".to_string())));
+        assert_eq!(color_value("  61AFEF  "), Ok(Some("#61afef".to_string())));
+        assert_eq!(color_value("00aAbB"), Ok(Some("#00aabb".to_string())));
+
+        let err = Err("Escribe un color como #61afef");
+        assert_eq!(color_value("#12345"), err);
+        assert_eq!(color_value("#1234567"), err);
+        assert_eq!(color_value("#gggggg"), err);
+        assert_eq!(color_value("+12345"), err);
+        assert_eq!(color_value("#"), err);
+        assert_eq!(color_value("##123456"), err);
+        assert_eq!(color_value("12345"), err);
+    }
+
+    #[test]
+    fn colores_van_y_vuelven_en_template_y_theme_apply_toma_el_guardado() {
+        let appearance_keys: Vec<&str> = section_items(Section::Appearance)
+            .into_iter()
+            .map(|i| SETTINGS[i].key)
+            .collect();
+        let sw_pos = appearance_keys
+            .iter()
+            .position(|&k| k == "sidebar_width")
+            .unwrap();
+        assert_eq!(
+            &appearance_keys[sw_pos + 1..sw_pos + 5],
+            &["background", "foreground", "accent", "animations"]
+        );
+
+        let base = Config::parse(Config::TEMPLATE).unwrap();
+        let default_theme = Theme::one_dark();
+        let mut count = 0usize;
+        for s in &SETTINGS {
+            let Control::Color(spec) = s.control else {
+                continue;
+            };
+            count += 1;
+            assert_eq!(s.section, Section::Appearance);
+            assert_eq!(s.table, Some("colors"));
+            assert_eq!((spec.get)(&base), None);
+
+            let saved = config::set_value_in(
+                Config::TEMPLATE,
+                s.table,
+                s.key,
+                &ConfigValue::Text("#112233".to_string()),
+            )
+            .unwrap_or_else(|e| panic!("set_value_in falló para {}: {e}", s.key));
+            let parsed = Config::parse(&saved)
+                .unwrap_or_else(|e| panic!("Config::parse falló para {}: {e}", s.key));
+            assert_eq!((spec.get)(&parsed), Some("#112233".to_string()));
+
+            let mut applied = Theme::one_dark();
+            applied.apply(&parsed.colors);
+            assert_eq!(
+                (spec.default)(&applied),
+                Color::hex(0x112233),
+                "Theme::apply no tomó {}",
+                s.key
+            );
+
+            let removed = config::remove_key_in(&saved, s.table, s.key)
+                .unwrap_or_else(|e| panic!("remove_key_in falló para {}: {e}", s.key));
+            let parsed_removed = Config::parse(&removed)
+                .unwrap_or_else(|e| panic!("Config::parse tras quitar {}: {e}", s.key));
+            assert_eq!((spec.get)(&parsed_removed), None);
+
+            let mut restored = Theme::one_dark();
+            restored.apply(&parsed_removed.colors);
+            assert_eq!((spec.default)(&restored), (spec.default)(&default_theme));
+        }
+        assert_eq!(count, 3);
     }
 }

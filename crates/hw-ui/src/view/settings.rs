@@ -1,16 +1,19 @@
 //! Dibujo del modal de configuración (⌘,): fondo traslúcido, tarjeta centrada,
 //! interruptores booleanos y botón para abrir `config.toml`.
 
+use std::borrow::Cow;
+
 use hw_core::Rect;
 use hw_core::config::Config;
-use hw_core::theme::Color;
+use hw_core::theme::{Color, Theme};
 use hw_render::{FontStyle, Layer};
 
 use super::overlays::slice_around_cursor;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
 use crate::settings::{
-    Control, MENU_ROWS, SETTINGS, Section, Setting, choice_label, format_number, section_items,
+    Control, MENU_ROWS, SETTINGS, Section, Setting, choice_label, color_value, format_number,
+    section_items,
 };
 
 const CARD_MAX_W: f32 = 760.0;
@@ -47,6 +50,8 @@ const NUM_FIELD_W: f32 = 64.0;
 const NUM_GAP: f32 = 4.0;
 const NUM_H: f32 = 26.0;
 const CHOICE_W: f32 = 210.0;
+const COLOR_FIELD_W: f32 = 96.0;
+const COLOR_SWATCH_GAP: f32 = 8.0;
 const CHOICE_CHEVRON: &str = "⌄";
 const MENU_CHECK: &str = "✓";
 const MENU_GAP: f32 = 4.0;
@@ -60,7 +65,7 @@ const ERROR_OPEN_LABEL: &str = "Abrir";
 
 struct FieldView {
     text: String,
-    placeholder: &'static str,
+    placeholder: Cow<'static, str>,
     cursor: Option<usize>,
     all_selected: bool,
     has_error: bool,
@@ -591,7 +596,7 @@ impl App {
                 {
                     Some(edit) => FieldView {
                         text: edit.line.text().to_string(),
-                        placeholder: spec.placeholder,
+                        placeholder: Cow::Borrowed(spec.placeholder),
                         cursor: Some(edit.line.cursor()),
                         all_selected: edit.line.is_all_selected(),
                         has_error: edit.error.is_some(),
@@ -600,7 +605,7 @@ impl App {
                     },
                     None => FieldView {
                         text: (spec.get)(cfg),
-                        placeholder: spec.placeholder,
+                        placeholder: Cow::Borrowed(spec.placeholder),
                         cursor: None,
                         all_selected: false,
                         has_error: false,
@@ -695,6 +700,71 @@ impl App {
 
                 Some(x)
             }
+            Control::Color(spec) => {
+                let u = s * ui_factor(self.config.ui_font_size);
+                let h = (NUM_H * u).round();
+                let gap = (COLOR_SWATCH_GAP * s).round();
+                let field_w = (COLOR_FIELD_W * u)
+                    .round()
+                    .min((row.w - 2.0 * row_inner).max(0.0));
+                let field_x = (right_x - field_w).round();
+                let swatch_x = field_x - gap - h;
+                let y = (row.y + (row.h - h) / 2.0).round();
+                let swatch_rect = Rect::new(swatch_x, y, h, h);
+                let field_rect = Rect::new(field_x, y, field_w, h);
+                let fallback = (spec.default)(&Theme::one_dark());
+                let placeholder = Cow::Owned(format_hex(fallback));
+
+                let view = match self
+                    .settings
+                    .as_ref()
+                    .and_then(|m| m.edit.as_ref())
+                    .filter(|e| e.setting == setting_idx)
+                {
+                    Some(edit) => FieldView {
+                        text: edit.line.text().to_string(),
+                        placeholder,
+                        cursor: Some(edit.line.cursor()),
+                        all_selected: edit.line.is_all_selected(),
+                        has_error: edit.error.is_some(),
+                        centered: false,
+                        dimmed,
+                    },
+                    None => FieldView {
+                        text: (spec.get)(cfg).unwrap_or_default(),
+                        placeholder,
+                        cursor: None,
+                        all_selected: false,
+                        has_error: false,
+                        centered: false,
+                        dimmed,
+                    },
+                };
+                let swatch = swatch_color(&view.text, fallback);
+                let swatch_fill = if dimmed { ca(swatch, 0.35) } else { c(swatch) };
+                l.bordered(
+                    swatch_rect.x,
+                    swatch_rect.y,
+                    swatch_rect.w,
+                    swatch_rect.h,
+                    6.0 * s,
+                    swatch_fill,
+                    1.0 * s,
+                    c(t.border),
+                );
+                self.draw_field(l, field_rect, &view);
+                hits.push(HitBox {
+                    rect: swatch_rect,
+                    hit: Hit::SettingsField(setting_idx),
+                    tooltip: None,
+                });
+                hits.push(HitBox {
+                    rect: field_rect,
+                    hit: Hit::SettingsField(setting_idx),
+                    tooltip: None,
+                });
+                Some(swatch_x)
+            }
         }
     }
 
@@ -765,7 +835,7 @@ impl App {
         {
             Some(edit) => FieldView {
                 text: edit.line.text().to_string(),
-                placeholder: "",
+                placeholder: Cow::Borrowed(""),
                 cursor: Some(edit.line.cursor()),
                 all_selected: edit.line.is_all_selected(),
                 has_error: edit.error.is_some(),
@@ -774,7 +844,7 @@ impl App {
             },
             None => FieldView {
                 text: format_number(value, integer),
-                placeholder: "",
+                placeholder: Cow::Borrowed(""),
                 cursor: None,
                 all_selected: false,
                 has_error: false,
@@ -987,7 +1057,7 @@ impl App {
 
         let Some(cursor) = view.cursor else {
             let (content, color) = if view.text.is_empty() {
-                (view.placeholder, c(t.text_dim))
+                (view.placeholder.as_ref(), c(t.text_dim))
             } else if view.dimmed {
                 (view.text.as_str(), c(t.text_dim))
             } else {
@@ -1010,7 +1080,7 @@ impl App {
         if view.text.is_empty() {
             l.text(
                 ts,
-                view.placeholder,
+                view.placeholder.as_ref(),
                 fx,
                 baseline,
                 FontStyle::Ui,
@@ -1059,11 +1129,31 @@ fn ui_factor(ui_font_size: f32) -> f32 {
     (ui_font_size / 13.0).max(1.0)
 }
 
+fn format_hex(color: Color) -> String {
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        channel(color.r),
+        channel(color.g),
+        channel(color.b)
+    )
+}
+
+fn swatch_color(text: &str, fallback: Color) -> Color {
+    color_value(text)
+        .ok()
+        .flatten()
+        .and_then(|hex| Color::parse(&hex))
+        .unwrap_or(fallback)
+}
+
 fn row_height(setting: &Setting, with_error: bool) -> f32 {
     let base = match setting.control {
-        Control::Toggle { .. } | Control::Number(_) | Control::Limit(_) | Control::Choice(_) => {
-            ROW_H
-        }
+        Control::Toggle { .. }
+        | Control::Number(_)
+        | Control::Limit(_)
+        | Control::Choice(_)
+        | Control::Color(_) => ROW_H,
         Control::Text(_) => TEXT_ROW_H,
     };
     if with_error {
@@ -1160,10 +1250,11 @@ fn menu_rect(control: Rect, card: Rect, height: f32, gap: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use hw_core::Rect;
+    use hw_core::theme::Color;
 
     use super::{
-        FIELD_ERROR_H, ROW_H, RowsLayout, TEXT_ROW_H, layout_rows, menu_rect, row_height,
-        scrollbar_thumb, settings_card_rect, ui_factor,
+        FIELD_ERROR_H, ROW_H, RowsLayout, TEXT_ROW_H, format_hex, layout_rows, menu_rect,
+        row_height, scrollbar_thumb, settings_card_rect, swatch_color, ui_factor,
     };
     use crate::settings::{Control, SETTINGS};
 
@@ -1289,7 +1380,8 @@ mod tests {
                 Control::Toggle { .. }
                 | Control::Number(_)
                 | Control::Limit(_)
-                | Control::Choice(_) => {
+                | Control::Choice(_)
+                | Control::Color(_) => {
                     saw_other = true;
                     ROW_H
                 }
@@ -1379,5 +1471,26 @@ mod tests {
             settings_card_rect(500.0, 400.0, 1.0),
             Rect::new(24.0, 16.0, 452.0, 368.0)
         );
+    }
+
+    #[test]
+    fn swatch_color_usa_hex_valido_o_fallback() {
+        let fallback = Color::hex(0x282c34);
+        assert_eq!(swatch_color("#61afef", fallback), Color::hex(0x61afef));
+        assert_eq!(swatch_color("61AFEF", fallback), Color::hex(0x61afef));
+        assert_eq!(swatch_color("  #aabbcc  ", fallback), Color::hex(0xaabbcc));
+        assert_eq!(swatch_color("", fallback), fallback);
+        assert_eq!(swatch_color("   ", fallback), fallback);
+        assert_eq!(swatch_color("#123", fallback), fallback);
+        assert_eq!(swatch_color("##112233", fallback), fallback);
+        assert_eq!(swatch_color("#gggggg", fallback), fallback);
+        assert_eq!(swatch_color("azul", fallback), fallback);
+    }
+
+    #[test]
+    fn format_hex_formatea_rgb_en_minusculas() {
+        assert_eq!(format_hex(Color::hex(0x000000)), "#000000");
+        assert_eq!(format_hex(Color::hex(0x61afef)), "#61afef");
+        assert_eq!(format_hex(Color::hex(0xffffff)), "#ffffff");
     }
 }

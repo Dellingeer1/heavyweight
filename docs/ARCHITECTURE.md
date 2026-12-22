@@ -143,14 +143,16 @@ un tema:
   `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
   más `App::settings_section` para conservar la última sección), secciones
   `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `General`), tabla
-  `SETTINGS` de las 25 opciones —10 interruptores, 5 números, 5 textos, 4
-  listas y 1 límite— (`Setting`, `Control::Toggle`, `Control::Number` con
-  `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
+  `SETTINGS` de las 28 opciones —10 interruptores, 5 números, 5 textos, 4
+  listas, 1 límite y 3 colores— (`Setting`, `Control::Toggle`, `Control::Number`
+  con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
   `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
-  (`Fixed`, `Agents`, `Fonts`) y `Control::Limit` con `LimitSpec`, incluidos
+  (`Fixed`, `Agents`, `Fonts`), `Control::Limit` con `LimitSpec` y
+  `Control::Color` con `ColorSpec`, incluidos
   `[tasks] agent`, `[tasks] allow_task_commands`, `[tasks] worktree`,
   `[tasks] agent_args`, `[tasks] worktrees_dir`, `[tasks] base`,
-  `[tasks] remote`, `[tasks] max_agent_tasks`, `font_family`, `new_tab_cwd` y
+  `[tasks] remote`, `[tasks] max_agent_tasks`, `[colors] background`,
+  `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd` y
   `option_as_alt`), campo en edición (`FieldEdit`, sobre `LineEdit`),
   `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
   `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
@@ -214,7 +216,8 @@ un tema:
   `view/titles`, `view/find_bar::{bar_rect, covered_cells}`, `find`, las reglas
   de `find_bar` (`should_close`, `status_text`, `step_index`), `settings`
   (`step_focus`, `Section`, `Setting`, `Control`, `SETTINGS`, `section_items`,
-  `config_error_summary`, `format_number`, `parse_number` y `step_number`),
+  `config_error_summary`, `format_number`, `parse_number`, `step_number`,
+  `color_value` y `swatch_color`),
   `task_list`
   (`TaskListState` con `ListScope`, `visible_rows`, `first_visible_row`,
   `request_delete`, `request_close`, `refresh_missing_worktrees` y

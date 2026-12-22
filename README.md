@@ -662,7 +662,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 |---|---|
 | **Agentes** | Agente por defecto (`[tasks] agent`), Reanudar chats de Claude (`resume_agents`), Argumentos del agente (`[tasks] agent_args`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
-| **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Animaciones (`animations`) |
+| **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
 | **General** | Shell (`shell`), Carpeta de las tabs nuevas (`new_tab_cwd`), Option como Alt (`option_as_alt`), Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
 
@@ -687,6 +687,10 @@ Con el teclado, `↑`/`↓` y `Tab`/`⇧Tab` recorren las opciones y el botón, 
 - **Límite**: un interruptor que al encenderlo muestra un número (empieza en
   `5`, de `0` a `99`) y al apagarlo quita la clave. `Espacio` o `↩` lo alternan;
   cuando está encendido, `←`/`→` y las cifras cambian el número.
+- **Color**: llevan una muestra y un campo con el hex; se editan como un
+  texto. Acepta 6 cifras hex con o sin `#` y guarda `#rrggbb`; vacío quita la
+  clave y vuelve al color del tema. Si no es un hex de 6 cifras, muestra el
+  error y no se guarda.
 
 Un valor inválido o fuera de rango muestra el error debajo y no se guarda: la
 carpeta debe ser una ruta completa o empezar con `~/`; la rama y el remoto no
