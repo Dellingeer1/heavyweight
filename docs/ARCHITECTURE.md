@@ -143,13 +143,14 @@ un tema:
   `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
   más `App::settings_section` para conservar la última sección), secciones
   `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `General`), tabla
-  `SETTINGS` de las 24 opciones —10 interruptores, 5 números, 5 textos y 4
-  listas— (`Setting`, `Control::Toggle`, `Control::Number` con `NumberSpec`,
-  `Control::Text` con `TextSpec` (`get`, `check`, `placeholder`) y
-  `Control::Choice` con `ChoiceSpec` y `ChoiceOptions` (`Fixed`, `Agents`,
-  `Fonts`), incluidos `[tasks] agent`, `[tasks] allow_task_commands`,
-  `[tasks] worktree`, `[tasks] agent_args`, `[tasks] worktrees_dir`,
-  `[tasks] base`, `[tasks] remote`, `font_family`, `new_tab_cwd` y
+  `SETTINGS` de las 25 opciones —10 interruptores, 5 números, 5 textos, 4
+  listas y 1 límite— (`Setting`, `Control::Toggle`, `Control::Number` con
+  `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
+  `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
+  (`Fixed`, `Agents`, `Fonts`) y `Control::Limit` con `LimitSpec`, incluidos
+  `[tasks] agent`, `[tasks] allow_task_commands`, `[tasks] worktree`,
+  `[tasks] agent_args`, `[tasks] worktrees_dir`, `[tasks] base`,
+  `[tasks] remote`, `[tasks] max_agent_tasks`, `font_family`, `new_tab_cwd` y
   `option_as_alt`), campo en edición (`FieldEdit`, sobre `LineEdit`),
   `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
   `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
@@ -828,7 +829,8 @@ ni comandos), el nombre del agente o la carpeta del pane.
     (`http://` o `https://`, ≤ 2000 caracteres, sin espacios ni control) y, si
     `launch` es `true`, comprueba `open_agent_tasks` (`agent_task_count` más las
     tareas `by_agent` en `Launches`, sin duplicar) contra `config.tasks.max_agent_tasks`
-    (3 por defecto; 0 impide lanzar) antes de crear la tarea. Marca
+    (`Option<usize>`, `None` por defecto —sin límite—; `Some(0)` impide lanzar)
+    antes de crear la tarea. Marca
     `by_agent = true` y muestra un toast si se creó.
   - `task_wait` (`Request::TaskWait { id }`, `hw-ui/src/task_ipc.rs`): `App::task_wait`
     evalúa `wait_settled(task, live, launching, worked, seen_agent)` (`seen_agent`

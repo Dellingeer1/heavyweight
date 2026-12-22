@@ -540,122 +540,41 @@ impl App {
         let s = self.scale;
         let t = self.theme.clone();
         let row_inner = ROW_INNER_PAD * s;
+        let right_x = row.right() - row_inner;
         match setting.control {
-            Control::Toggle { get } => {
-                // Interruptor (píldora + perilla) a la derecha de la fila.
-                let sw_w = SW_W * s;
-                let sw_h = SW_H * s;
-                let knob_d = KNOB_D * s;
-                let knob_m = KNOB_MARGIN * s;
-                let sw_x = (row.right() - row_inner - sw_w).round();
-                let sw_y = (row.y + (row.h - sw_h) / 2.0).round();
-                let on = get(cfg);
-                let track_color = match (on, dimmed) {
-                    (true, false) => c(t.accent),
-                    (true, true) => ca(t.accent, 0.35),
-                    (false, false) => ca(t.text_dim, 0.4),
-                    (false, true) => ca(t.text_dim, 0.4 * 0.35),
-                };
-                l.rounded(sw_x, sw_y, sw_w, sw_h, 10.0 * s, track_color);
-                let knob_x = if on {
-                    sw_x + sw_w - knob_m - knob_d
-                } else {
-                    sw_x + knob_m
-                };
-                let knob_color = if dimmed {
-                    ca(t.text_bright, 0.35)
-                } else {
-                    c(t.text_bright)
-                };
-                l.rounded(knob_x, sw_y + knob_m, knob_d, knob_d, 8.0 * s, knob_color);
-                Some(sw_x)
-            }
-            Control::Number(spec) => {
-                let u = s * ui_factor(self.config.ui_font_size);
+            Control::Toggle { get } => Some(self.draw_switch(l, right_x, row, get(cfg), dimmed)),
+            Control::Limit(spec) => {
                 let value = (spec.get)(cfg);
-                let h = (NUM_H * u).round();
-                let btn_w = (NUM_BTN_W * u).round();
-                let field_w = (NUM_FIELD_W * u).round();
-                let gap = (NUM_GAP * s).round();
-                let y = (row.y + (row.h - h) / 2.0).round();
-                let plus_x = (row.right() - row_inner - btn_w).round();
-                let field_x = plus_x - gap - field_w;
-                let minus_x = field_x - gap - btn_w;
-                let plus_rect = Rect::new(plus_x, y, btn_w, h);
-                let field_rect = Rect::new(field_x, y, field_w, h);
-                let minus_rect = Rect::new(minus_x, y, btn_w, h);
-
-                let view = match self
-                    .settings
-                    .as_ref()
-                    .and_then(|m| m.edit.as_ref())
-                    .filter(|e| e.setting == setting_idx)
-                {
-                    Some(edit) => FieldView {
-                        text: edit.line.text().to_string(),
-                        placeholder: "",
-                        cursor: Some(edit.line.cursor()),
-                        all_selected: edit.line.is_all_selected(),
-                        has_error: edit.error.is_some(),
-                        centered: false,
+                let sw_x = self.draw_switch(l, right_x, row, value.is_some(), dimmed);
+                let left_x = match value {
+                    Some(v) => self.draw_stepper(
+                        l,
+                        hits,
+                        sw_x - 12.0 * s,
+                        row,
+                        setting_idx,
+                        spec.min as f32,
+                        spec.max as f32,
+                        v as f32,
+                        true,
                         dimmed,
-                    },
-                    None => FieldView {
-                        text: format_number(value, spec.integer),
-                        placeholder: "",
-                        cursor: None,
-                        all_selected: false,
-                        has_error: false,
-                        centered: true,
-                        dimmed,
-                    },
+                    ),
+                    None => sw_x,
                 };
-                self.draw_field(l, field_rect, &view);
-
-                let can_dec = !dimmed && value > spec.min;
-                let can_inc = !dimmed && value < spec.max;
-                for (rect, sign, enabled) in [(minus_rect, "−", can_dec), (plus_rect, "+", can_inc)]
-                {
-                    if enabled && self.hovered(rect) {
-                        l.rounded(rect.x, rect.y, rect.w, rect.h, 6.0 * s, c(t.hover_bg));
-                    }
-                    let color = if enabled {
-                        c(t.text_bright)
-                    } else {
-                        ca(t.text_bright, 0.35)
-                    };
-                    let ts = self.ts();
-                    let (ui_a, ui_lh) = ts.ui_line(FontStyle::Ui);
-                    let sign_w = ts.measure(sign, FontStyle::Ui);
-                    let sign_x = rect.x + (rect.w - sign_w) / 2.0;
-                    let sign_y = (rect.y + (rect.h - ui_lh) / 2.0 + ui_a).round();
-                    l.text(ts, sign, sign_x, sign_y, FontStyle::Ui, color, rect.w);
-                }
-
-                hits.push(HitBox {
-                    rect: minus_rect,
-                    hit: Hit::SettingsStep {
-                        setting: setting_idx,
-                        delta: -1,
-                    },
-                    tooltip: None,
-                });
-                hits.push(HitBox {
-                    rect: field_rect,
-                    hit: Hit::SettingsField(setting_idx),
-                    tooltip: None,
-                });
-                hits.push(HitBox {
-                    rect: plus_rect,
-                    hit: Hit::SettingsStep {
-                        setting: setting_idx,
-                        delta: 1,
-                    },
-                    tooltip: None,
-                });
-
-                Some(minus_x)
+                Some(left_x)
             }
+            Control::Number(spec) => Some(self.draw_stepper(
+                l,
+                hits,
+                right_x,
+                row,
+                setting_idx,
+                spec.min,
+                spec.max,
+                (spec.get)(cfg),
+                spec.integer,
+                dimmed,
+            )),
             Control::Text(spec) => {
                 let u = s * ui_factor(self.config.ui_font_size);
                 let h = (NUM_H * u).round();
@@ -777,6 +696,136 @@ impl App {
                 Some(x)
             }
         }
+    }
+
+    fn draw_switch(&self, l: &mut Layer, right_x: f32, row: Rect, on: bool, dimmed: bool) -> f32 {
+        let s = self.scale;
+        let t = &self.theme;
+        let sw_w = SW_W * s;
+        let sw_h = SW_H * s;
+        let knob_d = KNOB_D * s;
+        let knob_m = KNOB_MARGIN * s;
+        let sw_x = (right_x - sw_w).round();
+        let sw_y = (row.y + (row.h - sw_h) / 2.0).round();
+        let track_color = match (on, dimmed) {
+            (true, false) => c(t.accent),
+            (true, true) => ca(t.accent, 0.35),
+            (false, false) => ca(t.text_dim, 0.4),
+            (false, true) => ca(t.text_dim, 0.4 * 0.35),
+        };
+        l.rounded(sw_x, sw_y, sw_w, sw_h, 10.0 * s, track_color);
+        let knob_x = if on {
+            sw_x + sw_w - knob_m - knob_d
+        } else {
+            sw_x + knob_m
+        };
+        let knob_color = if dimmed {
+            ca(t.text_bright, 0.35)
+        } else {
+            c(t.text_bright)
+        };
+        l.rounded(knob_x, sw_y + knob_m, knob_d, knob_d, 8.0 * s, knob_color);
+        sw_x
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stepper(
+        &mut self,
+        l: &mut Layer,
+        hits: &mut Vec<HitBox>,
+        right_x: f32,
+        row: Rect,
+        setting_idx: usize,
+        min: f32,
+        max: f32,
+        value: f32,
+        integer: bool,
+        dimmed: bool,
+    ) -> f32 {
+        let s = self.scale;
+        let t = self.theme.clone();
+        let u = s * ui_factor(self.config.ui_font_size);
+        let h = (NUM_H * u).round();
+        let btn_w = (NUM_BTN_W * u).round();
+        let field_w = (NUM_FIELD_W * u).round();
+        let gap = (NUM_GAP * s).round();
+        let y = (row.y + (row.h - h) / 2.0).round();
+        let plus_x = (right_x - btn_w).round();
+        let field_x = plus_x - gap - field_w;
+        let minus_x = field_x - gap - btn_w;
+        let plus_rect = Rect::new(plus_x, y, btn_w, h);
+        let field_rect = Rect::new(field_x, y, field_w, h);
+        let minus_rect = Rect::new(minus_x, y, btn_w, h);
+
+        let view = match self
+            .settings
+            .as_ref()
+            .and_then(|m| m.edit.as_ref())
+            .filter(|e| e.setting == setting_idx)
+        {
+            Some(edit) => FieldView {
+                text: edit.line.text().to_string(),
+                placeholder: "",
+                cursor: Some(edit.line.cursor()),
+                all_selected: edit.line.is_all_selected(),
+                has_error: edit.error.is_some(),
+                centered: false,
+                dimmed,
+            },
+            None => FieldView {
+                text: format_number(value, integer),
+                placeholder: "",
+                cursor: None,
+                all_selected: false,
+                has_error: false,
+                centered: true,
+                dimmed,
+            },
+        };
+        self.draw_field(l, field_rect, &view);
+
+        let can_dec = !dimmed && value > min;
+        let can_inc = !dimmed && value < max;
+        for (rect, sign, enabled) in [(minus_rect, "−", can_dec), (plus_rect, "+", can_inc)] {
+            if enabled && self.hovered(rect) {
+                l.rounded(rect.x, rect.y, rect.w, rect.h, 6.0 * s, c(t.hover_bg));
+            }
+            let color = if enabled {
+                c(t.text_bright)
+            } else {
+                ca(t.text_bright, 0.35)
+            };
+            let ts = self.ts();
+            let (ui_a, ui_lh) = ts.ui_line(FontStyle::Ui);
+            let sign_w = ts.measure(sign, FontStyle::Ui);
+            let sign_x = rect.x + (rect.w - sign_w) / 2.0;
+            let sign_y = (rect.y + (rect.h - ui_lh) / 2.0 + ui_a).round();
+            l.text(ts, sign, sign_x, sign_y, FontStyle::Ui, color, rect.w);
+        }
+
+        hits.push(HitBox {
+            rect: minus_rect,
+            hit: Hit::SettingsStep {
+                setting: setting_idx,
+                delta: -1,
+            },
+            tooltip: None,
+        });
+        hits.push(HitBox {
+            rect: field_rect,
+            hit: Hit::SettingsField(setting_idx),
+            tooltip: None,
+        });
+        hits.push(HitBox {
+            rect: plus_rect,
+            hit: Hit::SettingsStep {
+                setting: setting_idx,
+                delta: 1,
+            },
+            tooltip: None,
+        });
+
+        minus_x
     }
 
     fn draw_settings_sections(
@@ -1012,7 +1061,9 @@ fn ui_factor(ui_font_size: f32) -> f32 {
 
 fn row_height(setting: &Setting, with_error: bool) -> f32 {
     let base = match setting.control {
-        Control::Toggle { .. } | Control::Number(_) | Control::Choice(_) => ROW_H,
+        Control::Toggle { .. } | Control::Number(_) | Control::Limit(_) | Control::Choice(_) => {
+            ROW_H
+        }
         Control::Text(_) => TEXT_ROW_H,
     };
     if with_error {
@@ -1235,7 +1286,10 @@ mod tests {
                     saw_text = true;
                     TEXT_ROW_H
                 }
-                Control::Toggle { .. } | Control::Number(_) | Control::Choice(_) => {
+                Control::Toggle { .. }
+                | Control::Number(_)
+                | Control::Limit(_)
+                | Control::Choice(_) => {
                     saw_other = true;
                     ROW_H
                 }

@@ -584,11 +584,12 @@ pane (`--pane` es opcional dentro de Heavyweight):
   plazo, 24 h por defecto). Todos aceptan `--json`.
 
 Las tareas creadas por un agente aparecen en la lista como las demás y nunca
-cambian tu vista actual. El límite
-de tareas abiertas lanzadas por agentes se ajusta en `[tasks] max_agent_tasks`
-(`3` por defecto; `0` impide lanzar): al superarlo, `--launch` falla sin crear
-nada. Aprobar, mergear, descartar y borrar siguen siendo solo de la persona (no
-tienen comando en `hw task`).
+cambian tu vista actual. Por defecto no hay límite para las tareas que lanzan;
+si quieres acotar cuántas pueden estar abiertas a la vez, fija
+`[tasks] max_agent_tasks` (o «Limitar tareas lanzadas por agentes» en `⌘,`;
+`0` impide lanzar): al superarlo, `--launch` falla sin crear nada. Aprobar,
+mergear, descartar y borrar siguen siendo solo de la persona (no tienen comando
+en `hw task`).
 
 Ejemplo de orquestación (crear dos tareas, esperarlas y leer el resumen):
 
@@ -660,7 +661,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 | Sección | Opciones |
 |---|---|
 | **Agentes** | Agente por defecto (`[tasks] agent`), Reanudar chats de Claude (`resume_agents`), Argumentos del agente (`[tasks] agent_args`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
-| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`) |
+| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
 | **General** | Shell (`shell`), Carpeta de las tabs nuevas (`new_tab_cwd`), Option como Alt (`option_as_alt`), Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
@@ -683,6 +684,9 @@ Con el teclado, `↑`/`↓` y `Tab`/`⇧Tab` recorren las opciones y el botón, 
   («Agente por defecto» lista los agentes que Heavyweight conoce, con `claude`
   primero —solo Claude recibe la tarea; los demás abren un shell por ahora—, y
   «Fuente de la terminal», las fuentes monoespaciadas instaladas).
+- **Límite**: un interruptor que al encenderlo muestra un número (empieza en
+  `5`, de `0` a `99`) y al apagarlo quita la clave. `Espacio` o `↩` lo alternan;
+  cuando está encendido, `←`/`→` y las cifras cambian el número.
 
 Un valor inválido o fuera de rango muestra el error debajo y no se guarda: la
 carpeta debe ser una ruta completa o empezar con `~/`; la rama y el remoto no
@@ -733,9 +737,12 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
   - `base = "origin/main"`: rama base del worktree; si tiene la forma
     `remoto/rama`, el `git fetch` previo usa su remoto.
   - `remote = "origin"`: remoto para el `git push` del PR y para detectar si es GitHub.
-  - `max_agent_tasks = 3`: máximo de tareas abiertas lanzadas por agentes con
-    `hw task new --launch` (incluidas las que se están preparando); `0` impide
-    lanzar.
+  - `max_agent_tasks` (sin límite si falta en `config.toml`): máximo de tareas
+    abiertas a la vez lanzadas por agentes con `hw task new --launch`
+    (incluidas las que se están preparando); `0` impide lanzar. Un valor ya
+    escrito en `config.toml` se respeta; también editable desde `⌘,` como
+    «Limitar tareas lanzadas por agentes» (al encenderlo empieza en `5`, de
+    `0` a `99`, y al apagarlo quita la clave).
   - `allow_task_commands = true`: preautoriza con `--allowedTools` en Claude
     Code `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
     reanudar una tarea (`hw task new` sigue pidiendo permiso; también editable

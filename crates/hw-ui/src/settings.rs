@@ -60,6 +60,14 @@ pub(crate) struct NumberSpec {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct LimitSpec {
+    pub get: fn(&Config) -> Option<usize>,
+    pub initial: usize,
+    pub min: usize,
+    pub max: usize,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct TextSpec {
     pub get: fn(&Config) -> String,
     pub check: fn(&str) -> Result<(), &'static str>,
@@ -82,6 +90,7 @@ pub(crate) struct ChoiceSpec {
 pub(crate) enum Control {
     Toggle { get: fn(&Config) -> bool },
     Number(NumberSpec),
+    Limit(LimitSpec),
     Text(TextSpec),
     Choice(ChoiceSpec),
 }
@@ -145,7 +154,7 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 24] = [
+pub(crate) const SETTINGS: [Setting; 25] = [
     Setting {
         section: Section::Agents,
         table: Some("tasks"),
@@ -243,6 +252,19 @@ pub(crate) const SETTINGS: [Setting; 24] = [
             get: |c| c.tasks.remote.clone(),
             check: check_remote,
             placeholder: "",
+        }),
+    },
+    Setting {
+        section: Section::Tasks,
+        table: Some("tasks"),
+        key: "max_agent_tasks",
+        label: "Limitar tareas lanzadas por agentes",
+        help: "Abiertas a la vez con hw task new; 0 no deja lanzar ninguna",
+        control: Control::Limit(LimitSpec {
+            get: |c| c.tasks.max_agent_tasks,
+            initial: 5,
+            min: 0,
+            max: 99,
         }),
     },
     Setting {
@@ -437,6 +459,25 @@ pub(crate) const SETTINGS: [Setting; 24] = [
         },
     },
 ];
+
+pub(crate) fn number_spec(control: &Control, cfg: &Config) -> Option<(NumberSpec, f32)> {
+    match control {
+        Control::Number(spec) => Some((*spec, (spec.get)(cfg))),
+        Control::Limit(spec) => (spec.get)(cfg).map(|v| {
+            (
+                NumberSpec {
+                    get: |_| 0.0,
+                    min: spec.min as f32,
+                    max: spec.max as f32,
+                    step: 1.0,
+                    integer: true,
+                },
+                v as f32,
+            )
+        }),
+        Control::Toggle { .. } | Control::Text(_) | Control::Choice(_) => None,
+    }
+}
 
 pub(crate) fn format_number(value: f32, integer: bool) -> String {
     if integer {
@@ -898,11 +939,15 @@ impl App {
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
-        let Control::Toggle { get } = setting.control else {
-            return;
+        let next = match setting.control {
+            Control::Toggle { get } => Some(ConfigValue::Bool(!get(&self.saved_config()))),
+            Control::Limit(spec) => match (spec.get)(&self.saved_config()) {
+                Some(_) => None,
+                None => Some(ConfigValue::Integer(spec.initial as i64)),
+            },
+            _ => return,
         };
-        let value = !get(&self.saved_config());
-        if let Err(msg) = self.save_setting(i, Some(ConfigValue::Bool(value)))
+        if let Err(msg) = self.save_setting(i, next)
             && self.settings.as_ref().is_none_or(|m| m.error.is_none())
         {
             self.toast(msg);
@@ -952,24 +997,22 @@ impl App {
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
-        let next_value = match setting.control {
-            Control::Number(spec) => {
-                let current = (spec.get)(&self.saved_config());
-                let next = step_number(current, &spec, delta);
-                if next == current {
-                    return;
-                }
-                number_value(next, &spec)
+        let cfg = self.saved_config();
+        let next_value = if let Some((spec, current)) = number_spec(&setting.control, &cfg) {
+            let next = step_number(current, &spec, delta);
+            if next == current {
+                return;
             }
-            Control::Choice(spec) => {
-                let current = (spec.get)(&self.saved_config());
-                let options = self.choice_options(i);
-                let Some(next) = step_choice(&options, &current, delta) else {
-                    return;
-                };
-                ConfigValue::Text(next)
-            }
-            Control::Toggle { .. } | Control::Text(_) => return,
+            number_value(next, &spec)
+        } else if let Control::Choice(spec) = setting.control {
+            let current = (spec.get)(&cfg);
+            let options = self.choice_options(i);
+            let Some(next) = step_choice(&options, &current, delta) else {
+                return;
+            };
+            ConfigValue::Text(next)
+        } else {
+            return;
         };
         if let Err(msg) = self.save_setting(i, Some(next_value))
             && self.settings.as_ref().is_none_or(|m| m.error.is_none())
@@ -983,7 +1026,7 @@ impl App {
             return;
         };
         match setting.control {
-            Control::Toggle { .. } => self.toggle_setting(i),
+            Control::Toggle { .. } | Control::Limit(_) => self.toggle_setting(i),
             Control::Choice(_) => self.open_choice_menu(i),
             Control::Number(_) | Control::Text(_) => {}
         }
@@ -1069,10 +1112,13 @@ impl App {
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
-        let current = match setting.control {
-            Control::Number(spec) => format_number((spec.get)(&self.saved_config()), spec.integer),
-            Control::Text(spec) => (spec.get)(&self.saved_config()),
-            Control::Toggle { .. } | Control::Choice(_) => return,
+        let cfg = self.saved_config();
+        let current = if let Some((spec, value)) = number_spec(&setting.control, &cfg) {
+            format_number(value, spec.integer)
+        } else if let Control::Text(spec) = setting.control {
+            (spec.get)(&cfg)
+        } else {
+            return;
         };
         let mut line = LineEdit::new(&current, 400);
         if let Some(t) = typed {
@@ -1115,37 +1161,37 @@ impl App {
         else {
             return true;
         };
-        let config_value = match SETTINGS.get(setting_idx).map(|s| &s.control) {
-            Some(Control::Number(spec)) => {
-                let value = match parse_number(&text, spec) {
-                    Ok(v) => v,
-                    Err(msg) => {
-                        self.set_settings_edit_error(msg);
-                        return false;
-                    }
-                };
-                if value == (spec.get)(&self.saved_config()) {
-                    self.clear_settings_edit();
-                    return true;
-                }
-                number_value(value, spec)
-            }
-            Some(Control::Text(spec)) => {
-                let trimmed = text.trim();
-                if let Err(msg) = (spec.check)(trimmed) {
-                    self.set_settings_edit_error(msg.to_string());
+        let cfg = self.saved_config();
+        let config_value = if let Some((spec, current)) = SETTINGS
+            .get(setting_idx)
+            .and_then(|s| number_spec(&s.control, &cfg))
+        {
+            let value = match parse_number(&text, &spec) {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_settings_edit_error(msg);
                     return false;
                 }
-                if trimmed == (spec.get)(&self.saved_config()) {
-                    self.clear_settings_edit();
-                    return true;
-                }
-                ConfigValue::Text(trimmed.to_string())
-            }
-            _ => {
+            };
+            if value == current {
                 self.clear_settings_edit();
                 return true;
             }
+            number_value(value, &spec)
+        } else if let Some(Control::Text(spec)) = SETTINGS.get(setting_idx).map(|s| &s.control) {
+            let trimmed = text.trim();
+            if let Err(msg) = (spec.check)(trimmed) {
+                self.set_settings_edit_error(msg.to_string());
+                return false;
+            }
+            if trimmed == (spec.get)(&cfg) {
+                self.clear_settings_edit();
+                return true;
+            }
+            ConfigValue::Text(trimmed.to_string())
+        } else {
+            self.clear_settings_edit();
+            return true;
         };
         match self.save_setting(setting_idx, Some(config_value)) {
             Ok(()) => {
@@ -1324,7 +1370,7 @@ impl App {
                     if let Some(&setting_idx) = items.get(focus)
                         && matches!(
                             SETTINGS[setting_idx].control,
-                            Control::Number(_) | Control::Choice(_)
+                            Control::Number(_) | Control::Limit(_) | Control::Choice(_)
                         )
                     {
                         let delta = if k == "left" { -1 } else { 1 };
@@ -1369,7 +1415,7 @@ impl App {
         {
             let items = section_items(section);
             if let Some(&setting_idx) = items.get(focus)
-                && matches!(SETTINGS[setting_idx].control, Control::Number(_))
+                && number_spec(&SETTINGS[setting_idx].control, &self.saved_config()).is_some()
             {
                 self.start_settings_edit(setting_idx, Some(t));
             }
@@ -2122,5 +2168,98 @@ mod tests {
             decide_menu_input(0, None, Some("-"), &km),
             MenuDecision::Ignore
         );
+    }
+
+    fn limit_setting() -> (&'static Setting, LimitSpec) {
+        let items = section_items(Section::Tasks);
+        let &last = items.last().expect("Tasks sin opciones");
+        let setting = &SETTINGS[last];
+        assert_eq!(setting.key, "max_agent_tasks");
+        assert_eq!(setting.table, Some("tasks"));
+        let Control::Limit(spec) = setting.control else {
+            panic!("max_agent_tasks no es Control::Limit");
+        };
+        (setting, spec)
+    }
+
+    #[test]
+    fn limit_encender_y_apagar_sobre_template() {
+        let (s, spec) = limit_setting();
+        let base = Config::parse(Config::TEMPLATE).unwrap();
+        assert_eq!((spec.get)(&base), None);
+        assert!(number_spec(&s.control, &base).is_none());
+
+        let on1 = config::set_value_in(
+            Config::TEMPLATE,
+            s.table,
+            s.key,
+            &ConfigValue::Integer(spec.initial as i64),
+        )
+        .unwrap();
+        let parsed_on1 = Config::parse(&on1).unwrap();
+        assert_eq!((spec.get)(&parsed_on1), Some(spec.initial));
+        let (ns, val) = number_spec(&s.control, &parsed_on1).unwrap();
+        assert_eq!(val, spec.initial as f32);
+        assert!(ns.integer);
+        assert_eq!(ns.step, 1.0);
+
+        let off1 = config::remove_key_in(&on1, s.table, s.key).unwrap();
+        let parsed_off1 = Config::parse(&off1).unwrap();
+        assert_eq!((spec.get)(&parsed_off1), None);
+        assert!(number_spec(&s.control, &parsed_off1).is_none());
+
+        let on2 = config::set_value_in(
+            &off1,
+            s.table,
+            s.key,
+            &ConfigValue::Integer(spec.initial as i64),
+        )
+        .unwrap();
+        let parsed_on2 = Config::parse(&on2).unwrap();
+        assert_eq!((spec.get)(&parsed_on2), Some(spec.initial));
+        assert_eq!(on2.lines().count(), on1.lines().count());
+    }
+
+    #[test]
+    fn limit_con_valor_escrito_muestra_ese_valor() {
+        let (s, spec) = limit_setting();
+        let cfg = Config::parse("[tasks]\nmax_agent_tasks = 3\n").unwrap();
+        assert_eq!((spec.get)(&cfg), Some(3));
+        let (ns, val) = number_spec(&s.control, &cfg).unwrap();
+        assert_eq!(val, 3.0);
+        assert_eq!(format_number(val, ns.integer), "3");
+    }
+
+    #[test]
+    fn limit_respeta_rango_y_paso_entero() {
+        let (s, spec) = limit_setting();
+        let cfg = Config::parse("[tasks]\nmax_agent_tasks = 5\n").unwrap();
+        let (ns, _) = number_spec(&s.control, &cfg).unwrap();
+        assert_eq!(ns.min, 0.0);
+        assert_eq!(ns.max, 99.0);
+        assert_eq!(ns.step, 1.0);
+        assert!(ns.integer);
+
+        assert_eq!(parse_number("0", &ns), Ok(0.0));
+        assert_eq!(parse_number("99", &ns), Ok(99.0));
+        assert_eq!(parse_number("-1", &ns), Err("Entre 0 y 99".to_string()));
+        assert_eq!(parse_number("100", &ns), Err("Entre 0 y 99".to_string()));
+        assert_eq!(
+            parse_number("3.5", &ns),
+            Err("Escribe un número entero".to_string())
+        );
+
+        assert_eq!(step_number(0.0, &ns, -1), 0.0);
+        assert_eq!(step_number(0.0, &ns, 1), 1.0);
+        assert_eq!(step_number(99.0, &ns, 1), 99.0);
+        assert_eq!(step_number(99.0, &ns, -1), 98.0);
+
+        for v in [spec.min, spec.initial, spec.max] {
+            let cv = number_value(v as f32, &ns);
+            assert_eq!(cv, ConfigValue::Integer(v as i64));
+            let nuevo = config::set_value_in(Config::TEMPLATE, s.table, s.key, &cv).unwrap();
+            let parsed = Config::parse(&nuevo).unwrap();
+            assert_eq!((spec.get)(&parsed), Some(v));
+        }
     }
 }

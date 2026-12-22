@@ -81,7 +81,7 @@ Se crea sobre el proyecto activo (o, desde la vista global `Todas las tareas`, s
 
 Con «Lanzar ahora» encendido, confirmar lanza la tarea (§2.4). Apagado, la tarea queda pendiente y se puede lanzar después desde la lista o al entrar a ella.
 
-**Implementado (desde un agente con `hw task new`):** un agente puede crear tareas en el proyecto de su pane (`--title`, `--description` / `--description-file`, `--launch`, `--worktree` / `--no-worktree` y `--link` opcional sin sincronizar estados; el detalle técnico está en [docs/ARCHITECTURE.md](ARCHITECTURE.md)). Quedan registradas en la tarea con `by_agent`, se ven en la lista como las demás, nunca cambian la vista de la persona y el lanzamiento está acotado por `[tasks] max_agent_tasks` (`3` por defecto, incluidas las que se están preparando).
+**Implementado (desde un agente con `hw task new`):** un agente puede crear tareas en el proyecto de su pane (`--title`, `--description` / `--description-file`, `--launch`, `--worktree` / `--no-worktree` y `--link` opcional sin sincronizar estados; el detalle técnico está en [docs/ARCHITECTURE.md](ARCHITECTURE.md)). Quedan registradas en la tarea con `by_agent`, se ven en la lista como las demás, nunca cambian la vista de la persona y, por defecto, no hay límite para lanzarlas; si se define `[tasks] max_agent_tasks` (o se activa «Limitar tareas lanzadas por agentes» en `⌘,`), acota cuántas pueden estar abiertas a la vez (incluidas las que se están preparando; `0` impide lanzar) y cualquier valor ya escrito en `config.toml` se respeta.
 
 ### 2.2 La lista de tareas
 

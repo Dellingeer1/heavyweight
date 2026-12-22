@@ -38,7 +38,7 @@ pub struct TasksConfig {
     pub worktrees_dir: String,
     pub base: String,
     pub remote: String,
-    pub max_agent_tasks: usize,
+    pub max_agent_tasks: Option<usize>,
     pub allow_task_commands: bool,
 }
 
@@ -51,7 +51,7 @@ impl Default for TasksConfig {
             worktrees_dir: "~/heavyweight-worktrees".into(),
             base: "origin/main".into(),
             remote: "origin".into(),
-            max_agent_tasks: 3,
+            max_agent_tasks: None,
             allow_task_commands: true,
         }
     }
@@ -225,7 +225,7 @@ worktree = true                            # «Crear worktree» viene activado a
 worktrees_dir = "~/heavyweight-worktrees"  # ~ se expande al directorio personal
 base = "origin/main"                       # rama base del worktree; el fetch usa su remoto
 remote = "origin"                          # remoto para el push del PR y para detectar GitHub
-max_agent_tasks = 3                        # tareas abiertas que pueden lanzar los agentes con «hw task new»
+# max_agent_tasks = 5                      # límite de tareas abiertas lanzadas por agentes con «hw task new»; sin esta línea no hay límite
 allow_task_commands = true                 # los agentes de las tareas usan hw task pr, done, list, show y wait sin pedir permiso
 "##;
 }
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(c.tasks.worktrees_dir, "~/heavyweight-worktrees");
         assert_eq!(c.tasks.base, "origin/main");
         assert_eq!(c.tasks.remote, "origin");
-        assert_eq!(c.tasks.max_agent_tasks, 3);
+        assert_eq!(c.tasks.max_agent_tasks, None);
         assert!(c.tasks.allow_task_commands);
     }
 
@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(parcial.tasks.worktrees_dir, "~/heavyweight-worktrees");
         assert_eq!(parcial.tasks.base, "origin/develop");
         assert_eq!(parcial.tasks.remote, "upstream");
-        assert_eq!(parcial.tasks.max_agent_tasks, 3);
+        assert_eq!(parcial.tasks.max_agent_tasks, None);
         assert!(parcial.tasks.allow_task_commands);
 
         let home = Path::new("/Users/tester");
@@ -622,7 +622,34 @@ mod tests {
     #[test]
     fn tasks_config_acepta_max_agent_tasks_cero() {
         let c = Config::parse("[tasks]\nmax_agent_tasks = 0").unwrap();
-        assert_eq!(c.tasks.max_agent_tasks, 0);
+        assert_eq!(c.tasks.max_agent_tasks, Some(0));
+    }
+
+    #[test]
+    fn tasks_config_max_agent_tasks_opcional() {
+        assert_eq!(TasksConfig::default().max_agent_tasks, None);
+        let c = Config::parse("[tasks]\nmax_agent_tasks = 3").unwrap();
+        assert_eq!(c.tasks.max_agent_tasks, Some(3));
+    }
+
+    #[test]
+    fn tasks_config_max_agent_tasks_en_template_con_set_y_remove() {
+        let con_limite = set_value_in(
+            Config::TEMPLATE,
+            Some("tasks"),
+            "max_agent_tasks",
+            &ConfigValue::Integer(5),
+        )
+        .unwrap();
+        assert_eq!(
+            Config::parse(&con_limite).unwrap().tasks.max_agent_tasks,
+            Some(5)
+        );
+        let sin_limite = remove_key_in(&con_limite, Some("tasks"), "max_agent_tasks").unwrap();
+        assert_eq!(
+            Config::parse(&sin_limite).unwrap().tasks.max_agent_tasks,
+            None
+        );
     }
 
     #[test]
@@ -630,7 +657,7 @@ mod tests {
         let c = Config::parse("[tasks]\nallow_task_commands = false").unwrap();
         assert!(!c.tasks.allow_task_commands);
         assert_eq!(c.tasks.agent, "claude");
-        assert_eq!(c.tasks.max_agent_tasks, 3);
+        assert_eq!(c.tasks.max_agent_tasks, None);
         assert!(c.tasks.worktree);
     }
 

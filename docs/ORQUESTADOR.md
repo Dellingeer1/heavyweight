@@ -216,9 +216,13 @@ del visor y en la ficha de la tarea (también en el historial).
 `hw task show ID [--json]` y `hw task wait ID [--timeout SEG] [--json]` (24 h por
 defecto; código `3` si se agota el tiempo). `wait` responde sin polling mediante
 `TaskWaiter` cuando la tarea queda para revisar, necesita input, pasa a reposo
-tras haber trabajado o termina. `[tasks] max_agent_tasks` (`3` por defecto; `0`
-impide lanzar) cuenta tareas abiertas lanzadas por agentes, incluidas las que se
-están preparando, y rechaza `--launch` sin crear la tarea si se supera. Las
+tras haber trabajado o termina. `[tasks] max_agent_tasks` (opcional; sin la
+clave en `config.toml` no hay límite, con un número —`0` impide lanzar— acota
+las tareas abiertas a la vez y si ya estaba escrito se respeta) cuenta tareas
+abiertas lanzadas por agentes, incluidas las que se están preparando, y rechaza
+`--launch` sin crear la tarea si se supera (también editable desde `⌘,` como
+«Limitar tareas lanzadas por agentes»: al encenderlo empieza en `5`, de `0` a
+`99`, y al apagarlo quita la clave). Las
 tareas creadas por agentes llevan `by_agent`, nunca cambian la vista de la
 persona y arrancan su pane al lanzarse aunque no esté a la vista. Aprobar,
 mergear, descartar y borrar siguen sin comando en `hw task`.
