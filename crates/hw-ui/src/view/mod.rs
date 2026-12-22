@@ -75,6 +75,9 @@ pub enum Hit {
         delta: i8,
     },
     SettingsField(usize),
+    SettingsChoice(usize),
+    SettingsMenu,
+    SettingsMenuItem(usize),
     /// Botón "Abrir config.toml" del modal de configuración.
     SettingsOpenConfig,
     ShortcutsBackdrop,
@@ -159,7 +162,9 @@ impl Hit {
             | Hit::TaskModalToggle(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
-            Hit::SettingsStep { .. } | Hit::SettingsField(_) => 13,
+            Hit::SettingsStep { .. } | Hit::SettingsField(_) | Hit::SettingsChoice(_) => 13,
+            Hit::SettingsMenu => 14,
+            Hit::SettingsMenuItem(_) => 15,
             _ => 4,
         }
     }
@@ -643,6 +648,9 @@ impl App {
             let mut modal = Layer::default();
             self.draw_settings(&mut modal, &mut hits);
             layers.push(modal);
+            let mut menu = Layer::default();
+            self.draw_settings_menu(&mut menu, &mut hits);
+            layers.push(menu);
         } else if self.task_modal.is_some() {
             let mut modal = Layer::default();
             self.draw_task_modal(&mut modal, &mut hits);

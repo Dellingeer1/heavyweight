@@ -9,7 +9,9 @@ use hw_render::{FontStyle, Layer};
 use super::overlays::slice_around_cursor;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
-use crate::settings::{Control, SETTINGS, Section, Setting, format_number, section_items};
+use crate::settings::{
+    Control, MENU_ROWS, SETTINGS, Section, Setting, choice_label, format_number, section_items,
+};
 
 const CARD_MAX_W: f32 = 760.0;
 const CARD_MAX_H: f32 = 520.0;
@@ -44,6 +46,12 @@ const NUM_BTN_W: f32 = 24.0;
 const NUM_FIELD_W: f32 = 64.0;
 const NUM_GAP: f32 = 4.0;
 const NUM_H: f32 = 26.0;
+const CHOICE_W: f32 = 210.0;
+const CHOICE_CHEVRON: &str = "⌄";
+const MENU_CHECK: &str = "✓";
+const MENU_GAP: f32 = 4.0;
+const MENU_PAD_Y: f32 = 4.0;
+const MENU_INSET_X: f32 = 4.0;
 
 const CARD_BG: Color = Color::hex(0x111318);
 const BACKDROP_BG: Color = Color::hex(0x000000);
@@ -62,6 +70,9 @@ struct FieldView {
 
 impl App {
     pub(super) fn draw_settings(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>) {
+        if let Some(m) = &mut self.settings {
+            m.menu_anchor = None;
+        }
         let Some((section, focus, scroll, modal_reveal, error, edit_error)) =
             self.settings.as_ref().map(|m| {
                 let edit_error = m
@@ -106,15 +117,7 @@ impl App {
         let pad = PAD * s;
         let sep = (1.0 * s).max(1.0);
         let header_h = pad + hdr_lh + HEADER_GAP * s;
-        let win_w_pt = win_w / s;
-        let win_h_pt = win_h / s;
-        let card_w_pt = CARD_MAX_W.min(win_w_pt - 2.0 * CARD_MARGIN_X).max(1.0);
-        let card_h_pt = CARD_MAX_H.min(win_h_pt - 2.0 * CARD_MARGIN_Y).max(1.0);
-        let card_w = (card_w_pt * s).round();
-        let card_h = (card_h_pt * s).round();
-        let card_x = ((win_w - card_w) / 2.0).round();
-        let card_y = ((win_h - card_h) / 2.0).round();
-        let card = Rect::new(card_x, card_y, card_w, card_h);
+        let card = settings_card_rect(win_w, win_h, s);
 
         // Tarjeta del modal.
         l.bordered(
@@ -169,7 +172,7 @@ impl App {
 
         let body_y = sep_y + sep;
         let body_h = (card.bottom() - body_y).max(0.0);
-        let left_w_pt = if card_w_pt < LEFT_COL_BREAKPOINT {
+        let left_w_pt = if card.w / s < LEFT_COL_BREAKPOINT {
             LEFT_COL_W_NARROW
         } else {
             LEFT_COL_W
@@ -381,6 +384,148 @@ impl App {
         }
     }
 
+    pub(super) fn draw_settings_menu(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>) {
+        let Some((anchor, options, current, selected, scroll)) =
+            self.settings.as_ref().and_then(|m| {
+                let anchor = m.menu_anchor?;
+                let menu = m.menu.as_ref()?;
+                Some((
+                    anchor,
+                    menu.options.clone(),
+                    menu.current,
+                    menu.selected,
+                    menu.scroll,
+                ))
+            })
+        else {
+            return;
+        };
+        if options.is_empty() {
+            return;
+        }
+
+        let s = self.scale;
+        let u = s * ui_factor(self.config.ui_font_size);
+        let (win_w, win_h) = (self.size.0 as f32, self.size.1 as f32);
+        let t = self.theme.clone();
+        let card = settings_card_rect(win_w, win_h, s);
+
+        let row_h = (NUM_H * u).round();
+        let pad_y = (MENU_PAD_Y * s).round();
+        let visible = options.len().min(MENU_ROWS);
+        let height = visible as f32 * row_h + 2.0 * pad_y;
+        let rect = menu_rect(anchor, card, height, MENU_GAP * s);
+
+        l.bordered(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            8.0 * s,
+            c(t.active_bg),
+            1.0 * s,
+            c(t.border),
+        );
+        hits.push(HitBox {
+            rect,
+            hit: Hit::SettingsMenu,
+            tooltip: None,
+        });
+
+        let max_scroll = options.len().saturating_sub(MENU_ROWS);
+        let scroll = scroll.min(max_scroll);
+        let visible_end = (scroll + visible).min(options.len());
+        let rows_top = rect.y + pad_y;
+        let rows_bottom = rect.bottom() - pad_y;
+        let inner_h = (rows_bottom - rows_top).max(0.0);
+
+        let bar_w = SCROLLBAR_W * s;
+        let bar_x = (rect.right() - MENU_INSET_X * s - bar_w).round();
+        let has_scrollbar = options.len() > visible;
+        let inset_x = (MENU_INSET_X * s).round();
+        let row_x = rect.x + inset_x;
+        let row_right = if has_scrollbar {
+            bar_x - 3.0 * s
+        } else {
+            rect.right() - inset_x
+        };
+        let row_w = (row_right - row_x).max(0.0);
+        let text_pad_x = 6.0 * s;
+
+        let (ui_a, ui_lh, check_w) = {
+            let ts = self.ts();
+            let (ua, ulh) = ts.ui_line(FontStyle::Ui);
+            let cw = ts.measure(MENU_CHECK, FontStyle::Ui);
+            (ua, ulh, cw)
+        };
+
+        for (vis_idx, opt_idx) in (scroll..visible_end).enumerate() {
+            let row_y = (rows_top + vis_idx as f32 * row_h).round();
+            if row_y + row_h > rows_bottom + ROW_VISIBILITY_EPS {
+                break;
+            }
+            let row = Rect::new(row_x, row_y, row_w, row_h);
+            if opt_idx == selected {
+                l.rounded(row.x, row.y, row.w, row.h, 6.0 * s, ca(t.accent, 0.25));
+            } else if self.hovered(row) {
+                l.rounded(row.x, row.y, row.w, row.h, 6.0 * s, c(t.hover_bg));
+            }
+
+            hits.push(HitBox {
+                rect: row,
+                hit: Hit::SettingsMenuItem(opt_idx),
+                tooltip: None,
+            });
+
+            let baseline = (row.y + (row.h - ui_lh) / 2.0 + ui_a).round();
+            let label_x = row.x + text_pad_x;
+            let is_current = opt_idx == current;
+            let check_x = (row.right() - text_pad_x - check_w).round();
+            let label_max_w = if is_current {
+                (check_x - 6.0 * s - label_x).max(0.0)
+            } else {
+                (row.right() - text_pad_x - label_x).max(0.0)
+            };
+            let ts = self.ts();
+            l.text(
+                ts,
+                &options[opt_idx].1,
+                label_x,
+                baseline,
+                FontStyle::Ui,
+                c(t.text_bright),
+                label_max_w,
+            );
+            if is_current {
+                l.text(
+                    ts,
+                    MENU_CHECK,
+                    check_x,
+                    baseline,
+                    FontStyle::Ui,
+                    c(t.accent),
+                    check_w + 1.0,
+                );
+            }
+        }
+
+        if let Some((thumb_offset, thumb_h)) = scrollbar_thumb(
+            inner_h,
+            scroll as f32 * row_h,
+            max_scroll as f32 * row_h,
+            SCROLLBAR_MIN_H * s,
+        ) {
+            l.rounded(
+                bar_x,
+                (rows_top + thumb_offset).round(),
+                bar_w,
+                thumb_h.round(),
+                bar_w / 2.0,
+                ca(t.text_dim, 0.6),
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_setting_control(
         &mut self,
@@ -551,6 +696,85 @@ impl App {
                     tooltip: None,
                 });
                 None
+            }
+            Control::Choice(spec) => {
+                let u = s * ui_factor(self.config.ui_font_size);
+                let h = (NUM_H * u).round();
+                let w = (CHOICE_W * s)
+                    .round()
+                    .min((row.w - 2.0 * row_inner).max(0.0));
+                let x = (row.right() - row_inner - w).round();
+                let y = (row.y + (row.h - h) / 2.0).round();
+                let rect = Rect::new(x, y, w, h);
+
+                l.bordered(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    6.0 * s,
+                    c(CARD_BG),
+                    1.0 * s,
+                    ca(t.text_dim, 0.5),
+                );
+
+                let value = (spec.get)(cfg);
+                let label = choice_label(&spec, &value);
+                let pad_x = 8.0 * s;
+                let chevron_gap = 6.0 * s;
+                let label_color = if dimmed {
+                    c(t.text_dim)
+                } else {
+                    c(t.text_bright)
+                };
+                let chevron_color = if dimmed {
+                    ca(t.text_dim, 0.5)
+                } else {
+                    c(t.text_dim)
+                };
+                {
+                    let ts = self.ts();
+                    let (ui_a, ui_lh) = ts.ui_line(FontStyle::Ui);
+                    let baseline = (rect.y + (rect.h - ui_lh) / 2.0 + ui_a).round();
+                    let chevron_w = ts.measure(CHOICE_CHEVRON, FontStyle::Ui);
+                    let chevron_x = (rect.right() - pad_x - chevron_w).round();
+                    let label_x = rect.x + pad_x;
+                    let label_max_w = (chevron_x - chevron_gap - label_x).max(0.0);
+                    l.text(
+                        ts,
+                        &label,
+                        label_x,
+                        baseline,
+                        FontStyle::Ui,
+                        label_color,
+                        label_max_w,
+                    );
+                    l.text(
+                        ts,
+                        CHOICE_CHEVRON,
+                        chevron_x,
+                        baseline,
+                        FontStyle::Ui,
+                        chevron_color,
+                        chevron_w + 1.0,
+                    );
+                }
+
+                hits.push(HitBox {
+                    rect,
+                    hit: Hit::SettingsChoice(setting_idx),
+                    tooltip: None,
+                });
+
+                if let Some(m) = self.settings.as_mut()
+                    && m.menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.setting == setting_idx)
+                {
+                    m.menu_anchor = Some(rect);
+                }
+
+                Some(x)
             }
         }
     }
@@ -788,7 +1012,7 @@ fn ui_factor(ui_font_size: f32) -> f32 {
 
 fn row_height(setting: &Setting, with_error: bool) -> f32 {
     let base = match setting.control {
-        Control::Toggle { .. } | Control::Number(_) => ROW_H,
+        Control::Toggle { .. } | Control::Number(_) | Control::Choice(_) => ROW_H,
         Control::Text(_) => TEXT_ROW_H,
     };
     if with_error {
@@ -856,11 +1080,39 @@ fn layout_rows(
     }
 }
 
+fn settings_card_rect(win_w: f32, win_h: f32, s: f32) -> Rect {
+    let win_w_pt = win_w / s;
+    let win_h_pt = win_h / s;
+    let card_w_pt = CARD_MAX_W.min(win_w_pt - 2.0 * CARD_MARGIN_X).max(1.0);
+    let card_h_pt = CARD_MAX_H.min(win_h_pt - 2.0 * CARD_MARGIN_Y).max(1.0);
+    let card_w = (card_w_pt * s).round();
+    let card_h = (card_h_pt * s).round();
+    let card_x = ((win_w - card_w) / 2.0).round();
+    let card_y = ((win_h - card_h) / 2.0).round();
+    Rect::new(card_x, card_y, card_w, card_h)
+}
+
+fn menu_rect(control: Rect, card: Rect, height: f32, gap: f32) -> Rect {
+    let h = height.clamp(0.0, card.h.max(0.0));
+    let below_y = control.bottom() + gap;
+    let above_y = control.y - gap - h;
+    let y = if below_y >= card.y && below_y + h <= card.bottom() {
+        below_y
+    } else if above_y >= card.y && above_y + h <= card.bottom() {
+        above_y
+    } else {
+        card.bottom() - h
+    };
+    Rect::new(control.x, y, control.w, h)
+}
+
 #[cfg(test)]
 mod tests {
+    use hw_core::Rect;
+
     use super::{
-        FIELD_ERROR_H, ROW_H, RowsLayout, TEXT_ROW_H, layout_rows, row_height, scrollbar_thumb,
-        ui_factor,
+        FIELD_ERROR_H, ROW_H, RowsLayout, TEXT_ROW_H, layout_rows, menu_rect, row_height,
+        scrollbar_thumb, settings_card_rect, ui_factor,
     };
     use crate::settings::{Control, SETTINGS};
 
@@ -983,7 +1235,7 @@ mod tests {
                     saw_text = true;
                     TEXT_ROW_H
                 }
-                Control::Toggle { .. } | Control::Number(_) => {
+                Control::Toggle { .. } | Control::Number(_) | Control::Choice(_) => {
                     saw_other = true;
                     ROW_H
                 }
@@ -1028,6 +1280,50 @@ mod tests {
         assert_eq!(
             scrollbar_thumb(100.0, 900.0, 900.0, 24.0),
             Some((76.0, 24.0))
+        );
+    }
+
+    #[test]
+    fn menu_rect_bajo_el_control_cuando_cabe() {
+        let card = Rect::new(100.0, 50.0, 760.0, 520.0);
+        let control = Rect::new(600.0, 150.0, 210.0, 26.0);
+        let got = menu_rect(control, card, 120.0, 4.0);
+        assert_eq!(got, Rect::new(600.0, 180.0, 210.0, 120.0));
+    }
+
+    #[test]
+    fn menu_rect_encima_cuando_no_cabe_abajo() {
+        let card = Rect::new(100.0, 50.0, 760.0, 520.0);
+        let control = Rect::new(600.0, 460.0, 210.0, 26.0);
+        let got = menu_rect(control, card, 120.0, 4.0);
+        assert_eq!(got, Rect::new(600.0, 336.0, 210.0, 120.0));
+    }
+
+    #[test]
+    fn menu_rect_pegado_al_borde_inferior_si_no_cabe_en_ningun_lado() {
+        let card = Rect::new(100.0, 50.0, 760.0, 200.0);
+        let control = Rect::new(600.0, 130.0, 210.0, 26.0);
+        let got = menu_rect(control, card, 120.0, 4.0);
+        assert_eq!(got, Rect::new(600.0, 130.0, 210.0, 120.0));
+    }
+
+    #[test]
+    fn menu_rect_mas_alto_que_la_tarjeta_se_ajusta_dentro() {
+        let card = Rect::new(100.0, 50.0, 760.0, 100.0);
+        let control = Rect::new(600.0, 80.0, 210.0, 26.0);
+        let got = menu_rect(control, card, 200.0, 4.0);
+        assert_eq!(got, Rect::new(600.0, 50.0, 210.0, 100.0));
+    }
+
+    #[test]
+    fn settings_card_rect_centrada_y_acotada() {
+        assert_eq!(
+            settings_card_rect(1200.0, 800.0, 1.0),
+            Rect::new(220.0, 140.0, 760.0, 520.0)
+        );
+        assert_eq!(
+            settings_card_rect(500.0, 400.0, 1.0),
+            Rect::new(24.0, 16.0, 452.0, 368.0)
         );
     }
 }

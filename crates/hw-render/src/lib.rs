@@ -25,7 +25,7 @@ use objc2_metal::{
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
-pub use text::{CellMetrics, FontConfig, FontStyle, Glyph, TextSystem};
+pub use text::{CellMetrics, FontConfig, FontStyle, Glyph, TextSystem, monospaced_families};
 
 const SHADERS: &str = include_str!("../../../assets/shaders.metal");
 

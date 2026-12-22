@@ -17,7 +17,7 @@
 |---|---|---|
 | `hw-core` | Modelo (proyecto → tabs de la tarea principal y lista de tareas con sus propias tabs → árbol de splits), layout geométrico, config TOML, tema, persistencia atómica, protocolo IPC | No |
 | `hw-term` | Reactor de E/S, PTY nativo (`openpty`), `Term` de alacritty_terminal, socket IPC, detección de agentes (libproc y manifests), paleta | POSIX/macOS |
-| `hw-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes, fallback, atlas | macOS |
+| `hw-render` | Metal: capa, pipelines, buffers instanciados; Core Text: fuentes (`monospaced_families`), fallback, atlas | macOS |
 | `hw-ui` | App winit: escena (islas, sidebar/rail, tabs, panes), input, keymap, codificador de teclas, menú nativo, AppKit (portapapeles, Dock) | macOS |
 | `heavyweight` | Binario `heavyweight` (alias `hw` y `vord`): app y CLI (`report`, `agents`, `hook`, `integration`…) | — |
 
@@ -140,21 +140,28 @@ un tema:
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
-  `focus`, `scroll`, `max_scroll`, `reveal` y `error`, más `App::settings_section`
-  para conservar la última sección), secciones `Section` (`Agentes`, `Tareas`,
-  `Apariencia`, `Avisos`, `General`), tabla `SETTINGS` de las 20 opciones —10
-  interruptores, 5 números y 5 textos— (`Setting`, `Control::Toggle`,
-  `Control::Number` con `NumberSpec` y `Control::Text` con `TextSpec` (`get`,
-  `check`, `placeholder`), incluidos `[tasks] allow_task_commands`,
+  `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
+  más `App::settings_section` para conservar la última sección), secciones
+  `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `General`), tabla
+  `SETTINGS` de las 24 opciones —10 interruptores, 5 números, 5 textos y 4
+  listas— (`Setting`, `Control::Toggle`, `Control::Number` con `NumberSpec`,
+  `Control::Text` con `TextSpec` (`get`, `check`, `placeholder`) y
+  `Control::Choice` con `ChoiceSpec` y `ChoiceOptions` (`Fixed`, `Agents`,
+  `Fonts`), incluidos `[tasks] agent`, `[tasks] allow_task_commands`,
   `[tasks] worktree`, `[tasks] agent_args`, `[tasks] worktrees_dir`,
-  `[tasks] base` y `[tasks] remote`), campo en edición (`FieldEdit`, sobre `LineEdit`),
+  `[tasks] base`, `[tasks] remote`, `font_family`, `new_tab_cwd` y
+  `option_as_alt`), campo en edición (`FieldEdit`, sobre `LineEdit`),
   `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
   `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
   aplica con `App::apply_config`, que comparte con `reload_config` para rehacer
   solo lo que cambió) y navegación por teclado (`settings_input`, que recibe
   también el texto de la tecla y, con un campo en edición, decide mediante
   `decide_edit_input`; con el modal abierto ninguna tecla llega al pane). Los
-  altos del modal crecen con `ui_font_size` (`ui_factor` en `view/settings.rs`).
+  agentes (`Registry::names`) y las fuentes (`hw_render::monospaced_families`,
+  ~20 ms la primera vez) se leen la primera vez que hacen falta, nunca al abrir
+  el modal ni al dibujar. La lista abierta (`ChoiceMenu`) se dibuja en su propia
+  capa con `draw_settings_menu` y se ubica con `menu_rect` (`view/settings.rs`),
+  y los altos del modal crecen con `ui_font_size` (`ui_factor`).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -225,7 +232,7 @@ un tema:
   (`TaskModal`, `ModalFocus`, `ModalOutcome` y `TASK_MODAL_KEYS`), `text_area`
   (`TextArea`, `AreaKey`, `AreaOutcome`), `nav` (`nav_step`, `nav_token`,
   `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`), `view/settings`
-  (`layout_rows` y `ui_factor`, funciones puras del dibujo) y `view/shortcuts`
+  (`layout_rows`, `menu_rect` y `ui_factor`, funciones puras del dibujo) y `view/shortcuts`
   (`columns_for`, `distribute`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
@@ -644,6 +651,9 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
     cachés por fila y, si pasó a mitad de un frame, lo vuelve a armar.
 - Los glifos se rasterizan con Core Text y con el suavizado nativo de macOS,
   usando un canal como cobertura.
+- `hw_render::monospaced_families` consulta Core Text para listar las familias
+  monoespaciadas utilizables (excluye las ocultas con prefijo `.`, las
+  simbólicas y las que no mapean `i`, `M` y `0`), ordenadas por nombre.
 - El dibujo de cajas y bloques (U+2500–U+259F) es procedural: no deja huecos
   aunque haya interlineado.
 - Los glifos ASCII de los 4 estilos de terminal se buscan en una tabla directa,

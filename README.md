@@ -659,19 +659,31 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 
 | Sección | Opciones |
 |---|---|
-| **Agentes** | Reanudar chats de Claude (`resume_agents`), Argumentos del agente (`[tasks] agent_args`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
+| **Agentes** | Agente por defecto (`[tasks] agent`), Reanudar chats de Claude (`resume_agents`), Argumentos del agente (`[tasks] agent_args`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`) |
-| **Apariencia** | Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Animaciones (`animations`) |
+| **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
-| **General** | Shell (`shell`), Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
+| **General** | Shell (`shell`), Carpeta de las tabs nuevas (`new_tab_cwd`), Option como Alt (`option_as_alt`), Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
 
-Con el teclado, `↑`/`↓` y `Tab`/`⇧Tab` recorren las opciones y el botón,
-`⌘↑`/`⌘↓` cambian de sección y `Espacio` o `↩` activan un interruptor. Los
-números llevan botones `−` y `+` (`←`/`→` bajan o suben un paso); los textos,
-un campo bajo su etiqueta. En ambos, `↩`, `Espacio` o un clic en el número o
-campo abren la edición. En números también empieza al escribir una cifra (se
-aceptan coma y punto decimal); en textos abre con todo seleccionado. Al editar,
-`↩` guarda, `Tab` o `↑`/`↓` guardan y pasan a otra opción, y `Esc` descarta.
+Con el teclado, `↑`/`↓` y `Tab`/`⇧Tab` recorren las opciones y el botón, y
+`⌘↑`/`⌘↓` cambian de sección:
+
+- **Interruptor**: `Espacio` o `↩` activan o desactivan la opción.
+- **Número**: llevan botones `−` y `+` (`←`/`→` bajan o suben un paso). `↩`,
+  `Espacio`, un clic en el número o escribir una cifra abren la edición (se
+  aceptan coma y punto decimal); al editar, `↩` guarda, `Tab` o `↑`/`↓` guardan
+  y pasan a otra opción, y `Esc` descarta.
+- **Texto**: llevan un campo bajo su etiqueta. `↩`, `Espacio` o un clic abren
+  la edición con todo seleccionado, con las mismas teclas para guardar o
+  descartar.
+- **Lista**: `↩`, `Espacio` o un clic abren la lista; `↑`/`↓` eligen, una letra
+  salta a la siguiente opción que empieza así, `↩` guarda y `Esc` cierra sin
+  cambiar. `←`/`→` cambian al valor anterior o siguiente sin abrirla. Si el
+  valor escrito en el archivo no está en la lista, se agrega al principio
+  («Agente por defecto» lista los agentes que Heavyweight conoce, con `claude`
+  primero —solo Claude recibe la tarea; los demás abren un shell por ahora—, y
+  «Fuente de la terminal», las fuentes monoespaciadas instaladas).
+
 Un valor inválido o fuera de rango muestra el error debajo y no se guarda: la
 carpeta debe ser una ruta completa o empezar con `~/`; la rama y el remoto no
 pueden quedar vacíos, llevar espacios ni empezar con `-`; y `shell` debe estar

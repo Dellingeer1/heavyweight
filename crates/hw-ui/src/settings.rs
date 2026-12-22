@@ -4,8 +4,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use hw_core::config::{self, Config, ConfigValue};
-use hw_core::paths;
+use hw_core::config::{self, Config, ConfigValue, NewTabCwd, OptionAsAlt};
+use hw_core::{Rect, paths};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
@@ -66,10 +66,24 @@ pub(crate) struct TextSpec {
     pub placeholder: &'static str,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ChoiceOptions {
+    Fixed(&'static [(&'static str, &'static str)]),
+    Agents,
+    Fonts,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ChoiceSpec {
+    pub get: fn(&Config) -> String,
+    pub options: ChoiceOptions,
+}
+
 pub(crate) enum Control {
     Toggle { get: fn(&Config) -> bool },
     Number(NumberSpec),
     Text(TextSpec),
+    Choice(ChoiceSpec),
 }
 
 pub(crate) struct Setting {
@@ -131,7 +145,18 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 20] = [
+pub(crate) const SETTINGS: [Setting; 24] = [
+    Setting {
+        section: Section::Agents,
+        table: Some("tasks"),
+        key: "agent",
+        label: "Agente por defecto",
+        help: "Claude recibe la tarea; los demás abren un shell por ahora",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| c.tasks.agent.clone(),
+            options: ChoiceOptions::Agents,
+        }),
+    },
     Setting {
         section: Section::Agents,
         table: None,
@@ -218,6 +243,17 @@ pub(crate) const SETTINGS: [Setting; 20] = [
             get: |c| c.tasks.remote.clone(),
             check: check_remote,
             placeholder: "",
+        }),
+    },
+    Setting {
+        section: Section::Appearance,
+        table: None,
+        key: "font_family",
+        label: "Fuente de la terminal",
+        help: "Fuentes monoespaciadas instaladas",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| c.font_family.clone(),
+            options: ChoiceOptions::Fonts,
         }),
     },
     Setting {
@@ -321,6 +357,44 @@ pub(crate) const SETTINGS: [Setting; 20] = [
     Setting {
         section: Section::General,
         table: None,
+        key: "new_tab_cwd",
+        label: "Carpeta de las tabs nuevas",
+        help: "Dónde empieza una terminal nueva",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| match c.new_tab_cwd {
+                NewTabCwd::Pane => "pane".to_string(),
+                NewTabCwd::Project => "project".to_string(),
+            },
+            options: ChoiceOptions::Fixed(&[
+                ("pane", "La del pane enfocado"),
+                ("project", "La raíz del proyecto"),
+            ]),
+        }),
+    },
+    Setting {
+        section: Section::General,
+        table: None,
+        key: "option_as_alt",
+        label: "Option como Alt",
+        help: "Con Option libre se escriben @ [ ] { } en teclado latinoamericano",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| match c.option_as_alt {
+                OptionAsAlt::None => "none".to_string(),
+                OptionAsAlt::Left => "left".to_string(),
+                OptionAsAlt::Right => "right".to_string(),
+                OptionAsAlt::Both => "both".to_string(),
+            },
+            options: ChoiceOptions::Fixed(&[
+                ("none", "No"),
+                ("left", "Solo la izquierda"),
+                ("right", "Solo la derecha"),
+                ("both", "Las dos"),
+            ]),
+        }),
+    },
+    Setting {
+        section: Section::General,
+        table: None,
         key: "scrollback",
         label: "Líneas de historial",
         help: "En las terminales que abras desde ahora; cada 1000 ≈ 3 MB",
@@ -414,6 +488,53 @@ pub(crate) fn number_value(value: f32, spec: &NumberSpec) -> ConfigValue {
     }
 }
 
+pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str) -> String {
+    match spec.options {
+        ChoiceOptions::Fixed(pairs) => pairs
+            .iter()
+            .find_map(|&(v, label)| (v == value).then_some(label))
+            .unwrap_or(value)
+            .to_string(),
+        ChoiceOptions::Agents => hw_core::agent::display_name(value),
+        ChoiceOptions::Fonts => value.to_string(),
+    }
+}
+
+fn agent_choice_options<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
+    let mut options: Vec<(String, String)> = names
+        .into_iter()
+        .map(|name| (name.to_string(), hw_core::agent::display_name(name)))
+        .collect();
+    options.sort_by(|a, b| {
+        (a.0 != "claude")
+            .cmp(&(b.0 != "claude"))
+            .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    options
+}
+
+fn with_current_option(mut options: Vec<(String, String)>, current: &str) -> Vec<(String, String)> {
+    if !options.iter().any(|(v, _)| v == current) {
+        options.insert(0, (current.to_string(), current.to_string()));
+    }
+    options
+}
+
+fn step_choice(options: &[(String, String)], current: &str, delta: i8) -> Option<String> {
+    let idx = options.iter().position(|(v, _)| v == current)?;
+    let next = if delta < 0 {
+        idx.checked_sub(1)?
+    } else if delta > 0 {
+        let n = idx + 1;
+        (n < options.len()).then_some(n)?
+    } else {
+        return None;
+    };
+    Some(options[next].0.clone())
+}
+
 pub(crate) fn section_items(section: Section) -> Vec<usize> {
     SETTINGS
         .iter()
@@ -444,6 +565,120 @@ pub(crate) fn config_error_summary(error: &str) -> String {
     error.lines().next().unwrap_or(error).trim().to_string()
 }
 
+pub(crate) const MENU_ROWS: usize = 8;
+
+pub(crate) struct ChoiceMenu {
+    pub setting: usize,
+    pub options: Vec<(String, String)>,
+    pub current: usize,
+    pub selected: usize,
+    pub scroll: usize,
+}
+
+pub(crate) fn menu_scroll(selected: usize, scroll: usize, len: usize) -> usize {
+    let max_scroll = len.saturating_sub(MENU_ROWS);
+    if max_scroll == 0 {
+        return 0;
+    }
+    let selected = selected.min(len - 1);
+    let scroll = scroll.min(max_scroll);
+    if selected < scroll {
+        selected
+    } else if selected >= scroll + MENU_ROWS {
+        selected + 1 - MENU_ROWS
+    } else {
+        scroll
+    }
+}
+
+fn step_menu_selection(selected: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (selected as isize + delta).rem_euclid(len as isize) as usize
+}
+
+fn menu_jump_char(mods: u8, text: Option<&str>) -> Option<char> {
+    if mods & (keys::MOD_CMD | keys::MOD_CTRL | keys::MOD_ALT) != 0 {
+        return None;
+    }
+    let mut chars = text?.chars();
+    let ch = chars.next()?;
+    if chars.next().is_none() && ch.is_alphanumeric() {
+        Some(ch)
+    } else {
+        None
+    }
+}
+
+fn menu_jump_by_char(options: &[(String, String)], selected: usize, ch: char) -> Option<usize> {
+    let len = options.len();
+    if len == 0 {
+        return None;
+    }
+    for offset in 1..=len {
+        let idx = (selected + offset) % len;
+        if options[idx]
+            .1
+            .chars()
+            .next()
+            .is_some_and(|first| first.to_lowercase().eq(ch.to_lowercase()))
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MenuDecision {
+    Move(isize),
+    Page(isize),
+    Home,
+    End,
+    Jump(char),
+    Commit,
+    Cancel,
+    CloseModal,
+    Quit,
+    Ignore,
+}
+
+fn decide_menu_input(
+    mods: u8,
+    key: Option<&str>,
+    text: Option<&str>,
+    keymap: &Keymap,
+) -> MenuDecision {
+    if mods == 0 {
+        match key {
+            Some("up") => return MenuDecision::Move(-1),
+            Some("down") => return MenuDecision::Move(1),
+            Some("pageup") => return MenuDecision::Page(-1),
+            Some("pagedown") => return MenuDecision::Page(1),
+            Some("home") => return MenuDecision::Home,
+            Some("end") => return MenuDecision::End,
+            Some("enter" | "space" | " ") => return MenuDecision::Commit,
+            Some("escape" | "tab") => return MenuDecision::Cancel,
+            _ => {}
+        }
+    }
+    if mods == keys::MOD_SHIFT && key == Some("tab") {
+        return MenuDecision::Cancel;
+    }
+    if let Some(k) = key {
+        match keymap.lookup(mods, k) {
+            Some(Action::Settings) => return MenuDecision::CloseModal,
+            Some(Action::Quit) => return MenuDecision::Quit,
+            _ => {}
+        }
+    }
+    if let Some(ch) = menu_jump_char(mods, text) {
+        return MenuDecision::Jump(ch);
+    }
+    MenuDecision::Ignore
+}
+
 pub(crate) struct FieldEdit {
     pub setting: usize,
     pub line: LineEdit,
@@ -459,6 +694,10 @@ pub(crate) struct SettingsModal {
     pub reveal: bool,
     pub error: Option<String>,
     pub edit: Option<FieldEdit>,
+    pub menu: Option<ChoiceMenu>,
+    pub menu_anchor: Option<Rect>,
+    pub agents: Option<Vec<(String, String)>>,
+    pub fonts: Option<Vec<(String, String)>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -568,6 +807,10 @@ impl App {
             reveal: false,
             error,
             edit: None,
+            menu: None,
+            menu_anchor: None,
+            agents: None,
+            fonts: None,
         });
         self.needs_redraw = true;
     }
@@ -588,6 +831,7 @@ impl App {
             m.max_scroll = 0.0;
             m.reveal = false;
             m.edit = None;
+            m.menu = None;
             self.needs_redraw = true;
         }
     }
@@ -665,19 +909,69 @@ impl App {
         }
     }
 
+    pub(crate) fn choice_options(&mut self, i: usize) -> Vec<(String, String)> {
+        let Some(setting) = SETTINGS.get(i) else {
+            return Vec::new();
+        };
+        let Control::Choice(spec) = setting.control else {
+            return Vec::new();
+        };
+        let current = (spec.get)(&self.saved_config());
+        let base = match spec.options {
+            ChoiceOptions::Fixed(pairs) => pairs
+                .iter()
+                .map(|&(v, label)| (v.to_string(), label.to_string()))
+                .collect(),
+            ChoiceOptions::Agents => {
+                let load_agents = || {
+                    let registry = hw_term::agents::Registry::load(&paths::agents_dir());
+                    agent_choice_options(registry.names())
+                };
+                match self.settings.as_mut() {
+                    Some(m) => m.agents.get_or_insert_with(load_agents).clone(),
+                    None => load_agents(),
+                }
+            }
+            ChoiceOptions::Fonts => {
+                let load_fonts = || {
+                    hw_render::monospaced_families()
+                        .into_iter()
+                        .map(|f| (f.clone(), f))
+                        .collect()
+                };
+                match self.settings.as_mut() {
+                    Some(m) => m.fonts.get_or_insert_with(load_fonts).clone(),
+                    None => load_fonts(),
+                }
+            }
+        };
+        with_current_option(base, &current)
+    }
+
     pub(crate) fn step_setting(&mut self, i: usize, delta: i8) {
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
-        let Control::Number(spec) = setting.control else {
-            return;
+        let next_value = match setting.control {
+            Control::Number(spec) => {
+                let current = (spec.get)(&self.saved_config());
+                let next = step_number(current, &spec, delta);
+                if next == current {
+                    return;
+                }
+                number_value(next, &spec)
+            }
+            Control::Choice(spec) => {
+                let current = (spec.get)(&self.saved_config());
+                let options = self.choice_options(i);
+                let Some(next) = step_choice(&options, &current, delta) else {
+                    return;
+                };
+                ConfigValue::Text(next)
+            }
+            Control::Toggle { .. } | Control::Text(_) => return,
         };
-        let current = (spec.get)(&self.saved_config());
-        let next = step_number(current, &spec, delta);
-        if next == current {
-            return;
-        }
-        if let Err(msg) = self.save_setting(i, Some(number_value(next, &spec)))
+        if let Err(msg) = self.save_setting(i, Some(next_value))
             && self.settings.as_ref().is_none_or(|m| m.error.is_none())
         {
             self.toast(msg);
@@ -690,7 +984,81 @@ impl App {
         };
         match setting.control {
             Control::Toggle { .. } => self.toggle_setting(i),
+            Control::Choice(_) => self.open_choice_menu(i),
             Control::Number(_) | Control::Text(_) => {}
+        }
+    }
+
+    pub(crate) fn open_choice_menu(&mut self, i: usize) {
+        if self.settings.as_ref().is_none_or(|m| m.error.is_some()) {
+            return;
+        }
+        let Some(setting) = SETTINGS.get(i) else {
+            return;
+        };
+        let Control::Choice(spec) = setting.control else {
+            return;
+        };
+        let current_value = (spec.get)(&self.saved_config());
+        let options = self.choice_options(i);
+        let current = options
+            .iter()
+            .position(|(v, _)| v == &current_value)
+            .unwrap_or(0);
+        let scroll = menu_scroll(current, 0, options.len());
+        if let Some(m) = &mut self.settings {
+            m.menu = Some(ChoiceMenu {
+                setting: i,
+                options,
+                current,
+                selected: current,
+                scroll,
+            });
+            m.reveal = true;
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn close_choice_menu(&mut self) {
+        if let Some(m) = &mut self.settings
+            && m.menu.take().is_some()
+        {
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn choose_menu_item(&mut self, idx: usize) {
+        let Some((setting, unchanged, value)) = self
+            .settings
+            .as_ref()
+            .and_then(|m| m.menu.as_ref())
+            .and_then(|menu| {
+                menu.options
+                    .get(idx)
+                    .map(|(v, _)| (menu.setting, idx == menu.current, v.clone()))
+            })
+        else {
+            return;
+        };
+        self.close_choice_menu();
+        if unchanged {
+            return;
+        }
+        if let Err(msg) = self.save_setting(setting, Some(ConfigValue::Text(value)))
+            && self.settings.as_ref().is_none_or(|m| m.error.is_none())
+        {
+            self.toast(msg);
+        }
+    }
+
+    pub(crate) fn scroll_choice_menu(&mut self, delta: isize) {
+        if let Some(menu) = self.settings.as_mut().and_then(|m| m.menu.as_mut()) {
+            let max_scroll = menu.options.len().saturating_sub(MENU_ROWS);
+            let next = (menu.scroll as isize + delta).clamp(0, max_scroll as isize) as usize;
+            if next != menu.scroll {
+                menu.scroll = next;
+                self.needs_redraw = true;
+            }
         }
     }
 
@@ -704,7 +1072,7 @@ impl App {
         let current = match setting.control {
             Control::Number(spec) => format_number((spec.get)(&self.saved_config()), spec.integer),
             Control::Text(spec) => (spec.get)(&self.saved_config()),
-            Control::Toggle { .. } => return,
+            Control::Toggle { .. } | Control::Choice(_) => return,
         };
         let mut line = LineEdit::new(&current, 400);
         if let Some(t) = typed {
@@ -808,6 +1176,74 @@ impl App {
         text: Option<&str>,
         el: &ActiveEventLoop,
     ) {
+        if self.settings.as_ref().is_some_and(|m| m.menu.is_some()) {
+            match decide_menu_input(mods, key, text, &self.keymap) {
+                MenuDecision::Move(delta) => {
+                    if let Some(menu) = self.settings.as_mut().and_then(|m| m.menu.as_mut()) {
+                        let len = menu.options.len();
+                        menu.selected = step_menu_selection(menu.selected, len, delta);
+                        menu.scroll = menu_scroll(menu.selected, menu.scroll, len);
+                        self.needs_redraw = true;
+                    }
+                }
+                MenuDecision::Page(delta) => {
+                    if let Some(menu) = self.settings.as_mut().and_then(|m| m.menu.as_mut()) {
+                        let len = menu.options.len();
+                        let next = if delta < 0 {
+                            menu.selected.saturating_sub(MENU_ROWS)
+                        } else {
+                            (menu.selected + MENU_ROWS).min(len.saturating_sub(1))
+                        };
+                        if next != menu.selected {
+                            menu.selected = next;
+                            menu.scroll = menu_scroll(menu.selected, menu.scroll, len);
+                            self.needs_redraw = true;
+                        }
+                    }
+                }
+                MenuDecision::Home => {
+                    if let Some(menu) = self.settings.as_mut().and_then(|m| m.menu.as_mut()) {
+                        let len = menu.options.len();
+                        menu.selected = 0;
+                        menu.scroll = menu_scroll(menu.selected, menu.scroll, len);
+                        self.needs_redraw = true;
+                    }
+                }
+                MenuDecision::End => {
+                    if let Some(menu) = self.settings.as_mut().and_then(|m| m.menu.as_mut()) {
+                        let len = menu.options.len();
+                        menu.selected = len.saturating_sub(1);
+                        menu.scroll = menu_scroll(menu.selected, menu.scroll, len);
+                        self.needs_redraw = true;
+                    }
+                }
+                MenuDecision::Jump(ch) => {
+                    if let Some(menu) = self.settings.as_mut().and_then(|m| m.menu.as_mut())
+                        && let Some(next) = menu_jump_by_char(&menu.options, menu.selected, ch)
+                    {
+                        let len = menu.options.len();
+                        menu.selected = next;
+                        menu.scroll = menu_scroll(menu.selected, menu.scroll, len);
+                        self.needs_redraw = true;
+                    }
+                }
+                MenuDecision::Commit => {
+                    if let Some(selected) = self
+                        .settings
+                        .as_ref()
+                        .and_then(|m| m.menu.as_ref())
+                        .map(|menu| menu.selected)
+                    {
+                        self.choose_menu_item(selected);
+                    }
+                }
+                MenuDecision::Cancel => self.close_choice_menu(),
+                MenuDecision::CloseModal => self.close_settings(),
+                MenuDecision::Quit => self.action(Action::Quit, el),
+                MenuDecision::Ignore => {}
+            }
+            return;
+        }
         if self.settings.as_ref().is_some_and(|m| m.edit.is_some()) {
             match decide_edit_input(mods, key, text, &self.keymap) {
                 EditDecision::Commit => {
@@ -886,7 +1322,10 @@ impl App {
                 {
                     let items = section_items(section);
                     if let Some(&setting_idx) = items.get(focus)
-                        && matches!(SETTINGS[setting_idx].control, Control::Number(_))
+                        && matches!(
+                            SETTINGS[setting_idx].control,
+                            Control::Number(_) | Control::Choice(_)
+                        )
                     {
                         let delta = if k == "left" { -1 } else { 1 };
                         self.step_setting(setting_idx, delta);
@@ -1435,5 +1874,253 @@ mod tests {
             }
         }
         assert_eq!(count, 5);
+    }
+
+    #[test]
+    fn agent_choice_options_pone_claude_primero_y_ordena_el_resto_por_etiqueta() {
+        let registry = hw_term::agents::Registry::bundled();
+        let options = agent_choice_options(registry.names());
+        assert_eq!(
+            options.first(),
+            Some(&("claude".to_string(), "Claude".to_string()))
+        );
+        let rest = &options[1..];
+        assert!(!rest.is_empty());
+        for (value, label) in &options {
+            assert_eq!(label, &hw_core::agent::display_name(value));
+        }
+        for pair in rest.windows(2) {
+            assert!(
+                pair[0].1.to_lowercase() <= pair[1].1.to_lowercase(),
+                "orden incorrecto: {:?} antes de {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        let custom = agent_choice_options(["opencode", "mi-agente", "claude", "aider"]);
+        assert_eq!(
+            custom,
+            vec![
+                ("claude".to_string(), "Claude".to_string()),
+                ("aider".to_string(), "Aider".to_string()),
+                ("mi-agente".to_string(), "Mi-agente".to_string()),
+                ("opencode".to_string(), "OpenCode".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_current_option_agrega_valor_ausente_al_principio() {
+        let base = vec![
+            ("pane".to_string(), "La del pane enfocado".to_string()),
+            ("project".to_string(), "La raíz del proyecto".to_string()),
+        ];
+        assert_eq!(with_current_option(base.clone(), "project"), base);
+        assert_eq!(
+            with_current_option(base, "custom"),
+            vec![
+                ("custom".to_string(), "custom".to_string()),
+                ("pane".to_string(), "La del pane enfocado".to_string()),
+                ("project".to_string(), "La raíz del proyecto".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn step_choice_avanza_y_retrocede_sin_vuelta() {
+        let options = vec![
+            ("none".to_string(), "No".to_string()),
+            ("left".to_string(), "Solo la izquierda".to_string()),
+            ("right".to_string(), "Solo la derecha".to_string()),
+            ("both".to_string(), "Las dos".to_string()),
+        ];
+        assert_eq!(step_choice(&options, "none", -1), None);
+        assert_eq!(step_choice(&options, "none", 1), Some("left".to_string()));
+        assert_eq!(step_choice(&options, "left", -1), Some("none".to_string()));
+        assert_eq!(step_choice(&options, "left", 1), Some("right".to_string()));
+        assert_eq!(step_choice(&options, "both", -1), Some("right".to_string()));
+        assert_eq!(step_choice(&options, "both", 1), None);
+        assert_eq!(step_choice(&options, "desconocido", 1), None);
+    }
+
+    #[test]
+    fn choice_label_resuelve_sin_disco() {
+        let fixed = ChoiceSpec {
+            get: |_| String::new(),
+            options: ChoiceOptions::Fixed(&[("none", "No"), ("both", "Las dos")]),
+        };
+        assert_eq!(choice_label(&fixed, "none"), "No");
+        assert_eq!(choice_label(&fixed, "both"), "Las dos");
+        assert_eq!(choice_label(&fixed, "otro"), "otro");
+
+        let agents = ChoiceSpec {
+            get: |_| String::new(),
+            options: ChoiceOptions::Agents,
+        };
+        assert_eq!(choice_label(&agents, "claude"), "Claude");
+        assert_eq!(choice_label(&agents, "mi-agente"), "Mi-agente");
+
+        let fonts = ChoiceSpec {
+            get: |_| String::new(),
+            options: ChoiceOptions::Fonts,
+        };
+        assert_eq!(choice_label(&fonts, "Menlo"), "Menlo");
+    }
+
+    #[test]
+    fn opciones_fijas_van_y_vuelven_por_template_y_get() {
+        let mut count = 0usize;
+        for s in &SETTINGS {
+            let Control::Choice(spec) = s.control else {
+                continue;
+            };
+            let ChoiceOptions::Fixed(pairs) = spec.options else {
+                continue;
+            };
+            count += 1;
+            for &(v, _) in pairs {
+                let nuevo = config::set_value_in(
+                    Config::TEMPLATE,
+                    s.table,
+                    s.key,
+                    &ConfigValue::Text(v.to_string()),
+                )
+                .unwrap_or_else(|e| panic!("set_value_in falló para {} = {v:?}: {e}", s.key));
+                let parsed = Config::parse(&nuevo)
+                    .unwrap_or_else(|e| panic!("Config::parse falló para {} = {v:?}: {e}", s.key));
+                assert_eq!((spec.get)(&parsed), v, "clave {} con valor {v:?}", s.key);
+            }
+        }
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn menu_scroll_mantiene_seleccion_visible() {
+        assert_eq!(menu_scroll(0, 0, 0), 0);
+        assert_eq!(menu_scroll(0, 0, 5), 0);
+        assert_eq!(menu_scroll(4, 3, 5), 0);
+        assert_eq!(menu_scroll(0, 0, 20), 0);
+        assert_eq!(menu_scroll(7, 0, 20), 0);
+        assert_eq!(menu_scroll(8, 0, 20), 1);
+        assert_eq!(menu_scroll(19, 0, 20), 12);
+        assert_eq!(menu_scroll(19, 15, 20), 12);
+        assert_eq!(menu_scroll(5, 10, 20), 5);
+        assert_eq!(menu_scroll(5, 5, 20), 5);
+        assert_eq!(menu_scroll(12, 5, 20), 5);
+        assert_eq!(menu_scroll(13, 5, 20), 6);
+        assert_eq!(menu_scroll(0, 12, 20), 0);
+    }
+
+    #[test]
+    fn step_menu_selection_da_la_vuelta_en_ambos_extremos() {
+        assert_eq!(step_menu_selection(0, 4, 1), 1);
+        assert_eq!(step_menu_selection(3, 4, 1), 0);
+        assert_eq!(step_menu_selection(0, 4, -1), 3);
+        assert_eq!(step_menu_selection(2, 4, -1), 1);
+        assert_eq!(step_menu_selection(0, 1, 1), 0);
+        assert_eq!(step_menu_selection(0, 1, -1), 0);
+        assert_eq!(step_menu_selection(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn menu_jump_by_char_salta_con_vuelta_y_sin_mayusculas() {
+        let options = vec![
+            ("none".to_string(), "No".to_string()),
+            ("left".to_string(), "Solo la izquierda".to_string()),
+            ("right".to_string(), "Solo la derecha".to_string()),
+            ("both".to_string(), "Las dos".to_string()),
+            ("3270".to_string(), "3270 Nerd Font".to_string()),
+        ];
+        assert_eq!(menu_jump_by_char(&options, 0, 's'), Some(1));
+        assert_eq!(menu_jump_by_char(&options, 1, 's'), Some(2));
+        assert_eq!(menu_jump_by_char(&options, 2, 'S'), Some(1));
+        assert_eq!(menu_jump_by_char(&options, 0, 'l'), Some(3));
+        assert_eq!(menu_jump_by_char(&options, 3, 'L'), Some(3));
+        assert_eq!(menu_jump_by_char(&options, 0, '3'), Some(4));
+        assert_eq!(menu_jump_by_char(&options, 4, 'n'), Some(0));
+        assert_eq!(menu_jump_by_char(&options, 0, 'z'), None);
+        assert_eq!(menu_jump_by_char(&[], 0, 'a'), None);
+    }
+
+    #[test]
+    fn decide_menu_input_clasifica_teclas_de_la_lista() {
+        let km = Keymap::new(&std::collections::BTreeMap::new());
+        assert_eq!(
+            decide_menu_input(0, Some("up"), None, &km),
+            MenuDecision::Move(-1)
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("down"), None, &km),
+            MenuDecision::Move(1)
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("pageup"), None, &km),
+            MenuDecision::Page(-1)
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("pagedown"), None, &km),
+            MenuDecision::Page(1)
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("home"), None, &km),
+            MenuDecision::Home
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("end"), None, &km),
+            MenuDecision::End
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("enter"), None, &km),
+            MenuDecision::Commit
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("space"), Some(" "), &km),
+            MenuDecision::Commit
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("escape"), None, &km),
+            MenuDecision::Cancel
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("tab"), Some("\t"), &km),
+            MenuDecision::Cancel
+        );
+        assert_eq!(
+            decide_menu_input(keys::MOD_SHIFT, Some("tab"), None, &km),
+            MenuDecision::Cancel
+        );
+        assert_eq!(
+            decide_menu_input(keys::MOD_CMD, Some(","), None, &km),
+            MenuDecision::CloseModal
+        );
+        assert_eq!(
+            decide_menu_input(keys::MOD_CMD, Some("q"), None, &km),
+            MenuDecision::Quit
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("m"), Some("m"), &km),
+            MenuDecision::Jump('m')
+        );
+        assert_eq!(
+            decide_menu_input(keys::MOD_SHIFT, Some("m"), Some("M"), &km),
+            MenuDecision::Jump('M')
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("3"), Some("3"), &km),
+            MenuDecision::Jump('3')
+        );
+        assert_eq!(
+            decide_menu_input(0, Some("left"), None, &km),
+            MenuDecision::Ignore
+        );
+        assert_eq!(
+            decide_menu_input(keys::MOD_CMD, Some("m"), Some("m"), &km),
+            MenuDecision::Ignore
+        );
+        assert_eq!(
+            decide_menu_input(0, None, Some("-"), &km),
+            MenuDecision::Ignore
+        );
     }
 }

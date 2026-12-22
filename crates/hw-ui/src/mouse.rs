@@ -438,6 +438,14 @@ impl App {
         if self.settings.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
                 let hit = self.hit_at(x, y);
+                if self.settings.as_ref().is_some_and(|m| m.menu.is_some()) {
+                    match hit {
+                        Some(Hit::SettingsMenuItem(idx)) => self.choose_menu_item(idx),
+                        Some(Hit::SettingsMenu) => {}
+                        _ => self.close_choice_menu(),
+                    }
+                    return;
+                }
                 let editing = self
                     .settings
                     .as_ref()
@@ -463,6 +471,7 @@ impl App {
                         Hit::SettingsSection(_)
                         | Hit::SettingsRow(_)
                         | Hit::SettingsStep { .. }
+                        | Hit::SettingsChoice(_)
                         | Hit::SettingsOpenConfig
                         | Hit::SettingsCard,
                     ) => {
@@ -482,6 +491,16 @@ impl App {
                                     self.needs_redraw = true;
                                 }
                                 self.activate_setting(i);
+                            }
+                            Some(Hit::SettingsChoice(i)) => {
+                                if let Some(m) = &mut self.settings
+                                    && let Some(pos) =
+                                        section_items(m.section).iter().position(|&idx| idx == i)
+                                {
+                                    m.focus = pos;
+                                    self.needs_redraw = true;
+                                }
+                                self.open_choice_menu(i);
                             }
                             Some(Hit::SettingsStep { setting, delta }) => {
                                 if let Some(m) = &mut self.settings
@@ -834,6 +853,9 @@ impl App {
                 | Hit::SettingsRow(_)
                 | Hit::SettingsStep { .. }
                 | Hit::SettingsField(_)
+                | Hit::SettingsChoice(_)
+                | Hit::SettingsMenu
+                | Hit::SettingsMenuItem(_)
                 | Hit::SettingsOpenConfig
                 | Hit::ShortcutsBackdrop
                 | Hit::ShortcutsCard
@@ -921,6 +943,18 @@ impl App {
 
     pub(crate) fn wheel(&mut self, delta: MouseScrollDelta) {
         if self.settings.is_some() {
+            if self.settings.as_ref().is_some_and(|m| m.menu.is_some()) {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                };
+                if dy > 0.0 {
+                    self.scroll_choice_menu(-1);
+                } else if dy < 0.0 {
+                    self.scroll_choice_menu(1);
+                }
+                return;
+            }
             let pt = match delta {
                 MouseScrollDelta::LineDelta(_, y) => -y * crate::shortcuts::SCROLL_STEP_PT,
                 MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale,
