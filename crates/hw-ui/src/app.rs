@@ -197,13 +197,17 @@ impl ApplicationHandler<UserEvent> for App {
                 is_synthetic: false,
                 ..
             } => self.key(event, el),
-            WindowEvent::Ime(ime) if self.settings.is_none() && !self.keyboard_captured() => {
+            WindowEvent::Ime(ime)
+                if self.settings.as_ref().is_none_or(|m| m.edit.is_some())
+                    && !self.keyboard_captured() =>
+            {
                 match ime {
                     Ime::Preedit(text, _) => {
-                        if self
-                            .task_modal
-                            .as_ref()
-                            .is_none_or(|m| m.focus_accepts_text())
+                        if self.settings.is_none()
+                            && self
+                                .task_modal
+                                .as_ref()
+                                .is_none_or(|m| m.focus_accepts_text())
                         {
                             self.preedit = (!text.is_empty()).then_some(text);
                             self.needs_redraw = true;

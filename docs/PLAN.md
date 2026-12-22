@@ -1,7 +1,7 @@
 # Plan maestro de Heavyweight
 
 Estado (2026-12-21): plan y diseños de E2 y E3 acordados en conversación.
-**Siguiente: E3.3.** E2.5 se cierra al mergear el PR de E3, que es su tarea real.
+**Siguiente: E3.4.** E2.5 se cierra al mergear el PR de E3, que es su tarea real.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -178,7 +178,7 @@ en este orden, en un solo PR y con un commit por pieza.
 
 - [x] **E3.1** Modal de `⌘,` con secciones a la izquierda y las opciones a la derecha: los 9 interruptores de hoy en su sección más `allow_task_commands`, teclado, clic, scroll, franja de aviso si `config.toml` tiene un error (con las opciones de solo lectura) y «Abrir config.toml» al pie de las secciones
 - [x] **E3.2** Escritura general en `config.toml` (`hw-core`): texto, números y quitar una clave para volver al valor por defecto, conservando los comentarios
-- [ ] **E3.3** Control de número: tamaño de fuente de la terminal y de la interfaz, interlineado, ancho de la barra lateral y líneas de scrollback
+- [x] **E3.3** Control de número: tamaño de fuente de la terminal y de la interfaz, interlineado, ancho de la barra lateral y líneas de scrollback
 - [ ] **E3.4** Control de texto: shell, carpeta de worktrees, rama base, remoto y argumentos del agente, con el error de validación bajo el campo
 - [ ] **E3.5** Lista desplegable: Option como Alt, carpeta de las tabs nuevas, agente por defecto y fuente de la terminal
 - [ ] **E3.6** Límite opcional de tareas lanzadas por agentes: interruptor y número, sin límite por defecto

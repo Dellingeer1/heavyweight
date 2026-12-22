@@ -654,14 +654,25 @@ agente a crear y lanzar otros agentes por su cuenta.
 "Configuración…"): una tarjeta de hasta 760×520 puntos con una columna de
 secciones a la izquierda (**Agentes**, **Tareas**, **Apariencia**, **Avisos** y
 **General**, con el botón "Abrir config.toml" al pie) y las opciones de la
-sección a la derecha, con scroll si no caben. Reúne 10 interruptores: en
-**Agentes**, `resume_agents`, `allow_task_commands` (de `[tasks]`) y
-`confirm_close_working`; en **Tareas**, `worktree` (de `[tasks]`); en
-**Apariencia**, `animations`; en **Avisos**, `notify_sound` y `notify_bounce`;
-y en **General**, `copy_on_select`, `confirm_quit` y `check_updates`. `↑`/`↓` y
-`Tab`/`⇧Tab` recorren las opciones y el botón, `⌘↑`/`⌘↓` cambian de sección,
-`Espacio` o `↩` activan, y `Esc`, `⌘,` o un clic fuera cierran (se abre en la
-última sección vista mientras siga abierta la app).
+sección a la derecha, con scroll si no caben. Se cierra con `Esc`, `⌘,` o un
+clic fuera, y se abre en la última sección vista mientras siga abierta la app.
+
+| Sección | Opciones |
+|---|---|
+| **Agentes** | Reanudar chats de Claude (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
+| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`) |
+| **Apariencia** | Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Animaciones (`animations`) |
+| **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
+| **General** | Líneas de historial (`scrollback`), Copiar al seleccionar (`copy_on_select`), Confirmar al salir (`confirm_quit`), Buscar actualizaciones (`check_updates`) |
+
+Con el teclado, `↑`/`↓` y `Tab`/`⇧Tab` recorren las opciones y el botón,
+`⌘↑`/`⌘↓` cambian de sección y `Espacio` o `↩` activan un interruptor. Los
+números llevan botones `−` y `+`: `←`/`→` bajan o suben un paso, y `↩`,
+`Espacio`, un clic en el número o empezar a escribir una cifra abren la
+edición (se aceptan coma y punto decimal); `↩` guarda, `Tab` o `↑`/`↓` guardan y
+pasan a otra opción, y `Esc` descarta. Un valor fuera de rango muestra el error
+bajo la opción y no se guarda; cambiar otra opción conserva el zoom temporal de
+`⌘+`/`⌘−`, y `scrollback` vale para las terminales que se abran después.
 
 Cada cambio se aplica al momento y escribe `~/.config/heavyweight/config.toml` de
 forma atómica conservando el resto del archivo y sus comentarios; el archivo se

@@ -1,12 +1,14 @@
 //! Modal de configuración (⌘,): estado, interruptores, guardado en `config.toml`
 //! y navegación por teclado.
 
-use hw_core::config::{self, Config};
+use hw_core::config::{self, Config, ConfigValue};
 use hw_core::paths;
 use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
-use crate::keys::{self, Action};
+use crate::keys::{self, Action, Keymap};
+use crate::line_edit::{EditKey, EditOutcome, LineEdit};
+use crate::macos;
 use crate::session_io::mtime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -45,11 +47,18 @@ impl Section {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct NumberSpec {
+    pub get: fn(&Config) -> f32,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub integer: bool,
+}
+
 pub(crate) enum Control {
-    Toggle {
-        get: fn(&Config) -> bool,
-        set: fn(&mut Config, bool),
-    },
+    Toggle { get: fn(&Config) -> bool },
+    Number(NumberSpec),
 }
 
 pub(crate) struct Setting {
@@ -61,7 +70,7 @@ pub(crate) struct Setting {
     pub control: Control,
 }
 
-pub(crate) const SETTINGS: [Setting; 10] = [
+pub(crate) const SETTINGS: [Setting; 15] = [
     Setting {
         section: Section::Agents,
         table: None,
@@ -70,7 +79,6 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Al abrir. Requiere hw integration install claude",
         control: Control::Toggle {
             get: |c| c.resume_agents,
-            set: |c, v| c.resume_agents = v,
         },
     },
     Setting {
@@ -81,7 +89,6 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "pr, done, list, show y wait; hw task new sigue pidiéndolo",
         control: Control::Toggle {
             get: |c| c.tasks.allow_task_commands,
-            set: |c, v| c.tasks.allow_task_commands = v,
         },
     },
     Setting {
@@ -92,7 +99,6 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Al cerrar un pane con un agente trabajando",
         control: Control::Toggle {
             get: |c| c.confirm_close_working,
-            set: |c, v| c.confirm_close_working = v,
         },
     },
     Setting {
@@ -103,8 +109,63 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Valor inicial de «Crear worktree» en el modal de tarea",
         control: Control::Toggle {
             get: |c| c.tasks.worktree,
-            set: |c, v| c.tasks.worktree = v,
         },
+    },
+    Setting {
+        section: Section::Appearance,
+        table: None,
+        key: "font_size",
+        label: "Tamaño de la fuente",
+        help: "Terminal, en puntos",
+        control: Control::Number(NumberSpec {
+            get: |c| c.font_size,
+            min: 6.0,
+            max: 72.0,
+            step: 1.0,
+            integer: false,
+        }),
+    },
+    Setting {
+        section: Section::Appearance,
+        table: None,
+        key: "line_height",
+        label: "Interlineado",
+        help: "Puntos extra entre líneas",
+        control: Control::Number(NumberSpec {
+            get: |c| c.line_height,
+            min: -4.0,
+            max: 20.0,
+            step: 0.5,
+            integer: false,
+        }),
+    },
+    Setting {
+        section: Section::Appearance,
+        table: None,
+        key: "ui_font_size",
+        label: "Tamaño de la interfaz",
+        help: "Barras, listas y modales, en puntos",
+        control: Control::Number(NumberSpec {
+            get: |c| c.ui_font_size,
+            min: 8.0,
+            max: 32.0,
+            step: 1.0,
+            integer: false,
+        }),
+    },
+    Setting {
+        section: Section::Appearance,
+        table: None,
+        key: "sidebar_width",
+        label: "Ancho de la barra lateral",
+        help: "En puntos",
+        control: Control::Number(NumberSpec {
+            get: |c| c.sidebar_width,
+            min: 160.0,
+            max: 480.0,
+            step: 10.0,
+            integer: true,
+        }),
     },
     Setting {
         section: Section::Appearance,
@@ -114,7 +175,6 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Panel lateral y spinner de los agentes",
         control: Control::Toggle {
             get: |c| c.animations,
-            set: |c, v| c.animations = v,
         },
     },
     Setting {
@@ -125,7 +185,6 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Cuando un agente en segundo plano termina o se bloquea",
         control: Control::Toggle {
             get: |c| c.notify_sound,
-            set: |c, v| c.notify_sound = v,
         },
     },
     Setting {
@@ -136,8 +195,21 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Si la ventana no está activa y un agente te necesita",
         control: Control::Toggle {
             get: |c| c.notify_bounce,
-            set: |c, v| c.notify_bounce = v,
         },
+    },
+    Setting {
+        section: Section::General,
+        table: None,
+        key: "scrollback",
+        label: "Líneas de historial",
+        help: "En las terminales que abras desde ahora; cada 1000 ≈ 3 MB",
+        control: Control::Number(NumberSpec {
+            get: |c| c.scrollback as f32,
+            min: 0.0,
+            max: 200_000.0,
+            step: 1000.0,
+            integer: true,
+        }),
     },
     Setting {
         section: Section::General,
@@ -147,7 +219,6 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Al soltar una selección hecha con el mouse",
         control: Control::Toggle {
             get: |c| c.copy_on_select,
-            set: |c, v| c.copy_on_select = v,
         },
     },
     Setting {
@@ -158,7 +229,6 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Si hay agentes o procesos abiertos",
         control: Control::Toggle {
             get: |c| c.confirm_quit,
-            set: |c, v| c.confirm_quit = v,
         },
     },
     Setting {
@@ -169,10 +239,59 @@ pub(crate) const SETTINGS: [Setting; 10] = [
         help: "Al abrir y una vez al día, en GitHub",
         control: Control::Toggle {
             get: |c| c.check_updates,
-            set: |c, v| c.check_updates = v,
         },
     },
 ];
+
+pub(crate) fn format_number(value: f32, integer: bool) -> String {
+    if integer {
+        return format!("{}", value.round() as i64);
+    }
+    let rounded = (value * 100.0).round() / 100.0;
+    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+    let s = format!("{normalized:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+pub(crate) fn parse_number(text: &str, spec: &NumberSpec) -> Result<f32, String> {
+    let normalized = text.trim().replace(',', ".");
+    let parsed: f64 = normalized
+        .parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite())
+        .ok_or_else(|| "Escribe un número".to_string())?;
+    if spec.integer && parsed.fract() != 0.0 {
+        return Err("Escribe un número entero".to_string());
+    }
+    if parsed < f64::from(spec.min) || parsed > f64::from(spec.max) {
+        return Err(format!(
+            "Entre {} y {}",
+            format_number(spec.min, spec.integer),
+            format_number(spec.max, spec.integer),
+        ));
+    }
+    let value = parsed as f32;
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+pub(crate) fn step_number(value: f32, spec: &NumberSpec, delta: i8) -> f32 {
+    let raw = value + spec.step * f32::from(delta);
+    let adjusted = if spec.integer {
+        raw.round()
+    } else {
+        (raw * 100.0).round() / 100.0
+    };
+    let clamped = adjusted.clamp(spec.min, spec.max);
+    if clamped == 0.0 { 0.0 } else { clamped }
+}
+
+pub(crate) fn number_value(value: f32, spec: &NumberSpec) -> ConfigValue {
+    if spec.integer {
+        ConfigValue::Integer(value.round() as i64)
+    } else {
+        ConfigValue::Float(if value == 0.0 { 0.0 } else { value })
+    }
+}
 
 pub(crate) fn section_items(section: Section) -> Vec<usize> {
     SETTINGS
@@ -204,6 +323,12 @@ pub(crate) fn config_error_summary(error: &str) -> String {
     error.lines().next().unwrap_or(error).trim().to_string()
 }
 
+pub(crate) struct FieldEdit {
+    pub setting: usize,
+    pub line: LineEdit,
+    pub error: Option<String>,
+}
+
 /// Estado del modal de configuración abierto.
 pub(crate) struct SettingsModal {
     pub section: Section,
@@ -212,6 +337,91 @@ pub(crate) struct SettingsModal {
     pub max_scroll: f32,
     pub reveal: bool,
     pub error: Option<String>,
+    pub edit: Option<FieldEdit>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EditDecision {
+    Commit,
+    CommitAndFocus(isize),
+    CommitAndSection(isize),
+    Cancel,
+    CommitAndClose,
+    Quit,
+    TextAction(Action),
+    Edit(EditKey),
+    Ignore,
+}
+
+fn decide_edit_input(
+    mods: u8,
+    key: Option<&str>,
+    text: Option<&str>,
+    keymap: &Keymap,
+) -> EditDecision {
+    if mods == 0 && key == Some("enter") {
+        return EditDecision::Commit;
+    }
+    if mods == 0 && key == Some("escape") {
+        return EditDecision::Cancel;
+    }
+    if mods == keys::MOD_CMD && key == Some("up") {
+        return EditDecision::CommitAndSection(-1);
+    }
+    if mods == keys::MOD_CMD && key == Some("down") {
+        return EditDecision::CommitAndSection(1);
+    }
+    if (mods == 0 && key == Some("up")) || (mods == keys::MOD_SHIFT && key == Some("tab")) {
+        return EditDecision::CommitAndFocus(-1);
+    }
+    if mods == 0 && matches!(key, Some("down" | "tab")) {
+        return EditDecision::CommitAndFocus(1);
+    }
+    if let Some(k) = key {
+        match keymap.lookup(mods, k) {
+            Some(Action::Settings) => return EditDecision::CommitAndClose,
+            Some(Action::Quit) => return EditDecision::Quit,
+            Some(a @ (Action::SelectAll | Action::Copy | Action::Paste)) => {
+                return EditDecision::TextAction(a);
+            }
+            _ => {}
+        }
+    }
+    match EditKey::from_parts(mods, key, text) {
+        Some(ek) => EditDecision::Edit(ek),
+        None => EditDecision::Ignore,
+    }
+}
+
+fn apply_edit_key(edit: &mut FieldEdit, key: &EditKey) -> (bool, Option<String>) {
+    match edit.line.apply(key) {
+        EditOutcome::Changed => {
+            edit.error = None;
+            (true, None)
+        }
+        EditOutcome::Moved => (true, None),
+        EditOutcome::Cut(s) => {
+            if !s.is_empty() {
+                edit.error = None;
+            }
+            (true, Some(s))
+        }
+        EditOutcome::Unchanged | EditOutcome::Submit { .. } | EditOutcome::Cancel => (false, None),
+    }
+}
+
+fn number_start_text(mods: u8, text: Option<&str>) -> Option<&str> {
+    if mods & (keys::MOD_CMD | keys::MOD_CTRL | keys::MOD_ALT) != 0 {
+        return None;
+    }
+    let t = text?;
+    let mut chars = t.chars();
+    let ch = chars.next()?;
+    if chars.next().is_none() && (ch.is_ascii_digit() || ch == '-') {
+        Some(t)
+    } else {
+        None
+    }
 }
 
 /// Desplaza el foco con vuelta en los extremos.
@@ -236,6 +446,7 @@ impl App {
             max_scroll: 0.0,
             reveal: false,
             error,
+            edit: None,
         });
         self.needs_redraw = true;
     }
@@ -255,6 +466,7 @@ impl App {
             m.scroll = 0.0;
             m.max_scroll = 0.0;
             m.reveal = false;
+            m.edit = None;
             self.needs_redraw = true;
         }
     }
@@ -270,50 +482,85 @@ impl App {
         }
     }
 
-    pub(crate) fn toggle_setting(&mut self, i: usize) {
+    pub(crate) fn saved_config(&self) -> Config {
+        let mut cfg = self.config.clone();
+        cfg.font_size = self.font_size_base;
+        cfg
+    }
+
+    fn save_setting(&mut self, i: usize, value: Option<ConfigValue>) -> Result<(), String> {
         let Some(setting) = SETTINGS.get(i) else {
-            return;
+            return Err("opción de configuración inválida".into());
         };
-        let (get, set) = match setting.control {
-            Control::Toggle { get, set } => (get, set),
-        };
-        let value = !get(&self.config);
         let path = paths::config_file();
         let texto = match std::fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::TEMPLATE.to_string(),
             Err(e) => {
+                let resumen = config_error_summary(&e.to_string());
                 if let Some(m) = &mut self.settings {
-                    m.error = Some(config_error_summary(&e.to_string()));
+                    m.error = Some(resumen.clone());
                 }
                 self.needs_redraw = true;
-                return;
+                return Err(resumen);
             }
         };
         if let Err(e) = Config::parse(&texto) {
+            let resumen = config_error_summary(&e);
             if let Some(m) = &mut self.settings {
-                m.error = Some(config_error_summary(&e));
+                m.error = Some(resumen.clone());
             }
             self.needs_redraw = true;
-            return;
+            return Err(resumen);
         }
-        let nuevo = match config::set_bool_in(&texto, setting.table, setting.key, value) {
-            Ok(s) => s,
-            Err(e) => {
-                self.toast(e);
-                return;
-            }
+        let nuevo = match value.as_ref() {
+            Some(v) => config::set_value_in(&texto, setting.table, setting.key, v)?,
+            None => config::remove_key_in(&texto, setting.table, setting.key)?,
         };
-        if let Err(e) = config::write_atomic(&path, &nuevo) {
-            self.toast(format!("No se pudo guardar config.toml: {e}"));
-            return;
-        }
-        set(&mut self.config, value);
+        config::write_atomic(&path, &nuevo)
+            .map_err(|e| format!("No se pudo guardar config.toml: {e}"))?;
+        let cfg = Config::parse(&nuevo)?;
+        self.apply_config(cfg);
         self.config_mtime = mtime(&path);
         if let Some(m) = &mut self.settings {
             m.error = None;
         }
         self.needs_redraw = true;
+        Ok(())
+    }
+
+    pub(crate) fn toggle_setting(&mut self, i: usize) {
+        let Some(setting) = SETTINGS.get(i) else {
+            return;
+        };
+        let Control::Toggle { get } = setting.control else {
+            return;
+        };
+        let value = !get(&self.saved_config());
+        if let Err(msg) = self.save_setting(i, Some(ConfigValue::Bool(value)))
+            && self.settings.as_ref().is_none_or(|m| m.error.is_none())
+        {
+            self.toast(msg);
+        }
+    }
+
+    pub(crate) fn step_setting(&mut self, i: usize, delta: i8) {
+        let Some(setting) = SETTINGS.get(i) else {
+            return;
+        };
+        let Control::Number(spec) = setting.control else {
+            return;
+        };
+        let current = (spec.get)(&self.saved_config());
+        let next = step_number(current, &spec, delta);
+        if next == current {
+            return;
+        }
+        if let Err(msg) = self.save_setting(i, Some(number_value(next, &spec)))
+            && self.settings.as_ref().is_none_or(|m| m.error.is_none())
+        {
+            self.toast(msg);
+        }
     }
 
     pub(crate) fn activate_setting(&mut self, i: usize) {
@@ -322,63 +569,234 @@ impl App {
         };
         match setting.control {
             Control::Toggle { .. } => self.toggle_setting(i),
+            Control::Number(_) => {}
+        }
+    }
+
+    pub(crate) fn start_settings_edit(&mut self, i: usize, typed: Option<&str>) {
+        if self.settings.as_ref().is_none_or(|m| m.error.is_some()) {
+            return;
+        }
+        let Some(setting) = SETTINGS.get(i) else {
+            return;
+        };
+        let Control::Number(spec) = setting.control else {
+            return;
+        };
+        let current = format_number((spec.get)(&self.saved_config()), spec.integer);
+        let mut line = LineEdit::new(&current, 400);
+        if let Some(t) = typed {
+            line.insert(t);
+        }
+        if let Some(m) = &mut self.settings {
+            m.edit = Some(FieldEdit {
+                setting: i,
+                line,
+                error: None,
+            });
+            m.reveal = true;
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn commit_settings_edit(&mut self) -> bool {
+        let Some((setting_idx, text)) = self
+            .settings
+            .as_ref()
+            .and_then(|m| m.edit.as_ref())
+            .map(|e| (e.setting, e.line.text().to_string()))
+        else {
+            return true;
+        };
+        let Some(Control::Number(spec)) = SETTINGS.get(setting_idx).map(|s| &s.control) else {
+            if let Some(m) = &mut self.settings {
+                m.edit = None;
+            }
+            self.needs_redraw = true;
+            return true;
+        };
+        let value = match parse_number(&text, spec) {
+            Ok(v) => v,
+            Err(msg) => {
+                if let Some(m) = &mut self.settings {
+                    if let Some(edit) = &mut m.edit {
+                        edit.error = Some(msg);
+                    }
+                    m.reveal = true;
+                }
+                self.needs_redraw = true;
+                return false;
+            }
+        };
+        let current = (spec.get)(&self.saved_config());
+        if value == current {
+            if let Some(m) = &mut self.settings {
+                m.edit = None;
+            }
+            self.needs_redraw = true;
+            return true;
+        }
+        match self.save_setting(setting_idx, Some(number_value(value, spec))) {
+            Ok(()) => {
+                if let Some(m) = &mut self.settings {
+                    m.edit = None;
+                }
+                self.needs_redraw = true;
+                true
+            }
+            Err(msg) => {
+                if let Some(m) = &mut self.settings {
+                    if let Some(edit) = &mut m.edit {
+                        edit.error = Some(msg);
+                    }
+                    m.reveal = true;
+                }
+                self.needs_redraw = true;
+                false
+            }
+        }
+    }
+
+    fn step_settings_focus(&mut self, delta: isize) {
+        if let Some(m) = &mut self.settings {
+            let count = section_items(m.section).len() + 1;
+            m.focus = step_focus(m.focus, count, delta);
+            m.reveal = true;
+            self.needs_redraw = true;
         }
     }
 
     /// Único destino del teclado mientras el modal está abierto.
-    pub(crate) fn settings_chord(&mut self, mods: u8, key: Option<&str>, el: &ActiveEventLoop) {
-        let Some(k) = key else {
-            return;
-        };
-        if mods == 0 && k == "escape" {
-            self.close_settings();
-            return;
-        }
-        if mods == keys::MOD_CMD && k == "up" {
-            if let Some(section) = self.settings.as_ref().map(|m| m.section) {
-                self.select_settings_section(section.step(-1));
-            }
-            return;
-        }
-        if mods == keys::MOD_CMD && k == "down" {
-            if let Some(section) = self.settings.as_ref().map(|m| m.section) {
-                self.select_settings_section(section.step(1));
-            }
-            return;
-        }
-        if (mods == 0 && k == "up") || (mods == keys::MOD_SHIFT && k == "tab") {
-            if let Some(m) = &mut self.settings {
-                let count = section_items(m.section).len() + 1;
-                m.focus = step_focus(m.focus, count, -1);
-                m.reveal = true;
-                self.needs_redraw = true;
-            }
-            return;
-        }
-        if mods == 0 && (k == "down" || k == "tab") {
-            if let Some(m) = &mut self.settings {
-                let count = section_items(m.section).len() + 1;
-                m.focus = step_focus(m.focus, count, 1);
-                m.reveal = true;
-                self.needs_redraw = true;
-            }
-            return;
-        }
-        if mods == 0 && (k == "space" || k == " " || k == "enter") {
-            if let Some((section, focus)) = self.settings.as_ref().map(|m| (m.section, m.focus)) {
-                let items = section_items(section);
-                if let Some(&setting_idx) = items.get(focus) {
-                    self.activate_setting(setting_idx);
-                } else if focus == items.len() {
-                    self.action(Action::OpenConfig, el);
+    pub(crate) fn settings_input(
+        &mut self,
+        mods: u8,
+        key: Option<&str>,
+        text: Option<&str>,
+        el: &ActiveEventLoop,
+    ) {
+        if self.settings.as_ref().is_some_and(|m| m.edit.is_some()) {
+            match decide_edit_input(mods, key, text, &self.keymap) {
+                EditDecision::Commit => {
+                    self.commit_settings_edit();
                 }
+                EditDecision::CommitAndFocus(delta) => {
+                    if self.commit_settings_edit() {
+                        self.step_settings_focus(delta);
+                    }
+                }
+                EditDecision::CommitAndSection(delta) => {
+                    if self.commit_settings_edit()
+                        && let Some(section) = self.settings.as_ref().map(|m| m.section)
+                    {
+                        self.select_settings_section(section.step(delta));
+                    }
+                }
+                EditDecision::Cancel => {
+                    if let Some(m) = &mut self.settings {
+                        m.edit = None;
+                        self.needs_redraw = true;
+                    }
+                }
+                EditDecision::CommitAndClose => {
+                    let _ = self.commit_settings_edit();
+                    self.close_settings();
+                }
+                EditDecision::Quit => self.action(Action::Quit, el),
+                EditDecision::TextAction(a) => {
+                    self.text_field_action(a);
+                }
+                EditDecision::Edit(ek) => {
+                    let mut cut = None;
+                    let mut redraw = false;
+                    if let Some(edit) = self.settings.as_mut().and_then(|m| m.edit.as_mut()) {
+                        (redraw, cut) = apply_edit_key(edit, &ek);
+                    }
+                    if let Some(s) = cut {
+                        macos::clipboard_set(&s);
+                    }
+                    if redraw {
+                        self.needs_redraw = true;
+                    }
+                }
+                EditDecision::Ignore => {}
             }
             return;
         }
-        match self.keymap.lookup(mods, k) {
-            Some(Action::Settings) => self.close_settings(),
-            Some(Action::Quit) => self.action(Action::Quit, el),
-            _ => {}
+        if let Some(k) = key {
+            if mods == 0 && k == "escape" {
+                self.close_settings();
+                return;
+            }
+            if mods == keys::MOD_CMD && k == "up" {
+                if let Some(section) = self.settings.as_ref().map(|m| m.section) {
+                    self.select_settings_section(section.step(-1));
+                }
+                return;
+            }
+            if mods == keys::MOD_CMD && k == "down" {
+                if let Some(section) = self.settings.as_ref().map(|m| m.section) {
+                    self.select_settings_section(section.step(1));
+                }
+                return;
+            }
+            if (mods == 0 && k == "up") || (mods == keys::MOD_SHIFT && k == "tab") {
+                self.step_settings_focus(-1);
+                return;
+            }
+            if mods == 0 && (k == "down" || k == "tab") {
+                self.step_settings_focus(1);
+                return;
+            }
+            if mods == 0 && (k == "left" || k == "right") {
+                if let Some((section, focus)) = self.settings.as_ref().map(|m| (m.section, m.focus))
+                {
+                    let items = section_items(section);
+                    if let Some(&setting_idx) = items.get(focus)
+                        && matches!(SETTINGS[setting_idx].control, Control::Number(_))
+                    {
+                        let delta = if k == "left" { -1 } else { 1 };
+                        self.step_setting(setting_idx, delta);
+                    }
+                }
+                return;
+            }
+            if mods == 0 && (k == "space" || k == " " || k == "enter") {
+                if let Some((section, focus)) = self.settings.as_ref().map(|m| (m.section, m.focus))
+                {
+                    let items = section_items(section);
+                    if let Some(&setting_idx) = items.get(focus) {
+                        if matches!(SETTINGS[setting_idx].control, Control::Number(_)) {
+                            self.start_settings_edit(setting_idx, None);
+                        } else {
+                            self.activate_setting(setting_idx);
+                        }
+                    } else if focus == items.len() {
+                        self.action(Action::OpenConfig, el);
+                    }
+                }
+                return;
+            }
+            match self.keymap.lookup(mods, k) {
+                Some(Action::Settings) => {
+                    self.close_settings();
+                    return;
+                }
+                Some(Action::Quit) => {
+                    self.action(Action::Quit, el);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = number_start_text(mods, text)
+            && let Some((section, focus)) = self.settings.as_ref().map(|m| (m.section, m.focus))
+        {
+            let items = section_items(section);
+            if let Some(&setting_idx) = items.get(focus)
+                && matches!(SETTINGS[setting_idx].control, Control::Number(_))
+            {
+                self.start_settings_edit(setting_idx, Some(t));
+            }
         }
     }
 }
@@ -435,35 +853,183 @@ mod tests {
     }
 
     #[test]
-    fn toggles_set_y_get_son_coherentes() {
+    fn toggles_coinciden_con_claves_reales_del_template() {
         for s in &SETTINGS {
-            match s.control {
-                Control::Toggle { get, set } => {
-                    let mut cfg = Config::default();
-                    set(&mut cfg, true);
-                    assert!(get(&cfg), "set(true) no se reflejó en {}", s.key);
-                    set(&mut cfg, false);
-                    assert!(!get(&cfg), "set(false) no se reflejó en {}", s.key);
+            if let Control::Toggle { get } = s.control {
+                for v in [true, false] {
+                    let nuevo = config::set_value_in(
+                        Config::TEMPLATE,
+                        s.table,
+                        s.key,
+                        &ConfigValue::Bool(v),
+                    )
+                    .unwrap_or_else(|e| panic!("set_value_in falló para {} = {v}: {e}", s.key));
+                    let parsed = Config::parse(&nuevo).unwrap_or_else(|e| {
+                        panic!("Config::parse falló para {} = {v}: {e}", s.key)
+                    });
+                    assert_eq!(get(&parsed), v, "clave {} con valor {v}", s.key);
                 }
             }
         }
     }
 
     #[test]
-    fn toggles_coinciden_con_claves_reales_del_template() {
+    fn format_number_sin_ceros_sobrantes() {
+        assert_eq!(format_number(14.0, false), "14");
+        assert_eq!(format_number(13.5, false), "13.5");
+        assert_eq!(format_number(-0.5, false), "-0.5");
+        assert_eq!(format_number(-0.0, false), "0");
+        assert_eq!(format_number(13.25, false), "13.25");
+        assert_eq!(format_number(13.1_f32 - 0.5_f32, false), "12.6");
+        assert_eq!(format_number(160.0, true), "160");
+        assert_eq!(format_number(200_000.0, true), "200000");
+        assert_eq!(format_number(-0.0, true), "0");
+    }
+
+    #[test]
+    fn parse_number_acepta_coma_punto_y_espacios_y_valida_errores() {
+        let float_spec = NumberSpec {
+            get: |c| c.line_height,
+            min: -4.0,
+            max: 20.0,
+            step: 0.5,
+            integer: false,
+        };
+        assert_eq!(parse_number(" 13.5 ", &float_spec), Ok(13.5));
+        assert_eq!(parse_number("  13,5\t", &float_spec), Ok(13.5));
+        assert_eq!(parse_number("-0,5", &float_spec), Ok(-0.5));
+        assert_eq!(parse_number("-4", &float_spec), Ok(-4.0));
+        assert_eq!(parse_number("20", &float_spec), Ok(20.0));
+        assert_eq!(
+            parse_number("", &float_spec),
+            Err("Escribe un número".to_string())
+        );
+        assert_eq!(
+            parse_number("abc", &float_spec),
+            Err("Escribe un número".to_string())
+        );
+        assert_eq!(
+            parse_number("NaN", &float_spec),
+            Err("Escribe un número".to_string())
+        );
+        assert_eq!(
+            parse_number("inf", &float_spec),
+            Err("Escribe un número".to_string())
+        );
+        assert_eq!(
+            parse_number("-5", &float_spec),
+            Err("Entre -4 y 20".to_string())
+        );
+        assert_eq!(
+            parse_number("20.5", &float_spec),
+            Err("Entre -4 y 20".to_string())
+        );
+
+        let int_spec = NumberSpec {
+            get: |c| c.sidebar_width,
+            min: 160.0,
+            max: 480.0,
+            step: 10.0,
+            integer: true,
+        };
+        assert_eq!(parse_number(" 240 ", &int_spec), Ok(240.0));
+        assert_eq!(
+            parse_number("240.5", &int_spec),
+            Err("Escribe un número entero".to_string())
+        );
+        assert_eq!(
+            parse_number("240,5", &int_spec),
+            Err("Escribe un número entero".to_string())
+        );
+        assert_eq!(
+            parse_number("100", &int_spec),
+            Err("Entre 160 y 480".to_string())
+        );
+        assert_eq!(
+            parse_number("500", &int_spec),
+            Err("Entre 160 y 480".to_string())
+        );
+    }
+
+    #[test]
+    fn step_number_avanza_y_limita_al_rango() {
+        let float_spec = NumberSpec {
+            get: |c| c.line_height,
+            min: -4.0,
+            max: 20.0,
+            step: 0.5,
+            integer: false,
+        };
+        assert_eq!(step_number(0.0, &float_spec, 1), 0.5);
+        assert_eq!(step_number(0.0, &float_spec, -1), -0.5);
+        assert_eq!(step_number(-0.5, &float_spec, 1), 0.0);
+        assert_eq!(step_number(-4.0, &float_spec, -1), -4.0);
+        assert_eq!(step_number(20.0, &float_spec, 1), 20.0);
+
+        let int_spec = NumberSpec {
+            get: |c| c.scrollback as f32,
+            min: 0.0,
+            max: 200_000.0,
+            step: 1000.0,
+            integer: true,
+        };
+        assert_eq!(step_number(10_000.0, &int_spec, 1), 11_000.0);
+        assert_eq!(step_number(500.0, &int_spec, -1), 0.0);
+        assert_eq!(step_number(199_500.0, &int_spec, 1), 200_000.0);
+    }
+
+    #[test]
+    fn number_value_elige_integer_o_float() {
+        let float_spec = NumberSpec {
+            get: |c| c.font_size,
+            min: 6.0,
+            max: 72.0,
+            step: 1.0,
+            integer: false,
+        };
+        assert_eq!(number_value(13.5, &float_spec), ConfigValue::Float(13.5));
+
+        let int_spec = NumberSpec {
+            get: |c| c.sidebar_width,
+            min: 160.0,
+            max: 480.0,
+            step: 10.0,
+            integer: true,
+        };
+        assert_eq!(number_value(240.0, &int_spec), ConfigValue::Integer(240));
+    }
+
+    #[test]
+    fn numeros_van_y_vuelven_y_respetan_limites_de_config_parse() {
         for s in &SETTINGS {
-            match s.control {
-                Control::Toggle { get, .. } => {
-                    for v in [true, false] {
-                        let nuevo = config::set_bool_in(Config::TEMPLATE, s.table, s.key, v)
-                            .unwrap_or_else(|e| panic!("set_bool falló para {} = {v}: {e}", s.key));
-                        let parsed = Config::parse(&nuevo).unwrap_or_else(|e| {
-                            panic!("Config::parse falló para {} = {v}: {e}", s.key)
-                        });
-                        assert_eq!(get(&parsed), v, "clave {} con valor {v}", s.key);
-                    }
-                }
+            let Control::Number(spec) = s.control else {
+                continue;
+            };
+            let mid = step_number(spec.min, &spec, 1);
+            for v in [spec.min, mid, spec.max] {
+                let cv = number_value(v, &spec);
+                let nuevo = config::set_value_in(Config::TEMPLATE, s.table, s.key, &cv)
+                    .unwrap_or_else(|e| panic!("set_value_in falló para {} = {v}: {e}", s.key));
+                let parsed = Config::parse(&nuevo)
+                    .unwrap_or_else(|e| panic!("Config::parse falló para {} = {v}: {e}", s.key));
+                assert_eq!((spec.get)(&parsed), v, "clave {} con valor {v}", s.key);
             }
+
+            if s.key != "scrollback" {
+                let under = number_value(spec.min - 1.0, &spec);
+                let nuevo = config::set_value_in(Config::TEMPLATE, s.table, s.key, &under)
+                    .unwrap_or_else(|e| panic!("set_value_in min-1 falló para {}: {e}", s.key));
+                let parsed = Config::parse(&nuevo)
+                    .unwrap_or_else(|e| panic!("Config::parse min-1 falló para {}: {e}", s.key));
+                assert_eq!((spec.get)(&parsed), spec.min, "clave {} con min - 1", s.key);
+            }
+
+            let over = number_value(spec.max + 1.0, &spec);
+            let nuevo = config::set_value_in(Config::TEMPLATE, s.table, s.key, &over)
+                .unwrap_or_else(|e| panic!("set_value_in max+1 falló para {}: {e}", s.key));
+            let parsed = Config::parse(&nuevo)
+                .unwrap_or_else(|e| panic!("Config::parse max+1 falló para {}: {e}", s.key));
+            assert_eq!((spec.get)(&parsed), spec.max, "clave {} con max + 1", s.key);
         }
     }
 
@@ -475,5 +1041,134 @@ mod tests {
             config_error_summary("no se pudo leer config.toml\ndetalle en segunda línea"),
             "no se pudo leer config.toml"
         );
+    }
+
+    #[test]
+    fn decide_edit_input_clasifica_teclas_en_edicion() {
+        let km = Keymap::new(&std::collections::BTreeMap::new());
+        assert_eq!(
+            decide_edit_input(0, Some("enter"), None, &km),
+            EditDecision::Commit
+        );
+        assert_eq!(
+            decide_edit_input(0, Some("escape"), None, &km),
+            EditDecision::Cancel
+        );
+        assert_eq!(
+            decide_edit_input(0, Some("tab"), Some("\t"), &km),
+            EditDecision::CommitAndFocus(1)
+        );
+        assert_eq!(
+            decide_edit_input(0, Some("down"), None, &km),
+            EditDecision::CommitAndFocus(1)
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_SHIFT, Some("tab"), None, &km),
+            EditDecision::CommitAndFocus(-1)
+        );
+        assert_eq!(
+            decide_edit_input(0, Some("up"), None, &km),
+            EditDecision::CommitAndFocus(-1)
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("up"), None, &km),
+            EditDecision::CommitAndSection(-1)
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("down"), None, &km),
+            EditDecision::CommitAndSection(1)
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some(","), None, &km),
+            EditDecision::CommitAndClose
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("q"), None, &km),
+            EditDecision::Quit
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("a"), None, &km),
+            EditDecision::TextAction(Action::SelectAll)
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("c"), None, &km),
+            EditDecision::TextAction(Action::Copy)
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("v"), None, &km),
+            EditDecision::TextAction(Action::Paste)
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("x"), None, &km),
+            EditDecision::Edit(EditKey::Cut)
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("left"), None, &km),
+            EditDecision::Edit(EditKey::Left { to_start: true })
+        );
+        assert_eq!(
+            decide_edit_input(0, Some("backspace"), None, &km),
+            EditDecision::Edit(EditKey::Backspace {
+                word: false,
+                to_start: false,
+            })
+        );
+        assert_eq!(
+            decide_edit_input(0, Some("5"), Some("5"), &km),
+            EditDecision::Edit(EditKey::Text("5".into()))
+        );
+        assert_eq!(
+            decide_edit_input(0, None, Some("."), &km),
+            EditDecision::Edit(EditKey::Text(".".into()))
+        );
+        assert_eq!(
+            decide_edit_input(keys::MOD_CMD, Some("t"), None, &km),
+            EditDecision::Ignore
+        );
+    }
+
+    #[test]
+    fn apply_edit_key_limpia_error_al_cambiar_y_corta() {
+        let mut edit = FieldEdit {
+            setting: 4,
+            line: LineEdit::new("999", 400),
+            error: Some("Entre 6 y 72".into()),
+        };
+        assert_eq!(
+            apply_edit_key(&mut edit, &EditKey::Left { to_start: false }),
+            (true, None)
+        );
+        assert!(edit.error.is_some());
+
+        assert_eq!(
+            apply_edit_key(&mut edit, &EditKey::Text("1".into())),
+            (true, None)
+        );
+        assert!(edit.error.is_none());
+        assert_eq!(edit.line.text(), "9919");
+
+        edit.error = Some("Entre 6 y 72".into());
+        assert_eq!(
+            apply_edit_key(&mut edit, &EditKey::Cut),
+            (true, Some("9919".into()))
+        );
+        assert!(edit.error.is_none());
+        assert_eq!(edit.line.text(), "");
+    }
+
+    #[test]
+    fn number_start_text_acepta_solo_digito_o_guion_sin_cmd_ctrl_alt() {
+        assert_eq!(number_start_text(0, Some("0")), Some("0"));
+        assert_eq!(number_start_text(0, Some("9")), Some("9"));
+        assert_eq!(number_start_text(0, Some("-")), Some("-"));
+        assert_eq!(number_start_text(keys::MOD_SHIFT, Some("5")), Some("5"));
+        assert_eq!(number_start_text(0, Some("a")), None);
+        assert_eq!(number_start_text(0, Some(".")), None);
+        assert_eq!(number_start_text(0, Some("12")), None);
+        assert_eq!(number_start_text(0, Some("")), None);
+        assert_eq!(number_start_text(0, None), None);
+        assert_eq!(number_start_text(keys::MOD_CMD, Some("-")), None);
+        assert_eq!(number_start_text(keys::MOD_CTRL, Some("1")), None);
+        assert_eq!(number_start_text(keys::MOD_ALT, Some("1")), None);
     }
 }

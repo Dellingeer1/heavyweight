@@ -70,6 +70,11 @@ pub enum Hit {
     SettingsCard,
     SettingsSection(Section),
     SettingsRow(usize),
+    SettingsStep {
+        setting: usize,
+        delta: i8,
+    },
+    SettingsField(usize),
     /// Botón "Abrir config.toml" del modal de configuración.
     SettingsOpenConfig,
     ShortcutsBackdrop,
@@ -154,6 +159,7 @@ impl Hit {
             | Hit::TaskModalToggle(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
+            Hit::SettingsStep { .. } | Hit::SettingsField(_) => 13,
             _ => 4,
         }
     }

@@ -30,7 +30,8 @@ impl App {
     /// la barra de búsqueda (si están los dos, manda el renombre). Mientras
     /// tanto ninguna tecla llega al pane.
     pub(crate) fn text_field_active(&self) -> bool {
-        self.task_modal.is_some()
+        self.settings.as_ref().is_some_and(|m| m.edit.is_some())
+            || self.task_modal.is_some()
             || self.note_editor.is_some()
             || self.tab_edit.is_some()
             || self.find.is_some()
@@ -47,6 +48,15 @@ impl App {
 
     /// Texto (IME, pegado o `vord type`) para el campo de texto activo.
     pub(crate) fn text_field_insert(&mut self, text: &str) {
+        if let Some(modal) = &mut self.settings {
+            if let Some(edit) = &mut modal.edit
+                && edit.line.insert(text)
+            {
+                edit.error = None;
+                self.needs_redraw = true;
+            }
+            return;
+        }
         if let Some(modal) = &mut self.task_modal {
             if modal.insert(text) {
                 self.needs_redraw = true;
@@ -69,6 +79,28 @@ impl App {
     /// Con la barra de búsqueda, ⌘C sin todo seleccionado copia la selección
     /// del pane.
     pub(crate) fn text_field_action(&mut self, a: Action) -> bool {
+        if let Some(edit) = self.settings.as_mut().and_then(|m| m.edit.as_mut()) {
+            match a {
+                Action::SelectAll => {
+                    edit.line.select_all();
+                    self.needs_redraw = true;
+                    return true;
+                }
+                Action::Copy => {
+                    if edit.line.is_all_selected() {
+                        macos::clipboard_set(edit.line.text());
+                    }
+                    return true;
+                }
+                Action::Paste => {
+                    if let Some(clip) = macos::clipboard_get() {
+                        self.text_field_insert(&clip);
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
+        }
         if let Some(modal) = &mut self.task_modal {
             match a {
                 Action::SelectAll => {
@@ -152,8 +184,12 @@ impl App {
     pub(crate) fn run_pending_input(&mut self, el: &ActiveEventLoop) {
         for input in std::mem::take(&mut self.pending_input) {
             if self.settings.is_some() {
-                if let PendingInput::Chord(c) = input {
-                    self.settings_chord(c.mods, Some(&c.key), el);
+                match input {
+                    PendingInput::Chord(c) => {
+                        let text = keys::chord_text(&c);
+                        self.settings_input(c.mods, Some(&c.key), text.as_deref(), el);
+                    }
+                    PendingInput::Text(t) => self.text_field_insert(&t),
                 }
                 continue;
             }
@@ -244,9 +280,10 @@ impl App {
         // Con el modal de configuración abierto, es el único destino del teclado.
         if self.settings.is_some() {
             if event.state == ElementState::Pressed {
-                self.settings_chord(
+                self.settings_input(
                     keys::mods_bits(self.modifiers),
                     keys::chord_key(&event).as_deref(),
+                    event.text.as_deref(),
                     el,
                 );
             }

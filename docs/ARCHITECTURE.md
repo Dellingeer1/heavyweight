@@ -142,11 +142,17 @@ un tema:
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
   `focus`, `scroll`, `max_scroll`, `reveal` y `error`, más `App::settings_section`
   para conservar la última sección), secciones `Section` (`Agentes`, `Tareas`,
-  `Apariencia`, `Avisos`, `General`), tabla `SETTINGS` de los 10 interruptores
-  (`Setting` y `Control`, incluidos `[tasks] allow_task_commands` y
-  `[tasks] worktree`), `section_items`, `config_error_summary`, guardado atómico
-  en `config.toml` con `config::set_bool_in` y navegación por teclado
-  (`settings_chord`; con el modal abierto ninguna tecla llega al pane).
+  `Apariencia`, `Avisos`, `General`), tabla `SETTINGS` de las 15 opciones —10
+  interruptores y 5 números— (`Setting`, `Control::Toggle` y `Control::Number`
+  con `NumberSpec`, incluidos `[tasks] allow_task_commands` y
+  `[tasks] worktree`), campo en edición (`FieldEdit`, sobre `LineEdit`),
+  `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
+  `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
+  aplica con `App::apply_config`, que comparte con `reload_config` para rehacer
+  solo lo que cambió) y navegación por teclado (`settings_input`, que recibe
+  también el texto de la tecla y, con un campo en edición, decide mediante
+  `decide_edit_input`; con el modal abierto ninguna tecla llega al pane). Los
+  altos del modal crecen con `ui_font_size` (`ui_factor` en `view/settings.rs`).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -197,8 +203,9 @@ un tema:
   task_new_tab_tooltip, task_status_badge, task_row_status, wrap_words}`,
   `view/titles`, `view/find_bar::{bar_rect, covered_cells}`, `find`, las reglas
   de `find_bar` (`should_close`, `status_text`, `step_index`), `settings`
-  (`step_focus`, `Section`, `Setting`, `Control`, `SETTINGS`, `section_items` y
-  `config_error_summary`), `task_list`
+  (`step_focus`, `Section`, `Setting`, `Control`, `SETTINGS`, `section_items`,
+  `config_error_summary`, `format_number`, `parse_number` y `step_number`),
+  `task_list`
   (`TaskListState` con `ListScope`, `visible_rows`, `first_visible_row`,
   `request_delete`, `request_close`, `refresh_missing_worktrees` y
   `sync_context`, `session_task_groups`, `decide_launch`,
@@ -216,8 +223,8 @@ un tema:
   (`TaskModal`, `ModalFocus`, `ModalOutcome` y `TASK_MODAL_KEYS`), `text_area`
   (`TextArea`, `AreaKey`, `AreaOutcome`), `nav` (`nav_step`, `nav_token`,
   `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`), `view/settings`
-  (`layout_rows`, función pura del dibujo) y `view/shortcuts` (`columns_for`,
-  `distribute`).
+  (`layout_rows` y `ui_factor`, funciones puras del dibujo) y `view/shortcuts`
+  (`columns_for`, `distribute`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
 `App::open_folders` actualiza antes los directorios reales de los panes vivos

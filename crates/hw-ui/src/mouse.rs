@@ -437,27 +437,73 @@ impl App {
         let (x, y) = self.mouse;
         if self.settings.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
-                match self.hit_at(x, y) {
-                    Some(Hit::SettingsSection(section)) => {
-                        self.select_settings_section(section);
-                    }
-                    Some(Hit::SettingsRow(i)) => {
+                let hit = self.hit_at(x, y);
+                let editing = self
+                    .settings
+                    .as_ref()
+                    .and_then(|m| m.edit.as_ref().map(|e| e.setting));
+                match hit {
+                    Some(Hit::SettingsField(i)) => {
+                        if editing == Some(i) {
+                            return;
+                        }
+                        if editing.is_some() && !self.commit_settings_edit() {
+                            return;
+                        }
                         if let Some(m) = &mut self.settings
                             && let Some(pos) =
                                 section_items(m.section).iter().position(|&idx| idx == i)
                         {
                             m.focus = pos;
+                            self.needs_redraw = true;
                         }
-                        self.activate_setting(i);
+                        self.start_settings_edit(i, None);
                     }
-                    Some(Hit::SettingsOpenConfig) => {
-                        if let Some(m) = &mut self.settings {
-                            m.focus = section_items(m.section).len();
+                    Some(
+                        Hit::SettingsSection(_)
+                        | Hit::SettingsRow(_)
+                        | Hit::SettingsStep { .. }
+                        | Hit::SettingsOpenConfig
+                        | Hit::SettingsCard,
+                    ) => {
+                        if editing.is_some() && !self.commit_settings_edit() {
+                            return;
                         }
-                        self.needs_redraw = true;
-                        self.action(Action::OpenConfig, el);
+                        match hit {
+                            Some(Hit::SettingsSection(section)) => {
+                                self.select_settings_section(section);
+                            }
+                            Some(Hit::SettingsRow(i)) => {
+                                if let Some(m) = &mut self.settings
+                                    && let Some(pos) =
+                                        section_items(m.section).iter().position(|&idx| idx == i)
+                                {
+                                    m.focus = pos;
+                                    self.needs_redraw = true;
+                                }
+                                self.activate_setting(i);
+                            }
+                            Some(Hit::SettingsStep { setting, delta }) => {
+                                if let Some(m) = &mut self.settings
+                                    && let Some(pos) = section_items(m.section)
+                                        .iter()
+                                        .position(|&idx| idx == setting)
+                                {
+                                    m.focus = pos;
+                                    self.needs_redraw = true;
+                                }
+                                self.step_setting(setting, delta);
+                            }
+                            Some(Hit::SettingsOpenConfig) => {
+                                if let Some(m) = &mut self.settings {
+                                    m.focus = section_items(m.section).len();
+                                }
+                                self.needs_redraw = true;
+                                self.action(Action::OpenConfig, el);
+                            }
+                            _ => {}
+                        }
                     }
-                    Some(Hit::SettingsCard) => {}
                     _ => self.close_settings(),
                 }
             }
@@ -786,6 +832,8 @@ impl App {
                 | Hit::SettingsCard
                 | Hit::SettingsSection(_)
                 | Hit::SettingsRow(_)
+                | Hit::SettingsStep { .. }
+                | Hit::SettingsField(_)
                 | Hit::SettingsOpenConfig
                 | Hit::ShortcutsBackdrop
                 | Hit::ShortcutsCard
