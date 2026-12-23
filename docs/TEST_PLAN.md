@@ -3944,8 +3944,9 @@ q7() {
 q7 antigravity; q7 claude
 ```
 PASS con `antigravity`: `working`, `blocked` con el cuadro, `working` al borrarlo,
-`idle` con el turno cancelado y `working` con el hook siguiente. Con `claude` las
-mismas pantallas no cambian nada: siempre `working`.
+`idle` con el turno cancelado (`listo` si la tab no está a la vista) y `working`
+con el hook siguiente. Con `claude` las mismas pantallas no cambian nada: siempre
+`working`.
 
 ### Q8 Agentes reales
 Con el agente real en el `PATH`, un modelo económico y los hooks declarados solo
