@@ -7,7 +7,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
-use hw_core::{PaneId, Rect, SplitDir, WorkspaceId};
+use hw_core::{PaneId, Rect, SplitDir, TaskId, WorkspaceId};
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::event_loop::ActiveEventLoop;
@@ -60,6 +60,18 @@ fn select_scroll_speed(overflow_pt: f32) -> f32 {
 }
 
 impl App {
+    pub(crate) fn open_conversation(&mut self, id: TaskId, index: usize) -> bool {
+        let Some((agent, session)) = self
+            .session
+            .task(id)
+            .and_then(|t| t.recent_conversations().get(index).copied())
+            .map(|c| (c.agent.clone(), c.session.clone()))
+        else {
+            return false;
+        };
+        self.resume_conversation(id, &agent, &session)
+    }
+
     pub(crate) fn is_pressing(&self) -> bool {
         self.press.is_some()
     }
@@ -693,6 +705,9 @@ impl App {
             }
             Some(Hit::TaskOpenAgent(id)) => {
                 self.open_task_agent(id);
+            }
+            Some(Hit::TaskConversation { id, index }) => {
+                self.open_conversation(id, index);
             }
             Some(Hit::TaskFinish(id)) => self.request_finish_task(id, REPEAT_CLICK),
             Some(Hit::TaskOpenPr(id)) => self.open_task_pr(id),

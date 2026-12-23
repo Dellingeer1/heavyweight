@@ -102,6 +102,10 @@ pub enum Hit {
     },
     TaskRelaunch(TaskId),
     TaskOpenAgent(TaskId),
+    TaskConversation {
+        id: TaskId,
+        index: usize,
+    },
     TaskFinish(TaskId),
     TaskOpenPr(TaskId),
     TaskOpenLink(TaskId),

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hw_core::config::Config;
+use hw_core::resume::ResumeInfo;
 use hw_core::{
     LaunchArgs, LaunchSpec, LaunchSpecs, PaneId, Profile, TaskId, TaskStatus, WorkspaceId,
     WorkspaceView, git, paths,
@@ -265,7 +266,10 @@ pub(crate) fn prepare_permissions(
 
 pub(crate) fn resolve_profile(cfg: &Config, specs: &LaunchSpecs, chosen: Option<&str>) -> Profile {
     let name = cfg.task_profile_name(chosen);
-    let mut profile = cfg.profile(&name).unwrap_or_default();
+    split_profile(cfg.profile(&name).unwrap_or_default(), specs)
+}
+
+pub(crate) fn split_profile(mut profile: Profile, specs: &LaunchSpecs) -> Profile {
     if profile.model.is_empty()
         && profile.effort.is_empty()
         && !profile.args.is_empty()
@@ -305,6 +309,7 @@ pub(crate) struct Launches {
     resolving_path: bool,
     waiting_path: Vec<TaskId>,
     pending_first: HashMap<PaneId, String>,
+    resuming: HashMap<PaneId, ResumeInfo>,
 }
 
 impl Launches {
@@ -321,6 +326,31 @@ impl Launches {
             Some(path) => path.clone(),
             None => fallback_path(std::env::var("PATH").ok().as_deref()),
         }
+    }
+
+    pub(crate) fn set_resuming(&mut self, pane: PaneId, info: ResumeInfo) {
+        self.resuming.insert(pane, info);
+    }
+
+    pub(crate) fn is_resuming(&self, pane: PaneId, agent: &str, session: &str) -> bool {
+        self.resuming
+            .get(&pane)
+            .is_some_and(|r| r.agent == agent && r.session == session)
+    }
+
+    pub(crate) fn take_resuming(&mut self, pane: PaneId, agent: &str) -> Option<ResumeInfo> {
+        if self.resuming.get(&pane)?.agent != agent {
+            return None;
+        }
+        self.resuming.remove(&pane)
+    }
+
+    pub(crate) fn forget_resuming(&mut self, pane: PaneId) {
+        self.resuming.remove(&pane);
+    }
+
+    pub(crate) fn has_first_command(&self, pane: PaneId) -> bool {
+        self.pending_first.contains_key(&pane)
     }
 
     pub(crate) fn set_first_command(&mut self, pane: PaneId, command: String) {
@@ -1270,6 +1300,26 @@ mod tests {
             Some("claude --resume uuid".into())
         );
         assert_eq!(launches.take_first_command(PaneId(99), None), None);
+    }
+
+    #[test]
+    fn take_resuming_entrega_la_conversacion_solo_al_agente_que_se_retoma() {
+        let mut launches = Launches::default();
+        let pane = PaneId(7);
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let info = ResumeInfo::new("claude", id, PathBuf::from("/tmp/a")).unwrap();
+        launches.set_resuming(pane, info.clone());
+
+        assert!(launches.is_resuming(pane, "claude", id));
+        assert!(!launches.is_resuming(pane, "codex", id));
+        assert!(!launches.is_resuming(PaneId(8), "claude", id));
+        assert_eq!(launches.take_resuming(pane, "codex"), None);
+        assert_eq!(launches.take_resuming(pane, "claude"), Some(info.clone()));
+        assert_eq!(launches.take_resuming(pane, "claude"), None);
+
+        launches.set_resuming(pane, info);
+        launches.forget_resuming(pane);
+        assert!(!launches.is_resuming(pane, "claude", id));
     }
 
     #[test]

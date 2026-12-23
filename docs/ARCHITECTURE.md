@@ -1041,6 +1041,18 @@ reconoce por agente y sesión, y hay un tope de 50 (`MAX_CONVERSATIONS`): al
 pasarlo sale la que lleva más tiempo sin usarse. No se escribe en cada cambio de
 estado, solo cuando llega una sesión o el agente termina.
 
+La ficha las lista (`draw_task_detail`, `Hit::TaskConversation`) y
+`App::resume_conversation` (`hw-ui/src/conversations.rs`) las retoma: si un pane
+de la tarea ya la tiene, lo enfoca (`conversation_pane`); si no, abre una tab en
+su carpeta con `LaunchSpec::resume_command` como primer comando. Entre el
+lanzamiento y la detección del agente, `Launches::resuming` recuerda qué
+conversación retoma cada pane, también al abrir la app: así un segundo clic no
+la abre dos veces, y al aparecer el agente pasa a `resume` aunque sus hooks no
+avisen hasta el primer mensaje. Si el agente no arranca, no se guarda. El perfil
+sale de `conversation_profile`: el guardado si todavía existe y es del mismo
+agente, si no el de la tarea, y si tampoco, solo el agente. Al abrir la app, los
+panes de una tarea usan la misma regla.
+
 Migración desde Vord (y GerTerm): en el primer arranque, antes de abrir el
 log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o
 `~/.config/gerterm`), `paths::migrate_from` copia `config.toml`,

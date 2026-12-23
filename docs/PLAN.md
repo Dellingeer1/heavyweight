@@ -205,7 +205,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 
 - [x] **E4.5** Antigravity CLI: lanzar con las instrucciones al inicio del prompt, permisos de `hw task`, retomar, y el ID de la conversación desde sus hooks
 - [x] **E4.6** La tarea guarda sus conversaciones (agente, ID, carpeta y fecha), aunque se cierre el pane o termine el agente
-- [ ] **E4.7** Las conversaciones se ven en la ficha de la tarea y se retoman en una tab nueva
+- [x] **E4.7** Las conversaciones se ven en la ficha de la tarea y se retoman en una tab nueva
 
 **Tarea 4 · Los demás agentes y cierre**
 
@@ -713,6 +713,10 @@ después en su tema:
   permiso o de un turno cancelado (`prompts` e `interrupted` en el manifest).
   *Por qué:* Antigravity y Codex se quedaban en `working` sin nada en marcha, y
   los comentarios del visor esperaban para siempre.
+- **«Iniciar agente» sigue empezando una conversación nueva;** las anteriores se
+  retoman desde la ficha, en una tab nueva y con el perfil con que se usaron.
+  *Por qué:* retomar sola la última sorprende a quien quiere empezar de cero, y
+  sin su perfil la conversación cambiaría de modelo.
 - **Pi se acepta en las tareas,** al final de la épica y con un aviso al
   elegirlo en un perfil.
   *Por qué:* no pide permiso antes de cada acción; la persona lo decide
@@ -734,6 +738,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
 - Vista kanban como otra forma de la lista de tareas.
 - Worktrees: copiar archivos ignorados elegidos (`.env`), mostrar su uso de disco, limpiar huérfanos y evitar aceptar la confianza de carpeta de Claude Code en cada uno.
 - Correr comandos del proyecto (por ejemplo, levantar la app) desde la paleta.
+- Mostrar el título de cada conversación en la ficha de la tarea: hoy se distinguen por agente, perfil y antigüedad (E4.7).
 - Uso de tokens o costo por tarea, si los agentes lo exponen (capa 8).
 - Modelos locales como agente de una tarea (vía OpenCode o Pi).
 - Varias ventanas.

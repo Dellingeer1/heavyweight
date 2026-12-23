@@ -6,6 +6,7 @@
 mod actions;
 mod app;
 mod close_guard;
+mod conversations;
 mod find;
 mod find_bar;
 mod ipc;

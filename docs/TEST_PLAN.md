@@ -3145,24 +3145,14 @@ $H cli key a; sleep 4
 $H snapshot o4-iniciar-agente
 $H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"], p.get("task")) for p in json.load(sys.stdin)["panes"] if p.get("task")=="Saludo O1"])'
 ```
-**Nota de implementación actual:** al cerrar la tab (`remove_pane` en
-`crates/hw-core/src/model.rs`), se descarta el `PaneMeta.resume` de ese pane, y
-«Iniciar agente» (`App::open_task_agent` en `crates/hw-ui/src/task_launch.rs`)
-abre una sesión nueva de `claude` con `--allowedTools` y
-`--append-system-prompt`, **sin `--resume`** (guardar el `session_id` en cada
-tarea corresponde a la épica E4 de [PLAN.md](PLAN.md)). Hoy el comando
-`claude --resume <uuid>` (`LaunchSpec::resume_command`) solo se ejecuta al
-reabrir Heavyweight con `resume_agents = true` y `--keep-session` cuando la tab
-seguía abierta y los hooks reportaron la sesión.
+**Nota:** «Iniciar agente» abre una conversación nueva a propósito. La anterior
+queda en la ficha de la tarea (E4.7) y se retoma con un clic. Como O0 no instala
+los hooks (editarían `~/.claude`), aquí Claude no reporta su sesión: retomarla
+desde la ficha se prueba en Q5 y Q8.
 
-PASS (comportamiento actual) / **BLOCKED** (reanudación automática tras `cmd+w`):
-al cerrar con `cmd+w` aparece la vista sin tabs (`o4-sin-tabs`) con «Iniciar
-agente», y `a` abre una tab nueva de Claude en el worktree de «Saludo O1». La
-comprobación de que la conversación anterior aparezca automáticamente vía
-`--resume` al pulsar `a` queda **BLOCKED** hasta que se guarde el `session_id`
-en la tarea (E4); mientras tanto, puede verificarse por separado reanudando una
-sesión con `claude --resume <id>` en una terminal nueva (`cmd+t`) o con
-`resume_agents = true` y reinicio `--keep-session` sin cerrar la tab.
+PASS: al cerrar con `cmd+w` aparece la vista sin tabs (`o4-sin-tabs`) con
+«Iniciar agente», y `a` abre una tab nueva de Claude en el worktree de «Saludo
+O1».
 
 ### O5 Descripción del modal
 Respalda el portapapeles según el §0, pega una descripción de varias líneas en el

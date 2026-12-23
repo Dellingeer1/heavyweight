@@ -578,6 +578,21 @@ permiso para esos comandos, pon `[tasks] allow_task_commands = false`. Aprobar
 el PR, quitar el borrador y mergear siguen siendo acciones tuyas (desde la app
 con `M` o en GitHub).
 
+### Conversaciones
+
+La ficha de la tarea (`⌘I`) lista las conversaciones que tuvieron sus agentes,
+de la más reciente a la más antigua, con el agente, el perfil y cuánto hace que
+se usaron. Siguen ahí aunque cierres la tab o el agente termine.
+
+Un clic retoma la conversación en una tab nueva de la tarea, en su misma carpeta
+y con el perfil con que se usó. Si ya está abierta (`abierta`), te lleva a su
+tab. Se ven las 5 más recientes y se guardan hasta 50 por tarea; en una tarea
+terminada quedan solo como registro.
+
+Hacen falta los hooks del agente, que son los que dicen qué conversación tiene
+abierta (`hw integration install claude|agy`). `Iniciar agente` sigue empezando
+una conversación nueva.
+
 ### Delegar en otros agentes
 
 Un agente puede crear y seguir tareas desde su terminal en el proyecto de su
@@ -651,6 +666,8 @@ agente a crear y lanzar otros agentes por su cuenta.
 
 - Cada worktree es una copia del árbol de trabajo (en proyectos Rust, también su
   `target/`): termina las tareas acabadas para liberar disco.
+- Cada tarea recuerda sus conversaciones: ver
+  [Conversaciones](#conversaciones).
 - Las tareas se guardan en `~/.config/heavyweight/tasks.json`. Si ese archivo no se
   puede leer, se renombra a `tasks.json.bad` y la app arranca sin tareas.
 - Si la carpeta de un worktree ya no existe, la fila queda marcada como

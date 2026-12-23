@@ -287,6 +287,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                         Hit::TaskLaunch { .. }
                             | Hit::TaskRelaunch(_)
                             | Hit::TaskOpenAgent(_)
+                            | Hit::TaskConversation { .. }
                             | Hit::TaskReview(_)
                             | Hit::TaskMerge(_)
                             | Hit::TaskOpenPr(_)
@@ -553,6 +554,9 @@ impl App {
             Hit::TaskOpenAgent(id) => {
                 self.open_task_agent(id);
             }
+            Hit::TaskConversation { id, index } => {
+                self.open_conversation(id, index);
+            }
             Hit::TaskFinish(id) => self.request_finish_task(id, REPEAT_CLICK),
             Hit::TaskOpenPr(id) => self.open_task_pr(id),
             Hit::TaskOpenLink(id) => self.open_task_link(id),
@@ -753,6 +757,14 @@ mod tests {
             hb(Hit::TaskRelaunch(TaskId(2))),
             hb(Hit::TaskOpenAgent(TaskId(2))),
             hb(Hit::TaskOpenAgent(TaskId(2))),
+            hb(Hit::TaskConversation {
+                id: TaskId(2),
+                index: 0,
+            }),
+            hb(Hit::TaskConversation {
+                id: TaskId(2),
+                index: 0,
+            }),
             hb(Hit::TaskReview(TaskId(2))),
             hb(Hit::TaskReview(TaskId(2))),
             hb(Hit::TaskMerge(TaskId(2))),
@@ -783,6 +795,10 @@ mod tests {
                 },
                 Hit::TaskRelaunch(TaskId(2)),
                 Hit::TaskOpenAgent(TaskId(2)),
+                Hit::TaskConversation {
+                    id: TaskId(2),
+                    index: 0,
+                },
                 Hit::TaskReview(TaskId(2)),
                 Hit::TaskMerge(TaskId(2)),
                 Hit::BackToList,

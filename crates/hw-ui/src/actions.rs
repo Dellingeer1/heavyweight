@@ -504,6 +504,7 @@ impl App {
     pub(crate) fn kill_pane(&mut self, p: PaneId) {
         self.reactor.kill(p);
         self.panes.remove(&p);
+        self.launches.forget_resuming(p);
         self.session.remove_pane(p);
     }
 
