@@ -3151,7 +3151,7 @@ $H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"], p["cwd"
 abre una sesión nueva de `claude` con `--allowedTools` y
 `--append-system-prompt`, **sin `--resume`** (guardar el `session_id` en cada
 tarea corresponde a la épica E4 de [PLAN.md](PLAN.md)). Hoy el comando
-`claude --resume <uuid>` (`hw_core::resume::command`) solo se ejecuta al
+`claude --resume <uuid>` (`LaunchSpec::resume_command`) solo se ejecuta al
 reabrir Heavyweight con `resume_agents = true` y `--keep-session` cuando la tab
 seguía abierta y los hooks reportaron la sesión.
 

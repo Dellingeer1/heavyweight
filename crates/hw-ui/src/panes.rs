@@ -109,11 +109,9 @@ impl App {
             let fallback = meta.cwd.clone();
             self.schedule_save();
             if r.cwd.is_dir()
-                && let Some(cmd) = hw_core::resume::command(
-                    &r,
-                    resume_instructions,
-                    git::task_allowed_tools(allow_task_commands),
-                )
+                && let Some(cmd) = self.launch_specs.get(&r.agent).and_then(|spec| {
+                    spec.resume_command(&r.session, resume_instructions, allow_task_commands)
+                })
             {
                 (r.cwd, Some(cmd))
             } else {
@@ -347,6 +345,13 @@ impl App {
     }
 
     fn record_resume(&mut self, pane: PaneId, session: hw_term::AgentSession) {
+        if !self
+            .launch_specs
+            .get(&session.kind)
+            .is_some_and(hw_core::LaunchSpec::can_resume)
+        {
+            return;
+        }
         let Some(meta) = self.session.pane_meta_mut(pane) else {
             return;
         };

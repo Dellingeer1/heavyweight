@@ -16,3 +16,17 @@ blocked = [
   '(?i)yes, i trust this folder',
   '(?im)^\s*enter to confirm\s*·\s*esc to ',
 ]
+
+[launch]
+command = "claude"
+allow = [
+  "--allowedTools",
+  "Bash(hw task pr:*)",
+  "Bash(hw task done:*)",
+  "Bash(hw task list:*)",
+  "Bash(hw task show:*)",
+  "Bash(hw task wait:*)",
+]
+instructions = ["--append-system-prompt", "{instructions}"]
+prompt = ["{prompt}"]
+resume = ["--resume", "{session}"]

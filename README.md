@@ -457,10 +457,11 @@ Si la tarea no usa worktree, se omiten los pasos 1 y 2: no ejecuta `git` ni crea
 rama, funciona aunque el proyecto no sea un repo y abre el agente directo en la
 carpeta del proyecto (con la rama que esté puesta).
 
-Con `agent` distinto de `claude`, la terminal principal es un shell normal y
-avisa `Agente no soportado: <valor>`. En una tarea pendiente, `a` lanza la tarea
-sin prompt; en una tarea lanzada sin tabs, `a` abre el agente en la carpeta de
-la tarea sin prompt.
+Si `[tasks] agent` apunta a un agente sin tabla `[launch]` en su manifest (de
+los incluidos, solo `claude` la trae; puedes definir `[launch]` en un manifest
+propio), la terminal principal es un shell normal y avisa `Agente no soportado:
+<valor>`. En una tarea pendiente, `a` lanza la tarea sin prompt; en una tarea
+lanzada sin tabs, `a` abre el agente en la carpeta de la tarea sin prompt.
 
 ### Ver los cambios y comentar
 
@@ -735,10 +736,12 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
 - `[tasks]`: worktrees y agente de las tareas (ver [Tareas](#tareas)).
   - `worktree = true`: valor inicial del interruptor «Crear worktree» al crear
     una tarea (también editable desde `⌘,` como «Worktree en tareas nuevas»).
-  - `agent = "claude"`: agente de la terminal principal de cada tarea. Solo
-    `claude` está soportado; con otro valor la terminal es un shell normal y se avisa.
+  - `agent = "claude"`: agente de la terminal principal de cada tarea. Hace
+    falta un manifest con tabla `[launch]` (de los incluidos, solo `claude` la
+    trae; también sirve un manifest propio con `[launch]`). Con otro valor la
+    terminal es un shell normal y se avisa.
   - `agent_args = "--model opus"`: flags que se agregan tal cual al comando
-    `claude`, sin escapar.
+    del agente, sin escapar.
   - `worktrees_dir = "~/heavyweight-worktrees"`: carpeta de los worktrees, que
     quedan en `<worktrees_dir>/<proyecto>/<nombre>`. `~` se expande.
   - `base = "origin/main"`: rama base del worktree; si tiene la forma
@@ -762,7 +765,25 @@ atajos de Heavyweight (`go_back` y `go_forward`), ya no llegan al programa; para
 devolverlas pon `"cmd+left" = "none"` y `"cmd+right" = "none"` en `[keys]`.
 
 Los manifests propios de agentes van en `~/.config/heavyweight/agents/<agente>.toml`
-y tienen prioridad sobre los incluidos.
+y tienen prioridad sobre los incluidos; si editas o agregas uno, hace falta
+reiniciar Heavyweight. Un manifest propio con tabla `[launch]` permite usar en
+`[tasks] agent` un agente que Heavyweight no incluye (si comparte `name` con un
+manifest incluido y omite `[launch]`, hereda el `[launch]` del incluido):
+
+```toml
+name = "mi-agente"
+process = ["mi-agente"]
+
+[launch]
+command = "mi-agente"
+prompt = ["{prompt}"]
+resume = ["--resume", "{session}"]
+```
+
+En `[launch]`, `command` y `prompt` son obligatorios; `allow`, `instructions` y
+`resume` son opcionales (sin `instructions` no recibe las instrucciones para
+`hw task pr` y `hw task done`, y sin `resume` no se reanuda su conversación; un
+`[launch]` inválido descarta el manifest con un `WARN` en el log).
 
 ## CLI e IPC
 

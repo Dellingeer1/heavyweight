@@ -8,6 +8,7 @@ pub mod diff;
 pub mod env;
 pub mod git;
 pub mod ipc;
+pub mod launch;
 pub mod layout;
 pub mod model;
 pub mod note;
@@ -20,6 +21,7 @@ pub mod theme;
 pub mod update;
 
 pub use agent::{AgentState, AgentStatus};
+pub use launch::{LaunchSpec, LaunchSpecs};
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
 pub use model::{
     PaneCtx, PaneId, PaneLoc, PaneMeta, Session, Tab, TabId, Workspace, WorkspaceId, project_name,

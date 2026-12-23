@@ -1,7 +1,7 @@
 # Plan maestro de Heavyweight
 
 Estado (2026-12-22): plan y diseños de E2, E3 y E4 acordados en conversación.
-**Siguiente: E4.1**.
+**Siguiente: E4.2**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -193,7 +193,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 
 **Tarea 1 · Diseño y adaptador**
 
-- [ ] **E4.1** Adaptador de agente como datos: sección `[launch]` en el manifest con el comando, los permisos de `hw task`, las instrucciones, el prompt y la reanudación. Claude Code pasa a usarla y su comando queda idéntico; los demás agentes siguen abriendo un shell hasta su pieza
+- [x] **E4.1** Adaptador de agente como datos: sección `[launch]` en el manifest con el comando, los permisos de `hw task`, las instrucciones, el prompt y la reanudación. Claude Code pasa a usarla y su comando queda idéntico; los demás agentes siguen abriendo un shell hasta su pieza
 
 **Tarea 2 · Perfiles**
 

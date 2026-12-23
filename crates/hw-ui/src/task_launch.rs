@@ -365,6 +365,17 @@ impl App {
         true
     }
 
+    fn task_agent_command(&self, id: TaskId, prompt: Option<&str>) -> Option<String> {
+        let spec = self.launch_specs.get(&self.config.tasks.agent)?;
+        let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
+        Some(spec.start_command(
+            &self.config.tasks.agent_args,
+            Some(git::task_instructions(use_worktree)),
+            self.config.tasks.allow_task_commands,
+            prompt,
+        ))
+    }
+
     pub(crate) fn open_task_agent(&mut self, id: TaskId) -> bool {
         let workdir = match self.task_active_workdir(id) {
             Ok(dir) => dir,
@@ -376,14 +387,7 @@ impl App {
         let Some(pane) = self.session.add_task_tab(id, workdir) else {
             return false;
         };
-        let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
-        match git::agent_command(
-            &self.config.tasks.agent,
-            &self.config.tasks.agent_args,
-            Some(git::task_instructions(use_worktree)),
-            git::task_allowed_tools(self.config.tasks.allow_task_commands),
-            None,
-        ) {
+        match self.task_agent_command(id, None) {
             Some(cmd) => self.launches.set_first_command(pane, cmd),
             None => self.toast(format!("Agente no soportado: {}", self.config.tasks.agent)),
         }
@@ -628,19 +632,9 @@ impl App {
             self.needs_redraw = true;
             return;
         };
-        let (use_worktree, by_agent) = self
-            .session
-            .task(task_id)
-            .map(|t| (t.use_worktree, t.by_agent))
-            .unwrap_or((true, false));
+        let by_agent = self.session.task(task_id).is_some_and(|t| t.by_agent);
         let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
-        let unsupported_agent = match git::agent_command(
-            &self.config.tasks.agent,
-            &self.config.tasks.agent_args,
-            Some(git::task_instructions(use_worktree)),
-            git::task_allowed_tools(self.config.tasks.allow_task_commands),
-            prompt.as_deref(),
-        ) {
+        let unsupported_agent = match self.task_agent_command(task_id, prompt.as_deref()) {
             Some(cmd) => {
                 self.launches.pending_first.insert(pane, cmd);
                 false
@@ -688,14 +682,7 @@ impl App {
                 self.needs_redraw = true;
                 return;
             };
-            let use_worktree = self.session.task(task_id).is_none_or(|t| t.use_worktree);
-            let unsupported = match git::agent_command(
-                &self.config.tasks.agent,
-                &self.config.tasks.agent_args,
-                Some(git::task_instructions(use_worktree)),
-                git::task_allowed_tools(self.config.tasks.allow_task_commands),
-                None,
-            ) {
+            let unsupported = match self.task_agent_command(task_id, None) {
                 Some(cmd) => {
                     self.launches.pending_first.insert(pane, cmd);
                     false

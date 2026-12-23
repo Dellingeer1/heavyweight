@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use hw_core::AgentState;
+use hw_core::{AgentState, LaunchSpec, LaunchSpecs};
 use regex_lite::Regex;
 use serde::Deserialize;
 
@@ -23,6 +23,8 @@ struct RawManifest {
     blocked: Vec<String>,
     #[serde(default = "default_lines")]
     lines: usize,
+    #[serde(default)]
+    launch: Option<LaunchSpec>,
 }
 
 fn default_lines() -> usize {
@@ -37,11 +39,15 @@ pub struct Manifest {
     working: Vec<Regex>,
     blocked: Vec<Regex>,
     pub lines: usize,
+    pub launch: Option<LaunchSpec>,
 }
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, String> {
         let raw: RawManifest = toml::from_str(text).map_err(|e| e.to_string())?;
+        if let Some(launch) = &raw.launch {
+            launch.validate()?;
+        }
         let compile = |v: &[String]| -> Result<Vec<Regex>, String> {
             v.iter()
                 .map(|r| Regex::new(r).map_err(|e| format!("regex {r:?}: {e}")))
@@ -54,6 +60,7 @@ impl Manifest {
             process: raw.process,
             args: raw.args,
             lines: raw.lines.clamp(1, 200),
+            launch: raw.launch,
         })
     }
 
@@ -180,8 +187,15 @@ impl Registry {
         }
         for text in BUNDLED {
             match Manifest::parse(text) {
-                Ok(m) if !manifests.iter().any(|u| u.name == m.name) => manifests.push(m),
-                Ok(_) => {}
+                Ok(m) => {
+                    if let Some(user) = manifests.iter_mut().find(|u| u.name == m.name) {
+                        if user.launch.is_none() {
+                            user.launch = m.launch;
+                        }
+                    } else {
+                        manifests.push(m);
+                    }
+                }
                 Err(err) => log::error!("manifest incluido inválido: {err}"),
             }
         }
@@ -190,6 +204,13 @@ impl Registry {
 
     pub fn bundled() -> Self {
         Self::load(Path::new("/nonexistent"))
+    }
+
+    pub fn launch_specs(&self) -> LaunchSpecs {
+        self.manifests
+            .iter()
+            .filter_map(|m| Some((m.name.clone(), m.launch.clone()?)))
+            .collect()
     }
 
     pub fn by_name(&self, name: &str) -> Option<&Manifest> {
@@ -359,5 +380,133 @@ mod tests {
             ]
         ));
         assert!(!agy.matches("/bin/zsh", &["-zsh".into()]));
+    }
+
+    struct CarpetaTemporal(std::path::PathBuf);
+
+    impl CarpetaTemporal {
+        fn nueva(etiqueta: &str) -> Self {
+            let ruta = std::env::temp_dir()
+                .join(format!("hw-term-agents-{}-{etiqueta}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&ruta);
+            std::fs::create_dir_all(&ruta).unwrap();
+            Self(ruta)
+        }
+
+        fn escribir(&self, nombre: &str, contenido: &str) {
+            std::fs::write(self.0.join(nombre), contenido).unwrap();
+        }
+    }
+
+    impl Drop for CarpetaTemporal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn launch_specs_incluidos_solo_contiene_claude() {
+        let specs = Registry::bundled().launch_specs();
+        let claves: Vec<&str> = specs.keys().map(String::as_str).collect();
+        assert_eq!(claves, vec!["claude"]);
+    }
+
+    #[test]
+    fn launch_de_claude_arma_comandos_y_no_permite_task_new() {
+        let specs = Registry::bundled().launch_specs();
+        let claude = specs.get("claude").unwrap();
+
+        assert_eq!(
+            claude.start_command("--model opus", Some("Regla"), true, Some("Arreglar bug")),
+            "claude --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' 'Bash(hw task list:*)' 'Bash(hw task show:*)' 'Bash(hw task wait:*)' --append-system-prompt 'Regla' --model opus 'Arreglar bug'"
+        );
+        assert_eq!(
+            claude
+                .resume_command("550e8400-e29b-41d4-a716-446655440000", Some("Regla"), true)
+                .as_deref(),
+            Some(
+                "claude --resume 550e8400-e29b-41d4-a716-446655440000 --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' 'Bash(hw task list:*)' 'Bash(hw task show:*)' 'Bash(hw task wait:*)' --append-system-prompt 'Regla'"
+            )
+        );
+        assert!(
+            !claude
+                .allow
+                .iter()
+                .any(|regla| regla.contains("hw task new"))
+        );
+    }
+
+    #[test]
+    fn load_hereda_launch_incluido_y_conserva_process_del_usuario() {
+        let dir = CarpetaTemporal::nueva("hereda");
+        dir.escribir(
+            "claude.toml",
+            r#"
+name = "claude"
+process = ["mi-claude"]
+"#,
+        );
+
+        let reg = Registry::load(&dir.0);
+        let incluido = Registry::bundled();
+        let claude = reg.by_name("claude").unwrap();
+        assert_eq!(claude.process, vec!["mi-claude"]);
+        assert_eq!(claude.launch, incluido.by_name("claude").unwrap().launch);
+        assert_eq!(
+            reg.launch_specs().get("claude"),
+            incluido.launch_specs().get("claude")
+        );
+    }
+
+    #[test]
+    fn load_respeta_launch_propio_agrega_nuevo_y_descarta_invalido() {
+        let dir = CarpetaTemporal::nueva("propios-e-invalido");
+        dir.escribir(
+            "claude.toml",
+            r#"
+name = "claude"
+process = ["mi-claude"]
+
+[launch]
+command = "mi-claude"
+prompt = ["-p", "{prompt}"]
+"#,
+        );
+        dir.escribir(
+            "propio.toml",
+            r#"
+name = "propio"
+process = ["propio"]
+
+[launch]
+command = "propio"
+prompt = ["{prompt}"]
+"#,
+        );
+        dir.escribir(
+            "invalido.toml",
+            r#"
+name = "invalido"
+process = ["invalido"]
+
+[launch]
+command = "invalido"
+prompt = ["--sin-marcador"]
+"#,
+        );
+
+        let reg = Registry::load(&dir.0);
+        let specs = reg.launch_specs();
+
+        let claude = specs.get("claude").unwrap();
+        assert_eq!(claude.command, "mi-claude");
+        assert_eq!(claude.prompt, vec!["-p", "{prompt}"]);
+
+        let propio = specs.get("propio").unwrap();
+        assert_eq!(propio.command, "propio");
+        assert_eq!(propio.prompt, vec!["{prompt}"]);
+
+        assert!(reg.by_name("invalido").is_none());
+        assert!(!specs.contains_key("invalido"));
     }
 }

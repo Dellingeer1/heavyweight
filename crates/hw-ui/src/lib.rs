@@ -50,7 +50,7 @@ use std::time::{Instant, SystemTime};
 use alacritty_terminal::event::WindowSize;
 use hw_core::config::{Config, OptionAsAlt};
 use hw_core::theme::Theme;
-use hw_core::{AgentState, AgentStatus, PaneId, Session, TaskId, paths};
+use hw_core::{AgentState, AgentStatus, LaunchSpecs, PaneId, Session, TaskId, paths};
 use hw_render::Renderer;
 use hw_term::agents::Registry;
 use hw_term::palette::Palette;
@@ -157,6 +157,7 @@ pub struct App {
     pub palette: Palette,
     keymap: Keymap,
     agent_keys: AgentKeys,
+    launch_specs: LaunchSpecs,
     pub session: Session,
     pub panes: FxHashMap<PaneId, PaneUi>,
     reactor: Reactor,
@@ -261,13 +262,10 @@ pub fn run(
             let _ = p.send_event(UserEvent::Reactor);
         }
     });
-    let reactor = Reactor::start(
-        waker,
-        Registry::load(&paths::agents_dir()),
-        palette.clone(),
-        &paths::socket_path(),
-    )
-    .map_err(|e| format!("no se pudo iniciar el reactor: {e}"))?;
+    let registry = Registry::load(&paths::agents_dir());
+    let launch_specs = registry.launch_specs();
+    let reactor = Reactor::start(waker, registry, palette.clone(), &paths::socket_path())
+        .map_err(|e| format!("no se pudo iniciar el reactor: {e}"))?;
 
     let menu_proxy = Mutex::new(event_loop.create_proxy());
     muda::MenuEvent::set_event_handler(Some(move |e: muda::MenuEvent| {
@@ -295,6 +293,7 @@ pub fn run(
         palette,
         keymap,
         agent_keys,
+        launch_specs,
         session,
         panes: FxHashMap::default(),
         reactor,
