@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::profile::{DEFAULT_PROFILE, Profile, RolesConfig, profile_name_error};
 use crate::theme::ColorOverrides;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -108,6 +109,8 @@ pub struct Config {
     /// agente: `[agent_keys.claude] "ctrl+m" = "alt+p"`. `"none"` desactiva.
     pub agent_keys: BTreeMap<String, BTreeMap<String, String>>,
     pub tasks: TasksConfig,
+    pub profiles: BTreeMap<String, Profile>,
+    pub roles: RolesConfig,
 }
 
 /// Traducciones por defecto para agentes conocidos.
@@ -145,6 +148,8 @@ impl Default for Config {
             keys: BTreeMap::new(),
             agent_keys: default_agent_keys(),
             tasks: TasksConfig::default(),
+            profiles: BTreeMap::new(),
+            roles: RolesConfig::default(),
         }
     }
 }
@@ -173,6 +178,52 @@ impl Config {
             }
         }
         Ok(c)
+    }
+
+    pub fn profile(&self, name: &str) -> Option<Profile> {
+        if let Some(p) = self.profiles.get(name) {
+            return Some(p.clone());
+        }
+        if name == DEFAULT_PROFILE {
+            return Some(Profile {
+                agent: self.tasks.agent.clone(),
+                model: String::new(),
+                effort: String::new(),
+                args: self.tasks.agent_args.clone(),
+            });
+        }
+        None
+    }
+
+    pub fn profile_names(&self) -> Vec<String> {
+        let mut others: Vec<String> = self
+            .profiles
+            .keys()
+            .filter(|k| k.as_str() != DEFAULT_PROFILE)
+            .cloned()
+            .collect();
+        others.sort_by(|a, b| {
+            a.to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b))
+        });
+        let mut names = Vec::with_capacity(others.len() + 1);
+        names.push(DEFAULT_PROFILE.to_string());
+        names.extend(others);
+        names
+    }
+
+    pub fn task_profile_name(&self, chosen: Option<&str>) -> String {
+        if let Some(name) = chosen
+            && !name.is_empty()
+            && self.profile(name).is_some()
+        {
+            return name.to_string();
+        }
+        if !self.roles.task.is_empty() && self.profile(&self.roles.task).is_some() {
+            return self.roles.task.clone();
+        }
+        DEFAULT_PROFILE.to_string()
     }
 
     /// Archivo de ejemplo que se escribe la primera vez.
@@ -219,6 +270,7 @@ check_updates = true       # buscar actualizaciones al abrir y una vez al día
 
 # Tareas con git worktree y agente.
 [tasks]
+# `agent` y `agent_args` forman el perfil «predeterminado» mientras no exista [profiles.predeterminado].
 agent = "claude"
 agent_args = "--model opus"
 worktree = true                            # «Crear worktree» viene activado al crear una tarea
@@ -227,6 +279,17 @@ base = "origin/main"                       # rama base del worktree; el fetch us
 remote = "origin"                          # remoto para el push del PR y para detectar GitHub
 # max_agent_tasks = 5                      # límite de tareas abiertas lanzadas por agentes con «hw task new»; sin esta línea no hay límite
 allow_task_commands = true                 # los agentes de las tareas usan hw task pr, done, list, show y wait sin pedir permiso
+
+# Perfiles de agente reutilizables.
+# [profiles.rapido]
+# agent = "claude"
+# model = "sonnet"
+# effort = "low"
+# args = ""
+
+# Perfil que usa el agente de las tareas (vacío = predeterminado).
+# [roles]
+# task = "rapido"
 "##;
 }
 
@@ -254,8 +317,46 @@ fn table_header(line: &str) -> Option<&str> {
     inner.split_once(']').map(|(name, _)| name.trim())
 }
 
-fn section_span(text: &str, section: Option<&str>) -> Option<(usize, usize)> {
-    let mut start = section.is_none().then_some(0);
+fn section_path(section: &str) -> Option<Vec<String>> {
+    let table = format!("[{section}]\n").parse::<toml::Table>().ok()?;
+    let mut path = Vec::new();
+    let mut current = &table;
+    while !current.is_empty() {
+        if current.len() != 1 {
+            return None;
+        }
+        let (key, value) = current.iter().next()?;
+        path.push(key.clone());
+        current = value.as_table()?;
+    }
+    (!path.is_empty()).then_some(path)
+}
+
+fn table_at<'a>(root: &'a toml::Table, section: Option<&str>) -> Option<&'a toml::Table> {
+    let Some(name) = section else {
+        return Some(root);
+    };
+    let path = section_path(name)?;
+    let mut current = root;
+    for key in &path {
+        current = current.get(key)?.as_table()?;
+    }
+    Some(current)
+}
+
+fn section_matches(header: &str, target: &str, target_path: Option<&[String]>) -> bool {
+    if header == target {
+        return true;
+    }
+    let Some(target_path) = target_path else {
+        return false;
+    };
+    section_path(header).as_deref() == Some(target_path)
+}
+
+fn section_block(text: &str, section: &str) -> Option<(usize, usize, usize)> {
+    let target_path = section_path(section);
+    let mut found: Option<(usize, usize)> = None;
     let mut pos = 0usize;
     for line in text.split_inclusive('\n') {
         let line_start = pos;
@@ -263,14 +364,30 @@ fn section_span(text: &str, section: Option<&str>) -> Option<(usize, usize)> {
         if !is_header(line) {
             continue;
         }
-        if let Some(start) = start {
-            return Some((start, line_start));
+        if let Some((header_start, body_start)) = found {
+            return Some((header_start, body_start, line_start));
         }
-        if table_header(line) == section {
-            start = Some(pos);
+        if let Some(header) = table_header(line)
+            && section_matches(header, section, target_path.as_deref())
+        {
+            found = Some((line_start, pos));
         }
     }
-    start.map(|start| (start, text.len()))
+    found.map(|(header_start, body_start)| (header_start, body_start, text.len()))
+}
+
+fn section_span(text: &str, section: Option<&str>) -> Option<(usize, usize)> {
+    let Some(section) = section else {
+        let mut pos = 0usize;
+        for line in text.split_inclusive('\n') {
+            if is_header(line) {
+                return Some((0, pos));
+            }
+            pos += line.len();
+        }
+        return Some((0, text.len()));
+    };
+    section_block(text, section).map(|(_, body_start, body_end)| (body_start, body_end))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -478,10 +595,7 @@ pub fn set_value_in(
     let root = nuevo
         .parse::<toml::Table>()
         .map_err(|e| format!("no se pudo verificar config.toml: {e}"))?;
-    let table = match section {
-        Some(name) => root.get(name).and_then(toml::Value::as_table),
-        None => Some(&root),
-    };
+    let table = table_at(&root, section);
     if !matches_toml_value(table.and_then(|t| t.get(key)), value) {
         return Err(format!("la opción `{key}` no quedó con el valor esperado"));
     }
@@ -515,14 +629,180 @@ pub fn remove_key_in(text: &str, section: Option<&str>, key: &str) -> Result<Str
     let root = nuevo
         .parse::<toml::Table>()
         .map_err(|e| format!("no se pudo verificar config.toml: {e}"))?;
-    let table = match section {
-        Some(name) => root.get(name).and_then(toml::Value::as_table),
-        None => Some(&root),
-    };
+    let table = table_at(&root, section);
     if table.is_some_and(|t| t.contains_key(key)) {
         return Err(format!("la opción `{key}` no pudo quitarse de config.toml"));
     }
     Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
+    Ok(nuevo)
+}
+
+pub fn profile_section(name: &str) -> String {
+    if !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        format!("profiles.{name}")
+    } else {
+        let mut escaped = String::with_capacity(name.len());
+        for ch in name.chars() {
+            match ch {
+                '\\' => escaped.push_str("\\\\"),
+                '"' => escaped.push_str("\\\""),
+                _ => escaped.push(ch),
+            }
+        }
+        format!("profiles.\"{escaped}\"")
+    }
+}
+
+pub fn set_profile_in(text: &str, name: &str, profile: &Profile) -> Result<String, String> {
+    if let Some(err) = profile_name_error(name) {
+        return Err(err.to_string());
+    }
+    let section = profile_section(name);
+    let mut nuevo = set_value_in(
+        text,
+        Some(&section),
+        "agent",
+        &ConfigValue::Text(profile.agent.clone()),
+    )?;
+    nuevo = set_value_in(
+        &nuevo,
+        Some(&section),
+        "model",
+        &ConfigValue::Text(profile.model.clone()),
+    )?;
+    nuevo = set_value_in(
+        &nuevo,
+        Some(&section),
+        "effort",
+        &ConfigValue::Text(profile.effort.clone()),
+    )?;
+    nuevo = set_value_in(
+        &nuevo,
+        Some(&section),
+        "args",
+        &ConfigValue::Text(profile.args.clone()),
+    )?;
+    if name == DEFAULT_PROFILE {
+        nuevo = remove_key_in(&nuevo, Some("tasks"), "agent")?;
+        nuevo = remove_key_in(&nuevo, Some("tasks"), "agent_args")?;
+    }
+    let parsed =
+        Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
+    if parsed.profile(name).as_ref() != Some(profile) {
+        return Err(format!(
+            "el perfil `{name}` no quedó con los valores esperados"
+        ));
+    }
+    Ok(nuevo)
+}
+
+pub fn remove_profile_in(text: &str, name: &str) -> Result<String, String> {
+    if name == DEFAULT_PROFILE {
+        return Err("El perfil predeterminado no se puede borrar".into());
+    }
+    let section = profile_section(name);
+    let Some((header_start, body_start, body_end)) = section_block(text, &section) else {
+        return Ok(text.to_string());
+    };
+    let cut_end = if body_end < text.len() {
+        let mut end = body_end;
+        let lines: Vec<&str> = text[body_start..body_end].split_inclusive('\n').collect();
+        for line in lines.iter().rev() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                end -= line.len();
+            } else {
+                break;
+            }
+        }
+        end
+    } else {
+        body_end
+    };
+
+    let mut before = &text[..header_start];
+    let mut after = &text[cut_end..];
+    if after.is_empty() {
+        if let Some(stripped) = before.strip_suffix("\n\n") {
+            before = &text[..stripped.len() + 1];
+        }
+    } else if before.is_empty() || before.ends_with("\n\n") {
+        while let Some(rest) = after.strip_prefix('\n') {
+            after = rest;
+        }
+    }
+
+    let mut nuevo = String::with_capacity(before.len() + after.len());
+    nuevo.push_str(before);
+    nuevo.push_str(after);
+
+    let mut parsed =
+        Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
+    if parsed.roles.task == name {
+        nuevo = remove_key_in(&nuevo, Some("roles"), "task")?;
+        parsed =
+            Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
+    }
+    if parsed.profiles.contains_key(name) {
+        return Err(format!(
+            "el perfil `{name}` no pudo borrarse de config.toml"
+        ));
+    }
+    Ok(nuevo)
+}
+
+pub fn rename_profile_in(text: &str, old: &str, new: &str) -> Result<String, String> {
+    if old == DEFAULT_PROFILE {
+        return Err("El perfil predeterminado no se puede renombrar".into());
+    }
+    if let Some(err) = profile_name_error(new) {
+        return Err(err.to_string());
+    }
+    if new == DEFAULT_PROFILE {
+        return Err("Ya hay un perfil con ese nombre".into());
+    }
+    let old_section = profile_section(old);
+    let Some((header_start, body_start, _)) = section_block(text, &old_section) else {
+        return Err(format!("no existe el perfil `{old}`"));
+    };
+    let parsed_before = Config::parse(text).map_err(|e| format!("configuración inválida: {e}"))?;
+    let new_section = profile_section(new);
+    if section_block(text, &new_section).is_some() || parsed_before.profiles.contains_key(new) {
+        return Err("Ya hay un perfil con ese nombre".into());
+    }
+
+    let header_line = &text[header_start..body_start];
+    let open = header_line
+        .find('[')
+        .ok_or_else(|| "encabezado de perfil inválido".to_string())?;
+    let close = header_line[open + 1..]
+        .find(']')
+        .map(|i| open + 1 + i)
+        .ok_or_else(|| "encabezado de perfil inválido".to_string())?;
+
+    let mut nuevo = String::with_capacity(text.len() + new_section.len());
+    nuevo.push_str(&text[..header_start + open + 1]);
+    nuevo.push_str(&new_section);
+    nuevo.push_str(&text[header_start + close..]);
+
+    if parsed_before.roles.task == old {
+        nuevo = set_value_in(
+            &nuevo,
+            Some("roles"),
+            "task",
+            &ConfigValue::Text(new.to_string()),
+        )?;
+    }
+
+    let parsed =
+        Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
+    if !parsed.profiles.contains_key(new) || parsed.profiles.contains_key(old) {
+        return Err(format!("no se pudo renombrar el perfil `{old}` a `{new}`"));
+    }
     Ok(nuevo)
 }
 
@@ -1112,5 +1392,241 @@ mod tests {
         let borrada = remove_key_in(con_numeral_en_cadena, None, "shell").unwrap();
         assert_eq!(borrada, "");
         assert_eq!(Config::parse(&borrada).unwrap().shell, "");
+    }
+
+    #[test]
+    fn borrar_el_perfil_del_rol_vuelve_al_predeterminado() {
+        let src = "[roles]\ntask = \"rapido\"\n\n[profiles.rapido]\nmodel = \"haiku\"\n";
+        let nuevo = remove_profile_in(src, "rapido").unwrap();
+        let c = Config::parse(&nuevo).unwrap();
+        assert!(c.profiles.is_empty());
+        assert_eq!(c.roles.task, "");
+        assert_eq!(c.task_profile_name(None), DEFAULT_PROFILE);
+    }
+
+    #[test]
+    fn perfil_predeterminado_derivado_de_tasks() {
+        let c = Config::parse("[tasks]\nagent_args = \"--model opus --effort xhigh\"\n").unwrap();
+        assert_eq!(
+            c.profile(DEFAULT_PROFILE),
+            Some(Profile {
+                agent: "claude".into(),
+                model: String::new(),
+                effort: String::new(),
+                args: "--model opus --effort xhigh".into(),
+            })
+        );
+        assert_eq!(c.profile("otro"), None);
+        assert_eq!(c.profile_names(), vec![DEFAULT_PROFILE.to_string()]);
+        assert_eq!(c.task_profile_name(None), DEFAULT_PROFILE);
+    }
+
+    #[test]
+    fn profile_names_ordena_predeterminado_primero_y_resto_sin_mayusculas() {
+        let src = r#"
+[profiles.zeta]
+agent = "claude"
+[profiles.Alpha]
+agent = "claude"
+[profiles.beta]
+agent = "codex"
+[profiles.predeterminado]
+agent = "claude"
+"#;
+        let c = Config::parse(src).unwrap();
+        assert_eq!(
+            c.profile_names(),
+            vec![
+                DEFAULT_PROFILE.to_string(),
+                "Alpha".to_string(),
+                "beta".to_string(),
+                "zeta".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn task_profile_name_cae_a_roles_y_luego_a_predeterminado() {
+        let sin_perfil = Config::parse("[roles]\ntask = \"fantasma\"\n").unwrap();
+        assert_eq!(sin_perfil.task_profile_name(None), DEFAULT_PROFILE);
+        assert_eq!(
+            sin_perfil.task_profile_name(Some("tampoco")),
+            DEFAULT_PROFILE
+        );
+
+        let con_perfil = Config::parse(
+            "[profiles.rapido]\nagent = \"claude\"\n[profiles.lento]\nagent = \"claude\"\n[roles]\ntask = \"rapido\"\n",
+        )
+        .unwrap();
+        assert_eq!(con_perfil.task_profile_name(None), "rapido");
+        assert_eq!(con_perfil.task_profile_name(Some("inexistente")), "rapido");
+        assert_eq!(con_perfil.task_profile_name(Some("lento")), "lento");
+        assert_eq!(
+            con_perfil.task_profile_name(Some(DEFAULT_PROFILE)),
+            DEFAULT_PROFILE
+        );
+    }
+
+    #[test]
+    fn profile_section_formatea_claves_simples_y_con_comillas() {
+        assert_eq!(profile_section("rapido"), "profiles.rapido");
+        assert_eq!(profile_section("mi-perfil_2"), "profiles.mi-perfil_2");
+        assert_eq!(
+            profile_section("Revisión rápida"),
+            "profiles.\"Revisión rápida\""
+        );
+    }
+
+    #[test]
+    fn set_profile_in_crea_y_actualiza_perfil_con_espacios_y_tildes_conservando_el_resto() {
+        let inicial = Profile {
+            agent: "claude".into(),
+            model: "sonnet".into(),
+            effort: "low".into(),
+            args: "--verbose".into(),
+        };
+        let creado = set_profile_in(Config::TEMPLATE, "Revisión rápida", &inicial).unwrap();
+        assert!(creado.starts_with(Config::TEMPLATE));
+        assert!(creado.contains("[profiles.\"Revisión rápida\"]\n"));
+        assert_eq!(
+            Config::parse(&creado).unwrap().profile("Revisión rápida"),
+            Some(inicial)
+        );
+
+        let actualizado = Profile {
+            agent: "codex".into(),
+            model: "o3".into(),
+            effort: "high".into(),
+            args: "--full-auto".into(),
+        };
+        let cambiado = set_profile_in(&creado, "Revisión rápida", &actualizado).unwrap();
+        assert!(cambiado.starts_with(Config::TEMPLATE));
+        assert_eq!(
+            Config::parse(&cambiado).unwrap().profile("Revisión rápida"),
+            Some(actualizado)
+        );
+    }
+
+    #[test]
+    fn set_profile_in_predeterminado_quita_claves_de_tasks_y_conserva_las_demas() {
+        let p = Profile {
+            agent: "codex".into(),
+            model: "o4-mini".into(),
+            effort: "medium".into(),
+            args: "--sandbox workspace-write".into(),
+        };
+        let nuevo = set_profile_in(Config::TEMPLATE, DEFAULT_PROFILE, &p).unwrap();
+        let parsed = Config::parse(&nuevo).unwrap();
+        assert_eq!(parsed.profile(DEFAULT_PROFILE), Some(p));
+        assert!(parsed.tasks.worktree);
+        assert_eq!(parsed.tasks.base, "origin/main");
+        assert_eq!(parsed.tasks.remote, "origin");
+        assert_eq!(parsed.tasks.worktrees_dir, "~/heavyweight-worktrees");
+        assert!(parsed.tasks.allow_task_commands);
+
+        let root = nuevo.parse::<toml::Table>().unwrap();
+        let tasks = root.get("tasks").and_then(toml::Value::as_table).unwrap();
+        assert!(!tasks.contains_key("agent"));
+        assert!(!tasks.contains_key("agent_args"));
+        assert!(tasks.contains_key("worktree"));
+        assert!(tasks.contains_key("base"));
+    }
+
+    #[test]
+    fn set_profile_in_args_con_comillas_y_barras_invertidas_ida_y_vuelta() {
+        let p = Profile {
+            agent: "claude".into(),
+            model: "opus".into(),
+            effort: "high".into(),
+            args: r#"--prompt "revisar \"todo\" #1" --dir C:\trabajo\repo"#.into(),
+        };
+        let nuevo = set_profile_in(Config::TEMPLATE, "rapido", &p).unwrap();
+        assert_eq!(Config::parse(&nuevo).unwrap().profile("rapido"), Some(p));
+    }
+
+    #[test]
+    fn set_profile_in_reconoce_encabezados_equivalentes() {
+        for header in [
+            "[profiles.rapido]",
+            "[ profiles . rapido ]",
+            "[profiles.\"rapido\"]",
+        ] {
+            let src = format!("{header}\nagent = \"claude\"\nmodel = \"haiku\"\n");
+            let p = Profile {
+                agent: "claude".into(),
+                model: "sonnet".into(),
+                effort: "low".into(),
+                args: String::new(),
+            };
+            let nuevo = set_profile_in(&src, "rapido", &p).unwrap();
+            assert_eq!(nuevo.matches("agent =").count(), 1, "header: {header}");
+            assert_eq!(Config::parse(&nuevo).unwrap().profile("rapido"), Some(p));
+        }
+    }
+
+    #[test]
+    fn remove_profile_in_en_medio_conserva_comentario_de_la_seccion_siguiente() {
+        let src = "[tasks]\nworktree = true\n\n[profiles.rapido]\nagent = \"claude\"\nmodel = \"sonnet\"\n\n# Configuración de roles\n[roles]\ntask = \"predeterminado\"\n";
+        let nuevo = remove_profile_in(src, "rapido").unwrap();
+        assert_eq!(
+            nuevo,
+            "[tasks]\nworktree = true\n\n# Configuración de roles\n[roles]\ntask = \"predeterminado\"\n"
+        );
+        let parsed = Config::parse(&nuevo).unwrap();
+        assert!(!parsed.profiles.contains_key("rapido"));
+        assert_eq!(parsed.roles.task, "predeterminado");
+    }
+
+    #[test]
+    fn remove_profile_in_ausente_y_predeterminado() {
+        assert_eq!(
+            remove_profile_in(Config::TEMPLATE, "inexistente").unwrap(),
+            Config::TEMPLATE
+        );
+        assert_eq!(
+            remove_profile_in(Config::TEMPLATE, DEFAULT_PROFILE).unwrap_err(),
+            "El perfil predeterminado no se puede borrar"
+        );
+    }
+
+    #[test]
+    fn rename_profile_in_conserva_comentarios_y_actualiza_roles_task() {
+        let src = "[profiles.rapido] # encabezado\n# comentario interno\nagent = \"claude\"\nmodel = \"sonnet\" # modelo\n\n[roles]\ntask = \"rapido\"\n";
+        let nuevo = rename_profile_in(src, "rapido", "Revisión rápida").unwrap();
+        assert_eq!(
+            nuevo,
+            "[profiles.\"Revisión rápida\"] # encabezado\n# comentario interno\nagent = \"claude\"\nmodel = \"sonnet\" # modelo\n\n[roles]\ntask = \"Revisión rápida\"\n"
+        );
+        let parsed = Config::parse(&nuevo).unwrap();
+        assert!(!parsed.profiles.contains_key("rapido"));
+        assert_eq!(parsed.profile("Revisión rápida").unwrap().model, "sonnet");
+        assert_eq!(parsed.roles.task, "Revisión rápida");
+    }
+
+    #[test]
+    fn rename_profile_in_y_set_profile_in_validan_errores() {
+        let src = "[profiles.rapido]\nagent = \"claude\"\n[profiles.lento]\nagent = \"claude\"\n";
+        assert_eq!(
+            rename_profile_in(src, DEFAULT_PROFILE, "otro").unwrap_err(),
+            "El perfil predeterminado no se puede renombrar"
+        );
+        assert_eq!(
+            rename_profile_in(src, "rapido", DEFAULT_PROFILE).unwrap_err(),
+            "Ya hay un perfil con ese nombre"
+        );
+        assert_eq!(
+            rename_profile_in(src, "rapido", "lento").unwrap_err(),
+            "Ya hay un perfil con ese nombre"
+        );
+        assert!(rename_profile_in(src, "ausente", "nuevo").is_err());
+
+        let p = Profile::default();
+        for malo in ["", " a", "a]b", "a\"b", "a\nb", &"a".repeat(33)] {
+            assert!(set_profile_in(src, malo, &p).is_err(), "set: {malo:?}");
+            assert!(
+                rename_profile_in(src, "rapido", malo).is_err(),
+                "rename: {malo:?}"
+            );
+        }
     }
 }

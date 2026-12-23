@@ -725,7 +725,8 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
   pane se muestra por primera vez, y al salir de Claude deja un shell de login).
   Solo funciona con Claude Code y requiere sus hooks (`hw integration install claude`);
   corta cualquier tarea en curso (al reanudar se ve la conversación) y no
-  conserva los flags con que se lanzó Claude ni restaura otros procesos.
+  conserva los flags con que se lanzó Claude, salvo los del perfil en los panes
+  de una tarea, ni restaura otros procesos.
 - `animations = true`, `notify_sound = true`, `notify_bounce = true`.
 - `check_updates = true`: buscar actualizaciones al abrir y una vez al día.
 
@@ -736,12 +737,14 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
 - `[tasks]`: worktrees y agente de las tareas (ver [Tareas](#tareas)).
   - `worktree = true`: valor inicial del interruptor «Crear worktree» al crear
     una tarea (también editable desde `⌘,` como «Worktree en tareas nuevas»).
-  - `agent = "claude"`: agente de la terminal principal de cada tarea. Hace
+  - `agent = "claude"`: agente del perfil «predeterminado», que usa la terminal
+    principal de cada tarea si no eliges otro (ver
+    [Perfiles de agentes](#perfiles-de-agentes)). Hace
     falta un manifest con tabla `[launch]` (de los incluidos, solo `claude` la
     trae; también sirve un manifest propio con `[launch]`). Con otro valor la
     terminal es un shell normal y se avisa.
-  - `agent_args = "--model opus"`: flags que se agregan tal cual al comando
-    del agente, sin escapar.
+  - `agent_args = "--model opus"`: flags del perfil «predeterminado», que se
+    agregan tal cual al comando del agente, sin escapar.
   - `worktrees_dir = "~/heavyweight-worktrees"`: carpeta de los worktrees, que
     quedan en `<worktrees_dir>/<proyecto>/<nombre>`. `~` se expande.
   - `base = "origin/main"`: rama base del worktree; si tiene la forma
@@ -757,6 +760,34 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
     Code `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
     reanudar una tarea (`hw task new` sigue pidiendo permiso; también editable
     desde `⌘,` como «Comandos hw task sin permiso»).
+
+### Perfiles de agentes
+
+Un perfil es un nombre con un agente, su modelo, su esfuerzo y argumentos
+extra. Las tareas se lanzan con el perfil de `[roles] task`:
+
+```toml
+[profiles.rapido]
+agent = "claude"
+model = "haiku"
+effort = "low"
+args = ""
+
+[roles]
+task = "rapido"
+```
+
+- Sin `[roles] task`, o si nombra un perfil que no existe, se usa
+  «predeterminado», que sale de `[tasks] agent` y `[tasks] agent_args`: un
+  `config.toml` anterior sigue lanzando el mismo comando. Definir
+  `[profiles.predeterminado]` lo reemplaza.
+- `model` y `effort` se escriben como los nombra cada agente y se pasan con la
+  opción que indica su manifest (en Claude Code, `--model` y `--effort`). Vacíos
+  no agregan nada y el agente usa los suyos. `args` se agrega tal cual, después.
+- Al reanudar un pane de una tarea se repiten el modelo, el esfuerzo y los
+  argumentos de su perfil, si el agente es el mismo.
+- El nombre admite hasta 32 caracteres; con espacios o acentos va entre
+  comillas: `[profiles."Revisión rápida"]`.
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
@@ -780,10 +811,18 @@ prompt = ["{prompt}"]
 resume = ["--resume", "{session}"]
 ```
 
-En `[launch]`, `command` y `prompt` son obligatorios; `allow`, `instructions` y
-`resume` son opcionales (sin `instructions` no recibe las instrucciones para
-`hw task pr` y `hw task done`, y sin `resume` no se reanuda su conversación; un
-`[launch]` inválido descarta el manifest con un `WARN` en el log).
+En `[launch]`, `command` y `prompt` son obligatorios; el resto es opcional:
+
+- `allow`: argumentos que autorizan `hw task pr`, `done`, `list`, `show` y
+  `wait`.
+- `instructions`: cómo recibe las instrucciones para `hw task pr` y
+  `hw task done`, con `{instructions}`. Sin ella van al inicio del prompt.
+- `model` y `effort`: cómo recibe el modelo y el esfuerzo del perfil, con
+  `{model}` y `{effort}`. `efforts` lista los esfuerzos que acepta.
+- `resume`: cómo se retoma una conversación, con `{session}`. Sin ella no se
+  reanuda.
+
+Un `[launch]` inválido descarta el manifest con un `WARN` en el log.
 
 ## CLI e IPC
 

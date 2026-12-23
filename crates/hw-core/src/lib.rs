@@ -15,13 +15,14 @@ pub mod note;
 pub mod paths;
 pub mod persist;
 pub mod pr;
+pub mod profile;
 pub mod resume;
 pub mod task;
 pub mod theme;
 pub mod update;
 
 pub use agent::{AgentState, AgentStatus};
-pub use launch::{LaunchSpec, LaunchSpecs};
+pub use launch::{LaunchArgs, LaunchSpec, LaunchSpecs};
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
 pub use model::{
     PaneCtx, PaneId, PaneLoc, PaneMeta, Session, Tab, TabId, Workspace, WorkspaceId, project_name,
@@ -29,6 +30,7 @@ pub use model::{
 };
 pub use note::{NoteSide, ReviewNote, notes_message};
 pub use pr::{PrChecks, PrNeed, PrPhase, PrStatus};
+pub use profile::{DEFAULT_PROFILE, Profile, RolesConfig};
 pub use task::{
     PrInfo, ProjectTasks, Task, TaskId, TaskOutcome, TaskStatus, TasksStore, WorkspaceView,
     list_rank, sort_finished, sort_for_list,

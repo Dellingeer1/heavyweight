@@ -795,11 +795,14 @@ que no estás mirando queda en verde y suma al badge del Dock hasta que lo ves.
 Cada agente puede definir cómo lanzarse y reanudarse en la tabla `[launch]` de su
 manifest (`hw_core::launch::LaunchSpec`, en `crates/hw-core/src/launch.rs`, junto
 al mapa `LaunchSpecs`): `command` y `prompt` son obligatorios, y `allow`,
-`instructions` y `resume` son opcionales (un `[launch]` inválido descarta todo
-el manifest con un `WARN` en el log). `LaunchSpec::start_command` arma
-`command`, `allow`, `instructions`, `[tasks] agent_args` y `prompt`;
-`LaunchSpec::resume_command` arma `command`, `resume`, `allow` e `instructions`.
-Los marcadores `{instructions}`, `{prompt}` y `{session}` se sustituyen en su
+`instructions`, `model`, `effort`, `efforts` y `resume` son opcionales (un
+`[launch]` inválido descarta todo el manifest con un `WARN` en el log).
+`LaunchSpec::start_command` recibe un `LaunchArgs` y arma `command`, `allow`,
+`instructions`, `model`, `effort`, los argumentos extra y `prompt`;
+`LaunchSpec::resume_command` arma `command`, `resume`, `allow`, `instructions`,
+`model`, `effort` y los argumentos extra. Si el manifest no trae
+`instructions`, al lanzar van al inicio del prompt. Los marcadores
+`{instructions}`, `{model}`, `{effort}`, `{prompt}` y `{session}` se sustituyen en su
 lista: los argumentos con instrucciones o prompt van siempre entre comillas
 simples (`git::shell_quote`), los demás solo si lo necesitan y `command` se
 escribe tal cual. `Registry::load` (`crates/hw-term/src/agents.rs`) hace que un manifest
@@ -810,6 +813,18 @@ un manifest pide reiniciar la app). De los incluidos, solo
 `assets/manifests/claude.toml` tiene `[launch]` (los demás abren un shell con
 `Agente no soportado: <valor>` hasta sus piezas de E4), y un manifest propio con
 `[launch]` permite usar en `[tasks] agent` un agente no incluido.
+
+El agente, el modelo, el esfuerzo y los argumentos salen de un perfil
+(`hw_core::profile::Profile`, en `[profiles.<nombre>]`).
+`Config::task_profile_name` elige el nombre —el pedido, el de `[roles] task` o
+`predeterminado`, el primero que exista— y `Config::profile` arma
+«predeterminado» con `[tasks] agent` y `agent_args` si no está definido.
+`resolve_profile` (`hw-ui/src/task_launch.rs`) separa además el modelo y el
+esfuerzo escritos en los argumentos (`LaunchSpec::split_args`) cuando el perfil
+no los trae; si el texto lleva comillas u otra sintaxis del shell, no lo toca.
+`set_profile_in`, `remove_profile_in` y `rename_profile_in`
+(`crates/hw-core/src/config.rs`) editan esas tablas sin perder el resto del
+archivo.
 
 Para las tareas, `App::task_agent_command` (`hw-ui/src/task_launch.rs`) y la
 reanudación en `hw-ui/src/panes.rs` pasan a `LaunchSpec::start_command` y

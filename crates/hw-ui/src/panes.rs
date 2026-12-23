@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::term::test::TermSize;
-use hw_core::{AgentState, PaneCtx, PaneId, Rect, Task, TaskId, git, paths};
+use hw_core::{AgentState, LaunchArgs, PaneCtx, PaneId, Rect, Task, TaskId, git, paths};
 use hw_term::{ReactorEvent, SpawnOptions};
 
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
@@ -97,10 +97,12 @@ impl App {
             }
             return;
         }
-        let resume_instructions = self.task_of_pane(pane).map(|id| {
+        let task_id = self.task_of_pane(pane);
+        let resume_instructions = task_id.map(|id| {
             let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
             git::task_instructions(use_worktree)
         });
+        let task_profile = task_id.map(|id| self.task_profile(id));
         let allow_task_commands = self.config.tasks.allow_task_commands;
         let (cwd, resume_command) = if self.config.resume_agents
             && let Some(meta) = self.session.pane_meta_mut(pane)
@@ -108,9 +110,20 @@ impl App {
         {
             let fallback = meta.cwd.clone();
             self.schedule_save();
+            let profile = task_profile.as_ref().filter(|p| p.agent == r.agent);
             if r.cwd.is_dir()
                 && let Some(cmd) = self.launch_specs.get(&r.agent).and_then(|spec| {
-                    spec.resume_command(&r.session, resume_instructions, allow_task_commands)
+                    spec.resume_command(
+                        &r.session,
+                        &LaunchArgs {
+                            model: profile.map_or("", |p| p.model.as_str()),
+                            effort: profile.map_or("", |p| p.effort.as_str()),
+                            extra: profile.map_or("", |p| p.args.as_str()),
+                            instructions: resume_instructions,
+                            allow_task_commands,
+                            ..LaunchArgs::default()
+                        },
+                    )
                 })
             {
                 (r.cwd, Some(cmd))

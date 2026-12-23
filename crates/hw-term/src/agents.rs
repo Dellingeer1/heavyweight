@@ -417,12 +417,40 @@ mod tests {
         let claude = specs.get("claude").unwrap();
 
         assert_eq!(
-            claude.start_command("--model opus", Some("Regla"), true, Some("Arreglar bug")),
+            claude.efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            claude.start_command(&hw_core::LaunchArgs {
+                extra: "--model opus",
+                instructions: Some("Regla"),
+                allow_task_commands: true,
+                prompt: Some("Arreglar bug"),
+                ..hw_core::LaunchArgs::default()
+            }),
             "claude --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' 'Bash(hw task list:*)' 'Bash(hw task show:*)' 'Bash(hw task wait:*)' --append-system-prompt 'Regla' --model opus 'Arreglar bug'"
         );
         assert_eq!(
+            claude.start_command(&hw_core::LaunchArgs {
+                model: "opus",
+                effort: "xhigh",
+                instructions: Some("Regla"),
+                allow_task_commands: true,
+                prompt: Some("Arreglar bug"),
+                ..hw_core::LaunchArgs::default()
+            }),
+            "claude --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' 'Bash(hw task list:*)' 'Bash(hw task show:*)' 'Bash(hw task wait:*)' --append-system-prompt 'Regla' --model opus --effort xhigh 'Arreglar bug'"
+        );
+        assert_eq!(
             claude
-                .resume_command("550e8400-e29b-41d4-a716-446655440000", Some("Regla"), true)
+                .resume_command(
+                    "550e8400-e29b-41d4-a716-446655440000",
+                    &hw_core::LaunchArgs {
+                        instructions: Some("Regla"),
+                        allow_task_commands: true,
+                        ..hw_core::LaunchArgs::default()
+                    },
+                )
                 .as_deref(),
             Some(
                 "claude --resume 550e8400-e29b-41d4-a716-446655440000 --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' 'Bash(hw task list:*)' 'Bash(hw task show:*)' 'Bash(hw task wait:*)' --append-system-prompt 'Regla'"

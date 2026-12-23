@@ -28,5 +28,8 @@ allow = [
   "Bash(hw task wait:*)",
 ]
 instructions = ["--append-system-prompt", "{instructions}"]
+model = ["--model", "{model}"]
+effort = ["--effort", "{effort}"]
+efforts = ["low", "medium", "high", "xhigh", "max"]
 prompt = ["{prompt}"]
 resume = ["--resume", "{session}"]

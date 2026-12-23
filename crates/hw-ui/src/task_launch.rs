@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hw_core::{PaneId, TaskId, TaskStatus, WorkspaceId, WorkspaceView, git};
+use hw_core::config::Config;
+use hw_core::{
+    LaunchArgs, LaunchSpecs, PaneId, Profile, TaskId, TaskStatus, WorkspaceId, WorkspaceView, git,
+};
 use hw_term::CommandSpec;
 
 use crate::App;
@@ -194,6 +197,22 @@ pub(crate) fn step_timeout(step: LaunchStep) -> Duration {
     }
 }
 
+pub(crate) fn resolve_profile(cfg: &Config, specs: &LaunchSpecs, chosen: Option<&str>) -> Profile {
+    let name = cfg.task_profile_name(chosen);
+    let mut profile = cfg.profile(&name).unwrap_or_default();
+    if profile.model.is_empty()
+        && profile.effort.is_empty()
+        && !profile.args.is_empty()
+        && let Some(spec) = specs.get(&profile.agent)
+    {
+        let split = spec.split_args(&profile.args);
+        profile.model = split.model;
+        profile.effort = split.effort;
+        profile.args = split.rest;
+    }
+    profile
+}
+
 pub(crate) fn should_open_task_view(
     active_workspace: Option<(WorkspaceId, WorkspaceView)>,
     task_workspace: WorkspaceId,
@@ -365,15 +384,24 @@ impl App {
         true
     }
 
-    fn task_agent_command(&self, id: TaskId, prompt: Option<&str>) -> Option<String> {
-        let spec = self.launch_specs.get(&self.config.tasks.agent)?;
+    pub(crate) fn task_profile(&self, _id: TaskId) -> Profile {
+        resolve_profile(&self.config, &self.launch_specs, None)
+    }
+
+    fn task_agent_command(&self, id: TaskId, prompt: Option<&str>) -> Result<String, String> {
+        let profile = self.task_profile(id);
+        let Some(spec) = self.launch_specs.get(&profile.agent) else {
+            return Err(format!("Agente no soportado: {}", profile.agent));
+        };
         let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
-        Some(spec.start_command(
-            &self.config.tasks.agent_args,
-            Some(git::task_instructions(use_worktree)),
-            self.config.tasks.allow_task_commands,
+        Ok(spec.start_command(&LaunchArgs {
+            model: &profile.model,
+            effort: &profile.effort,
+            extra: &profile.args,
+            instructions: Some(git::task_instructions(use_worktree)),
+            allow_task_commands: self.config.tasks.allow_task_commands,
             prompt,
-        ))
+        }))
     }
 
     pub(crate) fn open_task_agent(&mut self, id: TaskId) -> bool {
@@ -388,8 +416,8 @@ impl App {
             return false;
         };
         match self.task_agent_command(id, None) {
-            Some(cmd) => self.launches.set_first_command(pane, cmd),
-            None => self.toast(format!("Agente no soportado: {}", self.config.tasks.agent)),
+            Ok(cmd) => self.launches.set_first_command(pane, cmd),
+            Err(msg) => self.toast(msg),
         }
         self.schedule_save();
         self.after_layout_change();
@@ -635,12 +663,12 @@ impl App {
         let by_agent = self.session.task(task_id).is_some_and(|t| t.by_agent);
         let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
         let unsupported_agent = match self.task_agent_command(task_id, prompt.as_deref()) {
-            Some(cmd) => {
+            Ok(cmd) => {
                 self.launches.pending_first.insert(pane, cmd);
                 false
             }
-            None => {
-                self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
+            Err(msg) => {
+                self.toast(msg);
                 true
             }
         };
@@ -683,12 +711,12 @@ impl App {
                 return;
             };
             let unsupported = match self.task_agent_command(task_id, None) {
-                Some(cmd) => {
+                Ok(cmd) => {
                     self.launches.pending_first.insert(pane, cmd);
                     false
                 }
-                None => {
-                    self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
+                Err(msg) => {
+                    self.toast(msg);
                     true
                 }
             };
@@ -1202,5 +1230,128 @@ mod tests {
             task
         ));
         assert!(!should_open_task_view(None, ws, task));
+    }
+
+    #[test]
+    fn resolve_profile_mantiene_comando_identico_con_config_actual() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[tasks]
+agent = "claude"
+agent_args = "--model opus --effort xhigh"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "claude");
+        assert_eq!(profile.model, "opus");
+        assert_eq!(profile.effort, "xhigh");
+        assert_eq!(profile.args, "");
+
+        let spec = specs.get("claude").unwrap();
+        let instructions = Some(git::task_instructions(true));
+        let prompt = Some("Arreglar error");
+        let comando_nuevo = spec.start_command(&LaunchArgs {
+            model: &profile.model,
+            effort: &profile.effort,
+            extra: &profile.args,
+            instructions,
+            allow_task_commands: cfg.tasks.allow_task_commands,
+            prompt,
+        });
+        let comando_anterior = spec.start_command(&LaunchArgs {
+            extra: &cfg.tasks.agent_args,
+            instructions,
+            allow_task_commands: cfg.tasks.allow_task_commands,
+            prompt,
+            ..LaunchArgs::default()
+        });
+        assert_eq!(comando_nuevo, comando_anterior);
+    }
+
+    #[test]
+    fn resolve_profile_deja_intactos_args_con_sintaxis_de_shell() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[tasks]
+agent = "claude"
+agent_args = "--model 'a b'"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "claude");
+        assert_eq!(profile.model, "");
+        assert_eq!(profile.effort, "");
+        assert_eq!(profile.args, "--model 'a b'");
+    }
+
+    #[test]
+    fn resolve_profile_usa_perfil_de_rol_task() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+model = "o4-mini"
+effort = "low"
+args = "--full-auto"
+
+[roles]
+task = "rapido"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "codex");
+        assert_eq!(profile.model, "o4-mini");
+        assert_eq!(profile.effort, "low");
+        assert_eq!(profile.args, "--full-auto");
+    }
+
+    #[test]
+    fn resolve_profile_cae_al_predeterminado_si_rol_task_no_existe() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[tasks]
+agent = "claude"
+agent_args = "--model opus"
+
+[roles]
+task = "inexistente"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "claude");
+        assert_eq!(profile.model, "opus");
+        assert_eq!(profile.effort, "");
+        assert_eq!(profile.args, "");
+    }
+
+    #[test]
+    fn resolve_profile_conserva_args_si_el_agente_no_tiene_spec() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[tasks]
+agent = "agente-desconocido"
+agent_args = "--model opus --effort high"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "agente-desconocido");
+        assert_eq!(profile.model, "");
+        assert_eq!(profile.effort, "");
+        assert_eq!(profile.args, "--model opus --effort high");
     }
 }
