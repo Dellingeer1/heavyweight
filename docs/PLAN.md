@@ -1,7 +1,7 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-22): plan y diseños de E2, E3 y E4 acordados en conversación.
-**Siguiente: E4.4**.
+Estado (2026-12-23): E0 a E4 hechas. **Siguiente: conversar el diseño de E5**
+(Backlog).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -133,7 +133,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E1 | Plan maestro | Este plan, acordado en conversación | hecha |
 | E2 | Cerrar lo abierto | Lo que quedó pendiente de decidir o probar en E0 | hecha |
 | E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | hecha |
-| E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | **en curso** |
+| E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | hecha |
 | E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | pendiente |
 | E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | pendiente |
 | E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
@@ -188,8 +188,8 @@ en este orden, en un solo PR y con un commit por pieza.
 
 ### E4 · Agentes
 
-Diseño acordado el 2026-12-22 (§6, «E4 · Agentes»). Las piezas se hacen en este
-orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
+Diseño acordado el 2026-12-22 (§6, «E4 · Agentes»). Se pensó en cuatro tareas,
+cada una con su PR; al final la persona pidió hacerla entera en una sola.
 
 **Tarea 1 · Diseño y adaptador**
 
@@ -212,7 +212,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 - [x] **E4.8** Codex. Para usarlo, la persona actualiza el Codex instalado (0.44.0): en esa versión no se encontró cómo pasarle instrucciones ni cómo saber el ID de la conversación
 - [x] **E4.9** OpenCode, con un plugin para las instrucciones y el ID de la conversación, cuyo formato no es un UUID
 - [x] **E4.10** Pi, con el aviso de que no pide permisos. Para usarlo, la persona inicia sesión en Pi
-- [ ] **E4.11** Bloque nuevo de `docs/TEST_PLAN.md` con agentes reales, que incluye la reanudación pendiente de E2.4, e instalación
+- [x] **E4.11** Bloque de pruebas de los agentes (Q) en `docs/TEST_PLAN.md`, que incluye la reanudación pendiente de E2.4, junto con los bloques A, D, E y F, e instalación. Resultado (2026-12-23): PASS; no se corrieron E1.3, E1.12, E4.8, E4.9, E6.7, E7.7 ni E7.9, de partes que esta épica no cambia. Los corrió el agente de la tarea: el sandbox de Gemini no da acceso a Metal y la app no arranca ahí. Claude Code y Antigravity CLI se probaron con su cuenta real; Codex 0.178, OpenCode 1.19.6 y Pi 1.10.0 son los programas reales con un modelo simulado, así que falta usarlos con una cuenta
 
 ## 5. Arquitectura en breve
 
@@ -760,3 +760,6 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   Heavyweight: `⌘,` es un modal con seis secciones que cambia 28 opciones de
   `config.toml` sin perder los comentarios, y los agentes ya no tienen límite de
   tareas por defecto.
+- 2026-12-23: se cierra E4. Una tarea puede trabajar con Claude Code, Antigravity
+  CLI, Codex, OpenCode o Pi, elegidos con perfiles que se editan en `⌘,`, y
+  guarda sus conversaciones para retomarlas desde la ficha.

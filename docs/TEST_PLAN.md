@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–P). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–Q). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -188,6 +188,9 @@ $H cli key cmd+b; sleep 1; S2=$($H cli stats)
 ```
 Calcular frames = `frames(S1)-frames(S0)` y `frames(S2)-frames(S1)`.
 PASS: entre 4 y 15 frames por animación, y 0 frames en un `metrics 5` posterior.
+
+Con la pantalla del Mac apagada no hay vsync y salen ~400 frames por animación:
+enciéndela antes de medir (`caffeinate -u -t 15 &`).
 
 ### E1.9 Reposo con la barra de búsqueda abierta
 La barra no tiene caret parpadeante ni timers: abierta y con resultados, no
@@ -1146,11 +1149,11 @@ $H cli key N; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # ('p3'
 $H cli key "?"; sleep 0.3; $H snapshot e7-8-atajos
 $H cli key escape; sleep 0.2                                             # cierra panel y vuelve al modo
 $H cli key f; sleep 0.3; $H snapshot e7-8-hints
-$H cli key s; sleep 0.3; $H cli panes --json | python3 -I -c "$FOC"      # salta a p2 y sale del modo
+$H cli key d; sleep 0.3; $H cli panes --json | python3 -I -c "$FOC"      # salta a p2 y sale del modo
 $H cli key j; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # sigue en p2 (ya salió)
 $H cli key "cmd+j escape"; sleep 0.2; $H log 300 | grep -c ERROR
 ```
-PASS: cada paso enfoca el workspace, tab y pane indicados (`A1` y `A2` son los ids impresos al lanzar los agentes falsos); `e7-8-nav` muestra la píldora `NAVEGACIÓN` y el borde de acento; `e7-8-atajos` muestra el panel modal de atajos; `e7-8-hints` muestra las etiquetas sobre proyectos, agentes y tabs; tras pulsar `s` enfoca `p2` y `j` ya no cambia de proyecto porque salió a la terminal; el log no tiene ERROR (`0`).
+PASS: cada paso enfoca el workspace, tab y pane indicados (`A1` y `A2` son los ids impresos al lanzar los agentes falsos); `e7-8-nav` muestra la píldora `NAVEGACIÓN` y el borde de acento; `e7-8-atajos` muestra el panel modal de atajos; `e7-8-hints` muestra las etiquetas sobre proyectos, agentes y tabs; tras pulsar `d` enfoca `p2` y `j` ya no cambia de proyecto porque salió a la terminal; el log no tiene ERROR (`0`).
 
 ### E7.9 Actualizador de punta a punta
 **No la ejecuta QA** (el script llama a `scripts/bundle.sh` y firma con el llavero, prohibido en §0): la corre quien integra el cambio antes de instalar. Corre los 7 casos de `hw update` en una carpeta temporal aislada (requiere el certificado de firma en el llavero, por defecto `Dellingeer` o `SIGN_IDENTITY`).
@@ -3060,9 +3063,9 @@ PASS: `proj` queda abierto en `$PP`, con `claude` disponible en el `PATH` y
 ### O1 Prompt inicial tras la pantalla de confianza
 Continúa desde O0. Crea y lanza una tarea con worktree desde la lista para que
 la vista cambie a la tarea; como el worktree es una carpeta nueva, Claude muestra
-la pantalla de confianza («Yes, I trust this folder») antes de recibir el
-prompt. Acepta esa pantalla enviando Enter al pane (`cli send`), ya que
-`cli key` no llega al proceso dentro del pane.
+la pantalla de confianza («Trust this repository?») antes de recibir el prompt.
+La opción marcada es «No, exit»: acéptala bajando una opción y enviando Enter al
+pane (`cli send`), ya que `cli key` no llega al proceso dentro del pane.
 ```sh
 $H cli key cmd+l; sleep 0.5
 $H cli key n; $H cli type "Saludo O1"; $H cli key tab
@@ -3072,22 +3075,21 @@ $H cli agents --json
 $H cli task list --pane $PP --json
 $H snapshot o1-confianza
 TP1=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p.get("task")=="Saludo O1"][0])')
-$H cli send --pane $TP1 $'\r'
+$H cli send --pane $TP1 $'\e[B'; sleep 0.4; $H cli send --pane $TP1 $'\r'
 sleep 4
 $H cli agents --json
 $H snapshot o1-prompt
 ```
 PASS: antes de aceptar, `$H cli agents --json` muestra `$TP1` en `blocked`,
 `$H cli task list --pane $PP --json` muestra «Saludo O1» en `necesita input` y
-`o1-confianza` muestra la pantalla «Yes, I trust this folder». Tras enviar
-`$'\r'` al pane, Claude pasa a `working` (y después a `idle` con su respuesta en
+`o1-confianza` muestra la pantalla de confianza. Tras aceptarla, Claude pasa a `working` (y después a `idle` con su respuesta en
 `o1-prompt`) trabajando el prompt inicial de la tarea.
 
 ### O2 Lanzar sin worktree
 Continúa desde O1. Crea y lanza una tarea con `--no-worktree` mediante
 `hw task new` y comprueba que arranca en la raíz del proyecto sin ejecutar `git`.
 Si `$D/fx/proj` muestra la pantalla de confianza por ser carpeta nueva para
-Claude, acéptala con `$H cli send --pane $TP2 $'\r'`.
+Claude, acéptala como en O1.
 ```sh
 LOG0=$($H log 500 | wc -l | tr -d ' ')
 $H cli task new --pane $PP --title "Sin worktree O2" --description "Indica tu cwd y responde OK_O2" --no-worktree --launch
@@ -3100,7 +3102,7 @@ git -C $P branch --list
 $H log 500 | tail -n +$((LOG0 + 1)) | grep -E 'git |worktree|fetch' || true
 # Si cli agents --json muestra $TP2 en blocked por la pantalla de confianza:
 $H cli agents --json
-# $H cli send --pane $TP2 $'\r'; sleep 4
+# $H cli send --pane $TP2 $'\e[B'; sleep 0.4; $H cli send --pane $TP2 $'\r'; sleep 4
 sleep 4
 $H snapshot o2-sin-worktree
 ```
@@ -3722,6 +3724,246 @@ PASS: `ui_font_size` pasa a `32.0`, `p9-letra-grande` no muestra textos
 superpuestos ni cortados sobre controles vecinos, vuelve a `13.0` desde el
 modal y `diff -u` contra `p0-marca.txt` termina sin diferencias.
 
+## Bloque Q: Perfiles, agentes y conversaciones (E4)
+
+Prueba los perfiles (`[profiles.*]`, `--profile`, modal y `⌘,`), el comando con
+que se lanza y se retoma cada agente, las conversaciones guardadas en la tarea y
+los estados que Heavyweight lee de la pantalla. Q1–Q7 y Q9 usan agentes falsos
+que anotan sus argumentos; Q8 usa los reales.
+
+**Reglas:** las de O0. Además, no ejecutar `hw integration install` con el `HOME`
+real, no cambiar las cuentas ni los ajustes de ningún agente y no aceptar en
+Antigravity «Yes, I trust this folder» (lo guarda en sus ajustes): en Q8, la
+confianza se pasa solo a esa sesión. Un agente real que no esté instalado o sin
+sesión iniciada es **BLOCKED**, no **FAIL**.
+
+### Q0 Preparación
+Crea agentes falsos (`claude`, `agy`, `codex`, `opencode` y `pi`) que anotan
+`argv` y sus variables en `argv.jsonl` y se quedan leyendo la entrada, un shell
+que los pone primero en el `PATH`, una configuración con un perfil por agente y
+un repositorio de prueba con `origin` local.
+```sh
+H=./scripts/hw-test.sh; D=${HEAVYWEIGHT_TEST_DIR:-/tmp/hw-test-$USER}
+C=$D/cfg/heavyweight/config.toml
+FK=$PWD/test-results/input/q; mkdir -p "$FK"; rm -f "$FK/argv.jsonl"
+for a in claude agy codex opencode pi; do
+cat > "$FK/$a" <<EOF
+#!/bin/sh
+/usr/bin/python3 -I -c 'import json,os,sys; open(sys.argv[1],"a").write(json.dumps({"argv":sys.argv[2:],"env":{k:os.environ[k] for k in ("HEAVYWEIGHT_BIN","HEAVYWEIGHT_INSTRUCTIONS","OPENCODE_CONFIG_CONTENT") if k in os.environ}})+"\n")' "$FK/argv.jsonl" $a "\$@"
+while read -r linea; do :; done
+EOF
+done
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK" > "$FK/zsh"
+chmod +x "$FK"/*
+cat > "$FK/config.toml" <<EOF
+# comentario propio Q0
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+confirm_close_working = false
+check_updates = false
+resume_agents = true
+shell = "$FK/zsh"
+
+[tasks]
+agent = "claude"
+agent_args = "--model haiku --verbose"
+worktrees_dir = "$D/wt"
+
+[profiles.agy]
+agent = "antigravity"
+model = "gemini-4"
+effort = "low"
+
+[profiles.codex]
+agent = "codex"
+model = "gpt"
+effort = "high"
+
+[profiles.opencode]
+agent = "opencode"
+model = "p/m"
+
+[profiles.pi]
+agent = "pi"
+model = "m"
+effort = "low"
+EOF
+argv() { python3 -I -c 'import json,sys; [print(json.dumps(json.loads(l)["argv"],ensure_ascii=False)) for l in open(sys.argv[1])]' "$FK/argv.jsonl"; }
+pane_of() { $H cli panes --json | T="$1" python3 -I -c 'import json,os,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if (p.get("task") or "")==os.environ["T"] and (os.environ["T"] or p["workspace"]=="proj")][-1])'; }
+estado() { $H cli agents | awk -v p="$1" '$1==p {print $3}'; }
+hook() { local p=$1; shift; HEAVYWEIGHT_SOCKET=$D/gt.sock XDG_CONFIG_HOME=$D/cfg HEAVYWEIGHT_PANE_ID=$p ${HEAVYWEIGHT_BIN:-target/release/heavyweight} hook "$@"; }
+$H stop; $H start --config "$FK/config.toml"; sleep 1; $H raise
+P=$D/fx/proj; mkdir -p $D/fx; git init -q -b main $P; echo uno > $P/a.txt
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git
+git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
+$H cli open $P; sleep 1; PP=$(pane_of "")
+```
+`hook PANE …` llama a `hw hook` como lo haría un agente de ese pane: el arnés
+borra `HEAVYWEIGHT_PANE_ID` y no serviría.
+PASS: la instancia arranca y `proj` queda abierto en `$PP`.
+
+### Q1 Perfil con `--profile`
+```sh
+$H cli task new --pane $PP --title "Q1 base" --description "uno" --no-worktree --launch
+$H cli task new --pane $PP --title "Q1 agy" --description "dos" --no-worktree --launch --profile agy
+$H cli task new --pane $PP --title "Q1 nada" --profile nada; echo "código $?"
+sleep 3; argv; $H cli task list --pane $PP --json
+```
+PASS: la primera lanza `claude` con `--model haiku --verbose`; la segunda, `agy`
+con `--model gemini-4 --effort low`, y `task list --json` la muestra con
+`"profile":"agy"`. La tercera no crea nada, lista los perfiles y sale con 1.
+
+### Q2 Perfil en el modal de nueva tarea
+```sh
+$H cli key cmd+l; sleep 0.4; $H cli key n; $H cli type "Q2 modal"
+$H cli key tab; $H cli key tab; $H cli key tab; $H cli key right; sleep 0.4
+$H snapshot q2-modal; $H cli key enter; sleep 0.6; $H snapshot q2-lista
+```
+PASS: la fila `Perfil` empieza en «Predeterminado», `→` pasa al siguiente y la
+ficha de la tarea muestra el perfil elegido. Con un solo perfil en
+`config.toml`, la fila no aparece.
+
+### Q3 Perfiles en `⌘,`
+Parte de la tarea «Q1 agy», que usa el perfil `agy`. Las filas de `Agentes` son
+«Perfil de las tareas», «Perfil», «Nombre», «Agente», «Modelo», «Esfuerzo» (si el
+agente lo tiene), «Argumentos extra» y «Borrar perfil»; con el perfil
+predeterminado no salen «Nombre» ni «Borrar perfil».
+```sh
+k() { for t in "$@"; do $H cli key "$t"; sleep 0.1; done; }
+perfiles() { grep -v '^$' $C | sed -nE '/^\[profiles\.(agy|veloz)\]/,/^effort/p;/^\[roles\]/,$p' | tr '\n' ' '; echo; }
+k escape cmd+, ; sleep 0.4
+k down right down enter cmd+a; $H cli type "veloz"; k enter; sleep 0.3; perfiles
+sleep 3; grep -c '"profile": "veloz"' $D/cfg/heavyweight/tasks.json
+k enter cmd+a; $H cli type "codex"; k enter; sleep 0.3; $H snapshot q3-repetido; k escape
+k down enter; sleep 0.2; k end enter; sleep 0.3; $H snapshot q3-aviso-pi; perfiles
+k up up enter; sleep 0.2; k end enter; sleep 0.3; $H cli type "nuevo"; k enter; sleep 0.3
+k up up enter; sleep 0.2; k n enter; sleep 0.3; perfiles
+k down down down down down down down enter; sleep 0.2; $H snapshot q3-borrar; k enter; sleep 0.3; perfiles
+head -1 $C; k escape
+```
+PASS: el renombre cambia la tabla de `$C` y las tareas (`grep` da 1); el nombre
+repetido se ve en la fila («Ya hay un perfil con ese nombre») y no se guarda; al
+elegir Pi se vacían modelo, esfuerzo y argumentos y la fila avisa que no pide
+permisos; «Nuevo perfil…» crea una copia y abre su nombre; `[roles] task` pasa a
+`nuevo`, y borrarlo pide confirmar («Borrar de verdad») y quita también
+`[roles] task`. El comentario `# comentario propio Q0` sigue en la primera línea.
+
+### Q4 Comando de cada agente
+```sh
+for a in agy codex opencode pi; do
+  $H cli task new --pane $PP --title "Q4 $a" --description "Haz esto" --no-worktree --launch --profile $a; sleep 1.5
+done
+argv | tail -4; tail -4 "$FK/argv.jsonl" | cut -c1-600; ls -l $D/cfg/heavyweight/integrations
+```
+PASS: cada agente recibe su modelo, su esfuerzo (OpenCode no tiene) y el prompt
+en un solo argumento. Las instrucciones llegan con la opción de cada uno: al
+inicio del prompt en `agy`, `-c developer_instructions=…` en `codex`,
+`HEAVYWEIGHT_INSTRUCTIONS` en `opencode` y `--append-system-prompt` en `pi`.
+`codex` lleva tres hooks `-c hooks.…` con la ruta del binario de prueba. En
+`integrations/` quedan `opencode.js`, `pi.ts` y `antigravity-permisos.json`, este
+con permisos `-rw-------`.
+
+### Q5 Conversaciones en la tarea
+Simula los hooks de Claude, cierra su terminal y retoma la conversación desde la
+ficha.
+```sh
+$H cli task new --pane $PP --title "Q5" --description "x" --no-worktree --launch; sleep 2
+T5=$(pane_of "Q5"); S5=550e8400-e29b-41d4-a716-446655440005
+printf '{"session_id":"%s","cwd":"%s"}' $S5 "$P" | hook $T5 prompt --agent claude --json
+sleep 3; grep -c $S5 $D/cfg/heavyweight/tasks.json
+$H cli focus --pane $T5; $H cli key cmd+w; sleep 1
+$H cli key cmd+j; $H cli key f; sleep 0.3; $H snapshot q5-ficha
+```
+Escribe con `$H cli key` la etiqueta de la conversación, comprueba con `argv` el
+comando y repítelo con la tab ya abierta (`cmd+i` muestra la ficha).
+PASS: la ficha muestra «Conversaciones» con «Claude · Predeterminado» y su
+antigüedad después de cerrar la terminal. La primera vez abre una tab nueva con
+`claude --resume <id>` y el modelo del perfil; la segunda enfoca esa tab y no abre
+otra. Con la app reiniciada con `--keep-session`, la conversación sigue en la
+ficha. En una tarea terminada las filas no responden al clic.
+
+### Q6 Permisos con un manifest propio
+```sh
+mkdir -p $D/cfg/heavyweight/agents
+printf '{"permissions":{"allow":["command(ls)"],"deny":["command(rm)"],"ask":["command(git push)"]},"otra":1}' > "$FK/ajustes.json"
+cat > $D/cfg/heavyweight/agents/prueba.toml <<EOF
+name = "prueba"
+process = ["prueba"]
+working = []
+blocked = []
+
+[launch]
+command = "agy"
+prompt = ["-i", "{prompt}"]
+
+[launch.permissions]
+file = "$FK/ajustes.json"
+allow = ["command(hw task list)"]
+args = ["--settings", "{permissions}"]
+EOF
+printf '\n[profiles.prueba]\nagent = "prueba"\n' >> "$FK/config.toml"
+$H stop; $H start --keep-session --open "" --config "$FK/config.toml"; sleep 1; PP=$(pane_of "")
+ANTES=$(shasum "$FK/ajustes.json")
+$H cli task new --pane $PP --title "Q6 bien" --description "x" --no-worktree --launch --profile prueba; sleep 2
+argv | tail -1 | cut -c1-200; cat $D/cfg/heavyweight/integrations/prueba-permisos.json
+[ "$ANTES" = "$(shasum "$FK/ajustes.json")" ] && echo "original intacto"
+echo '{dañado' > "$FK/ajustes.json"
+$H cli task new --pane $PP --title "Q6 mal" --description "x" --no-worktree --launch --profile prueba; sleep 2
+argv | tail -1 | cut -c1-200; grep WARN $D/cfg/heavyweight/heavyweight.log | tail -2
+```
+PASS: la primera lleva `--settings` con el archivo combinado, que solo trae
+`permissions`: conserva `ask` y `deny`, y suma `command(hw task list)` a `allow`.
+El original no cambia.
+Con el JSON dañado no se pasa `--settings`, el agente arranca igual y el log tiene
+un `WARN`.
+
+### Q7 Cuadros de permiso y turnos cancelados
+```sh
+cat > "$FK/pantalla.py" <<'EOF'
+import sys
+
+RAYA = "─" * 40
+PANTALLAS = {
+    "permiso": "Requesting permission for: touch /tmp/x\n\n> 1. Yes, once\n  2. No\n",
+    "nada": "",
+    "cancelado": f"  ⎿  Interrupted · What should Antigravity do instead?\n\n{RAYA}\n>\n{RAYA}\n",
+}
+for linea in sys.stdin:
+    print("\x1b[2J\x1b[H" + PANTALLAS.get(linea.strip(), ""), flush=True)
+EOF
+q7() {
+  $H cli new-tab --pane $PP >/dev/null; sleep 1; local t=$($H cli panes --json | python3 -I -c 'import json,sys; print(max(p["pane"] for p in json.load(sys.stdin)["panes"]))')
+  $H run $t "stty -echo; HEAVYWEIGHT_AGENT=$1 python3 -I $FK/pantalla.py"; sleep 1.5
+  hook $t working --agent $1 </dev/null; sleep 1; echo "$1 hook: $(estado $t)"
+  for x in permiso nada cancelado; do $H cli send --pane $t $x; $H cli send --pane $t $'\r'; sleep 1.5; echo "$1 $x: $(estado $t)"; done
+  hook $t working --agent $1 </dev/null; sleep 1; echo "$1 hook: $(estado $t)"
+}
+q7 antigravity; q7 claude
+```
+PASS con `antigravity`: `working`, `blocked` con el cuadro, `working` al borrarlo,
+`idle` con el turno cancelado y `working` con el hook siguiente. Con `claude` las
+mismas pantallas no cambian nada: siempre `working`.
+
+### Q8 Agentes reales
+Con el agente real en el `PATH`, un modelo económico y los hooks declarados solo
+en el proyecto de prueba (o en el comando), lanza una tarea que ejecute
+`hw task list --json`, cree un archivo y la cierre con `hw task done`. Reinicia
+con `--keep-session` y, después, cierra la terminal y retoma desde la ficha.
+PASS por agente: la tarea queda `para revisar` con su commit, el estado pasa por
+`working` e `idle`, al reiniciar retoma la misma conversación, y desde la ficha
+también. Incluye la reanudación de Claude Code que quedó pendiente en O4.
+
+### Q9 Reposo
+Tras Q5, con la ficha de la tarea a la vista y, después, con `⌘,` abierto en
+Agentes:
+```sh
+$H cli key escape escape; sleep 3; $H metrics 15; $H cli key cmd+,; sleep 3; $H metrics 15
+```
+PASS: 0 fps, CPU ≤ 0,5 % y ≤ 2 wake-ups/s en ambos casos.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -3793,6 +4035,7 @@ ejecutar; explicar por qué) y **OBS**.
 | N | Delegar tareas y subagentes: `hw task new/list/show/wait`, límite de agentes, errores, hooks de subagentes y reposo | ~10 min |
 | O | Agentes reales y ficha de la tarea (E2): pantalla de confianza, sin worktree, `⌘←`/`⌘→`, reanudar, modal, preautorización, ficha, ruta en barra y repo grande | ~25 min |
 | P | Modal de configuración (E3): preservación de `config.toml`, números y zoom, texto, listas, límite de agentes, colores, atajos, errores, reposo y letra grande | ~15 min |
+| Q | Perfiles, agentes y conversaciones (E4): `--profile`, modal, `⌘,`, comando de cada agente, retomar desde la ficha, permisos, estados de pantalla, agentes reales y reposo | ~25 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".

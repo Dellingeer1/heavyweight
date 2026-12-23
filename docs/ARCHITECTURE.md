@@ -828,9 +828,9 @@ propio con el mismo `name` que uno incluido y sin `[launch]` herede el del
 incluido; `Registry::launch_specs()` entrega los que lo tienen y
 `App.launch_specs` (`hw-ui/src/lib.rs`) los carga una vez al arrancar (cambiar
 un manifest pide reiniciar la app). De los incluidos, tienen `[launch]`
-`claude.toml`, `antigravity.toml`, `codex.toml`, `opencode.toml` y `pi.toml` (los demás abren un shell con
-`Agente no soportado: <valor>`), y un manifest propio con
-`[launch]` permite usar en `[tasks] agent` un agente no incluido.
+`claude.toml`, `antigravity.toml`, `codex.toml`, `opencode.toml` y `pi.toml` (los
+demás abren un shell con `Agente no soportado: <valor>`), y un manifest propio
+con `[launch]` permite usar un agente no incluido.
 
 `Task.profile` guarda el perfil elegido al crear la tarea; `None` significa «el
 del rol en el momento de lanzar», y `missing_profile_notice` avisa si el elegido
