@@ -3553,8 +3553,8 @@ agregar `shell` a `$C`.
 Continúa desde P2 en `Agentes`. En `Apariencia` (`cmd+down cmd+down`), abre la
 lista de `Fuente de la terminal` (`font_family`, fila 0), elige otra fuente con
 una letra (`m` vía `cli key`) y `↩`, comprueba la fuente nueva en el log y prueba
-`Esc` sin cambiar; luego vuelve a `Agentes` (`cmd+up cmd+up`) y prueba `Agente
-por defecto` (`agent`, fila 0) y `Esc` sin cambiar.
+`Esc` sin cambiar; luego vuelve a `Agentes` (`cmd+up cmd+up`) y prueba el
+`Agente` del perfil predeterminado (fila 1) y `Esc` sin cambiar.
 ```sh
 $H cli key 'cmd+,' cmd+down cmd+down; sleep 0.3
 $H cli key space m enter; sleep 0.5
@@ -3565,8 +3565,8 @@ $H log 30 | grep 'celda .* fuente'
 $H cli key space down escape; sleep 0.3
 grep -E '^font_family' "$C"
 
-# Agente por defecto (Agentes, fila 0) y Esc sin cambiar
-$H cli key cmd+up cmd+up; sleep 0.3
+# Agente del perfil predeterminado (Agentes, fila 1) y Esc sin cambiar
+$H cli key cmd+up cmd+up down; sleep 0.3
 $H cli key space down enter; sleep 0.3
 grep -E '^agent =' "$C"
 $H cli key space down escape; sleep 0.3
@@ -3687,8 +3687,8 @@ tras corregir `$C` y reabrir el modal (`p7-recuperado`), la franja desaparece y
 ### P8 Reposo
 Reinicia con el mismo `$C` para limpiar memoria de capturas anteriores y mide
 **antes de hacer capturas** (cada captura deja ~30 MB en `MALLOC_LARGE`) en
-tres estados: modal abierto, campo en edición (`Argumentos del agente`, fila 2
-de `Agentes`) y lista abierta (`Agente por defecto`, fila 0).
+tres estados: modal abierto, campo en edición (`Modelo`, fila 2 de `Agentes`) y
+lista abierta (`Perfil`, fila 0).
 ```sh
 cp "$C" test-results/input/p8-config.toml
 $H stop

@@ -143,24 +143,30 @@ un tema:
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
   `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
-  más `App::settings_section` para conservar la última sección), secciones
+  más `profile`, `agent_memory` y `delete_armed` para el perfil que se edita, y
+  `App::settings_section` para conservar la última sección), secciones
   `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `Atajos`, `General`),
-  tabla `SETTINGS` de las 28 opciones —10 interruptores, 5 números, 5 textos, 4
-  listas, 1 límite y 3 colores— (`Setting`, `Control::Toggle`, `Control::Number`
+  tabla `SETTINGS` de las 34 opciones —10 interruptores, 5 números, 7 textos, 7
+  listas, 1 límite, 3 colores y 1 botón— (`Setting`, `Control::Toggle`, `Control::Number`
   con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
   `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
-  (`Fixed`, `Agents`, `Fonts`), `Control::Limit` con `LimitSpec` y
-  `Control::Color` con `ColorSpec`, incluidos
-  `[tasks] agent`, `[tasks] allow_task_commands`, `[tasks] worktree`,
-  `[tasks] agent_args`, `[tasks] worktrees_dir`, `[tasks] base`,
+  (`Fixed`, `Profiles`, `Agents`, `Efforts`, `Fonts`), `Control::Limit` con
+  `LimitSpec`, `Control::Color` con `ColorSpec` y `Control::Button`, incluidos
+  `[roles] task`, `[tasks] allow_task_commands`, `[tasks] worktree`,
+  `[tasks] worktrees_dir`, `[tasks] base`,
   `[tasks] remote`, `[tasks] max_agent_tasks`, `[colors] background`,
   `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd` y
   `option_as_alt`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
   que es de solo lectura y `draw_settings_shortcuts` en `view/settings.rs` arma
   sus grupos con `shortcuts::sections` y `shortcuts::agent_key_sections`),
+  `SettingsView` (la configuración guardada más el perfil que se edita y los
+  esfuerzos de su agente; de ella leen todas las filas, y las de tabla
+  `PROFILE_TABLE` cambian ese perfil con `save_profile_setting`),
   campo en edición (`FieldEdit`, sobre `LineEdit`),
-  `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
-  `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
+  `section_items` (las filas visibles: el nombre, el esfuerzo y el borrado
+  dependen del perfil, y `keep_focus` conserva el foco cuando cambian),
+  `config_error_summary`, guardado atómico en `config.toml` con
+  `save_setting` (relee con `update_config_file`, escribe con `config::set_value_in` o `remove_key_in`, y
   aplica con `App::apply_config`, que comparte con `reload_config` para rehacer
   solo lo que cambió) y navegación por teclado (`settings_input`, que recibe
   también el texto de la tecla y, con un campo en edición, decide mediante

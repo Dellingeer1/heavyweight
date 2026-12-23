@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 
 use hw_core::Rect;
-use hw_core::config::Config;
 use hw_core::theme::{Color, Theme};
 use hw_render::{FontStyle, Layer};
 
@@ -12,8 +11,8 @@ use super::overlays::slice_around_cursor;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
 use crate::settings::{
-    Control, MENU_ROWS, SETTINGS, Section, Setting, choice_label, color_value, format_number,
-    section_items,
+    Control, MENU_ROWS, SETTINGS, Section, Setting, SettingsView, choice_label, color_value,
+    format_number, section_items,
 };
 use crate::shortcuts;
 
@@ -102,7 +101,8 @@ impl App {
         else {
             return;
         };
-        let items = section_items(section);
+        let view = self.settings_view();
+        let items = section_items(section, &view);
         let s = self.scale;
         let u = s * ui_factor(self.config.ui_font_size);
         let (win_w, win_h) = (self.size.0 as f32, self.size.1 as f32);
@@ -289,7 +289,6 @@ impl App {
                 m.reveal = false;
             }
 
-            let saved = self.saved_config();
             let has_error = error.is_some();
             for (row_idx, &setting_idx) in items.iter().enumerate() {
                 let offset = layout.offsets[row_idx];
@@ -330,7 +329,7 @@ impl App {
                 let control_x = self.draw_setting_control(
                     l,
                     hits,
-                    &saved,
+                    &view,
                     setting,
                     setting_idx,
                     content_row,
@@ -675,7 +674,7 @@ impl App {
         &mut self,
         l: &mut Layer,
         hits: &mut Vec<HitBox>,
-        cfg: &Config,
+        settings_view: &SettingsView,
         setting: &Setting,
         setting_idx: usize,
         row: Rect,
@@ -686,9 +685,11 @@ impl App {
         let row_inner = ROW_INNER_PAD * s;
         let right_x = row.right() - row_inner;
         match setting.control {
-            Control::Toggle { get } => Some(self.draw_switch(l, right_x, row, get(cfg), dimmed)),
+            Control::Toggle { get } => {
+                Some(self.draw_switch(l, right_x, row, get(settings_view), dimmed))
+            }
             Control::Limit(spec) => {
-                let value = (spec.get)(cfg);
+                let value = (spec.get)(settings_view);
                 let sw_x = self.draw_switch(l, right_x, row, value.is_some(), dimmed);
                 let left_x = match value {
                     Some(v) => self.draw_stepper(
@@ -715,7 +716,7 @@ impl App {
                 setting_idx,
                 spec.min,
                 spec.max,
-                (spec.get)(cfg),
+                (spec.get)(settings_view),
                 spec.integer,
                 dimmed,
             )),
@@ -743,7 +744,7 @@ impl App {
                         dimmed,
                     },
                     None => FieldView {
-                        text: (spec.get)(cfg),
+                        text: (spec.get)(settings_view),
                         placeholder: Cow::Borrowed(spec.placeholder),
                         cursor: None,
                         all_selected: false,
@@ -781,7 +782,7 @@ impl App {
                     ca(t.text_dim, 0.5),
                 );
 
-                let value = (spec.get)(cfg);
+                let value = (spec.get)(settings_view);
                 let label = choice_label(&spec, &value);
                 let pad_x = 8.0 * s;
                 let chevron_gap = 6.0 * s;
@@ -870,7 +871,7 @@ impl App {
                         dimmed,
                     },
                     None => FieldView {
-                        text: (spec.get)(cfg).unwrap_or_default(),
+                        text: (spec.get)(settings_view).unwrap_or_default(),
                         placeholder,
                         cursor: None,
                         all_selected: false,
@@ -903,6 +904,59 @@ impl App {
                     tooltip: None,
                 });
                 Some(swatch_x)
+            }
+            Control::Button { label, armed } => {
+                let u = s * ui_factor(self.config.ui_font_size);
+                let h = (NUM_H * u).round();
+                let is_armed = !dimmed && self.settings.as_ref().is_some_and(|m| m.delete_armed);
+                let text = if is_armed { armed } else { label };
+                let pad_x = 12.0 * s;
+                let (ui_a, ui_lh, text_w) = {
+                    let ts = self.ts();
+                    let (ua, ulh) = ts.ui_line(FontStyle::Ui);
+                    let tw = ts.measure(text, FontStyle::Ui);
+                    (ua, ulh, tw)
+                };
+                let max_w = (row.w - 2.0 * row_inner).max(0.0);
+                let w = (text_w + 2.0 * pad_x).min(max_w).round();
+                let x = (right_x - w).round();
+                let y = (row.y + (row.h - h) / 2.0).round();
+                let rect = Rect::new(x, y, w, h);
+                let hover = !dimmed && self.hovered(rect);
+                let (bg, border, fg) = if dimmed {
+                    (c(t.active_bg), ca(t.text_dim, 0.25), c(t.text_dim))
+                } else if is_armed {
+                    (
+                        ca(t.blocked, if hover { 0.24 } else { 0.14 }),
+                        ca(t.blocked, if hover { 0.85 } else { 0.55 }),
+                        c(t.blocked),
+                    )
+                } else {
+                    (
+                        c(if hover { t.hover_bg } else { t.active_bg }),
+                        ca(t.text_dim, if hover { 0.45 } else { 0.25 }),
+                        c(if hover { t.text_bright } else { t.text }),
+                    )
+                };
+                l.bordered(rect.x, rect.y, rect.w, rect.h, 7.0 * s, bg, 1.0 * s, border);
+                let label_max = (rect.w - 2.0 * pad_x).max(1.0);
+                let label_x = rect.x + (rect.w - text_w.min(label_max)) / 2.0;
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    text,
+                    label_x,
+                    (rect.y + (rect.h - ui_lh) / 2.0 + ui_a).round(),
+                    FontStyle::Ui,
+                    fg,
+                    label_max,
+                );
+                hits.push(HitBox {
+                    rect,
+                    hit: Hit::SettingsButton(setting_idx),
+                    tooltip: None,
+                });
+                Some(x)
             }
         }
     }
@@ -1303,7 +1357,8 @@ fn row_height(setting: &Setting, with_error: bool) -> f32 {
         | Control::Number(_)
         | Control::Limit(_)
         | Control::Choice(_)
-        | Control::Color(_) => ROW_H,
+        | Control::Color(_)
+        | Control::Button { .. } => ROW_H,
         Control::Text(_) => TEXT_ROW_H,
     };
     if with_error {
@@ -1532,7 +1587,8 @@ mod tests {
                 | Control::Number(_)
                 | Control::Limit(_)
                 | Control::Choice(_)
-                | Control::Color(_) => {
+                | Control::Color(_)
+                | Control::Button { .. } => {
                     saw_other = true;
                     ROW_H
                 }

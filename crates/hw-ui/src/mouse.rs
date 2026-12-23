@@ -15,7 +15,6 @@ use winit::window::CursorIcon;
 
 use crate::close_guard::PendingClose;
 use crate::keys::Action;
-use crate::settings::section_items;
 use crate::task_close::REPEAT_CLICK;
 use crate::task_modal::ModalFocus;
 use crate::view::Hit;
@@ -458,13 +457,7 @@ impl App {
                         if editing.is_some() && !self.commit_settings_edit() {
                             return;
                         }
-                        if let Some(m) = &mut self.settings
-                            && let Some(pos) =
-                                section_items(m.section).iter().position(|&idx| idx == i)
-                        {
-                            m.focus = pos;
-                            self.needs_redraw = true;
-                        }
+                        self.focus_settings_item(i);
                         self.start_settings_edit(i, None);
                     }
                     Some(
@@ -472,6 +465,7 @@ impl App {
                         | Hit::SettingsRow(_)
                         | Hit::SettingsStep { .. }
                         | Hit::SettingsChoice(_)
+                        | Hit::SettingsButton(_)
                         | Hit::SettingsOpenConfig
                         | Hit::SettingsCard,
                     ) => {
@@ -483,41 +477,23 @@ impl App {
                                 self.select_settings_section(section);
                             }
                             Some(Hit::SettingsRow(i)) => {
-                                if let Some(m) = &mut self.settings
-                                    && let Some(pos) =
-                                        section_items(m.section).iter().position(|&idx| idx == i)
-                                {
-                                    m.focus = pos;
-                                    self.needs_redraw = true;
-                                }
+                                self.focus_settings_item(i);
                                 self.activate_setting(i);
                             }
                             Some(Hit::SettingsChoice(i)) => {
-                                if let Some(m) = &mut self.settings
-                                    && let Some(pos) =
-                                        section_items(m.section).iter().position(|&idx| idx == i)
-                                {
-                                    m.focus = pos;
-                                    self.needs_redraw = true;
-                                }
+                                self.focus_settings_item(i);
                                 self.open_choice_menu(i);
                             }
+                            Some(Hit::SettingsButton(i)) => {
+                                self.focus_settings_item(i);
+                                self.press_setting_button(i);
+                            }
                             Some(Hit::SettingsStep { setting, delta }) => {
-                                if let Some(m) = &mut self.settings
-                                    && let Some(pos) = section_items(m.section)
-                                        .iter()
-                                        .position(|&idx| idx == setting)
-                                {
-                                    m.focus = pos;
-                                    self.needs_redraw = true;
-                                }
+                                self.focus_settings_item(setting);
                                 self.step_setting(setting, delta);
                             }
                             Some(Hit::SettingsOpenConfig) => {
-                                if let Some(m) = &mut self.settings {
-                                    m.focus = section_items(m.section).len();
-                                }
-                                self.needs_redraw = true;
+                                self.focus_settings_open_config();
                                 self.action(Action::OpenConfig, el);
                             }
                             _ => {}
@@ -862,6 +838,7 @@ impl App {
                 | Hit::SettingsStep { .. }
                 | Hit::SettingsField(_)
                 | Hit::SettingsChoice(_)
+                | Hit::SettingsButton(_)
                 | Hit::SettingsMenu
                 | Hit::SettingsMenuItem(_)
                 | Hit::SettingsOpenConfig

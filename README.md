@@ -669,7 +669,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 
 | Sección | Opciones |
 |---|---|
-| **Agentes** | Agente por defecto (`[tasks] agent`), Reanudar chats de Claude (`resume_agents`), Argumentos del agente (`[tasks] agent_args`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
+| **Agentes** | Perfil de las tareas (`[roles] task`), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
@@ -771,7 +771,8 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
 ### Perfiles de agentes
 
 Un perfil es un nombre con un agente, su modelo, su esfuerzo y argumentos
-extra. Las tareas se lanzan con el perfil de `[roles] task`:
+extra. Se crean, cambian y borran en `⌘,` → **Agentes**, y las tareas se lanzan
+con el de `[roles] task`:
 
 ```toml
 [profiles.rapido]
@@ -789,8 +790,8 @@ task = "rapido"
   `config.toml` anterior sigue lanzando el mismo comando. Definir
   `[profiles.predeterminado]` lo reemplaza.
 - Una tarea puede usar otro perfil: se elige al crearla, en el modal o con
-  `hw task new --profile NOMBRE`. Si después lo borras del archivo, la tarea
-  avisa y usa el de `[roles] task`.
+  `hw task new --profile NOMBRE`. Si lo renombras o lo borras en `⌘,`, la tarea
+  se actualiza; si lo borras del archivo, avisa y usa el de `[roles] task`.
 - `model` y `effort` se escriben como los nombra cada agente y se pasan con la
   opción que indica su manifest (en Claude Code, `--model` y `--effort`). Vacíos
   no agregan nada y el agente usa los suyos. `args` se agrega tal cual, después.

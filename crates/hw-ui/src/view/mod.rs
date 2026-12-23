@@ -76,6 +76,7 @@ pub enum Hit {
     },
     SettingsField(usize),
     SettingsChoice(usize),
+    SettingsButton(usize),
     SettingsMenu,
     SettingsMenuItem(usize),
     /// Botón "Abrir config.toml" del modal de configuración.
@@ -164,7 +165,10 @@ impl Hit {
             | Hit::TaskModalProfile(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
-            Hit::SettingsStep { .. } | Hit::SettingsField(_) | Hit::SettingsChoice(_) => 13,
+            Hit::SettingsStep { .. }
+            | Hit::SettingsField(_)
+            | Hit::SettingsChoice(_)
+            | Hit::SettingsButton(_) => 13,
             Hit::SettingsMenu => 14,
             Hit::SettingsMenuItem(_) => 15,
             _ => 4,

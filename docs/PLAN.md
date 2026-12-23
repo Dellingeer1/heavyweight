@@ -199,7 +199,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 
 - [x] **E4.2** Perfiles en `config.toml` (agente, modelo, esfuerzo y argumentos extra) y perfil del rol «agente de la tarea». `[tasks] agent` y `agent_args` pasan a ser el perfil inicial, sin que la persona tenga que cambiar nada. El manifest suma cómo pasar el modelo y el esfuerzo
 - [x] **E4.3** Elegir el perfil en el modal de nueva tarea y con `hw task new --profile`; la tarea lo guarda y lo usa al relanzar y al reanudar
-- [ ] **E4.4** Crear, editar y borrar perfiles en `⌘,`
+- [x] **E4.4** Crear, editar y borrar perfiles en `⌘,`
 
 **Tarea 3 · Antigravity y conversaciones**
 
