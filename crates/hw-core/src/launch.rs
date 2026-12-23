@@ -17,6 +17,8 @@ pub struct PermissionsSpec {
 pub struct LaunchSpec {
     pub command: String,
     #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
     pub allow: Vec<String>,
     #[serde(default)]
     pub permissions: Option<PermissionsSpec>,
@@ -44,6 +46,26 @@ pub struct LaunchArgs<'a> {
     pub allow_task_commands: bool,
     pub permissions: Option<&'a str>,
     pub prompt: Option<&'a str>,
+    pub hw: &'a str,
+}
+
+pub fn hook_binary(path: &str) -> String {
+    if path.is_empty() {
+        return "hw".into();
+    }
+    if path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'))
+    {
+        return path.to_string();
+    }
+    if path
+        .chars()
+        .any(|c| matches!(c, '\'' | '"' | '\\' | '$' | '`') || c.is_control())
+    {
+        return "hw".into();
+    }
+    format!("'{path}'")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -108,6 +130,7 @@ impl LaunchSpec {
 
     pub fn start_command(&self, args: &LaunchArgs) -> String {
         let mut cmd = self.command.trim().to_string();
+        self.push_args(&mut cmd, args.hw);
         let inst = self.effective_instructions(args.instructions);
         self.push_instructions(
             &mut cmd,
@@ -143,6 +166,7 @@ impl LaunchSpec {
         for arg in &self.resume {
             push_arg(&mut cmd, arg, Some(("{session}", session, false)));
         }
+        self.push_args(&mut cmd, args.hw);
         let inst = self.effective_instructions(args.instructions);
         self.push_instructions(
             &mut cmd,
@@ -208,6 +232,16 @@ impl LaunchSpec {
             model: model.unwrap_or_default().to_string(),
             effort: effort.unwrap_or_default().to_string(),
             rest: rest.join(" "),
+        }
+    }
+
+    fn push_args(&self, cmd: &mut String, hw: &str) {
+        if self.args.is_empty() {
+            return;
+        }
+        let bin = hook_binary(hw);
+        for arg in &self.args {
+            push_arg(cmd, arg, Some(("{hw}", &bin, false)));
         }
     }
 
@@ -384,6 +418,7 @@ mod tests {
     fn claude_spec() -> LaunchSpec {
         LaunchSpec {
             command: "claude".into(),
+            args: Vec::new(),
             allow: vec![
                 "--allowedTools".into(),
                 "Bash(hw task pr:*)".into(),
@@ -499,6 +534,7 @@ mod tests {
     fn agente_con_bandera_de_prompt_y_sin_instrucciones() {
         let spec = LaunchSpec {
             command: "gemini".into(),
+            args: Vec::new(),
             allow: Vec::new(),
             permissions: None,
             instructions: Vec::new(),
@@ -544,6 +580,7 @@ mod tests {
             allow_task_commands: false,
             permissions: None,
             prompt: Some("Arreglar bug"),
+            hw: "",
         };
         assert_eq!(
             spec.start_command(&perfil),
@@ -771,6 +808,7 @@ mod tests {
 
         let sin_opcion = LaunchSpec {
             command: "agy".into(),
+            args: Vec::new(),
             allow: Vec::new(),
             permissions: None,
             instructions: Vec::new(),
@@ -932,6 +970,7 @@ prompt = ["{prompt}"]
         )
         .unwrap();
         assert_eq!(minimo.command, "codex");
+        assert!(minimo.args.is_empty());
         assert!(minimo.allow.is_empty());
         assert!(minimo.instructions.is_empty());
         assert_eq!(minimo.prompt, vec!["{prompt}"]);
@@ -943,5 +982,75 @@ command = "codex"
 "#,
         );
         assert!(sin_prompt.is_err());
+    }
+
+    #[test]
+    fn hook_binary_cita_o_recurre_a_hw() {
+        assert_eq!(
+            hook_binary("/Applications/Heavyweight.app/Contents/MacOS/heavyweight"),
+            "/Applications/Heavyweight.app/Contents/MacOS/heavyweight"
+        );
+        assert_eq!(
+            hook_binary("/Applications/Mi App/heavyweight"),
+            "'/Applications/Mi App/heavyweight'"
+        );
+        assert_eq!(hook_binary("/tmp/a'b/hw"), "hw");
+        assert_eq!(hook_binary(r#"/tmp/a"b/hw"#), "hw");
+        assert_eq!(hook_binary(""), "hw");
+        assert_eq!(hook_binary(r"/tmp/a\b/hw"), "hw");
+        assert_eq!(hook_binary("/tmp/$HOME/hw"), "hw");
+        assert_eq!(hook_binary("/tmp/`id`/hw"), "hw");
+        assert_eq!(hook_binary("/tmp/a\nb/hw"), "hw");
+    }
+
+    #[test]
+    fn args_fijos_van_siempre_con_o_sin_instrucciones() {
+        let spec = LaunchSpec {
+            command: "codex".into(),
+            args: vec![
+                "--no-daemon".into(),
+                "-c".into(),
+                r#"cmd="{hw} hook start""#.into(),
+            ],
+            allow: Vec::new(),
+            permissions: None,
+            instructions: vec!["-c".into(), "developer_instructions={instructions}".into()],
+            note: String::new(),
+            model: Vec::new(),
+            effort: Vec::new(),
+            efforts: Vec::new(),
+            prompt: vec!["{prompt}".into()],
+            resume: vec!["resume".into(), "{session}".into()],
+        };
+
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                hw: "/opt/bin/heavyweight",
+                ..LaunchArgs::default()
+            }),
+            r#"codex --no-daemon -c 'cmd="/opt/bin/heavyweight hook start"'"#
+        );
+        assert_eq!(
+            spec.resume_command(
+                VALID_ID,
+                &LaunchArgs {
+                    hw: "",
+                    ..LaunchArgs::default()
+                },
+            )
+            .as_deref(),
+            Some(
+                r#"codex resume 550e8400-e29b-41d4-a716-446655440000 --no-daemon -c 'cmd="hw hook start"'"#
+            )
+        );
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                hw: "/Applications/Mi App/hw",
+                instructions: Some("Regla"),
+                prompt: Some("Hola"),
+                ..LaunchArgs::default()
+            }),
+            "codex --no-daemon -c 'cmd=\"'\\''/Applications/Mi App/hw'\\'' hook start\"' -c 'developer_instructions=Regla' 'Hola'"
+        );
     }
 }

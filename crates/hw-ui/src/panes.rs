@@ -13,7 +13,7 @@ use hw_term::{ReactorEvent, SpawnOptions};
 
 use crate::conversations::{build_resume_command, conversation_profile};
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
-use crate::task_launch::StepResult;
+use crate::task_launch::{StepResult, hw_binary};
 use crate::{AgentUi, App, PaneUi, macos, term_view, view};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +152,7 @@ impl App {
                     }
                     None => (None, None),
                 };
+                let hw = hw_binary();
                 match build_resume_command(
                     &r.agent,
                     spec,
@@ -160,6 +161,7 @@ impl App {
                     instructions,
                     self.config.tasks.allow_task_commands,
                     &paths::integrations_dir(),
+                    &hw,
                 ) {
                     Some(cmd) => {
                         self.launches.set_resuming(pane, r.clone());

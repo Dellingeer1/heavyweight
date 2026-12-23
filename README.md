@@ -825,6 +825,7 @@ task = "rapido"
 |---|---|---|---|
 | Claude Code | `claude` | `hw integration install claude` | Los comandos `hw task` van preautorizados con `--allowedTools` |
 | Antigravity CLI | `antigravity` | `hw integration install agy` | Los comandos `hw task` van preautorizados. Al reanudar no repite las instrucciones, que ya están en la conversación. Pregunta si confías en cada carpeta nueva, también en cada worktree |
+| Codex | `codex` | Una versión reciente (probado con 0.178; la 0.44 ignora las instrucciones y los hooks) | La primera vez pide revisar los hooks de Heavyweight («Hooks need review») y confiar en la carpeta. Pide permiso para los comandos `hw task`, porque su sandbox los bloquea |
 
 Heavyweight no cambia los ajustes de ninguno al lanzarlo. La opción de permisos
 de Antigravity (`--settings`) reemplaza los tuyos en esa sesión, así que
@@ -857,6 +858,8 @@ resume = ["--resume", "{session}"]
 
 En `[launch]`, `command` y `prompt` son obligatorios; el resto es opcional:
 
+- `args`: argumentos que van siempre. `{hw}` es la ruta de Heavyweight, para
+  definir hooks que llamen a `hw hook`.
 - `allow`: argumentos que autorizan `hw task pr`, `done`, `list`, `show` y
   `wait`.
 - `instructions`: cómo recibe las instrucciones para `hw task pr` y

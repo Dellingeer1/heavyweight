@@ -812,12 +812,12 @@ que no estás mirando queda en verde y suma al badge del Dock hasta que lo ves.
 
 Cada agente puede definir cómo lanzarse y reanudarse en la tabla `[launch]` de su
 manifest (`hw_core::launch::LaunchSpec`, en `crates/hw-core/src/launch.rs`, junto
-al mapa `LaunchSpecs`): `command` y `prompt` son obligatorios, y `allow`,
+al mapa `LaunchSpecs`): `command` y `prompt` son obligatorios, y `args`, `allow`,
 `instructions`, `model`, `effort`, `efforts` y `resume` son opcionales (un
 `[launch]` inválido descarta todo el manifest con un `WARN` en el log).
-`LaunchSpec::start_command` recibe un `LaunchArgs` y arma `command`, `allow`,
+`LaunchSpec::start_command` recibe un `LaunchArgs` y arma `command`, `args`, `allow`,
 `instructions`, `model`, `effort`, los argumentos extra y `prompt`;
-`LaunchSpec::resume_command` arma `command`, `resume`, `allow`, `instructions`,
+`LaunchSpec::resume_command` arma `command`, `resume`, `args`, `allow`, `instructions`,
 `model`, `effort` y los argumentos extra. Si el manifest no trae
 `instructions`, al lanzar van al inicio del prompt; `note` se suma a ellas. Los marcadores
 `{instructions}`, `{model}`, `{effort}`, `{prompt}` y `{session}` se sustituyen en su
@@ -828,7 +828,7 @@ propio con el mismo `name` que uno incluido y sin `[launch]` herede el del
 incluido; `Registry::launch_specs()` entrega los que lo tienen y
 `App.launch_specs` (`hw-ui/src/lib.rs`) los carga una vez al arrancar (cambiar
 un manifest pide reiniciar la app). De los incluidos, tienen `[launch]`
-`claude.toml` y `antigravity.toml` (los demás abren un shell con
+`claude.toml`, `antigravity.toml` y `codex.toml` (los demás abren un shell con
 `Agente no soportado: <valor>`), y un manifest propio con
 `[launch]` permite usar en `[tasks] agent` un agente no incluido.
 
@@ -845,6 +845,11 @@ no los trae; si el texto lleva comillas u otra sintaxis del shell, no lo toca.
 `set_profile_in`, `remove_profile_in` y `rename_profile_in`
 (`crates/hw-core/src/config.rs`) editan esas tablas sin perder el resto del
 archivo.
+
+Codex no tiene integración instalada: sus hooks van en `args` con `-c`, solo en
+los agentes que lanza Heavyweight, y llaman al binario de la app abierta (`{hw}`,
+`hw_binary()` y `hook_binary`). Codex pide revisarlos una vez; Heavyweight no
+usa la opción que se salta esa revisión.
 
 `[launch.permissions]` es para agentes cuya opción de permisos reemplaza los de
 la persona, como `agy --settings`: `prepare_permissions`

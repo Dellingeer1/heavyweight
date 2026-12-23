@@ -371,6 +371,14 @@ mod tests {
             AgentState::Blocked
         );
         assert_eq!(m.classify(&fixture("codex_idle.txt")), AgentState::Idle);
+        assert_eq!(
+            m.classify("Do you trust this folder?\n› 1. Yes, continue"),
+            AgentState::Blocked
+        );
+        assert_eq!(
+            m.classify("Hooks need review before continuing"),
+            AgentState::Blocked
+        );
     }
 
     #[test]
@@ -430,10 +438,10 @@ mod tests {
     }
 
     #[test]
-    fn launch_specs_incluidos_contiene_antigravity_y_claude() {
+    fn launch_specs_incluidos_contiene_antigravity_claude_y_codex() {
         let specs = Registry::bundled().launch_specs();
         let claves: Vec<&str> = specs.keys().map(String::as_str).collect();
-        assert_eq!(claves, vec!["antigravity", "claude"]);
+        assert_eq!(claves, vec!["antigravity", "claude", "codex"]);
     }
 
     #[test]
@@ -463,6 +471,7 @@ mod tests {
                 allow_task_commands: true,
                 permissions: Some("/tmp/agy-perms.json"),
                 prompt: Some("Arreglar bug"),
+                hw: "/Applications/Heavyweight.app/Contents/MacOS/heavyweight",
                 ..hw_core::LaunchArgs::default()
             }),
             format!(
@@ -538,6 +547,7 @@ mod tests {
                 instructions: Some("Regla"),
                 allow_task_commands: true,
                 prompt: Some("Arreglar bug"),
+                hw: "/Applications/Heavyweight.app/Contents/MacOS/heavyweight",
                 ..hw_core::LaunchArgs::default()
             }),
             "claude --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' 'Bash(hw task list:*)' 'Bash(hw task show:*)' 'Bash(hw task wait:*)' --append-system-prompt 'Regla' --model opus --effort xhigh 'Arreglar bug'"
@@ -562,6 +572,52 @@ mod tests {
                 .allow
                 .iter()
                 .any(|regla| regla.contains("hw task new"))
+        );
+    }
+
+    #[test]
+    fn launch_de_codex_arma_comandos_completos() {
+        let specs = Registry::bundled().launch_specs();
+        let codex = specs.get("codex").unwrap();
+        let hw = "/Applications/Heavyweight.app/Contents/MacOS/heavyweight";
+
+        assert_eq!(
+            codex.efforts,
+            vec!["minimal", "low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(
+            codex.start_command(&hw_core::LaunchArgs {
+                model: "gpt-5.4",
+                effort: "high",
+                instructions: Some("Regla"),
+                allow_task_commands: true,
+                prompt: Some("Arreglar bug"),
+                hw,
+                ..hw_core::LaunchArgs::default()
+            }),
+            "codex --no-daemon -c 'hooks.SessionStart=[{hooks=[{type=\"command\",command=\"/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook start --agent codex\"}]}]' -c 'hooks.UserPromptSubmit=[{hooks=[{type=\"command\",command=\"/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook prompt --agent codex\"}]}]' -c 'hooks.Stop=[{hooks=[{type=\"command\",command=\"/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook stop --agent codex\"}]}]' -c 'developer_instructions=Regla\n\nLos comandos hw task hablan con Heavyweight por un socket que tu sandbox bloquea: ejecútalos pidiendo permiso para correr fuera del sandbox, cada uno en su propia llamada.' --model gpt-5.4 -c 'model_reasoning_effort=high' 'Arreglar bug'"
+        );
+        assert_eq!(
+            codex
+                .resume_command(
+                    "550e8400-e29b-41d4-a716-446655440000",
+                    &hw_core::LaunchArgs {
+                        model: "gpt-5.4",
+                        effort: "xhigh",
+                        instructions: Some("Regla"),
+                        allow_task_commands: true,
+                        hw,
+                        ..hw_core::LaunchArgs::default()
+                    },
+                )
+                .as_deref(),
+            Some(
+                "codex resume 550e8400-e29b-41d4-a716-446655440000 --no-daemon -c 'hooks.SessionStart=[{hooks=[{type=\"command\",command=\"/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook start --agent codex\"}]}]' -c 'hooks.UserPromptSubmit=[{hooks=[{type=\"command\",command=\"/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook prompt --agent codex\"}]}]' -c 'hooks.Stop=[{hooks=[{type=\"command\",command=\"/Applications/Heavyweight.app/Contents/MacOS/heavyweight hook stop --agent codex\"}]}]' -c 'developer_instructions=Regla\n\nLos comandos hw task hablan con Heavyweight por un socket que tu sandbox bloquea: ejecútalos pidiendo permiso para correr fuera del sandbox, cada uno en su propia llamada.' --model gpt-5.4 -c 'model_reasoning_effort=xhigh'"
+            )
+        );
+        assert_eq!(
+            codex.start_command(&hw_core::LaunchArgs::default()),
+            "codex --no-daemon -c 'hooks.SessionStart=[{hooks=[{type=\"command\",command=\"hw hook start --agent codex\"}]}]' -c 'hooks.UserPromptSubmit=[{hooks=[{type=\"command\",command=\"hw hook prompt --agent codex\"}]}]' -c 'hooks.Stop=[{hooks=[{type=\"command\",command=\"hw hook stop --agent codex\"}]}]'"
         );
     }
 
@@ -700,5 +756,57 @@ prompt = ["--sin-marcador"]
         assert!(!agy.was_interrupted(&pantalla_con_working));
         assert!(!claude.has_interrupted());
         assert!(!claude.was_interrupted(pantalla_interrumpida));
+    }
+
+    #[test]
+    fn codex_shows_prompt_detecta_cuadro_de_permiso() {
+        let reg = Registry::bundled();
+        let codex = reg.by_name("codex").unwrap();
+
+        let pantalla_permiso = "\
+  Would you like to run the following command?
+
+  $ touch /tmp/x
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `touch` (p)
+  3. No, and tell Codex what to do differently (esc)
+";
+        assert!(codex.has_prompts());
+        assert!(codex.shows_prompt(pantalla_permiso));
+        assert!(!codex.shows_prompt(
+            "El agente mencionó Would you like to run the following command? sin opciones.\n"
+        ));
+    }
+
+    #[test]
+    fn codex_was_interrupted_detecta_interrupcion_sin_falsos_positivos() {
+        let reg = Registry::bundled();
+        let codex = reg.by_name("codex").unwrap();
+
+        let pantalla_interrumpida = "\
+■ Conversation interrupted - tell the model what to do differently.
+
+› Improve documentation in @filename
+
+  gpt-5.4 high · ~/proyecto
+";
+        let pantalla_siguiente_turno = "\
+■ Conversation interrupted - tell the model what to do differently.
+
+› sigue con otra cosa
+
+• Listo, terminé el cambio.
+
+› Improve documentation in @filename
+
+  gpt-5.4 high · ~/proyecto
+";
+        let pantalla_con_working = format!("{pantalla_interrumpida}  esc to interrupt\n");
+
+        assert!(codex.has_interrupted());
+        assert!(codex.was_interrupted(pantalla_interrumpida));
+        assert!(!codex.was_interrupted(pantalla_siguiente_turno));
+        assert!(!codex.was_interrupted(&pantalla_con_working));
     }
 }

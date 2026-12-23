@@ -264,6 +264,14 @@ pub(crate) fn prepare_permissions(
     Some(target)
 }
 
+pub(crate) fn hw_binary() -> String {
+    std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or_default()
+}
+
 pub(crate) fn resolve_profile(cfg: &Config, specs: &LaunchSpecs, chosen: Option<&str>) -> Profile {
     let name = cfg.task_profile_name(chosen);
     split_profile(cfg.profile(&name).unwrap_or_default(), specs)
@@ -508,6 +516,7 @@ impl App {
             self.config.tasks.allow_task_commands,
             &paths::integrations_dir(),
         );
+        let hw = hw_binary();
         Ok(spec.start_command(&LaunchArgs {
             model: &profile.model,
             effort: &profile.effort,
@@ -516,6 +525,7 @@ impl App {
             allow_task_commands: self.config.tasks.allow_task_commands,
             permissions: permissions.as_deref().and_then(|p| p.to_str()),
             prompt,
+            hw: &hw,
         }))
     }
 
@@ -1411,6 +1421,7 @@ agent_args = "--model opus --effort xhigh"
             allow_task_commands: cfg.tasks.allow_task_commands,
             permissions: None,
             prompt,
+            hw: "",
         });
         let comando_anterior = spec.start_command(&LaunchArgs {
             extra: &cfg.tasks.agent_args,
@@ -1570,6 +1581,7 @@ task = "rapido"
     fn spec_with_permissions(file: &Path) -> LaunchSpec {
         LaunchSpec {
             command: "agy".into(),
+            args: Vec::new(),
             allow: Vec::new(),
             permissions: Some(hw_core::PermissionsSpec {
                 file: file.to_string_lossy().into_owned(),

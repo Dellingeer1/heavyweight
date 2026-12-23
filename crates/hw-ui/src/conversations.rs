@@ -7,7 +7,7 @@ use hw_core::{
 };
 
 use crate::App;
-use crate::task_launch::{prepare_permissions, resolve_profile, split_profile};
+use crate::task_launch::{hw_binary, prepare_permissions, resolve_profile, split_profile};
 
 pub(crate) fn conversation_profile(
     cfg: &Config,
@@ -33,6 +33,7 @@ pub(crate) fn conversation_profile(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_resume_command(
     agent: &str,
     spec: &LaunchSpec,
@@ -41,6 +42,7 @@ pub(crate) fn build_resume_command(
     instructions: Option<&str>,
     allow_task_commands: bool,
     permissions_dir: &Path,
+    hw: &str,
 ) -> Option<String> {
     if !spec.can_resume() || !hw_core::resume::is_session_id(session) {
         return None;
@@ -56,6 +58,7 @@ pub(crate) fn build_resume_command(
             instructions,
             allow_task_commands,
             permissions: permissions.as_deref().and_then(|p| p.to_str()),
+            hw,
             ..LaunchArgs::default()
         },
     )
@@ -133,6 +136,7 @@ impl App {
             &conv,
             task_profile.as_deref(),
         );
+        let hw = hw_binary();
         let Some(cmd) = build_resume_command(
             &conv.agent,
             spec,
@@ -141,6 +145,7 @@ impl App {
             Some(git::task_instructions(use_worktree)),
             self.config.tasks.allow_task_commands,
             &paths::integrations_dir(),
+            &hw,
         ) else {
             return false;
         };
@@ -168,6 +173,7 @@ mod tests {
     fn claude_spec() -> LaunchSpec {
         LaunchSpec {
             command: "claude".into(),
+            args: Vec::new(),
             allow: vec!["--allowedTools".into(), "Bash(hw task pr:*)".into()],
             permissions: None,
             instructions: vec!["--append-system-prompt".into(), "{instructions}".into()],
@@ -338,6 +344,7 @@ mod tests {
             Some("Regla"),
             true,
             Path::new("/tmp"),
+            "",
         );
         assert_eq!(
             cmd.as_deref(),
