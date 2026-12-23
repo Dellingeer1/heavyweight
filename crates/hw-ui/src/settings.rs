@@ -792,25 +792,13 @@ fn keep_focus(focused_setting: Option<usize>, items: &[usize]) -> usize {
         .unwrap_or(0)
 }
 
-fn rename_task_profile(session: &mut Session, old: &str, new: &str) -> usize {
+fn replace_task_profile(session: &mut Session, old: &str, new: Option<&str>) -> usize {
     let mut changed = 0;
-    for ws in &mut session.workspaces {
-        for task in &mut ws.tasks {
-            if task.profile.as_deref() == Some(old) {
-                task.profile = Some(new.to_string());
-                changed += 1;
-            }
-        }
-    }
-    changed
-}
-
-fn clear_task_profile(session: &mut Session, name: &str) -> usize {
-    let mut changed = 0;
-    for ws in &mut session.workspaces {
-        for task in &mut ws.tasks {
-            if task.profile.as_deref() == Some(name) {
-                task.profile = None;
+    for task in session.workspaces.iter_mut().flat_map(|ws| &mut ws.tasks) {
+        let conversations = task.conversations.iter_mut().map(|c| &mut c.profile);
+        for profile in std::iter::once(&mut task.profile).chain(conversations) {
+            if profile.as_deref() == Some(old) {
+                *profile = new.map(str::to_string);
                 changed += 1;
             }
         }
@@ -1402,7 +1390,7 @@ impl App {
                 m.profile = Some(value.to_string());
                 m.delete_armed = false;
             }
-            if rename_task_profile(&mut self.session, &old, value) > 0 {
+            if replace_task_profile(&mut self.session, &old, Some(value)) > 0 {
                 self.schedule_save();
             }
             return Ok(());
@@ -1519,7 +1507,7 @@ impl App {
         if let Some(m) = &mut self.settings {
             m.select_profile(None);
         }
-        if clear_task_profile(&mut self.session, &name) > 0 {
+        if replace_task_profile(&mut self.session, &name, None) > 0 {
             self.schedule_save();
         }
         self.sync_settings_focus(focused_setting);
@@ -3503,10 +3491,20 @@ mod tests {
     }
 
     #[test]
-    fn rename_y_clear_task_profile_actualizan_todos_los_proyectos_y_terminadas() {
+    fn replace_task_profile_actualiza_tareas_y_conversaciones_de_todos_los_proyectos() {
         use std::path::PathBuf;
 
+        use hw_core::task::Conversation;
         use hw_core::{Task, TaskId, TaskStatus};
+
+        let conversation = |profile: &str| Conversation {
+            agent: "claude".into(),
+            session: "550e8400-e29b-41d4-a716-446655440000".into(),
+            cwd: PathBuf::from("/tmp/proyecto-a"),
+            profile: Some(profile.into()),
+            started: 1,
+            last_used: 1,
+        };
 
         let mut session = Session::new();
         session.add_workspace(PathBuf::from("/tmp/proyecto-a"));
@@ -3520,6 +3518,7 @@ mod tests {
         t2.profile = Some("rapido".into());
         let mut t3 = Task::new(TaskId(3), "otro".into(), String::new(), 3);
         t3.profile = Some("lento".into());
+        t3.conversations = vec![conversation("rapido"), conversation("lento")];
         let t4 = Task::new(TaskId(4), "sin perfil".into(), String::new(), 4);
         session.workspaces[ws1].tasks.extend([t1, t2, t3, t4]);
 
@@ -3528,7 +3527,21 @@ mod tests {
         t5.profile = Some("rapido".into());
         session.workspaces[ws2].tasks.push(t5);
 
-        assert_eq!(rename_task_profile(&mut session, "rapido", "veloz"), 3);
+        assert_eq!(
+            replace_task_profile(&mut session, "rapido", Some("veloz")),
+            4
+        );
+        let perfiles = |session: &Session| {
+            session.workspaces[ws1].tasks[2]
+                .conversations
+                .iter()
+                .map(|c| c.profile.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            perfiles(&session),
+            vec![Some("veloz".to_string()), Some("lento".to_string())]
+        );
         assert_eq!(
             session.workspaces[ws1].tasks[0].profile.as_deref(),
             Some("veloz")
@@ -3547,7 +3560,8 @@ mod tests {
             Some("veloz")
         );
 
-        assert_eq!(clear_task_profile(&mut session, "veloz"), 3);
+        assert_eq!(replace_task_profile(&mut session, "veloz", None), 4);
+        assert_eq!(perfiles(&session), vec![None, Some("lento".to_string())]);
         assert_eq!(session.workspaces[ws1].tasks[0].profile, None);
         assert_eq!(session.workspaces[ws1].tasks[1].profile, None);
         assert_eq!(
