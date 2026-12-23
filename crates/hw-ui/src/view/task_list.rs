@@ -282,6 +282,12 @@ fn detail_meta(
         .map(|p| pr_column(p.number, pr_status, theme).0);
     let age = task.is_closed().then(|| task_age(task, now));
     let origin = task.by_agent.then(|| BY_AGENT_DETAIL_LABEL.to_string());
+    let profile = task
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("Perfil {name}"));
     let parts: Vec<String> = task_place(task)
         .map(str::to_string)
         .into_iter()
@@ -289,6 +295,7 @@ fn detail_meta(
         .chain(pr)
         .chain(age)
         .chain(origin)
+        .chain(profile)
         .collect();
     (!parts.is_empty()).then(|| parts.join("  ·  "))
 }
@@ -2992,6 +2999,34 @@ mod tests {
         assert_eq!(
             detail_meta(&task, None, 7200, &theme).as_deref(),
             Some("hw/activa  ·  hace 1 h")
+        );
+    }
+
+    #[test]
+    fn metadatos_de_detalle_con_y_sin_perfil() {
+        let theme = Theme::one_dark();
+
+        let mut pending = Task::new(TaskId(20), "Pendiente".into(), String::new(), 10);
+        assert_eq!(detail_meta(&pending, None, 7200, &theme), None);
+
+        pending.profile = Some("rapido".into());
+        assert_eq!(
+            detail_meta(&pending, None, 7200, &theme).as_deref(),
+            Some("Perfil rapido")
+        );
+
+        pending.profile = Some(hw_core::DEFAULT_PROFILE.into());
+        assert_eq!(
+            detail_meta(&pending, None, 7200, &theme).as_deref(),
+            Some("Perfil predeterminado")
+        );
+
+        let mut active = launched_task(21, TaskStatus::Active);
+        active.by_agent = true;
+        active.profile = Some("rapido".into());
+        assert_eq!(
+            detail_meta(&active, None, 7200, &theme).as_deref(),
+            Some("hw/activa  ·  /tmp/wt/activa  ·  creada por un agente  ·  Perfil rapido")
         );
     }
 }

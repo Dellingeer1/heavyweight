@@ -88,6 +88,8 @@ pub struct Task {
     pub by_agent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 impl Task {
@@ -114,6 +116,7 @@ impl Task {
             summary: None,
             by_agent: false,
             link: None,
+            profile: None,
         }
     }
 
@@ -953,6 +956,20 @@ mod tests {
         let json = serde_json::to_string(&t).unwrap();
         assert!(json.contains(r#""by_agent":true"#));
         assert!(json.contains(r#""link":"https://example.invalid/issues/9""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+    }
+
+    #[test]
+    fn tarea_sin_profile_se_lee_y_no_escribe_la_clave() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.profile, None);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("profile"));
+
+        let mut t = old;
+        t.profile = Some("rapido".into());
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""profile":"rapido""#));
         assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
     }
 }

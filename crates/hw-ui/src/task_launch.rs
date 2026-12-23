@@ -197,6 +197,17 @@ pub(crate) fn step_timeout(step: LaunchStep) -> Duration {
     }
 }
 
+pub(crate) fn missing_profile_notice(cfg: &Config, chosen: Option<&str>) -> Option<String> {
+    let name = chosen.map(str::trim).filter(|s| !s.is_empty())?;
+    if cfg.profile(name).is_some() {
+        return None;
+    }
+    let fallback = cfg.task_profile_name(None);
+    Some(format!(
+        "El perfil «{name}» ya no existe: se usa «{fallback}»"
+    ))
+}
+
 pub(crate) fn resolve_profile(cfg: &Config, specs: &LaunchSpecs, chosen: Option<&str>) -> Profile {
     let name = cfg.task_profile_name(chosen);
     let mut profile = cfg.profile(&name).unwrap_or_default();
@@ -384,8 +395,20 @@ impl App {
         true
     }
 
-    pub(crate) fn task_profile(&self, _id: TaskId) -> Profile {
-        resolve_profile(&self.config, &self.launch_specs, None)
+    pub(crate) fn task_profile(&self, id: TaskId) -> Profile {
+        let chosen = self
+            .session
+            .task(id)
+            .and_then(|task| task.profile.as_deref());
+        resolve_profile(&self.config, &self.launch_specs, chosen)
+    }
+
+    fn missing_profile_notice(&self, id: TaskId) -> Option<String> {
+        let chosen = self
+            .session
+            .task(id)
+            .and_then(|task| task.profile.as_deref());
+        missing_profile_notice(&self.config, chosen)
     }
 
     fn task_agent_command(&self, id: TaskId, prompt: Option<&str>) -> Result<String, String> {
@@ -416,7 +439,12 @@ impl App {
             return false;
         };
         match self.task_agent_command(id, None) {
-            Ok(cmd) => self.launches.set_first_command(pane, cmd),
+            Ok(cmd) => {
+                self.launches.set_first_command(pane, cmd);
+                if let Some(msg) = self.missing_profile_notice(id) {
+                    self.toast(msg);
+                }
+            }
             Err(msg) => self.toast(msg),
         }
         self.schedule_save();
@@ -662,10 +690,15 @@ impl App {
         };
         let by_agent = self.session.task(task_id).is_some_and(|t| t.by_agent);
         let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
-        let unsupported_agent = match self.task_agent_command(task_id, prompt.as_deref()) {
+        let noticed = match self.task_agent_command(task_id, prompt.as_deref()) {
             Ok(cmd) => {
                 self.launches.pending_first.insert(pane, cmd);
-                false
+                if let Some(msg) = self.missing_profile_notice(task_id) {
+                    self.toast(msg);
+                    true
+                } else {
+                    false
+                }
             }
             Err(msg) => {
                 self.toast(msg);
@@ -680,7 +713,7 @@ impl App {
             .flatten();
         if !by_agent && should_open_task_view(active, info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
-        } else if !unsupported_agent {
+        } else if !noticed {
             self.toast(format!("Tarea lista: {}", info.title));
         }
 
@@ -705,15 +738,20 @@ impl App {
         };
         self.task_list.clear_missing(task_id);
 
-        let unsupported_agent = if !has_tabs {
+        let noticed = if !has_tabs {
             let Some(pane) = self.session.add_task_tab(task_id, worktree) else {
                 self.needs_redraw = true;
                 return;
             };
-            let unsupported = match self.task_agent_command(task_id, None) {
+            let noticed = match self.task_agent_command(task_id, None) {
                 Ok(cmd) => {
                     self.launches.pending_first.insert(pane, cmd);
-                    false
+                    if let Some(msg) = self.missing_profile_notice(task_id) {
+                        self.toast(msg);
+                        true
+                    } else {
+                        false
+                    }
                 }
                 Err(msg) => {
                     self.toast(msg);
@@ -722,7 +760,7 @@ impl App {
             };
             let content = self.content_rect(self.main_rect());
             self.ensure_spawned(pane, content);
-            unsupported
+            noticed
         } else {
             false
         };
@@ -732,7 +770,7 @@ impl App {
             .flatten();
         if should_open_task_view(active, info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
-        } else if !unsupported_agent {
+        } else if !noticed {
             self.toast(format!("Worktree recreado: {}", info.title));
         }
 
@@ -1353,5 +1391,59 @@ agent_args = "--model opus --effort high"
         assert_eq!(profile.model, "");
         assert_eq!(profile.effort, "");
         assert_eq!(profile.args, "--model opus --effort high");
+    }
+
+    #[test]
+    fn resolve_profile_usa_perfil_elegido_distinto_del_rol() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+model = "o4-mini"
+
+[profiles.lento]
+agent = "claude"
+model = "opus"
+effort = "high"
+
+[roles]
+task = "rapido"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, Some("lento"));
+        assert_eq!(profile.agent, "claude");
+        assert_eq!(profile.model, "opus");
+        assert_eq!(profile.effort, "high");
+    }
+
+    #[test]
+    fn missing_profile_notice_avisa_solo_cuando_el_perfil_elegido_no_existe() {
+        let cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+
+[roles]
+task = "rapido"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(missing_profile_notice(&cfg, None), None);
+        assert_eq!(missing_profile_notice(&cfg, Some("rapido")), None);
+        assert_eq!(missing_profile_notice(&cfg, Some("predeterminado")), None);
+        assert_eq!(
+            missing_profile_notice(&cfg, Some("borrado")),
+            Some("El perfil «borrado» ya no existe: se usa «rapido»".to_string())
+        );
+
+        let sin_rol = Config::parse("").unwrap();
+        assert_eq!(
+            missing_profile_notice(&sin_rol, Some("borrado")),
+            Some("El perfil «borrado» ya no existe: se usa «predeterminado»".to_string())
+        );
     }
 }

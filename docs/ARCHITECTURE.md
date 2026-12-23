@@ -80,8 +80,10 @@ un tema:
   con `Session::add_task_to`, título con `LineEdit` de hasta 200 caracteres,
   descripción con `TextArea` de hasta 4000 caracteres y último ancho
   `description_width`, interruptores `use_worktree` —inicializado desde
-  `config.tasks.worktree`— y `launch_now`, y foco circular `ModalFocus`:
-  `Title`, `Description`, `Worktree`, `Launch`, `Create`, `Cancel`),
+  `config.tasks.worktree`— y `launch_now`, perfil elegido entre los de
+  `profile_options`, y foco circular `ModalFocus`: `Title`, `Description`,
+  `Worktree`, `Profile` —se salta con menos de dos perfiles—, `Launch`,
+  `Create`, `Cancel`),
   enrutamiento exclusivo (solo pasa `Action::Quit`, ⌘C/⌘V/⌘A/⌘X al campo con
   foco y ⌘↩ desde cualquier foco), creación con lanzamiento opcional
   (`launch_task(id, true)`) y tabla fija `TASK_MODAL_KEYS` para el panel de
@@ -814,7 +816,9 @@ un manifest pide reiniciar la app). De los incluidos, solo
 `Agente no soportado: <valor>` hasta sus piezas de E4), y un manifest propio con
 `[launch]` permite usar en `[tasks] agent` un agente no incluido.
 
-El agente, el modelo, el esfuerzo y los argumentos salen de un perfil
+`Task.profile` guarda el perfil elegido al crear la tarea; `None` significa «el
+del rol en el momento de lanzar», y `missing_profile_notice` avisa si el elegido
+ya no existe. El agente, el modelo, el esfuerzo y los argumentos salen de ese perfil
 (`hw_core::profile::Profile`, en `[profiles.<nombre>]`).
 `Config::task_profile_name` elige el nombre —el pedido, el de `[roles] task` o
 `predeterminado`, el primero que exista— y `Config::profile` arma

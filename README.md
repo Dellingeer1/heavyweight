@@ -429,10 +429,15 @@ terminada`. No se guarda en disco en qué modo estaba la lista.
   editable también en `⌘,`). Apagado, la tarea trabaja en la carpeta del
   proyecto sin crear worktree ni rama; la elección se guarda en la tarea y no se
   puede cambiar después.
+- **Perfil**: aparece cuando hay más de un
+  [perfil de agente](#perfiles-de-agentes). Empieza en el de `[roles] task`; las
+  flechas `‹` y `›` (o `←`/`→`, `Espacio` y `↩` con foco) lo cambian. Si eliges
+  otro, la tarea lo guarda y lo usa al lanzar, relanzar, abrir otro agente y
+  reanudar, y la ficha lo muestra.
 - **Lanzar ahora**: apagado por defecto. Encendido, la tarea se lanza al crearla.
 
-`Tab` y `⇧Tab` cambian de campo (título, descripción, Crear worktree, Lanzar
-ahora, Crear y Cancelar). En los interruptores, `Espacio` o `↩` los alternan;
+`Tab` y `⇧Tab` cambian de campo (título, descripción, Crear worktree, Perfil,
+Lanzar ahora, Crear y Cancelar). En los interruptores, `Espacio` o `↩` los alternan;
 en el título o la descripción, `↩` crea la tarea; en Crear o Cancelar, `↩` o
 `Espacio` activan el botón. `⌘↩` crea desde cualquier campo y `Esc` cancela.
 Una tarea sin lanzar queda pendiente: no crea worktree ni procesos.
@@ -576,10 +581,12 @@ con `M` o en GitHub).
 Un agente puede crear y seguir tareas desde su terminal en el proyecto de su
 pane (`--pane` es opcional dentro de Heavyweight):
 
-- `hw task new --title T [--description D | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL]`:
+- `hw task new --title T [--description D | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE]`:
   crea la tarea; con `--launch`, arranca de inmediato su agente usando la
   descripción como prompt aunque nadie esté mirando esa tarea. `--link` guarda
-  un enlace `http://` o `https://` a un ticket externo (sin sincronizar estados).
+  un enlace `http://` o `https://` a un ticket externo (sin sincronizar estados)
+  y `--profile` elige el [perfil de agente](#perfiles-de-agentes) (si no existe,
+  falla sin crear nada y lista los que hay).
 - `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
   `wait` espera sin polling hasta que la tarea queda para revisar, necesita
   input, pasa a reposo tras haber trabajado o termina (código `3` si vence el
@@ -781,6 +788,9 @@ task = "rapido"
   «predeterminado», que sale de `[tasks] agent` y `[tasks] agent_args`: un
   `config.toml` anterior sigue lanzando el mismo comando. Definir
   `[profiles.predeterminado]` lo reemplaza.
+- Una tarea puede usar otro perfil: se elige al crearla, en el modal o con
+  `hw task new --profile NOMBRE`. Si después lo borras del archivo, la tarea
+  avisa y usa el de `[roles] task`.
 - `model` y `effort` se escriben como los nombra cada agente y se pasan con la
   opción que indica su manifest (en Claude Code, `--model` y `--effort`). Vacíos
   no agregan nada y el agente usa los suyos. `args` se agrega tal cual, después.
@@ -843,7 +853,7 @@ hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
 hw task done --summary "Arreglé el foco y pasaron los tests"                # marca la tarea «para revisar» (deduce la tarea del pane, o --pane N)
-hw task new --title "…" [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--pane N] [--json]
+hw task new --title "…" [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]
                                           # crea una tarea en el proyecto del pane (con --launch arranca el agente)
 hw task list [--all] [--pane N] [--json]  # lista tareas abiertas del proyecto (o todas con --all o sin pane)
 hw task show ID [--json]                  # muestra la ficha completa de una tarea

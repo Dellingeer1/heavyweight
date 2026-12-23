@@ -7,7 +7,7 @@ use hw_render::{FontStyle, Layer};
 use super::overlays::slice_around_cursor;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
-use crate::task_modal::ModalFocus;
+use crate::task_modal::{ModalFocus, ProfileOption};
 
 const CARD_MAX_W: f32 = 520.0;
 const CARD_MARGIN_X: f32 = 24.0;
@@ -29,6 +29,10 @@ const SW_W: f32 = 36.0;
 const SW_H: f32 = 20.0;
 const KNOB_D: f32 = 16.0;
 const KNOB_MARGIN: f32 = 2.0;
+const PROFILE_BTN_W: f32 = 24.0;
+const PROFILE_CTRL_H: f32 = 26.0;
+const PROFILE_GAP: f32 = 4.0;
+const PROFILE_NAME_MAX_W: f32 = 160.0;
 const FOOTER_GAP_TOP: f32 = 12.0;
 const FOOTER_PAD_TOP: f32 = 12.0;
 const FOOTER_PAD_BOTTOM: f32 = 16.0;
@@ -48,6 +52,9 @@ const LAUNCH_HELP: &str = "Abre el agente con la descripción como prompt";
 const WORKTREE_LABEL: &str = "Crear worktree";
 const WORKTREE_ON_HELP: &str = "En su propia carpeta y rama";
 const WORKTREE_OFF_HELP: &str = "En la carpeta del proyecto, en la rama actual";
+const PROFILE_LABEL: &str = "Perfil";
+const PROFILE_PREV: &str = "‹";
+const PROFILE_NEXT: &str = "›";
 const CANCEL_LABEL: &str = "Cancelar";
 const CREATE_LABEL: &str = "Crear";
 
@@ -157,30 +164,183 @@ impl App {
         });
     }
 
+    fn draw_modal_profile(
+        &mut self,
+        l: &mut Layer,
+        hits: &mut Vec<HitBox>,
+        row: Rect,
+        option: &ProfileOption,
+        focused: bool,
+    ) {
+        let s = self.scale;
+        let t = self.theme.clone();
+        let (ui_a, ui_lh, small_a, small_lh, label_w, prev_w, next_w) = {
+            let ts = self.ts();
+            let (ua, ulh) = ts.ui_line(FontStyle::Ui);
+            let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
+            let lw = ts.measure(&option.label, FontStyle::Ui);
+            let pw = ts.measure(PROFILE_PREV, FontStyle::Ui);
+            let nw = ts.measure(PROFILE_NEXT, FontStyle::Ui);
+            (ua, ulh, sa, slh, lw, pw, nw)
+        };
+        let inner = TOGGLE_INNER_PAD * s;
+        let hover = self.hovered(row);
+        if focused {
+            l.bordered(
+                row.x,
+                row.y,
+                row.w,
+                row.h,
+                8.0 * s,
+                c(t.hover_bg),
+                1.0 * s,
+                c(t.accent),
+            );
+        } else if hover {
+            l.rounded(row.x, row.y, row.w, row.h, 8.0 * s, c(t.hover_bg));
+        }
+
+        let ctrl_h = (PROFILE_CTRL_H * s).max(ui_lh + 6.0 * s).round();
+        let ctrl_y = (row.y + (row.h - ctrl_h) / 2.0).round();
+        let btn_w = (PROFILE_BTN_W * s).round();
+        let gap = (PROFILE_GAP * s).round();
+        let right_x = (row.right() - inner).round();
+        let max_name_w = (PROFILE_NAME_MAX_W * s)
+            .min((row.w - 2.0 * inner - 2.0 * btn_w - 2.0 * gap - 120.0 * s).max(0.0));
+        let name_w = label_w.min(max_name_w).max(0.0);
+        let next_rect = Rect::new((right_x - btn_w).round(), ctrl_y, btn_w, ctrl_h);
+        let name_x = (next_rect.x - gap - name_w).round();
+        let prev_rect = Rect::new((name_x - gap - btn_w).round(), ctrl_y, btn_w, ctrl_h);
+        let ctrl_base = (ctrl_y + (ctrl_h - ui_lh) / 2.0 + ui_a).round();
+
+        let prev_hover = self.hovered(prev_rect);
+        let next_hover = self.hovered(next_rect);
+        if prev_hover {
+            l.rounded(
+                prev_rect.x,
+                prev_rect.y,
+                prev_rect.w,
+                prev_rect.h,
+                6.0 * s,
+                ca(t.text_bright, 0.10),
+            );
+        }
+        if next_hover {
+            l.rounded(
+                next_rect.x,
+                next_rect.y,
+                next_rect.w,
+                next_rect.h,
+                6.0 * s,
+                ca(t.text_bright, 0.10),
+            );
+        }
+
+        let text_x = row.x + inner;
+        let text_max_w = (prev_rect.x - 12.0 * s - text_x).max(0.0);
+        let text_gap = 2.0 * s;
+        let block_h = ui_lh + text_gap + small_lh;
+        let top_y = row.y + (row.h - block_h) / 2.0;
+        {
+            let ts = self.ts();
+            l.text(
+                ts,
+                PROFILE_LABEL,
+                text_x,
+                (top_y + ui_a).round(),
+                FontStyle::Ui,
+                c(t.text_bright),
+                text_max_w,
+            );
+            l.text(
+                ts,
+                &option.detail,
+                text_x,
+                (top_y + ui_lh + text_gap + small_a).round(),
+                FontStyle::UiSmall,
+                c(t.text_dim),
+                text_max_w,
+            );
+            l.text(
+                ts,
+                PROFILE_PREV,
+                prev_rect.x + (prev_rect.w - prev_w) / 2.0,
+                ctrl_base,
+                FontStyle::Ui,
+                if prev_hover {
+                    c(t.text_bright)
+                } else {
+                    c(t.text_dim)
+                },
+                prev_rect.w,
+            );
+            l.text(
+                ts,
+                &option.label,
+                name_x,
+                ctrl_base,
+                FontStyle::Ui,
+                c(t.text_bright),
+                name_w + 1.0,
+            );
+            l.text(
+                ts,
+                PROFILE_NEXT,
+                next_rect.x + (next_rect.w - next_w) / 2.0,
+                ctrl_base,
+                FontStyle::Ui,
+                if next_hover {
+                    c(t.text_bright)
+                } else {
+                    c(t.text_dim)
+                },
+                next_rect.w,
+            );
+        }
+
+        hits.push(HitBox {
+            rect: row,
+            hit: Hit::TaskModalProfile(1),
+            tooltip: None,
+        });
+        hits.push(HitBox {
+            rect: prev_rect,
+            hit: Hit::TaskModalProfile(-1),
+            tooltip: None,
+        });
+        hits.push(HitBox {
+            rect: next_rect,
+            hit: Hit::TaskModalProfile(1),
+            tooltip: None,
+        });
+    }
+
     pub(super) fn draw_task_modal(&mut self, l: &mut Layer, hits: &mut Vec<HitBox>) {
         let Some(modal) = self.task_modal.as_ref() else {
             return;
         };
         let focus = modal.focus;
         let target_ws = modal.workspace;
-        let toggles = [
-            ToggleRow {
-                which: ModalFocus::Worktree,
-                label: WORKTREE_LABEL,
-                help: if modal.use_worktree {
-                    WORKTREE_ON_HELP
-                } else {
-                    WORKTREE_OFF_HELP
-                },
-                on: modal.use_worktree,
+        let worktree_toggle = ToggleRow {
+            which: ModalFocus::Worktree,
+            label: WORKTREE_LABEL,
+            help: if modal.use_worktree {
+                WORKTREE_ON_HELP
+            } else {
+                WORKTREE_OFF_HELP
             },
-            ToggleRow {
-                which: ModalFocus::Launch,
-                label: LAUNCH_LABEL,
-                help: LAUNCH_HELP,
-                on: modal.launch_now,
-            },
-        ];
+            on: modal.use_worktree,
+        };
+        let profile_option = modal
+            .shows_profile()
+            .then(|| modal.profiles.get(modal.profile).cloned())
+            .flatten();
+        let launch_toggle = ToggleRow {
+            which: ModalFocus::Launch,
+            label: LAUNCH_LABEL,
+            help: LAUNCH_HELP,
+            on: modal.launch_now,
+        };
         let title_text = modal.title.text().to_string();
         let title_cursor = modal.title.cursor();
         let title_all_selected = modal.title.is_all_selected();
@@ -258,6 +418,7 @@ impl App {
             let (crow, cx) = desc.cursor_position(&rows, measure);
             (rows, crow, cx)
         };
+        let option_rows = 2 + usize::from(profile_option.is_some());
         let fixed_h = header_h
             + small_lh
             + label_gap
@@ -267,7 +428,7 @@ impl App {
             + label_gap
             + 2.0 * field_pad_y
             + section_gap
-            + toggles.len() as f32 * toggle_h
+            + option_rows as f32 * toggle_h
             + footer_h;
         let max_h = win_h - 2.0 * CARD_MARGIN_Y * s;
         let visible_desc_rows =
@@ -562,11 +723,30 @@ impl App {
         y = (desc_r.bottom() + section_gap).round();
 
         let row_inset = (pad - TOGGLE_INNER_PAD * s).max(0.0);
-        for toggle in &toggles {
-            let row = Rect::new(card.x + row_inset, y, card.w - 2.0 * row_inset, toggle_h);
-            self.draw_modal_toggle(l, hits, row, toggle, focus == toggle.which);
-            y = row.bottom();
+        let row_w = card.w - 2.0 * row_inset;
+        let worktree_row = Rect::new(card.x + row_inset, y, row_w, toggle_h);
+        self.draw_modal_toggle(
+            l,
+            hits,
+            worktree_row,
+            &worktree_toggle,
+            focus == ModalFocus::Worktree,
+        );
+        y = worktree_row.bottom();
+        if let Some(option) = &profile_option {
+            let profile_row = Rect::new(card.x + row_inset, y, row_w, toggle_h);
+            self.draw_modal_profile(l, hits, profile_row, option, focus == ModalFocus::Profile);
+            y = profile_row.bottom();
         }
+        let launch_row = Rect::new(card.x + row_inset, y, row_w, toggle_h);
+        self.draw_modal_toggle(
+            l,
+            hits,
+            launch_row,
+            &launch_toggle,
+            focus == ModalFocus::Launch,
+        );
+        y = launch_row.bottom();
 
         let sep_y = (y + FOOTER_GAP_TOP * s).round();
         l.rect(

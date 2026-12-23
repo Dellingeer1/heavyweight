@@ -11,7 +11,7 @@ USO:
       Sube la rama y abre el PR en borrador, o solo sube los commits nuevos si la tarea ya tiene uno.
   hw task done [--summary TEXTO] [--pane N]
       Marca la tarea «para revisar».
-  hw task new --title TÍTULO [--description TEXTO | --description-file ARCHIVO] [--launch] [--worktree | --no-worktree] [--link URL] [--pane N] [--json]
+  hw task new --title TÍTULO [--description TEXTO | --description-file ARCHIVO] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]
       Crea una tarea en el proyecto del pane (y con --launch la lanza).
   hw task list [--all] [--pane N] [--json]
       Lista las tareas abiertas del proyecto del pane (o todas con --all o sin pane).
@@ -31,6 +31,7 @@ OPCIONES:
   --worktree             Crea un worktree para la tarea (solo en new)
   --no-worktree          No crea worktree (solo en new)
   --link URL             Enlace asociado a la tarea (solo en new)
+  --profile NOMBRE       Perfil de agente de la tarea (solo en new)
   --all                  Lista tareas de todos los proyectos (solo en list)
   --timeout SEG          Tiempo máximo de espera en segundos (solo en wait)
   --json                 Salida en JSON en una línea (new, list, show, wait)

@@ -86,6 +86,7 @@ pub enum Hit {
     TaskModalCard,
     TaskModalField(ModalFocus),
     TaskModalToggle(ModalFocus),
+    TaskModalProfile(i8),
     TaskModalCreate,
     TaskModalCancel,
     NoteBackdrop,
@@ -160,6 +161,7 @@ impl Hit {
             | Hit::SettingsOpenConfig
             | Hit::TaskModalField(_)
             | Hit::TaskModalToggle(_)
+            | Hit::TaskModalProfile(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
             Hit::SettingsStep { .. } | Hit::SettingsField(_) | Hit::SettingsChoice(_) => 13,

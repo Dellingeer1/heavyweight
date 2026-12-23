@@ -1,7 +1,7 @@
 # Plan maestro de Heavyweight
 
 Estado (2026-12-22): plan y diseños de E2, E3 y E4 acordados en conversación.
-**Siguiente: E4.3**.
+**Siguiente: E4.4**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -198,7 +198,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 **Tarea 2 · Perfiles**
 
 - [x] **E4.2** Perfiles en `config.toml` (agente, modelo, esfuerzo y argumentos extra) y perfil del rol «agente de la tarea». `[tasks] agent` y `agent_args` pasan a ser el perfil inicial, sin que la persona tenga que cambiar nada. El manifest suma cómo pasar el modelo y el esfuerzo
-- [ ] **E4.3** Elegir el perfil en el modal de nueva tarea y con `hw task new --profile`; la tarea lo guarda y lo usa al relanzar y al reanudar
+- [x] **E4.3** Elegir el perfil en el modal de nueva tarea y con `hw task new --profile`; la tarea lo guarda y lo usa al relanzar y al reanudar
 - [ ] **E4.4** Crear, editar y borrar perfiles en `⌘,`
 
 **Tarea 3 · Antigravity y conversaciones**
