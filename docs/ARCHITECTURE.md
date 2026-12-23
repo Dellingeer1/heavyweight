@@ -768,6 +768,9 @@ Prioridad de las señales:
    conversación (sin repetir el mismo id) y `None` cuando recibe `Clear`
    (`SessionEnd`, p. ej. `/exit` o `/clear`). También se olvida si el agente
    sale (`Agent { agent: None }`).
+   Los hooks de Antigravity mandan `conversationId` en todos sus eventos, y
+   `hook_request` lo usa como sesión; si `rootConversationId` es otro, el evento
+   es de un subagente: no cambia la sesión ni marca `idle`.
    `SubagentStart` (`hw hook subagent-start`) y `SubagentStop` (`hw hook subagent-stop`)
    leen `agent_id` del JSON de stdin y envían la petición nueva
    `Request::Subagent { pane, id, active }` (si la app abierta es anterior,
@@ -790,9 +793,16 @@ Prioridad de las señales:
    identificar cuando muere el proceso detectado o cambia el grupo.
    `HEAVYWEIGHT_AGENT=<agente>` (o `VORD_AGENT`) en el entorno fuerza la
    identificación.
-3. **Pantalla**: las últimas N líneas contra los regex del manifest. `blocked`
+3. **Pantalla**: las últimas N líneas con texto (`screen_tail` descarta las
+   vacías del final) contra los regex del manifest. `blocked`
    tiene prioridad y es estricto; `working` lo marcan "esc to interrupt" y
    similares; si no coincide nada, es `idle`.
+
+La pantalla también corrige un `working` reportado por hooks si el manifest lo
+pide, para los agentes que no avisan de todo: `prompts` reconoce un cuadro de
+permiso (`blocked` hasta que desaparece, con `prompt_blocked`) e `interrupted`,
+un turno cancelado con Esc (`idle` hasta el siguiente reporte). Un `blocked` que
+mandó un hook no se toca, y sin esas listas no se lee la pantalla.
 
 La evaluación se dispara como máximo cada 250 ms mientras hay salida, más una
 vez al terminar la ráfaga. Un pane inactivo cuesta cero.
@@ -809,7 +819,7 @@ al mapa `LaunchSpecs`): `command` y `prompt` son obligatorios, y `allow`,
 `instructions`, `model`, `effort`, los argumentos extra y `prompt`;
 `LaunchSpec::resume_command` arma `command`, `resume`, `allow`, `instructions`,
 `model`, `effort` y los argumentos extra. Si el manifest no trae
-`instructions`, al lanzar van al inicio del prompt. Los marcadores
+`instructions`, al lanzar van al inicio del prompt; `note` se suma a ellas. Los marcadores
 `{instructions}`, `{model}`, `{effort}`, `{prompt}` y `{session}` se sustituyen en su
 lista: los argumentos con instrucciones o prompt van siempre entre comillas
 simples (`git::shell_quote`), los demás solo si lo necesitan y `command` se
@@ -817,9 +827,9 @@ escribe tal cual. `Registry::load` (`crates/hw-term/src/agents.rs`) hace que un 
 propio con el mismo `name` que uno incluido y sin `[launch]` herede el del
 incluido; `Registry::launch_specs()` entrega los que lo tienen y
 `App.launch_specs` (`hw-ui/src/lib.rs`) los carga una vez al arrancar (cambiar
-un manifest pide reiniciar la app). De los incluidos, solo
-`assets/manifests/claude.toml` tiene `[launch]` (los demás abren un shell con
-`Agente no soportado: <valor>` hasta sus piezas de E4), y un manifest propio con
+un manifest pide reiniciar la app). De los incluidos, tienen `[launch]`
+`claude.toml` y `antigravity.toml` (los demás abren un shell con
+`Agente no soportado: <valor>`), y un manifest propio con
 `[launch]` permite usar en `[tasks] agent` un agente no incluido.
 
 `Task.profile` guarda el perfil elegido al crear la tarea; `None` significa «el
@@ -835,6 +845,14 @@ no los trae; si el texto lleva comillas u otra sintaxis del shell, no lo toca.
 `set_profile_in`, `remove_profile_in` y `rename_profile_in`
 (`crates/hw-core/src/config.rs`) editan esas tablas sin perder el resto del
 archivo.
+
+`[launch.permissions]` es para agentes cuya opción de permisos reemplaza los de
+la persona, como `agy --settings`: `prepare_permissions`
+(`hw-ui/src/task_launch.rs`) lee sus ajustes, `launch::merge_permissions` suma
+las reglas de `hw task` a `permissions.allow` conservando `deny`, `ask` y lo que
+no conoce, y el resultado se escribe en `paths::integrations_dir()` con permisos
+0600, solo si cambió. Si algo falla no se pasa la opción: es preferible que el
+agente pregunte a perder una regla `deny`.
 
 Para las tareas, `App::task_agent_command` (`hw-ui/src/task_launch.rs`) y la
 reanudación en `hw-ui/src/panes.rs` pasan a `LaunchSpec::start_command` y

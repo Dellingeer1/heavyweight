@@ -203,7 +203,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 
 **Tarea 3 · Antigravity y conversaciones**
 
-- [ ] **E4.5** Antigravity CLI: lanzar con las instrucciones al inicio del prompt, permisos de `hw task`, retomar, y el ID de la conversación desde sus hooks
+- [x] **E4.5** Antigravity CLI: lanzar con las instrucciones al inicio del prompt, permisos de `hw task`, retomar, y el ID de la conversación desde sus hooks
 - [ ] **E4.6** La tarea guarda sus conversaciones (agente, ID, carpeta y fecha), aunque se cierre el pane o termine el agente
 - [ ] **E4.7** Las conversaciones se ven en la ficha de la tarea y se retoman en una tab nueva
 
@@ -705,6 +705,14 @@ después en su tema:
   sigue en E8.
 - **Instrucciones sin opción propia:** al agente que no tenga una opción para
   recibirlas (Antigravity CLI) se le ponen al inicio del prompt.
+- **Permisos de Antigravity:** su opción para autorizar comandos reemplaza los
+  permisos de la persona, así que se le pasan los suyos más los de `hw task`. Si
+  no se pueden leer, no se pasa nada.
+  *Por qué:* pasar solo los nuestros quitaría sus reglas `deny` sin avisarle.
+- **La pantalla corrige a los hooks** cuando el agente no avisa de un cuadro de
+  permiso o de un turno cancelado (`prompts` e `interrupted` en el manifest).
+  *Por qué:* Antigravity y Codex se quedaban en `working` sin nada en marcha, y
+  los comentarios del visor esperaban para siempre.
 - **Pi se acepta en las tareas,** al final de la épica y con un aviso al
   elegirlo en un perfil.
   *Por qué:* no pide permiso antes de cada acción; la persona lo decide

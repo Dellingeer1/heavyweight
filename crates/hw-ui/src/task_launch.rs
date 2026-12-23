@@ -1,10 +1,12 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hw_core::config::Config;
 use hw_core::{
-    LaunchArgs, LaunchSpecs, PaneId, Profile, TaskId, TaskStatus, WorkspaceId, WorkspaceView, git,
+    LaunchArgs, LaunchSpec, LaunchSpecs, PaneId, Profile, TaskId, TaskStatus, WorkspaceId,
+    WorkspaceView, git, paths,
 };
 use hw_term::CommandSpec;
 
@@ -206,6 +208,59 @@ pub(crate) fn missing_profile_notice(cfg: &Config, chosen: Option<&str>) -> Opti
     Some(format!(
         "El perfil «{name}» ya no existe: se usa «{fallback}»"
     ))
+}
+
+fn is_safe_agent_name(agent: &str) -> bool {
+    !agent.is_empty()
+        && agent
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub(crate) fn prepare_permissions(
+    agent: &str,
+    spec: &LaunchSpec,
+    allow: bool,
+    dir: &Path,
+) -> Option<PathBuf> {
+    if !allow || !is_safe_agent_name(agent) {
+        return None;
+    }
+    let perms = spec.permissions.as_ref()?;
+    let source = paths::expand_home(&perms.file);
+    let settings = match std::fs::read_to_string(&source) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            log::warn!(
+                "no se pudieron leer los permisos de {agent} en {}: {e}",
+                source.display()
+            );
+            return None;
+        }
+    };
+    let Some(merged) = hw_core::merge_permissions(settings.as_deref(), &perms.allow) else {
+        log::warn!(
+            "no se pudieron combinar los permisos de {agent} desde {}",
+            source.display()
+        );
+        return None;
+    };
+    let target = dir.join(format!("{agent}-permisos.json"));
+    if std::fs::read_to_string(&target).ok().as_deref() == Some(merged.as_str()) {
+        return Some(target);
+    }
+    if let Err(e) = std::fs::create_dir_all(dir)
+        .and_then(|()| hw_core::config::write_atomic(&target, &merged))
+        .and_then(|()| std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)))
+    {
+        log::warn!(
+            "no se pudieron guardar los permisos de {agent} en {}: {e}",
+            target.display()
+        );
+        return None;
+    }
+    Some(target)
 }
 
 pub(crate) fn resolve_profile(cfg: &Config, specs: &LaunchSpecs, chosen: Option<&str>) -> Profile {
@@ -417,12 +472,19 @@ impl App {
             return Err(format!("Agente no soportado: {}", profile.agent));
         };
         let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
+        let permissions = prepare_permissions(
+            &profile.agent,
+            spec,
+            self.config.tasks.allow_task_commands,
+            &paths::integrations_dir(),
+        );
         Ok(spec.start_command(&LaunchArgs {
             model: &profile.model,
             effort: &profile.effort,
             extra: &profile.args,
             instructions: Some(git::task_instructions(use_worktree)),
             allow_task_commands: self.config.tasks.allow_task_commands,
+            permissions: permissions.as_deref().and_then(|p| p.to_str()),
             prompt,
         }))
     }
@@ -1297,6 +1359,7 @@ agent_args = "--model opus --effort xhigh"
             extra: &profile.args,
             instructions,
             allow_task_commands: cfg.tasks.allow_task_commands,
+            permissions: None,
             prompt,
         });
         let comando_anterior = spec.start_command(&LaunchArgs {
@@ -1445,5 +1508,149 @@ task = "rapido"
             missing_profile_notice(&sin_rol, Some("borrado")),
             Some("El perfil «borrado» ya no existe: se usa «predeterminado»".to_string())
         );
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hw-perms-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn spec_with_permissions(file: &Path) -> LaunchSpec {
+        LaunchSpec {
+            command: "agy".into(),
+            allow: Vec::new(),
+            permissions: Some(hw_core::PermissionsSpec {
+                file: file.to_string_lossy().into_owned(),
+                allow: vec!["command(hw task pr)".into(), "command(hw task done)".into()],
+                args: vec!["--settings".into(), "{permissions}".into()],
+            }),
+            instructions: Vec::new(),
+            note: String::new(),
+            model: Vec::new(),
+            effort: Vec::new(),
+            efforts: Vec::new(),
+            prompt: vec!["-i".into(), "{prompt}".into()],
+            resume: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn prepare_permissions_conserva_deny_y_no_modifica_ajustes_del_usuario() {
+        let root = temp_dir("deny");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        let original = r#"{"permissions":{"deny":["command(rm -rf *)"],"allow":["command(git status)"]},"tema":"oscuro"}"#;
+        std::fs::write(&user_file, original).unwrap();
+
+        let spec = spec_with_permissions(&user_file);
+        let written = prepare_permissions("agy", &spec, true, &out_dir).unwrap();
+        assert_eq!(written, out_dir.join("agy-permisos.json"));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+        assert_eq!(
+            parsed["permissions"]["deny"],
+            serde_json::json!(["command(rm -rf *)"])
+        );
+        assert_eq!(
+            parsed["permissions"]["allow"],
+            serde_json::json!([
+                "command(git status)",
+                "command(hw task pr)",
+                "command(hw task done)"
+            ])
+        );
+        assert!(parsed.get("tema").is_none());
+        assert_eq!(std::fs::read_to_string(&user_file).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_con_ajustes_ausentes_escribe_solo_allow() {
+        let root = temp_dir("ausentes");
+        let missing = root.join("no-existe.json");
+        let out_dir = root.join("integrations");
+
+        let spec = spec_with_permissions(&missing);
+        let written = prepare_permissions("agy", &spec, true, &out_dir).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "permissions": {
+                    "allow": ["command(hw task pr)", "command(hw task done)"]
+                }
+            })
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_con_ajustes_invalidos_devuelve_none_y_no_escribe() {
+        let root = temp_dir("invalidos");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        std::fs::write(&user_file, "{ json roto").unwrap();
+
+        let spec = spec_with_permissions(&user_file);
+        assert_eq!(prepare_permissions("agy", &spec, true, &out_dir), None);
+        assert!(!out_dir.join("agy-permisos.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_con_allow_false_o_sin_spec_devuelve_none() {
+        let root = temp_dir("allow-false");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        let spec = spec_with_permissions(&user_file);
+
+        assert_eq!(prepare_permissions("agy", &spec, false, &out_dir), None);
+        assert!(!out_dir.exists());
+
+        let sin_perms = LaunchSpec {
+            permissions: None,
+            ..spec
+        };
+        assert_eq!(prepare_permissions("agy", &sin_perms, true, &out_dir), None);
+        assert!(!out_dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_no_reescribe_si_no_cambio_y_usa_modo_0600() {
+        let root = temp_dir("idempotente");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        let spec = spec_with_permissions(&user_file);
+
+        let first = prepare_permissions("agy", &spec, true, &out_dir).unwrap();
+        let meta_before = std::fs::metadata(&first).unwrap();
+        assert_eq!(meta_before.permissions().mode() & 0o777, 0o600);
+        let mtime_before = meta_before.modified().unwrap();
+
+        std::thread::sleep(Duration::from_millis(20));
+        let second = prepare_permissions("agy", &spec, true, &out_dir).unwrap();
+        assert_eq!(second, first);
+        let mtime_after = std::fs::metadata(&second).unwrap().modified().unwrap();
+        assert_eq!(mtime_after, mtime_before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_rechaza_nombres_de_agente_invalidos() {
+        let root = temp_dir("nombre-raro");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        let spec = spec_with_permissions(&user_file);
+
+        for malo in ["", "../escape", "a/b", "agy cli", "agy.1", "ñ"] {
+            assert_eq!(prepare_permissions(malo, &spec, true, &out_dir), None);
+        }
+        assert!(!out_dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

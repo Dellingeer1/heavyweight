@@ -129,6 +129,10 @@ pub fn agents_dir() -> PathBuf {
     config_dir().join("agents")
 }
 
+pub fn integrations_dir() -> PathBuf {
+    config_dir().join("integrations")
+}
+
 /// Socket IPC. Se puede forzar con `HEAVYWEIGHT_SOCKET` (o `VORD_SOCKET`).
 pub fn socket_path() -> PathBuf {
     if let Some(p) = crate::env::var_os("SOCKET") {
@@ -147,6 +151,20 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn expand_home(path: &str) -> PathBuf {
+    expand_home_with(path, &home())
+}
+
+fn expand_home_with(path: &str, home: &Path) -> PathBuf {
+    if path == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(path)
+    }
 }
 
 /// Acorta una ruta reemplazando el home por `~`.
@@ -274,5 +292,30 @@ mod tests {
             "font_size = 15.0\n"
         );
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn integrations_dir_vive_dentro_de_config_dir() {
+        assert_eq!(integrations_dir(), config_dir().join("integrations"));
+    }
+
+    #[test]
+    fn expand_home_expande_solo_virgulilla_propia() {
+        let base = Path::new("/Users/prueba");
+        assert_eq!(expand_home_with("~", base), PathBuf::from("/Users/prueba"));
+        assert_eq!(
+            expand_home_with("~/carpeta/archivo.json", base),
+            PathBuf::from("/Users/prueba/carpeta/archivo.json")
+        );
+        assert_eq!(
+            expand_home_with("/tmp/archivo.json", base),
+            PathBuf::from("/tmp/archivo.json")
+        );
+        assert_eq!(
+            expand_home_with("~otro/archivo.json", base),
+            PathBuf::from("~otro/archivo.json")
+        );
+        assert_eq!(expand_home("~/ejemplo"), home().join("ejemplo"));
+        assert_eq!(expand_home("/tmp/ejemplo"), PathBuf::from("/tmp/ejemplo"));
     }
 }

@@ -113,6 +113,17 @@ impl App {
             let profile = task_profile.as_ref().filter(|p| p.agent == r.agent);
             if r.cwd.is_dir()
                 && let Some(cmd) = self.launch_specs.get(&r.agent).and_then(|spec| {
+                    if !spec.can_resume() || !hw_core::resume::is_session_id(&r.session) {
+                        return None;
+                    }
+                    let permissions = task_id.and_then(|_| {
+                        crate::task_launch::prepare_permissions(
+                            &r.agent,
+                            spec,
+                            allow_task_commands,
+                            &paths::integrations_dir(),
+                        )
+                    });
                     spec.resume_command(
                         &r.session,
                         &LaunchArgs {
@@ -121,6 +132,7 @@ impl App {
                             extra: profile.map_or("", |p| p.args.as_str()),
                             instructions: resume_instructions,
                             allow_task_commands,
+                            permissions: permissions.as_deref().and_then(|p| p.to_str()),
                             ..LaunchArgs::default()
                         },
                     )

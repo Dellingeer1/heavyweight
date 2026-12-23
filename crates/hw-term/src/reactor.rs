@@ -670,6 +670,7 @@ struct AgentTrack {
     snapshot: Option<AgentSnapshot>,
     /// Último id de conversación emitido para el pane.
     session: Option<String>,
+    prompt_blocked: bool,
 }
 
 fn pgrp_sig(pids: &[i32]) -> u64 {
@@ -1357,7 +1358,27 @@ impl Inner {
             Some(name) => {
                 let prev = p.agent.snapshot.clone();
                 match prev {
-                    Some(s) if s.reported => Some(s),
+                    Some(mut s) if s.reported => {
+                        if let Some(m) = self.registry.by_name(name)
+                            && (m.has_prompts() || m.has_interrupted())
+                            && (s.state == AgentState::Working
+                                || (s.state == AgentState::Blocked && p.agent.prompt_blocked))
+                        {
+                            let screen = screen_tail(&p.term, m.lines);
+                            if m.shows_prompt(&screen) {
+                                p.agent.prompt_blocked = true;
+                                s.state = AgentState::Blocked;
+                            } else {
+                                p.agent.prompt_blocked = false;
+                                s.state = if m.was_interrupted(&screen) {
+                                    AgentState::Idle
+                                } else {
+                                    AgentState::Working
+                                };
+                            }
+                        }
+                        Some(s)
+                    }
                     _ => {
                         let m = self.registry.by_name(name);
                         let state = m.map_or(AgentState::Idle, |m| {
@@ -1376,6 +1397,7 @@ impl Inner {
 
         if next.is_none() {
             p.agent.session = None;
+            p.agent.prompt_blocked = false;
         }
         if next != p.agent.snapshot {
             p.agent.snapshot = next.clone();
@@ -1545,6 +1567,7 @@ impl Inner {
                 let Some(p) = self.panes.get_mut(&pane) else {
                     return self.reply(client, &Response::error("pane inexistente"));
                 };
+                p.agent.prompt_blocked = false;
                 let kind = agent
                     .or_else(|| p.agent.manifest.clone())
                     .or_else(|| p.agent.snapshot.as_ref().map(|s| s.kind.clone()))
@@ -1585,6 +1608,7 @@ impl Inner {
             Request::Clear { pane } => {
                 let pane = PaneId(pane);
                 if let Some(p) = self.panes.get_mut(&pane) {
+                    p.agent.prompt_blocked = false;
                     if let Some(s) = &mut p.agent.snapshot {
                         s.reported = false;
                     }
@@ -2019,13 +2043,27 @@ fn child_already_exited(pid: i32) -> bool {
 
 /// Texto de las últimas `n` líneas de la pantalla (sin scrollback).
 pub fn screen_tail(term: &SharedTerm, n: usize) -> String {
+    if n == 0 {
+        return String::new();
+    }
     let term = term.lock();
     let grid = term.grid();
     let lines = grid.screen_lines();
     let cols = grid.columns();
-    let start = lines.saturating_sub(n);
-    let mut out = String::with_capacity((lines - start) * (cols + 1));
-    for l in start..lines {
+    let last_non_empty = (0..lines).rev().find(|&l| {
+        let row = &grid[Line(l as i32)];
+        (0..cols).any(|c| {
+            let cell = &row[Column(c)];
+            !cell.flags.contains(Flags::WIDE_CHAR_SPACER) && !cell.c.is_whitespace()
+        })
+    });
+    let Some(last) = last_non_empty else {
+        return String::new();
+    };
+    let end = last + 1;
+    let start = end.saturating_sub(n);
+    let mut out = String::with_capacity((end - start) * (cols + 1));
+    for l in start..end {
         let row = &grid[Line(l as i32)];
         let line_start = out.len();
         for c in 0..cols {
@@ -3125,6 +3163,282 @@ mod tests {
             wakeups_after - wakeups_before < 5,
             "wakeups inesperados en reposo: {wakeups_before} -> {wakeups_after}"
         );
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_working_pasa_a_blocked_con_cuadro_de_permiso_y_vuelve_al_limpiar() {
+        let dir = std::env::temp_dir().join(format!("hw-reactor-prompt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("p.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let script = dir.join("agy");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho listo\nread _\nprintf 'Requesting permission for:\\n   hw task list --json; touch marca-cadena\\n\\nRun this command?\\n> 1. Yes, run command\\n  4. No, cancel\\n'\nread _\nprintf '\\033[2J\\033[Htrabajando\\n'\nread _\nprintf 'sigue\\n'\nread _\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let opts = SpawnOptions {
+            cwd: dir.clone(),
+            command: None,
+            first_command: None,
+            shell: Some("/bin/sh".into()),
+            scrollback: 100,
+            size: size(),
+            socket: sock.clone(),
+        };
+        let pane = reactor.spawn(PaneId(31), &opts).unwrap();
+
+        let send_ipc = |req: &Request| {
+            let mut s = UnixStream::connect(&sock).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut line = serde_json::to_vec(req).unwrap();
+            line.push(b'\n');
+            s.write_all(&line).unwrap();
+            let mut resp = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(s), &mut resp).unwrap();
+            assert!(resp.contains("\"ok\":true"), "respuesta: {resp:?}");
+        };
+
+        let wait_agent = |target: AgentState| -> AgentSnapshot {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                for ev in reactor.take().events {
+                    if let ReactorEvent::Agent {
+                        pane: PaneId(31),
+                        agent: Some(snap),
+                    } = ev
+                        && snap.state == target
+                    {
+                        return snap;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("timeout esperando estado {target:?}");
+        };
+
+        reactor.write(PaneId(31), format!("'{}'\n", script.display()).into_bytes());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !screen_tail(&pane.term, 24).contains("listo") {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(screen_tail(&pane.term, 24).contains("listo"));
+
+        send_ipc(&Request::Report {
+            pane: 31,
+            state: AgentState::Working,
+            agent: Some("antigravity".into()),
+            summary: Some("ejecutando".into()),
+            session: None,
+            cwd: None,
+        });
+        let working = wait_agent(AgentState::Working);
+        assert!(working.reported);
+        assert_eq!(working.summary.as_deref(), Some("ejecutando"));
+
+        reactor.write(PaneId(31), b"\n".to_vec());
+        let blocked = wait_agent(AgentState::Blocked);
+        assert!(blocked.reported);
+        assert_eq!(blocked.summary.as_deref(), Some("ejecutando"));
+
+        reactor.write(PaneId(31), b"\n".to_vec());
+        let resumed = wait_agent(AgentState::Working);
+        assert!(resumed.reported);
+        assert_eq!(resumed.summary.as_deref(), Some("ejecutando"));
+
+        send_ipc(&Request::Report {
+            pane: 31,
+            state: AgentState::Blocked,
+            agent: Some("antigravity".into()),
+            summary: Some("bloqueado por hook".into()),
+            session: None,
+            cwd: None,
+        });
+        let hook_blocked = wait_agent(AgentState::Blocked);
+        assert_eq!(hook_blocked.summary.as_deref(), Some("bloqueado por hook"));
+
+        reactor.write(PaneId(31), b"\n".to_vec());
+        std::thread::sleep(AGENT_CHECK_DELAY + Duration::from_millis(200));
+        let changed_to_working = reactor.take().events.into_iter().any(|ev| {
+            matches!(
+                ev,
+                ReactorEvent::Agent {
+                    pane: PaneId(31),
+                    agent: Some(AgentSnapshot {
+                        state: AgentState::Working,
+                        ..
+                    }),
+                }
+            )
+        });
+        assert!(!changed_to_working);
+
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn screen_tail_cuenta_desde_la_ultima_linea_con_texto() {
+        let listener = Listener {
+            pane: PaneId(40),
+            queue: Arc::new(Mutex::new(Vec::new())),
+        };
+        let dims = TermSize::new(80, 60);
+        let term = Arc::new(FairMutex::new(Term::new(
+            TermConfig::default(),
+            &dims,
+            listener,
+        )));
+
+        assert_eq!(screen_tail(&term, 30), "");
+
+        let mut parser: Processor = Processor::new();
+        {
+            let mut guard = term.lock();
+            parser.advance(
+                &mut *guard,
+                b"linea-1\r\nlinea-2\r\nlinea-3\r\nlinea-4\r\nlinea-5",
+            );
+        }
+        assert_eq!(
+            screen_tail(&term, 30),
+            "linea-1\nlinea-2\nlinea-3\nlinea-4\nlinea-5\n"
+        );
+        assert_eq!(screen_tail(&term, 2), "linea-4\nlinea-5\n");
+    }
+
+    #[test]
+    fn report_working_pasa_a_idle_al_interrumpir_y_vuelve_con_nuevo_report() {
+        let dir = std::env::temp_dir().join(format!("hw-reactor-intr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("i.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let script = dir.join("agy");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho listo\nread _\nprintf '  > Ejecuta el comando\\n\\n  ● Ran (hw task list)\\n\\n    ⎿  Interrupted · What should Antigravity CLI do instead?\\n  ──────────────────────────────\\n  >\\n  ──────────────────────────────\\n'\nread _\nprintf '\\033[2J\\033[H    ⎿  Interrupted · What should Antigravity CLI do instead?\\n  ──────────────\\n  > otra pregunta\\n\\n    Respuesta del agente\\n'\nread _\nprintf 'mas salida\\n'\nread _\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let opts = SpawnOptions {
+            cwd: dir.clone(),
+            command: None,
+            first_command: None,
+            shell: Some("/bin/sh".into()),
+            scrollback: 100,
+            size: size(),
+            socket: sock.clone(),
+        };
+        let pane = reactor.spawn(PaneId(32), &opts).unwrap();
+
+        let send_ipc = |req: &Request| {
+            let mut s = UnixStream::connect(&sock).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut line = serde_json::to_vec(req).unwrap();
+            line.push(b'\n');
+            s.write_all(&line).unwrap();
+            let mut resp = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(s), &mut resp).unwrap();
+            assert!(resp.contains("\"ok\":true"), "respuesta: {resp:?}");
+        };
+
+        let wait_agent = |target: AgentState| -> AgentSnapshot {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                for ev in reactor.take().events {
+                    if let ReactorEvent::Agent {
+                        pane: PaneId(32),
+                        agent: Some(snap),
+                    } = ev
+                        && snap.state == target
+                    {
+                        return snap;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("timeout esperando estado {target:?}");
+        };
+
+        reactor.write(PaneId(32), format!("'{}'\n", script.display()).into_bytes());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !screen_tail(&pane.term, 24).contains("listo") {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(screen_tail(&pane.term, 24).contains("listo"));
+
+        send_ipc(&Request::Report {
+            pane: 32,
+            state: AgentState::Working,
+            agent: Some("antigravity".into()),
+            summary: Some("en curso".into()),
+            session: None,
+            cwd: None,
+        });
+        let working = wait_agent(AgentState::Working);
+        assert!(working.reported);
+
+        reactor.write(PaneId(32), b"\n".to_vec());
+        let idle = wait_agent(AgentState::Idle);
+        assert!(idle.reported);
+        assert_eq!(idle.summary.as_deref(), Some("en curso"));
+
+        reactor.write(PaneId(32), b"\n".to_vec());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && !screen_tail(&pane.term, 24).contains("Respuesta del agente")
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(screen_tail(&pane.term, 24).contains("Respuesta del agente"));
+
+        send_ipc(&Request::Report {
+            pane: 32,
+            state: AgentState::Working,
+            agent: Some("antigravity".into()),
+            summary: Some("nuevo turno".into()),
+            session: None,
+            cwd: None,
+        });
+        let working_again = wait_agent(AgentState::Working);
+        assert!(working_again.reported);
+        assert_eq!(working_again.summary.as_deref(), Some("nuevo turno"));
+
+        reactor.write(PaneId(32), b"\n".to_vec());
+        std::thread::sleep(AGENT_CHECK_DELAY + Duration::from_millis(200));
+        let reverted_to_idle = reactor.take().events.into_iter().any(|ev| {
+            matches!(
+                ev,
+                ReactorEvent::Agent {
+                    pane: PaneId(32),
+                    agent: Some(AgentSnapshot {
+                        state: AgentState::Idle,
+                        ..
+                    }),
+                }
+            )
+        });
+        assert!(!reverted_to_idle);
+
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

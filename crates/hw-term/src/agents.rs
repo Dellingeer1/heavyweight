@@ -21,6 +21,10 @@ struct RawManifest {
     working: Vec<String>,
     #[serde(default)]
     blocked: Vec<String>,
+    #[serde(default)]
+    prompts: Vec<String>,
+    #[serde(default)]
+    interrupted: Vec<String>,
     #[serde(default = "default_lines")]
     lines: usize,
     #[serde(default)]
@@ -38,6 +42,8 @@ pub struct Manifest {
     args: Vec<String>,
     working: Vec<Regex>,
     blocked: Vec<Regex>,
+    prompts: Vec<Regex>,
+    interrupted: Vec<Regex>,
     pub lines: usize,
     pub launch: Option<LaunchSpec>,
 }
@@ -56,6 +62,8 @@ impl Manifest {
         Ok(Self {
             working: compile(&raw.working)?,
             blocked: compile(&raw.blocked)?,
+            prompts: compile(&raw.prompts)?,
+            interrupted: compile(&raw.interrupted)?,
             name: raw.name,
             process: raw.process,
             args: raw.args,
@@ -74,6 +82,23 @@ impl Manifest {
         } else {
             AgentState::Idle
         }
+    }
+
+    pub fn has_prompts(&self) -> bool {
+        !self.prompts.is_empty()
+    }
+
+    pub fn shows_prompt(&self, screen: &str) -> bool {
+        self.prompts.iter().any(|r| r.is_match(screen))
+    }
+
+    pub fn has_interrupted(&self) -> bool {
+        !self.interrupted.is_empty()
+    }
+
+    pub fn was_interrupted(&self, screen: &str) -> bool {
+        self.interrupted.iter().any(|r| r.is_match(screen))
+            && !self.working.iter().any(|r| r.is_match(screen))
     }
 
     fn matches(&self, exe: &str, args: &[String]) -> bool {
@@ -405,10 +430,86 @@ mod tests {
     }
 
     #[test]
-    fn launch_specs_incluidos_solo_contiene_claude() {
+    fn launch_specs_incluidos_contiene_antigravity_y_claude() {
         let specs = Registry::bundled().launch_specs();
         let claves: Vec<&str> = specs.keys().map(String::as_str).collect();
-        assert_eq!(claves, vec!["claude"]);
+        assert_eq!(claves, vec!["antigravity", "claude"]);
+    }
+
+    #[test]
+    fn launch_de_antigravity_arma_comandos_completos() {
+        let specs = Registry::bundled().launch_specs();
+        let agy = specs.get("antigravity").unwrap();
+        let nota = agy.note.as_str();
+
+        assert_eq!(
+            agy.efforts,
+            vec!["none", "low", "medium", "high", "xhigh", "max"]
+        );
+        let permisos = agy.permissions.as_ref().unwrap();
+        assert_eq!(permisos.file, "~/.gemini/antigravity-cli/settings.json");
+        assert!(
+            !permisos
+                .allow
+                .iter()
+                .any(|regla| regla.contains("hw task new"))
+        );
+
+        assert_eq!(
+            agy.start_command(&hw_core::LaunchArgs {
+                model: "gemini-3-pro",
+                effort: "high",
+                instructions: Some("Regla"),
+                allow_task_commands: true,
+                permissions: Some("/tmp/agy-perms.json"),
+                prompt: Some("Arreglar bug"),
+                ..hw_core::LaunchArgs::default()
+            }),
+            format!(
+                "agy --settings /tmp/agy-perms.json --model gemini-3-pro --effort high -i 'Regla\n\n{nota}\n\nArreglar bug'"
+            )
+        );
+        assert_eq!(
+            agy.start_command(&hw_core::LaunchArgs {
+                model: "gemini-3-pro",
+                effort: "high",
+                instructions: Some("Regla"),
+                allow_task_commands: true,
+                permissions: None,
+                prompt: Some("Arreglar bug"),
+                ..hw_core::LaunchArgs::default()
+            }),
+            format!("agy --model gemini-3-pro --effort high -i 'Regla\n\n{nota}\n\nArreglar bug'")
+        );
+        assert_eq!(
+            agy.start_command(&hw_core::LaunchArgs {
+                model: "gemini-3-pro",
+                effort: "medium",
+                instructions: Some("Regla"),
+                allow_task_commands: true,
+                permissions: Some("/tmp/agy-perms.json"),
+                prompt: None,
+                ..hw_core::LaunchArgs::default()
+            }),
+            "agy --settings /tmp/agy-perms.json --model gemini-3-pro --effort medium"
+        );
+        assert_eq!(
+            agy.resume_command(
+                "550e8400-e29b-41d4-a716-446655440000",
+                &hw_core::LaunchArgs {
+                    model: "gemini-3-pro",
+                    effort: "xhigh",
+                    instructions: Some("Regla"),
+                    allow_task_commands: true,
+                    permissions: Some("/tmp/agy-perms.json"),
+                    ..hw_core::LaunchArgs::default()
+                },
+            )
+            .as_deref(),
+            Some(
+                "agy --conversation 550e8400-e29b-41d4-a716-446655440000 --settings /tmp/agy-perms.json --model gemini-3-pro --effort xhigh"
+            )
+        );
     }
 
     #[test]
@@ -536,5 +637,68 @@ prompt = ["--sin-marcador"]
 
         assert!(reg.by_name("invalido").is_none());
         assert!(!specs.contains_key("invalido"));
+    }
+
+    #[test]
+    fn antigravity_shows_prompt_detecta_cuadro_de_permiso() {
+        let reg = Registry::bundled();
+        let agy = reg.by_name("antigravity").unwrap();
+        let claude = reg.by_name("claude").unwrap();
+
+        let pantalla_permiso = "\
+    Requesting permission for:
+       hw task list --json; touch marca-cadena
+
+    Run this command?
+    > 1. Yes, run command
+      2. Yes, and always allow in this conversation for commands that start with 'touch'
+      4. No, cancel
+";
+        assert!(agy.has_prompts());
+        assert!(agy.shows_prompt(pantalla_permiso));
+        assert!(!agy.shows_prompt(
+            "El agente escribió sobre Requesting permission for: pero no muestra opciones.\n"
+        ));
+        assert!(!claude.has_prompts());
+        assert!(!claude.shows_prompt(pantalla_permiso));
+    }
+
+    #[test]
+    fn antigravity_was_interrupted_detecta_interrupcion_sin_falsos_positivos() {
+        let reg = Registry::bundled();
+        let agy = reg.by_name("antigravity").unwrap();
+        let claude = reg.by_name("claude").unwrap();
+
+        let pantalla_interrumpida = "\
+    > Ejecuta el comando
+
+    ● Ran (hw task list) (ctrl+o to expand)
+
+      ⎿  Interrupted · What should Antigravity CLI do instead?
+    ──────────────────────────────
+    >
+    ──────────────────────────────
+";
+        let pantalla_siguiente_turno = "\
+      ⎿  Interrupted · What should Antigravity CLI do instead?
+    ──────────────
+    > otra pregunta
+
+      Respuesta del agente
+";
+        let pantalla_con_pista = pantalla_interrumpida.replace(
+            "    >\n",
+            "    > Accept-edits mode: file edits auto-approved (shift+tab to cycle)\n",
+        );
+        let pantalla_con_working = format!("{pantalla_interrumpida}    esc to cancel\n");
+
+        assert!(agy.has_interrupted());
+        assert!(agy.was_interrupted(pantalla_interrumpida));
+        assert_ne!(pantalla_con_pista, pantalla_interrumpida);
+        assert!(agy.was_interrupted(&pantalla_con_pista));
+        assert!(!agy.was_interrupted(pantalla_siguiente_turno));
+        assert!(!agy.was_interrupted(&pantalla_con_working));
+        assert!(!claude.has_interrupted());
+        assert!(!claude.was_interrupted(pantalla_interrumpida));
     }
 }

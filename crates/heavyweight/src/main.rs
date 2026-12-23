@@ -598,7 +598,15 @@ fn hook_request(event: &str, pane: u64, agent: &str, json: &serde_json::Value) -
             .map(String::from)
     };
     let session = str_field("session_id");
+    let conversation = str_field("conversationId");
+    let root_conversation = str_field("rootConversationId");
+    let is_subagent = matches!(
+        (&conversation, &root_conversation),
+        (Some(conv), Some(root)) if root != conv
+    );
     let cwd = str_field("cwd");
+    let conv_session = if is_subagent { None } else { conversation };
+    let conv_cwd = conv_session.as_ref().and_then(|_| cwd.clone());
     let report = |state| Request::Report {
         pane,
         state,
@@ -606,6 +614,14 @@ fn hook_request(event: &str, pane: u64, agent: &str, json: &serde_json::Value) -
         summary: None,
         session: None,
         cwd: None,
+    };
+    let report_conv = |state| Request::Report {
+        pane,
+        state,
+        agent: Some(agent.to_string()),
+        summary: None,
+        session: conv_session.clone(),
+        cwd: conv_cwd.clone(),
     };
     let req = match event {
         "prompt" => Request::Report {
@@ -616,13 +632,23 @@ fn hook_request(event: &str, pane: u64, agent: &str, json: &serde_json::Value) -
             session,
             cwd,
         },
-        "working" | "post-tool" => report(AgentState::Working),
-        "stop" => report(if has_running_subagents(json) {
-            AgentState::Working
-        } else {
-            AgentState::Idle
-        }),
-        "idle" => report(AgentState::Idle),
+        "working" | "post-tool" => report_conv(AgentState::Working),
+        "stop" => {
+            if is_subagent {
+                return None;
+            }
+            report_conv(if has_running_subagents(json) {
+                AgentState::Working
+            } else {
+                AgentState::Idle
+            })
+        }
+        "idle" => {
+            if is_subagent {
+                return None;
+            }
+            report_conv(AgentState::Idle)
+        }
         "subagent-start" | "subagent-stop" => Request::Subagent {
             pane,
             id: str_field("agent_id")?,
@@ -1228,6 +1254,74 @@ mod tests {
                 cwd: None,
             })
         );
+    }
+
+    #[test]
+    fn hook_request_aprende_conversation_id_de_antigravity_y_filtra_subagentes() {
+        let conv = "c23832c3-2909-4a7b-b0c6-6f903f5d3494";
+        let principal = serde_json::json!({
+            "conversationId": conv,
+            "rootConversationId": conv,
+            "cwd": "/ruta/proyecto",
+            "hookEventName": "PreInvocation",
+            "invocationNum": 0,
+        });
+        for (ev, esperado) in [
+            ("working", AgentState::Working),
+            ("post-tool", AgentState::Working),
+            ("idle", AgentState::Idle),
+            ("stop", AgentState::Idle),
+        ] {
+            assert_eq!(
+                hook_request(ev, 9, "antigravity", &principal),
+                Some(Request::Report {
+                    pane: 9,
+                    state: esperado,
+                    agent: Some("antigravity".into()),
+                    summary: None,
+                    session: Some(conv.into()),
+                    cwd: Some("/ruta/proyecto".into()),
+                })
+            );
+        }
+
+        let sin_root = serde_json::json!({
+            "conversationId": conv,
+            "cwd": "/ruta/proyecto",
+        });
+        assert_eq!(
+            hook_request("working", 9, "antigravity", &sin_root),
+            Some(Request::Report {
+                pane: 9,
+                state: AgentState::Working,
+                agent: Some("antigravity".into()),
+                summary: None,
+                session: Some(conv.into()),
+                cwd: Some("/ruta/proyecto".into()),
+            })
+        );
+
+        let subagente = serde_json::json!({
+            "conversationId": "sub-1111",
+            "rootConversationId": conv,
+            "cwd": "/ruta/proyecto",
+        });
+        for ev in ["working", "post-tool"] {
+            assert_eq!(
+                hook_request(ev, 9, "antigravity", &subagente),
+                Some(Request::Report {
+                    pane: 9,
+                    state: AgentState::Working,
+                    agent: Some("antigravity".into()),
+                    summary: None,
+                    session: None,
+                    cwd: None,
+                })
+            );
+        }
+        for ev in ["stop", "idle"] {
+            assert_eq!(hook_request(ev, 9, "antigravity", &subagente), None);
+        }
     }
 
     #[test]

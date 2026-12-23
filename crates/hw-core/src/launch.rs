@@ -1,8 +1,17 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 pub type LaunchSpecs = BTreeMap<String, LaunchSpec>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PermissionsSpec {
+    pub file: String,
+    pub allow: Vec<String>,
+    pub args: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct LaunchSpec {
@@ -10,7 +19,11 @@ pub struct LaunchSpec {
     #[serde(default)]
     pub allow: Vec<String>,
     #[serde(default)]
+    pub permissions: Option<PermissionsSpec>,
+    #[serde(default)]
     pub instructions: Vec<String>,
+    #[serde(default)]
+    pub note: String,
     #[serde(default)]
     pub model: Vec<String>,
     #[serde(default)]
@@ -29,6 +42,7 @@ pub struct LaunchArgs<'a> {
     pub extra: &'a str,
     pub instructions: Option<&'a str>,
     pub allow_task_commands: bool,
+    pub permissions: Option<&'a str>,
     pub prompt: Option<&'a str>,
 }
 
@@ -70,6 +84,21 @@ impl LaunchSpec {
         if !self.resume.is_empty() && !self.resume.iter().any(|arg| arg.contains("{session}")) {
             return Err("launch.resume debe incluir {session}".into());
         }
+        if let Some(permissions) = &self.permissions {
+            if permissions.file.trim().is_empty() {
+                return Err("launch.permissions.file no puede estar vacío".into());
+            }
+            if permissions.allow.is_empty() {
+                return Err("launch.permissions.allow no puede estar vacío".into());
+            }
+            if !permissions
+                .args
+                .iter()
+                .any(|arg| arg.contains("{permissions}"))
+            {
+                return Err("launch.permissions.args debe incluir {permissions}".into());
+            }
+        }
         Ok(())
     }
 
@@ -79,15 +108,20 @@ impl LaunchSpec {
 
     pub fn start_command(&self, args: &LaunchArgs) -> String {
         let mut cmd = self.command.trim().to_string();
-        let inst = args.instructions.filter(|s| !s.trim().is_empty());
-        self.push_instructions(&mut cmd, inst, args.allow_task_commands);
+        let inst = self.effective_instructions(args.instructions);
+        self.push_instructions(
+            &mut cmd,
+            inst.as_deref(),
+            args.allow_task_commands,
+            args.permissions,
+        );
         self.push_option(&mut cmd, &self.model, "{model}", args.model);
         self.push_option(&mut cmd, &self.effort, "{effort}", args.effort);
         push_extra(&mut cmd, args.extra);
         if let Some(prompt_text) = args.prompt {
             let combined;
             let text = if self.instructions.is_empty()
-                && let Some(inst) = inst
+                && let Some(inst) = inst.as_deref()
             {
                 combined = format!("{inst}\n\n{prompt_text}");
                 combined.as_str()
@@ -109,8 +143,13 @@ impl LaunchSpec {
         for arg in &self.resume {
             push_arg(&mut cmd, arg, Some(("{session}", session, false)));
         }
-        let inst = args.instructions.filter(|s| !s.trim().is_empty());
-        self.push_instructions(&mut cmd, inst, args.allow_task_commands);
+        let inst = self.effective_instructions(args.instructions);
+        self.push_instructions(
+            &mut cmd,
+            inst.as_deref(),
+            args.allow_task_commands,
+            args.permissions,
+        );
         self.push_option(&mut cmd, &self.model, "{model}", args.model);
         self.push_option(&mut cmd, &self.effort, "{effort}", args.effort);
         push_extra(&mut cmd, args.extra);
@@ -172,11 +211,22 @@ impl LaunchSpec {
         }
     }
 
+    fn effective_instructions<'a>(&self, instructions: Option<&'a str>) -> Option<Cow<'a, str>> {
+        let inst = instructions.filter(|s| !s.trim().is_empty())?;
+        let note = self.note.trim();
+        if note.is_empty() {
+            Some(Cow::Borrowed(inst))
+        } else {
+            Some(Cow::Owned(format!("{inst}\n\n{note}")))
+        }
+    }
+
     fn push_instructions(
         &self,
         cmd: &mut String,
         instructions: Option<&str>,
         allow_task_commands: bool,
+        permissions: Option<&str>,
     ) {
         let Some(inst) = instructions else {
             return;
@@ -184,6 +234,13 @@ impl LaunchSpec {
         if allow_task_commands {
             for arg in &self.allow {
                 push_arg(cmd, arg, None);
+            }
+            if let Some(spec) = &self.permissions
+                && let Some(path) = permissions.filter(|s| !s.trim().is_empty())
+            {
+                for arg in &spec.args {
+                    push_arg(cmd, arg, Some(("{permissions}", path, false)));
+                }
             }
         }
         for arg in &self.instructions {
@@ -200,6 +257,39 @@ impl LaunchSpec {
             push_arg(cmd, arg, Some((placeholder, value, false)));
         }
     }
+}
+
+pub fn merge_permissions(settings: Option<&str>, allow: &[String]) -> Option<String> {
+    let mut perms = match settings {
+        None => Map::new(),
+        Some(text) => {
+            let Value::Object(mut root) = serde_json::from_str::<Value>(text).ok()? else {
+                return None;
+            };
+            match root.remove("permissions") {
+                None => Map::new(),
+                Some(Value::Object(map)) => map,
+                Some(_) => return None,
+            }
+        }
+    };
+
+    let mut allowed = match perms.remove("allow") {
+        None => Vec::new(),
+        Some(Value::Array(list)) => list,
+        Some(_) => return None,
+    };
+
+    for rule in allow {
+        if !allowed.iter().any(|v| v.as_str() == Some(rule.as_str())) {
+            allowed.push(Value::String(rule.clone()));
+        }
+    }
+    perms.insert("allow".into(), Value::Array(allowed));
+
+    let mut out = Map::new();
+    out.insert("permissions".into(), Value::Object(perms));
+    serde_json::to_string(&Value::Object(out)).ok()
 }
 
 fn push_extra(cmd: &mut String, extra: &str) {
@@ -299,7 +389,9 @@ mod tests {
                 "Bash(hw task pr:*)".into(),
                 "Bash(hw task done:*)".into(),
             ],
+            permissions: None,
             instructions: vec!["--append-system-prompt".into(), "{instructions}".into()],
+            note: String::new(),
             model: vec!["--model".into(), "{model}".into()],
             effort: vec!["--effort".into(), "{effort}".into()],
             efforts: vec!["low".into(), "high".into()],
@@ -408,7 +500,9 @@ mod tests {
         let spec = LaunchSpec {
             command: "gemini".into(),
             allow: Vec::new(),
+            permissions: None,
             instructions: Vec::new(),
+            note: String::new(),
             model: Vec::new(),
             effort: Vec::new(),
             efforts: Vec::new(),
@@ -448,6 +542,7 @@ mod tests {
             extra: "--verbose",
             instructions: Some("Regla"),
             allow_task_commands: false,
+            permissions: None,
             prompt: Some("Arreglar bug"),
         };
         assert_eq!(
@@ -603,9 +698,228 @@ mod tests {
 
         let sin_sesion = LaunchSpec {
             resume: vec!["--resume".into()],
-            ..base
+            ..base.clone()
         };
         assert!(sin_sesion.validate().unwrap_err().contains("launch.resume"));
+
+        let perm_sin_file = LaunchSpec {
+            permissions: Some(PermissionsSpec {
+                file: "   ".into(),
+                allow: vec!["command(hw task list)".into()],
+                args: vec!["--settings".into(), "{permissions}".into()],
+            }),
+            ..base.clone()
+        };
+        assert!(
+            perm_sin_file
+                .validate()
+                .unwrap_err()
+                .contains("launch.permissions.file")
+        );
+
+        let perm_sin_allow = LaunchSpec {
+            permissions: Some(PermissionsSpec {
+                file: "~/.config/agente/settings.json".into(),
+                allow: Vec::new(),
+                args: vec!["--settings".into(), "{permissions}".into()],
+            }),
+            ..base.clone()
+        };
+        assert!(
+            perm_sin_allow
+                .validate()
+                .unwrap_err()
+                .contains("launch.permissions.allow")
+        );
+
+        let perm_sin_marcador = LaunchSpec {
+            permissions: Some(PermissionsSpec {
+                file: "~/.config/agente/settings.json".into(),
+                allow: vec!["command(hw task list)".into()],
+                args: vec!["--settings".into()],
+            }),
+            ..base
+        };
+        assert_eq!(
+            perm_sin_marcador.validate().unwrap_err(),
+            "launch.permissions.args debe incluir {permissions}"
+        );
+    }
+
+    #[test]
+    fn nota_se_agrega_a_las_instrucciones_con_o_sin_opcion_propia() {
+        let con_opcion = LaunchSpec {
+            note: "Aviso propio".into(),
+            ..claude_spec()
+        };
+        assert_eq!(
+            con_opcion.start_command(&args("", Some("Regla"), false, Some("Tarea"))),
+            "claude --append-system-prompt 'Regla\n\nAviso propio' 'Tarea'"
+        );
+        assert_eq!(
+            con_opcion
+                .resume_command(VALID_ID, &args("", Some("Regla"), false, None))
+                .as_deref(),
+            Some(
+                "claude --resume 550e8400-e29b-41d4-a716-446655440000 --append-system-prompt 'Regla\n\nAviso propio'"
+            )
+        );
+        assert_eq!(
+            con_opcion.start_command(&args("", None, false, Some("Tarea"))),
+            "claude 'Tarea'"
+        );
+
+        let sin_opcion = LaunchSpec {
+            command: "agy".into(),
+            allow: Vec::new(),
+            permissions: None,
+            instructions: Vec::new(),
+            note: "Aviso propio".into(),
+            model: Vec::new(),
+            effort: Vec::new(),
+            efforts: Vec::new(),
+            prompt: vec!["-i".into(), "{prompt}".into()],
+            resume: Vec::new(),
+        };
+        assert_eq!(
+            sin_opcion.start_command(&args("", Some("Regla"), false, Some("Tarea"))),
+            "agy -i 'Regla\n\nAviso propio\n\nTarea'"
+        );
+        assert_eq!(
+            sin_opcion.start_command(&args("", None, false, Some("Tarea"))),
+            "agy -i 'Tarea'"
+        );
+    }
+
+    #[test]
+    fn permisos_en_comando_se_citan_solo_si_hace_falta() {
+        let spec = LaunchSpec {
+            permissions: Some(PermissionsSpec {
+                file: "~/.config/agente/settings.json".into(),
+                allow: vec!["command(hw task pr)".into()],
+                args: vec!["--settings".into(), "{permissions}".into()],
+            }),
+            ..claude_spec()
+        };
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                instructions: Some("Regla"),
+                allow_task_commands: true,
+                permissions: Some("/tmp/permisos.json"),
+                prompt: Some("Tarea"),
+                ..LaunchArgs::default()
+            }),
+            "claude --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' --settings /tmp/permisos.json --append-system-prompt 'Regla' 'Tarea'"
+        );
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                instructions: Some("Regla"),
+                allow_task_commands: true,
+                permissions: Some("/tmp/mi carpeta/permisos.json"),
+                prompt: Some("Tarea"),
+                ..LaunchArgs::default()
+            }),
+            "claude --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' --settings '/tmp/mi carpeta/permisos.json' --append-system-prompt 'Regla' 'Tarea'"
+        );
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                instructions: Some("Regla"),
+                allow_task_commands: false,
+                permissions: Some("/tmp/permisos.json"),
+                prompt: Some("Tarea"),
+                ..LaunchArgs::default()
+            }),
+            "claude --append-system-prompt 'Regla' 'Tarea'"
+        );
+        assert_eq!(
+            spec.resume_command(
+                VALID_ID,
+                &LaunchArgs {
+                    instructions: Some("Regla"),
+                    allow_task_commands: true,
+                    permissions: Some("/tmp/permisos.json"),
+                    ..LaunchArgs::default()
+                },
+            )
+            .as_deref(),
+            Some(
+                "claude --resume 550e8400-e29b-41d4-a716-446655440000 --allowedTools 'Bash(hw task pr:*)' 'Bash(hw task done:*)' --settings /tmp/permisos.json --append-system-prompt 'Regla'"
+            )
+        );
+    }
+
+    #[test]
+    fn merge_permissions_combina_y_rechaza_entradas_invalidas() {
+        let nuevas = vec![
+            "command(hw task pr)".to_string(),
+            "command(hw task done)".to_string(),
+        ];
+
+        let sin_archivo = merge_permissions(None, &nuevas).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&sin_archivo).unwrap(),
+            serde_json::json!({
+                "permissions": {
+                    "allow": ["command(hw task pr)", "command(hw task done)"]
+                }
+            })
+        );
+
+        let sin_permissions =
+            merge_permissions(Some(r#"{"theme":"dark","model":"pro"}"#), &nuevas).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&sin_permissions).unwrap(),
+            serde_json::json!({
+                "permissions": {
+                    "allow": ["command(hw task pr)", "command(hw task done)"]
+                }
+            })
+        );
+
+        let completo = merge_permissions(
+            Some(
+                r#"{
+                    "theme": "dark",
+                    "permissions": {
+                        "allow": ["command(git status)", "command(hw task pr)", "command(cargo test)"],
+                        "deny": ["command(rm -rf)", "command(git push)"],
+                        "ask": ["command(curl)", "command(ssh)"],
+                        "desconocida": {"modo": "estricto"}
+                    }
+                }"#,
+            ),
+            &nuevas,
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&completo).unwrap();
+        assert_eq!(parsed.as_object().unwrap().len(), 1);
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "permissions": {
+                    "allow": [
+                        "command(git status)",
+                        "command(hw task pr)",
+                        "command(cargo test)",
+                        "command(hw task done)"
+                    ],
+                    "deny": ["command(rm -rf)", "command(git push)"],
+                    "ask": ["command(curl)", "command(ssh)"],
+                    "desconocida": {"modo": "estricto"}
+                }
+            })
+        );
+
+        assert_eq!(merge_permissions(Some("{no es json"), &nuevas), None);
+        assert_eq!(merge_permissions(Some("[]"), &nuevas), None);
+        assert_eq!(
+            merge_permissions(Some(r#"{"permissions": ["a"]}"#), &nuevas),
+            None
+        );
+        assert_eq!(
+            merge_permissions(Some(r#"{"permissions": {"allow": "texto"}}"#), &nuevas),
+            None
+        );
     }
 
     #[test]

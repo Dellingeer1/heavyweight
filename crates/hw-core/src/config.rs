@@ -58,19 +58,9 @@ impl Default for TasksConfig {
     }
 }
 
-fn expand_tilde(path: &str, home: &Path) -> PathBuf {
-    if path == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = path.strip_prefix("~/") {
-        home.join(rest)
-    } else {
-        PathBuf::from(path)
-    }
-}
-
 impl TasksConfig {
     pub fn worktrees_dir_path(&self) -> PathBuf {
-        expand_tilde(&self.worktrees_dir, &crate::paths::home())
+        crate::paths::expand_home(&self.worktrees_dir)
     }
 }
 
@@ -868,21 +858,6 @@ mod tests {
         assert_eq!(parcial.tasks.remote, "upstream");
         assert_eq!(parcial.tasks.max_agent_tasks, None);
         assert!(parcial.tasks.allow_task_commands);
-
-        let home = Path::new("/Users/tester");
-        assert_eq!(
-            expand_tilde("~/heavyweight-worktrees", home),
-            PathBuf::from("/Users/tester/heavyweight-worktrees")
-        );
-        assert_eq!(expand_tilde("~", home), PathBuf::from("/Users/tester"));
-        assert_eq!(
-            expand_tilde("/tmp/worktrees", home),
-            PathBuf::from("/tmp/worktrees")
-        );
-        assert_eq!(
-            expand_tilde("~otro/worktrees", home),
-            PathBuf::from("~otro/worktrees")
-        );
 
         let default_tasks = TasksConfig::default();
         assert_eq!(
