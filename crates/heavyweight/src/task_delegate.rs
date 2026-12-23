@@ -16,6 +16,7 @@ pub(crate) enum DelegateCmd {
         launch: bool,
         worktree: Option<bool>,
         link: Option<String>,
+        profile: Option<String>,
         pane: Option<u64>,
         json: bool,
     },
@@ -68,8 +69,8 @@ fn walk_args(
 }
 
 fn parse_new(args: &[String]) -> Result<DelegateCmd, String> {
-    let (mut title, mut description, mut description_file, mut link, mut pane) =
-        (None, None, None, None, None);
+    let (mut title, mut description, mut description_file, mut link, mut profile, mut pane) =
+        (None, None, None, None, None, None);
     let (mut launch, mut wt, mut no_wt, mut json) = (false, false, false, false);
     walk_args(
         args,
@@ -80,6 +81,13 @@ fn parse_new(args: &[String]) -> Result<DelegateCmd, String> {
                 "--description" => description = Some(v(i)?),
                 "--description-file" => description_file = Some(v(i)?),
                 "--link" => link = Some(v(i)?),
+                "--profile" => {
+                    let val = next_value(args, i, opt, inline)?.trim();
+                    if val.is_empty() {
+                        return Err("--profile necesita un nombre".to_string());
+                    }
+                    profile = Some(val.to_string());
+                }
                 "--pane" => pane = Some(parse_pane(next_value(args, i, opt, inline)?)?),
                 "--launch" if inline.is_none() => launch = true,
                 "--worktree" if inline.is_none() => wt = true,
@@ -110,6 +118,7 @@ fn parse_new(args: &[String]) -> Result<DelegateCmd, String> {
         launch,
         worktree,
         link,
+        profile,
         pane,
         json,
     })
@@ -209,6 +218,7 @@ fn entry_text(task: &TaskEntry, with_description: bool) -> String {
     };
     add("Título", Some(&task.title));
     add("Proyecto", Some(&task.project));
+    add("Perfil", task.profile.as_deref());
     add("Rama", task.branch.as_deref());
     add("Carpeta", task.worktree.as_deref());
     match (task.pr, task.pr_url.as_deref().filter(|s| !s.is_empty())) {
@@ -266,6 +276,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
             launch,
             worktree,
             link,
+            profile,
             pane,
             json,
         } => {
@@ -286,6 +297,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
                 launch,
                 worktree,
                 link,
+                profile,
             };
             emit_response(crate::request(&req, DEFAULT_TIMEOUT), json, |t| {
                 new_text(t, launch)
@@ -332,15 +344,26 @@ mod tests {
 
     #[test]
     fn formas_validas() {
-        let new = |t: &str, d: Option<&str>, f: Option<&str>, l, w, k: Option<&str>, p, j| New {
-            title: t.into(),
-            description: d.map(str::to_string),
-            description_file: f.map(str::to_string),
-            launch: l,
-            worktree: w,
-            link: k.map(str::to_string),
-            pane: p,
-            json: j,
+        let new = |t: &str,
+                   d: Option<&str>,
+                   f: Option<&str>,
+                   l,
+                   w,
+                   k: Option<&str>,
+                   pr: Option<&str>,
+                   p,
+                   j| {
+            New {
+                title: t.into(),
+                description: d.map(str::to_string),
+                description_file: f.map(str::to_string),
+                launch: l,
+                worktree: w,
+                link: k.map(str::to_string),
+                profile: pr.map(str::to_string),
+                pane: p,
+                json: j,
+            }
         };
         let list = |all, pane, json| List { all, pane, json };
         let show = |id, json| Show { id, json };
@@ -352,21 +375,46 @@ mod tests {
             true,
             Some(true),
             Some("u"),
+            Some("rapido"),
             Some(7),
             true,
         );
         let casos = [
             (
                 "new --title A",
-                new("A", None, None, false, None, None, None, false),
+                new("A", None, None, false, None, None, None, None, false),
             ),
             (
-                "new --title=A=B --description=T --launch --worktree --link=u --pane=7 --json",
+                "new --title=A=B --description=T --launch --worktree --link=u --profile=rapido --pane=7 --json",
                 full,
             ),
             (
+                "new --title T --profile rapido",
+                new(
+                    "T",
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    Some("rapido"),
+                    None,
+                    false,
+                ),
+            ),
+            (
                 "new --title T --description-file=- --no-worktree",
-                new("T", None, Some("-"), false, Some(false), None, None, false),
+                new(
+                    "T",
+                    None,
+                    Some("-"),
+                    false,
+                    Some(false),
+                    None,
+                    None,
+                    None,
+                    false,
+                ),
             ),
             ("list", list(false, None, false)),
             ("list --all --pane 3 --json", list(true, Some(3), true)),
@@ -405,10 +453,21 @@ mod tests {
             ("show 12 --json=1", "opción desconocida: --json"),
             ("show 12 13", "argumento inesperado: 13"),
             ("new --title", "falta el valor de --title"),
+            ("new --title T --profile", "falta el valor de --profile"),
+            ("new --title T --profile=", "--profile necesita un nombre"),
+            ("list --profile rapido", "opción desconocida: --profile"),
         ];
         for (cmd, error) in casos {
             assert_eq!(parse(&s(cmd)), Err(error.to_string()), "{cmd}");
         }
+        let espacios: Vec<String> = ["new", "--title", "T", "--profile", "   "]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            parse(&espacios),
+            Err("--profile necesita un nombre".to_string())
+        );
     }
 
     #[test]
@@ -416,6 +475,9 @@ mod tests {
         let parse_entry = |j| serde_json::from_str::<TaskEntry>(j).unwrap();
         let completa = parse_entry(
             r#"{"id":12,"project":"heavyweight","title":"Delegar tareas","state":"para revisar","description":"Detalle completo","branch":"feat/delegate","worktree":"/tmp/wt/12","pr":45,"pr_url":"https://example.invalid/pr/45","summary":"Pruebas en verde","link":"https://example.invalid/issues/12","by_agent":true}"#,
+        );
+        let con_perfil = parse_entry(
+            r#"{"id":12,"project":"heavyweight","title":"Delegar tareas","state":"para revisar","branch":"feat/delegate","profile":"rapido"}"#,
         );
         let simple = parse_entry(r#"{"id":3,"project":"hw","title":"Otra","state":"en curso"}"#);
         let casos = [
@@ -435,6 +497,10 @@ mod tests {
             (
                 entry_text(&completa, true),
                 "Tarea 12 · para revisar\nTítulo: Delegar tareas\nProyecto: heavyweight\nRama: feat/delegate\nCarpeta: /tmp/wt/12\nPR: #45 https://example.invalid/pr/45\nEnlace: https://example.invalid/issues/12\nResumen: Pruebas en verde\nDescripción: Detalle completo",
+            ),
+            (
+                entry_text(&con_perfil, true),
+                "Tarea 12 · para revisar\nTítulo: Delegar tareas\nProyecto: heavyweight\nPerfil: rapido\nRama: feat/delegate",
             ),
             (
                 entry_text(&simple, true),

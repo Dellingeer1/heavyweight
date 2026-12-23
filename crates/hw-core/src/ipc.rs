@@ -138,6 +138,8 @@ pub enum Request {
         worktree: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     TaskList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +219,8 @@ pub struct TaskEntry {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub by_agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -614,6 +618,7 @@ mod tests {
             launch: false,
             worktree: None,
             link: None,
+            profile: None,
         };
         assert_eq!(
             serde_json::from_str::<Request>(
@@ -637,12 +642,32 @@ mod tests {
             launch: true,
             worktree: Some(false),
             link: Some("https://example.invalid/1".into()),
+            profile: None,
         };
         let full_new_json = r#"{"cmd":"task_new","pane":3,"title":"Arreglar bug","description":"Detalle","launch":true,"worktree":false,"link":"https://example.invalid/1"}"#;
         assert_eq!(serde_json::to_string(&full_new).unwrap(), full_new_json);
         assert_eq!(
             serde_json::from_str::<Request>(full_new_json).unwrap(),
             full_new
+        );
+
+        let with_profile_new = Request::TaskNew {
+            pane: 3,
+            title: "Arreglar bug".into(),
+            description: "Detalle".into(),
+            launch: true,
+            worktree: Some(false),
+            link: Some("https://example.invalid/1".into()),
+            profile: Some("rapido".into()),
+        };
+        let with_profile_new_json = r#"{"cmd":"task_new","pane":3,"title":"Arreglar bug","description":"Detalle","launch":true,"worktree":false,"link":"https://example.invalid/1","profile":"rapido"}"#;
+        assert_eq!(
+            serde_json::to_string(&with_profile_new).unwrap(),
+            with_profile_new_json
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(with_profile_new_json).unwrap(),
+            with_profile_new
         );
 
         let min_list = Request::TaskList {
@@ -693,6 +718,7 @@ mod tests {
             summary: None,
             link: None,
             by_agent: false,
+            profile: None,
         };
         let min_resp = Response::Task {
             ok: true,
@@ -718,10 +744,26 @@ mod tests {
             summary: Some("Listo".into()),
             link: Some("https://example.invalid/issues/2".into()),
             by_agent: true,
+            profile: None,
         };
+        let profile_entry = TaskEntry {
+            profile: Some("rapido".into()),
+            ..full_entry.clone()
+        };
+        let profile_resp = Response::Task {
+            ok: true,
+            task: Box::new(profile_entry.clone()),
+        };
+        let profile_json = serde_json::to_string(&profile_resp).unwrap();
+        assert!(profile_json.contains(r#""profile":"rapido""#));
+        assert_eq!(
+            serde_json::from_str::<Response>(&profile_json).unwrap(),
+            profile_resp
+        );
+
         let list_resp = Response::Tasks {
             ok: true,
-            tasks: vec![min_entry, full_entry],
+            tasks: vec![min_entry, full_entry, profile_entry],
         };
         let list_json = serde_json::to_string(&list_resp).unwrap();
         assert_eq!(

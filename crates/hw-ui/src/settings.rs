@@ -1,12 +1,14 @@
 //! Modal de configuración (⌘,): estado, interruptores, guardado en `config.toml`
 //! y navegación por teclado.
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use hw_core::config::{self, Config, ConfigValue, NewTabCwd, OptionAsAlt};
+use hw_core::profile::profile_name_error;
 use hw_core::theme::{Color, Theme};
-use hw_core::{Rect, paths};
+use hw_core::{DEFAULT_PROFILE, LaunchSpecs, Profile, Rect, Session, paths};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
@@ -15,6 +17,7 @@ use crate::line_edit::{EditKey, EditOutcome, LineEdit};
 use crate::macos;
 use crate::session_io::mtime;
 use crate::shortcuts::SCROLL_STEP_PT;
+use crate::task_launch::resolve_profile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -55,9 +58,55 @@ impl Section {
     }
 }
 
+const PROFILE_TABLE: &str = "profiles";
+const NEW_PROFILE_VALUE: &str = "\u{0}nuevo";
+const NEW_PROFILE_LABEL: &str = "Nuevo perfil…";
+
+pub(crate) struct SettingsView {
+    config: Config,
+    pub profile_name: String,
+    pub profile: Profile,
+    pub efforts: Vec<String>,
+    warning: String,
+}
+
+impl std::ops::Deref for SettingsView {
+    type Target = Config;
+
+    fn deref(&self) -> &Self::Target {
+        &self.config
+    }
+}
+
+impl SettingsView {
+    pub(crate) fn new(config: Config, specs: &LaunchSpecs, editing: Option<&str>) -> Self {
+        let profile_name = config.task_profile_name(editing);
+        let profile = resolve_profile(&config, specs, Some(&profile_name));
+        let efforts = specs
+            .get(&profile.agent)
+            .map(|spec| spec.efforts.clone())
+            .unwrap_or_default();
+        let warning = hw_core::agent_warning(specs, &profile.agent)
+            .unwrap_or_default()
+            .to_string();
+        Self {
+            config,
+            profile_name,
+            profile,
+            efforts,
+            warning,
+        }
+    }
+
+    pub(crate) fn warning_for(&self, setting: &Setting) -> Option<&str> {
+        (setting.table == Some(PROFILE_TABLE) && setting.key == "agent" && !self.warning.is_empty())
+            .then_some(self.warning.as_str())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct NumberSpec {
-    pub get: fn(&Config) -> f32,
+    pub get: fn(&SettingsView) -> f32,
     pub min: f32,
     pub max: f32,
     pub step: f32,
@@ -66,7 +115,7 @@ pub(crate) struct NumberSpec {
 
 #[derive(Clone, Copy)]
 pub(crate) struct LimitSpec {
-    pub get: fn(&Config) -> Option<usize>,
+    pub get: fn(&SettingsView) -> Option<usize>,
     pub initial: usize,
     pub min: usize,
     pub max: usize,
@@ -74,7 +123,7 @@ pub(crate) struct LimitSpec {
 
 #[derive(Clone, Copy)]
 pub(crate) struct TextSpec {
-    pub get: fn(&Config) -> String,
+    pub get: fn(&SettingsView) -> String,
     pub check: fn(&str) -> Result<(), &'static str>,
     pub placeholder: &'static str,
 }
@@ -82,29 +131,37 @@ pub(crate) struct TextSpec {
 #[derive(Clone, Copy)]
 pub(crate) enum ChoiceOptions {
     Fixed(&'static [(&'static str, &'static str)]),
+    Profiles,
     Agents,
+    Efforts,
     Fonts,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct ChoiceSpec {
-    pub get: fn(&Config) -> String,
+    pub get: fn(&SettingsView) -> String,
     pub options: ChoiceOptions,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct ColorSpec {
-    pub get: fn(&Config) -> Option<String>,
+    pub get: fn(&SettingsView) -> Option<String>,
     pub default: fn(&Theme) -> Color,
 }
 
 pub(crate) enum Control {
-    Toggle { get: fn(&Config) -> bool },
+    Toggle {
+        get: fn(&SettingsView) -> bool,
+    },
     Number(NumberSpec),
     Limit(LimitSpec),
     Text(TextSpec),
     Choice(ChoiceSpec),
     Color(ColorSpec),
+    Button {
+        label: &'static str,
+        armed: &'static str,
+    },
 }
 
 pub(crate) struct Setting {
@@ -117,6 +174,23 @@ pub(crate) struct Setting {
 }
 
 fn check_any(_: &str) -> Result<(), &'static str> {
+    Ok(())
+}
+
+fn check_profile_name(text: &str) -> Result<(), &'static str> {
+    match profile_name_error(text) {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn check_model(text: &str) -> Result<(), &'static str> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if text.starts_with('-') || text.chars().any(char::is_whitespace) {
+        return Err("Escribe el nombre del modelo, sin espacios");
+    }
     Ok(())
 }
 
@@ -166,39 +240,107 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 28] = [
+pub(crate) const SETTINGS: [Setting; 34] = [
     Setting {
         section: Section::Agents,
-        table: Some("tasks"),
-        key: "agent",
-        label: "Agente por defecto",
-        help: "Claude recibe la tarea; los demás abren un shell por ahora",
+        table: Some("roles"),
+        key: "task",
+        label: "Perfil de las tareas",
+        help: "Con cuál trabaja el agente de una tarea nueva",
         control: Control::Choice(ChoiceSpec {
-            get: |c| c.tasks.agent.clone(),
+            get: |c| c.task_profile_name(None),
+            options: ChoiceOptions::Profiles,
+        }),
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some(PROFILE_TABLE),
+        key: "edit",
+        label: "Perfil",
+        help: "Las opciones de abajo cambian este perfil",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| c.profile_name.clone(),
+            options: ChoiceOptions::Profiles,
+        }),
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some(PROFILE_TABLE),
+        key: "name",
+        label: "Nombre",
+        help: "Letras, números, espacios, - y _",
+        control: Control::Text(TextSpec {
+            get: |c| c.profile_name.clone(),
+            check: check_profile_name,
+            placeholder: "",
+        }),
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some(PROFILE_TABLE),
+        key: "agent",
+        label: "Agente",
+        help: "Quién trabaja en la tarea",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| c.profile.agent.clone(),
             options: ChoiceOptions::Agents,
         }),
     },
     Setting {
         section: Section::Agents,
-        table: None,
-        key: "resume_agents",
-        label: "Reanudar chats de Claude",
-        help: "Al abrir. Requiere hw integration install claude",
-        control: Control::Toggle {
-            get: |c| c.resume_agents,
+        table: Some(PROFILE_TABLE),
+        key: "model",
+        label: "Modelo",
+        help: "Como lo nombra el agente; vacío usa el suyo",
+        control: Control::Text(TextSpec {
+            get: |c| c.profile.model.clone(),
+            check: check_model,
+            placeholder: "el del agente",
+        }),
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some(PROFILE_TABLE),
+        key: "effort",
+        label: "Esfuerzo",
+        help: "Cuánto razona antes de responder",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| c.profile.effort.clone(),
+            options: ChoiceOptions::Efforts,
+        }),
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some(PROFILE_TABLE),
+        key: "args",
+        label: "Argumentos extra",
+        help: "Se agregan tal cual al comando del agente",
+        control: Control::Text(TextSpec {
+            get: |c| c.profile.args.clone(),
+            check: check_any,
+            placeholder: "sin argumentos",
+        }),
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some(PROFILE_TABLE),
+        key: "delete",
+        label: "Borrar perfil",
+        help: "Las tareas que lo usan pasan al perfil de las tareas",
+        control: Control::Button {
+            label: "Borrar",
+            armed: "Borrar de verdad",
         },
     },
     Setting {
         section: Section::Agents,
-        table: Some("tasks"),
-        key: "agent_args",
-        label: "Argumentos del agente",
-        help: "Se agregan tal cual al comando de Claude",
-        control: Control::Text(TextSpec {
-            get: |c| c.tasks.agent_args.clone(),
-            check: check_any,
-            placeholder: "sin argumentos",
-        }),
+        table: None,
+        key: "resume_agents",
+        label: "Reanudar chats al abrir",
+        help: "Los que estaban abiertos. Claude requiere hw integration install claude",
+        control: Control::Toggle {
+            get: |c| c.resume_agents,
+        },
     },
     Setting {
         section: Section::Agents,
@@ -505,10 +647,10 @@ pub(crate) const SETTINGS: [Setting; 28] = [
     },
 ];
 
-pub(crate) fn number_spec(control: &Control, cfg: &Config) -> Option<(NumberSpec, f32)> {
+pub(crate) fn number_spec(control: &Control, view: &SettingsView) -> Option<(NumberSpec, f32)> {
     match control {
-        Control::Number(spec) => Some((*spec, (spec.get)(cfg))),
-        Control::Limit(spec) => (spec.get)(cfg).map(|v| {
+        Control::Number(spec) => Some((*spec, (spec.get)(view))),
+        Control::Limit(spec) => (spec.get)(view).map(|v| {
             (
                 NumberSpec {
                     get: |_| 0.0,
@@ -520,7 +662,11 @@ pub(crate) fn number_spec(control: &Control, cfg: &Config) -> Option<(NumberSpec
                 v as f32,
             )
         }),
-        Control::Toggle { .. } | Control::Text(_) | Control::Choice(_) | Control::Color(_) => None,
+        Control::Toggle { .. }
+        | Control::Text(_)
+        | Control::Choice(_)
+        | Control::Color(_)
+        | Control::Button { .. } => None,
     }
 }
 
@@ -587,6 +733,22 @@ pub(crate) fn number_value(value: f32, spec: &NumberSpec) -> ConfigValue {
     }
 }
 
+fn profile_label(name: &str) -> String {
+    if name == DEFAULT_PROFILE {
+        "Predeterminado".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn effort_label(value: &str) -> String {
+    if value.is_empty() {
+        "El del agente".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
 pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str) -> String {
     match spec.options {
         ChoiceOptions::Fixed(pairs) => pairs
@@ -594,9 +756,99 @@ pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str) -> String {
             .find_map(|&(v, label)| (v == value).then_some(label))
             .unwrap_or(value)
             .to_string(),
+        ChoiceOptions::Profiles => profile_label(value),
         ChoiceOptions::Agents => hw_core::agent::display_name(value),
+        ChoiceOptions::Efforts => effort_label(value),
         ChoiceOptions::Fonts => value.to_string(),
     }
+}
+
+fn profile_choice_options(view: &SettingsView) -> Vec<(String, String)> {
+    view.profile_names()
+        .into_iter()
+        .map(|name| {
+            let label = profile_label(&name);
+            (name, label)
+        })
+        .collect()
+}
+
+fn profile_edit_menu_options(view: &SettingsView) -> Vec<(String, String)> {
+    let mut options = profile_choice_options(view);
+    options.push((NEW_PROFILE_VALUE.to_string(), NEW_PROFILE_LABEL.to_string()));
+    options
+}
+
+fn new_profile_name(names: &[String]) -> String {
+    for n in 2usize.. {
+        let candidate = format!("perfil {n}");
+        if !names.iter().any(|name| name == &candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+fn keep_focus(focused_setting: Option<usize>, items: &[usize]) -> usize {
+    let Some(setting) = focused_setting else {
+        return items.len();
+    };
+    if let Some(pos) = items.iter().position(|&idx| idx == setting) {
+        return pos;
+    }
+    items
+        .iter()
+        .position(|&idx| SETTINGS[idx].table == Some(PROFILE_TABLE) && SETTINGS[idx].key == "edit")
+        .unwrap_or(0)
+}
+
+fn replace_task_profile(session: &mut Session, old: &str, new: Option<&str>) -> usize {
+    let mut changed = 0;
+    for task in session.workspaces.iter_mut().flat_map(|ws| &mut ws.tasks) {
+        let conversations = task.conversations.iter_mut().map(|c| &mut c.profile);
+        for profile in std::iter::once(&mut task.profile).chain(conversations) {
+            if profile.as_deref() == Some(old) {
+                *profile = new.map(str::to_string);
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+fn effort_choice_options(view: &SettingsView) -> Vec<(String, String)> {
+    std::iter::once((String::new(), effort_label("")))
+        .chain(view.efforts.iter().map(|e| (e.clone(), e.clone())))
+        .collect()
+}
+
+fn switch_agent(profile: &Profile, agent: &str, memory: &mut BTreeMap<String, Profile>) -> Profile {
+    memory.insert(profile.agent.clone(), profile.clone());
+    memory.get(agent).cloned().unwrap_or_else(|| Profile {
+        agent: agent.to_string(),
+        model: String::new(),
+        effort: String::new(),
+        args: String::new(),
+    })
+}
+
+fn set_profile_setting_in(
+    text: &str,
+    view: &SettingsView,
+    key: &str,
+    value: &str,
+) -> Result<String, String> {
+    let mut profile = view.profile.clone();
+    match key {
+        "agent" => {
+            profile = switch_agent(&profile, value, &mut BTreeMap::new());
+        }
+        "model" => profile.model = value.to_string(),
+        "effort" => profile.effort = value.to_string(),
+        "args" => profile.args = value.to_string(),
+        _ => return Err("opción de perfil inválida".into()),
+    }
+    config::set_profile_in(text, &view.profile_name, &profile)
 }
 
 fn agent_choice_options<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<(String, String)> {
@@ -634,11 +886,22 @@ fn step_choice(options: &[(String, String)], current: &str, delta: i8) -> Option
     Some(options[next].0.clone())
 }
 
-pub(crate) fn section_items(section: Section) -> Vec<usize> {
+fn setting_visible(setting: &Setting, view: &SettingsView) -> bool {
+    match (setting.table, setting.key) {
+        (Some("roles"), "task") => view.profile_names().len() > 1,
+        (Some(PROFILE_TABLE), "name" | "delete") => view.profile_name != DEFAULT_PROFILE,
+        (Some(PROFILE_TABLE), "effort") => {
+            !view.efforts.is_empty() || !view.profile.effort.is_empty()
+        }
+        _ => true,
+    }
+}
+
+pub(crate) fn section_items(section: Section, view: &SettingsView) -> Vec<usize> {
     SETTINGS
         .iter()
         .enumerate()
-        .filter_map(|(i, s)| (s.section == section).then_some(i))
+        .filter_map(|(i, s)| (s.section == section && setting_visible(s, view)).then_some(i))
         .collect()
 }
 
@@ -787,6 +1050,9 @@ pub(crate) struct FieldEdit {
 /// Estado del modal de configuración abierto.
 pub(crate) struct SettingsModal {
     pub section: Section,
+    pub profile: Option<String>,
+    pub agent_memory: BTreeMap<String, Profile>,
+    pub delete_armed: bool,
     pub focus: usize,
     pub scroll: f32,
     pub max_scroll: f32,
@@ -795,8 +1061,50 @@ pub(crate) struct SettingsModal {
     pub edit: Option<FieldEdit>,
     pub menu: Option<ChoiceMenu>,
     pub menu_anchor: Option<Rect>,
-    pub agents: Option<Vec<(String, String)>>,
     pub fonts: Option<Vec<(String, String)>>,
+}
+
+impl SettingsModal {
+    fn set_focus(&mut self, focus: usize) -> bool {
+        if self.focus != focus {
+            self.focus = focus;
+            self.delete_armed = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn select_section(&mut self, section: Section) -> bool {
+        if self.section == section {
+            return false;
+        }
+        self.section = section;
+        self.focus = 0;
+        self.scroll = 0.0;
+        self.max_scroll = 0.0;
+        self.reveal = false;
+        self.edit = None;
+        self.menu = None;
+        self.delete_armed = false;
+        true
+    }
+
+    fn select_profile(&mut self, profile: Option<String>) {
+        self.profile = profile;
+        self.agent_memory.clear();
+        self.delete_armed = false;
+    }
+
+    fn arm_or_confirm_delete(&mut self) -> bool {
+        if self.delete_armed {
+            self.delete_armed = false;
+            true
+        } else {
+            self.delete_armed = true;
+            false
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -945,6 +1253,9 @@ impl App {
             .map(|e| config_error_summary(&e));
         self.settings = Some(SettingsModal {
             section: self.settings_section,
+            profile: None,
+            agent_memory: BTreeMap::new(),
+            delete_armed: false,
             focus: 0,
             scroll: 0.0,
             max_scroll: 0.0,
@@ -953,7 +1264,6 @@ impl App {
             edit: None,
             menu: None,
             menu_anchor: None,
-            agents: None,
             fonts: None,
         });
         self.needs_redraw = true;
@@ -967,16 +1277,50 @@ impl App {
     pub(crate) fn select_settings_section(&mut self, section: Section) {
         self.settings_section = section;
         if let Some(m) = &mut self.settings
-            && m.section != section
+            && m.select_section(section)
         {
-            m.section = section;
-            m.focus = 0;
-            m.scroll = 0.0;
-            m.max_scroll = 0.0;
-            m.reveal = false;
-            m.edit = None;
-            m.menu = None;
             self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn focus_settings_item(&mut self, setting_idx: usize) {
+        let view = self.settings_view();
+        if let Some(m) = &mut self.settings
+            && let Some(pos) = section_items(m.section, &view)
+                .iter()
+                .position(|&idx| idx == setting_idx)
+            && m.set_focus(pos)
+        {
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn focus_settings_open_config(&mut self) {
+        let view = self.settings_view();
+        if let Some(m) = &mut self.settings {
+            let pos = section_items(m.section, &view).len();
+            if m.set_focus(pos) {
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    fn focused_setting_idx(&self) -> Option<usize> {
+        let m = self.settings.as_ref()?;
+        section_items(m.section, &self.settings_view())
+            .get(m.focus)
+            .copied()
+    }
+
+    fn sync_settings_focus(&mut self, focused_setting: Option<usize>) {
+        let Some(section) = self.settings.as_ref().map(|m| m.section) else {
+            return;
+        };
+        let items = section_items(section, &self.settings_view());
+        let next = keep_focus(focused_setting, &items);
+        if let Some(m) = &mut self.settings {
+            m.focus = next;
+            m.reveal = true;
         }
     }
 
@@ -997,10 +1341,15 @@ impl App {
         cfg
     }
 
-    fn save_setting(&mut self, i: usize, value: Option<ConfigValue>) -> Result<(), String> {
-        let Some(setting) = SETTINGS.get(i) else {
-            return Err("opción de configuración inválida".into());
-        };
+    pub(crate) fn settings_view(&self) -> SettingsView {
+        let editing = self.settings.as_ref().and_then(|m| m.profile.as_deref());
+        SettingsView::new(self.saved_config(), &self.launch_specs, editing)
+    }
+
+    fn update_config_file(
+        &mut self,
+        edit: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<(), String> {
         let path = paths::config_file();
         let texto = match std::fs::read_to_string(&path) {
             Ok(s) => s,
@@ -1022,10 +1371,7 @@ impl App {
             self.needs_redraw = true;
             return Err(resumen);
         }
-        let nuevo = match value.as_ref() {
-            Some(v) => config::set_value_in(&texto, setting.table, setting.key, v)?,
-            None => config::remove_key_in(&texto, setting.table, setting.key)?,
-        };
+        let nuevo = edit(&texto)?;
         config::write_atomic(&path, &nuevo)
             .map_err(|e| format!("No se pudo guardar config.toml: {e}"))?;
         let cfg = Config::parse(&nuevo)?;
@@ -1038,13 +1384,154 @@ impl App {
         Ok(())
     }
 
+    fn save_profile_setting(&mut self, key: &str, value: &str) -> Result<(), String> {
+        if key == "edit" {
+            if let Some(m) = &mut self.settings {
+                m.select_profile(Some(value.to_string()));
+            }
+            self.needs_redraw = true;
+            return Ok(());
+        }
+        let view = self.settings_view();
+        if key == "name" {
+            let old = view.profile_name.clone();
+            self.update_config_file(|texto| config::rename_profile_in(texto, &old, value))?;
+            if let Some(m) = &mut self.settings {
+                m.profile = Some(value.to_string());
+                m.delete_armed = false;
+            }
+            if replace_task_profile(&mut self.session, &old, Some(value)) > 0 {
+                self.schedule_save();
+            }
+            return Ok(());
+        }
+        if key == "agent" {
+            let mut memory = self
+                .settings
+                .as_ref()
+                .map(|m| m.agent_memory.clone())
+                .unwrap_or_default();
+            let profile = switch_agent(&view.profile, value, &mut memory);
+            self.update_config_file(|texto| {
+                config::set_profile_in(texto, &view.profile_name, &profile)
+            })?;
+            if let Some(m) = &mut self.settings {
+                m.agent_memory = memory;
+            }
+            return Ok(());
+        }
+        self.update_config_file(|texto| set_profile_setting_in(texto, &view, key, value))
+    }
+
+    fn save_setting(&mut self, i: usize, value: Option<ConfigValue>) -> Result<(), String> {
+        let Some(setting) = SETTINGS.get(i) else {
+            return Err("opción de configuración inválida".into());
+        };
+        let focused_setting = self.focused_setting_idx();
+        let result = if setting.table == Some(PROFILE_TABLE) {
+            let Some(ConfigValue::Text(text)) = value else {
+                return Err("valor de perfil inválido".into());
+            };
+            self.save_profile_setting(setting.key, &text)
+        } else {
+            let value = match value {
+                Some(ConfigValue::Text(s))
+                    if setting.table == Some("roles")
+                        && setting.key == "task"
+                        && s == DEFAULT_PROFILE =>
+                {
+                    None
+                }
+                other => other,
+            };
+            self.update_config_file(|texto| match value.as_ref() {
+                Some(v) => config::set_value_in(texto, setting.table, setting.key, v),
+                None => config::remove_key_in(texto, setting.table, setting.key),
+            })
+        };
+        if result.is_ok() {
+            self.sync_settings_focus(focused_setting);
+        }
+        result
+    }
+
+    fn create_profile(&mut self) {
+        let view = self.settings_view();
+        let name = new_profile_name(&view.profile_names());
+        let copy = view.profile.clone();
+        if let Err(msg) =
+            self.update_config_file(|texto| config::set_profile_in(texto, &name, &copy))
+        {
+            if self.settings.as_ref().is_none_or(|m| m.error.is_none()) {
+                self.toast(msg);
+            }
+            return;
+        }
+        if let Some(m) = &mut self.settings {
+            m.select_profile(Some(name));
+        }
+        let new_view = self.settings_view();
+        let items = section_items(Section::Agents, &new_view);
+        if let Some(pos) = items.iter().position(|&idx| {
+            SETTINGS[idx].table == Some(PROFILE_TABLE) && SETTINGS[idx].key == "name"
+        }) {
+            let name_idx = items[pos];
+            if let Some(m) = &mut self.settings {
+                m.focus = pos;
+                m.reveal = true;
+            }
+            self.start_settings_edit(name_idx, None);
+            if let Some(edit) = self.settings.as_mut().and_then(|m| m.edit.as_mut()) {
+                edit.line.select_all();
+            }
+        }
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn press_setting_button(&mut self, i: usize) {
+        if self.settings.as_ref().is_none_or(|m| m.error.is_some()) {
+            return;
+        }
+        let Some(setting) = SETTINGS.get(i) else {
+            return;
+        };
+        if setting.table != Some(PROFILE_TABLE) || setting.key != "delete" {
+            return;
+        }
+        let confirmed = self
+            .settings
+            .as_mut()
+            .is_some_and(SettingsModal::arm_or_confirm_delete);
+        if !confirmed {
+            self.needs_redraw = true;
+            return;
+        }
+        let focused_setting = self.focused_setting_idx();
+        let name = self.settings_view().profile_name;
+        if let Err(msg) = self.update_config_file(|texto| config::remove_profile_in(texto, &name)) {
+            if self.settings.as_ref().is_none_or(|m| m.error.is_none()) {
+                self.toast(msg);
+            }
+            return;
+        }
+        if let Some(m) = &mut self.settings {
+            m.select_profile(None);
+        }
+        if replace_task_profile(&mut self.session, &name, None) > 0 {
+            self.schedule_save();
+        }
+        self.sync_settings_focus(focused_setting);
+        self.needs_redraw = true;
+    }
+
     pub(crate) fn toggle_setting(&mut self, i: usize) {
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
+        let view = self.settings_view();
         let next = match setting.control {
-            Control::Toggle { get } => Some(ConfigValue::Bool(!get(&self.saved_config()))),
-            Control::Limit(spec) => match (spec.get)(&self.saved_config()) {
+            Control::Toggle { get } => Some(ConfigValue::Bool(!get(&view))),
+            Control::Limit(spec) => match (spec.get)(&view) {
                 Some(_) => None,
                 None => Some(ConfigValue::Integer(spec.initial as i64)),
             },
@@ -1064,22 +1551,18 @@ impl App {
         let Control::Choice(spec) = setting.control else {
             return Vec::new();
         };
-        let current = (spec.get)(&self.saved_config());
+        let view = self.settings_view();
+        let current = (spec.get)(&view);
         let base = match spec.options {
             ChoiceOptions::Fixed(pairs) => pairs
                 .iter()
                 .map(|&(v, label)| (v.to_string(), label.to_string()))
                 .collect(),
+            ChoiceOptions::Profiles => profile_choice_options(&view),
             ChoiceOptions::Agents => {
-                let load_agents = || {
-                    let registry = hw_term::agents::Registry::load(&paths::agents_dir());
-                    agent_choice_options(registry.names())
-                };
-                match self.settings.as_mut() {
-                    Some(m) => m.agents.get_or_insert_with(load_agents).clone(),
-                    None => load_agents(),
-                }
+                agent_choice_options(self.launch_specs.keys().map(String::as_str))
             }
+            ChoiceOptions::Efforts => effort_choice_options(&view),
             ChoiceOptions::Fonts => {
                 let load_fonts = || {
                     hw_render::monospaced_families()
@@ -1100,15 +1583,15 @@ impl App {
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
-        let cfg = self.saved_config();
-        let next_value = if let Some((spec, current)) = number_spec(&setting.control, &cfg) {
+        let view = self.settings_view();
+        let next_value = if let Some((spec, current)) = number_spec(&setting.control, &view) {
             let next = step_number(current, &spec, delta);
             if next == current {
                 return;
             }
             number_value(next, &spec)
         } else if let Control::Choice(spec) = setting.control {
-            let current = (spec.get)(&cfg);
+            let current = (spec.get)(&view);
             let options = self.choice_options(i);
             let Some(next) = step_choice(&options, &current, delta) else {
                 return;
@@ -1131,7 +1614,7 @@ impl App {
         match setting.control {
             Control::Toggle { .. } | Control::Limit(_) => self.toggle_setting(i),
             Control::Choice(_) => self.open_choice_menu(i),
-            Control::Number(_) | Control::Text(_) | Control::Color(_) => {}
+            Control::Number(_) | Control::Text(_) | Control::Color(_) | Control::Button { .. } => {}
         }
     }
 
@@ -1145,8 +1628,13 @@ impl App {
         let Control::Choice(spec) = setting.control else {
             return;
         };
-        let current_value = (spec.get)(&self.saved_config());
-        let options = self.choice_options(i);
+        let view = self.settings_view();
+        let current_value = (spec.get)(&view);
+        let options = if setting.table == Some(PROFILE_TABLE) && setting.key == "edit" {
+            profile_edit_menu_options(&view)
+        } else {
+            self.choice_options(i)
+        };
         let current = options
             .iter()
             .position(|(v, _)| v == &current_value)
@@ -1187,6 +1675,12 @@ impl App {
             return;
         };
         self.close_choice_menu();
+        if SETTINGS.get(setting).is_some_and(|s| {
+            s.table == Some(PROFILE_TABLE) && s.key == "edit" && value == NEW_PROFILE_VALUE
+        }) {
+            self.create_profile();
+            return;
+        }
         if unchanged {
             return;
         }
@@ -1215,13 +1709,13 @@ impl App {
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
-        let cfg = self.saved_config();
-        let current = if let Some((spec, value)) = number_spec(&setting.control, &cfg) {
+        let view = self.settings_view();
+        let current = if let Some((spec, value)) = number_spec(&setting.control, &view) {
             format_number(value, spec.integer)
         } else if let Control::Text(spec) = setting.control {
-            (spec.get)(&cfg)
+            (spec.get)(&view)
         } else if let Control::Color(spec) = setting.control {
-            (spec.get)(&cfg).unwrap_or_default()
+            (spec.get)(&view).unwrap_or_default()
         } else {
             return;
         };
@@ -1266,10 +1760,10 @@ impl App {
         else {
             return true;
         };
-        let cfg = self.saved_config();
+        let view = self.settings_view();
         let next_value = if let Some((spec, current)) = SETTINGS
             .get(setting_idx)
-            .and_then(|s| number_spec(&s.control, &cfg))
+            .and_then(|s| number_spec(&s.control, &view))
         {
             let value = match parse_number(&text, &spec) {
                 Ok(v) => v,
@@ -1289,7 +1783,7 @@ impl App {
                 self.set_settings_edit_error(msg.to_string());
                 return false;
             }
-            if trimmed == (spec.get)(&cfg) {
+            if trimmed == (spec.get)(&view) {
                 self.clear_settings_edit();
                 return true;
             }
@@ -1302,7 +1796,7 @@ impl App {
                     return false;
                 }
             };
-            if value == (spec.get)(&cfg) {
+            if value == (spec.get)(&view) {
                 self.clear_settings_edit();
                 return true;
             }
@@ -1324,9 +1818,13 @@ impl App {
     }
 
     fn step_settings_focus(&mut self, delta: isize) {
+        let Some(section) = self.settings.as_ref().map(|m| m.section) else {
+            return;
+        };
+        let count = section_items(section, &self.settings_view()).len() + 1;
         if let Some(m) = &mut self.settings {
-            let count = section_items(m.section).len() + 1;
-            m.focus = step_focus(m.focus, count, delta);
+            let next = step_focus(m.focus, count, delta);
+            m.set_focus(next);
             m.reveal = true;
             self.needs_redraw = true;
         }
@@ -1505,7 +2003,7 @@ impl App {
             if mods == 0 && (k == "left" || k == "right") {
                 if let Some((section, focus)) = self.settings.as_ref().map(|m| (m.section, m.focus))
                 {
-                    let items = section_items(section);
+                    let items = section_items(section, &self.settings_view());
                     if let Some(&setting_idx) = items.get(focus)
                         && matches!(
                             SETTINGS[setting_idx].control,
@@ -1521,13 +2019,15 @@ impl App {
             if mods == 0 && (k == "space" || k == " " || k == "enter") {
                 if let Some((section, focus)) = self.settings.as_ref().map(|m| (m.section, m.focus))
                 {
-                    let items = section_items(section);
+                    let items = section_items(section, &self.settings_view());
                     if let Some(&setting_idx) = items.get(focus) {
                         if matches!(
                             SETTINGS[setting_idx].control,
                             Control::Number(_) | Control::Text(_) | Control::Color(_)
                         ) {
                             self.start_settings_edit(setting_idx, None);
+                        } else if matches!(SETTINGS[setting_idx].control, Control::Button { .. }) {
+                            self.press_setting_button(setting_idx);
                         } else {
                             self.activate_setting(setting_idx);
                         }
@@ -1552,9 +2052,10 @@ impl App {
         if let Some(t) = number_start_text(mods, text)
             && let Some((section, focus)) = self.settings.as_ref().map(|m| (m.section, m.focus))
         {
-            let items = section_items(section);
+            let view = self.settings_view();
+            let items = section_items(section, &view);
             if let Some(&setting_idx) = items.get(focus)
-                && number_spec(&SETTINGS[setting_idx].control, &self.saved_config()).is_some()
+                && number_spec(&SETTINGS[setting_idx].control, &view).is_some()
             {
                 self.start_settings_edit(setting_idx, Some(t));
             }
@@ -1595,9 +2096,12 @@ mod tests {
 
     #[test]
     fn toda_seccion_tiene_opciones_y_toda_opcion_aparece_una_vez() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse("[profiles.rapido]\nagent = \"claude\"\n").unwrap();
+        let view = SettingsView::new(cfg, &specs, Some("rapido"));
         let mut counts = vec![0usize; SETTINGS.len()];
         for section in Section::ALL {
-            let items = section_items(section);
+            let items = section_items(section, &view);
             if section == Section::Shortcuts {
                 assert!(items.is_empty());
                 continue;
@@ -1700,7 +2204,8 @@ mod tests {
                     let parsed = Config::parse(&nuevo).unwrap_or_else(|e| {
                         panic!("Config::parse falló para {} = {v}: {e}", s.key)
                     });
-                    assert_eq!(get(&parsed), v, "clave {} con valor {v}", s.key);
+                    let view = SettingsView::new(parsed, &LaunchSpecs::default(), None);
+                    assert_eq!(get(&view), v, "clave {} con valor {v}", s.key);
                 }
             }
         }
@@ -1845,7 +2350,8 @@ mod tests {
                     .unwrap_or_else(|e| panic!("set_value_in falló para {} = {v}: {e}", s.key));
                 let parsed = Config::parse(&nuevo)
                     .unwrap_or_else(|e| panic!("Config::parse falló para {} = {v}: {e}", s.key));
-                assert_eq!((spec.get)(&parsed), v, "clave {} con valor {v}", s.key);
+                let view = SettingsView::new(parsed, &LaunchSpecs::default(), None);
+                assert_eq!((spec.get)(&view), v, "clave {} con valor {v}", s.key);
             }
 
             if s.key != "scrollback" {
@@ -1854,7 +2360,8 @@ mod tests {
                     .unwrap_or_else(|e| panic!("set_value_in min-1 falló para {}: {e}", s.key));
                 let parsed = Config::parse(&nuevo)
                     .unwrap_or_else(|e| panic!("Config::parse min-1 falló para {}: {e}", s.key));
-                assert_eq!((spec.get)(&parsed), spec.min, "clave {} con min - 1", s.key);
+                let view = SettingsView::new(parsed, &LaunchSpecs::default(), None);
+                assert_eq!((spec.get)(&view), spec.min, "clave {} con min - 1", s.key);
             }
 
             let over = number_value(spec.max + 1.0, &spec);
@@ -1862,7 +2369,8 @@ mod tests {
                 .unwrap_or_else(|e| panic!("set_value_in max+1 falló para {}: {e}", s.key));
             let parsed = Config::parse(&nuevo)
                 .unwrap_or_else(|e| panic!("Config::parse max+1 falló para {}: {e}", s.key));
-            assert_eq!((spec.get)(&parsed), spec.max, "clave {} con max + 1", s.key);
+            let view = SettingsView::new(parsed, &LaunchSpecs::default(), None);
+            assert_eq!((spec.get)(&view), spec.max, "clave {} con max + 1", s.key);
         }
     }
 
@@ -2099,12 +2607,14 @@ mod tests {
     fn textos_van_y_vuelven_por_template_y_get() {
         let mut count = 0usize;
         for s in &SETTINGS {
+            if s.table == Some(PROFILE_TABLE) {
+                continue;
+            }
             let Control::Text(spec) = s.control else {
                 continue;
             };
             count += 1;
             let valores: &[&str] = match s.key {
-                "agent_args" => &["", "--model sonnet --verbose"],
                 "worktrees_dir" => &["~", "~/otros-worktrees", "/tmp/wt"],
                 "base" => &["main", "upstream/develop"],
                 "remote" => &["upstream", "mi-remoto"],
@@ -2127,10 +2637,11 @@ mod tests {
                 .unwrap_or_else(|e| panic!("set_value_in falló para {} = {v:?}: {e}", s.key));
                 let parsed = Config::parse(&nuevo)
                     .unwrap_or_else(|e| panic!("Config::parse falló para {} = {v:?}: {e}", s.key));
-                assert_eq!((spec.get)(&parsed), v, "clave {} con valor {v:?}", s.key);
+                let view = SettingsView::new(parsed, &LaunchSpecs::default(), None);
+                assert_eq!((spec.get)(&view), v, "clave {} con valor {v:?}", s.key);
             }
         }
-        assert_eq!(count, 5);
+        assert_eq!(count, 4);
     }
 
     #[test]
@@ -2246,7 +2757,8 @@ mod tests {
                 .unwrap_or_else(|e| panic!("set_value_in falló para {} = {v:?}: {e}", s.key));
                 let parsed = Config::parse(&nuevo)
                     .unwrap_or_else(|e| panic!("Config::parse falló para {} = {v:?}: {e}", s.key));
-                assert_eq!((spec.get)(&parsed), v, "clave {} con valor {v:?}", s.key);
+                let view = SettingsView::new(parsed, &LaunchSpecs::default(), None);
+                assert_eq!((spec.get)(&view), v, "clave {} con valor {v:?}", s.key);
             }
         }
         assert_eq!(count, 2);
@@ -2382,7 +2894,8 @@ mod tests {
     }
 
     fn limit_setting() -> (&'static Setting, LimitSpec) {
-        let items = section_items(Section::Tasks);
+        let view = SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
+        let items = section_items(Section::Tasks, &view);
         let &last = items.last().expect("Tasks sin opciones");
         let setting = &SETTINGS[last];
         assert_eq!(setting.key, "max_agent_tasks");
@@ -2396,7 +2909,11 @@ mod tests {
     #[test]
     fn limit_encender_y_apagar_sobre_template() {
         let (s, spec) = limit_setting();
-        let base = Config::parse(Config::TEMPLATE).unwrap();
+        let base = SettingsView::new(
+            Config::parse(Config::TEMPLATE).unwrap(),
+            &LaunchSpecs::default(),
+            None,
+        );
         assert_eq!((spec.get)(&base), None);
         assert!(number_spec(&s.control, &base).is_none());
 
@@ -2407,7 +2924,8 @@ mod tests {
             &ConfigValue::Integer(spec.initial as i64),
         )
         .unwrap();
-        let parsed_on1 = Config::parse(&on1).unwrap();
+        let parsed_on1 =
+            SettingsView::new(Config::parse(&on1).unwrap(), &LaunchSpecs::default(), None);
         assert_eq!((spec.get)(&parsed_on1), Some(spec.initial));
         let (ns, val) = number_spec(&s.control, &parsed_on1).unwrap();
         assert_eq!(val, spec.initial as f32);
@@ -2415,7 +2933,8 @@ mod tests {
         assert_eq!(ns.step, 1.0);
 
         let off1 = config::remove_key_in(&on1, s.table, s.key).unwrap();
-        let parsed_off1 = Config::parse(&off1).unwrap();
+        let parsed_off1 =
+            SettingsView::new(Config::parse(&off1).unwrap(), &LaunchSpecs::default(), None);
         assert_eq!((spec.get)(&parsed_off1), None);
         assert!(number_spec(&s.control, &parsed_off1).is_none());
 
@@ -2426,7 +2945,8 @@ mod tests {
             &ConfigValue::Integer(spec.initial as i64),
         )
         .unwrap();
-        let parsed_on2 = Config::parse(&on2).unwrap();
+        let parsed_on2 =
+            SettingsView::new(Config::parse(&on2).unwrap(), &LaunchSpecs::default(), None);
         assert_eq!((spec.get)(&parsed_on2), Some(spec.initial));
         assert_eq!(on2.lines().count(), on1.lines().count());
     }
@@ -2434,9 +2954,13 @@ mod tests {
     #[test]
     fn limit_con_valor_escrito_muestra_ese_valor() {
         let (s, spec) = limit_setting();
-        let cfg = Config::parse("[tasks]\nmax_agent_tasks = 3\n").unwrap();
-        assert_eq!((spec.get)(&cfg), Some(3));
-        let (ns, val) = number_spec(&s.control, &cfg).unwrap();
+        let view = SettingsView::new(
+            Config::parse("[tasks]\nmax_agent_tasks = 3\n").unwrap(),
+            &LaunchSpecs::default(),
+            None,
+        );
+        assert_eq!((spec.get)(&view), Some(3));
+        let (ns, val) = number_spec(&s.control, &view).unwrap();
         assert_eq!(val, 3.0);
         assert_eq!(format_number(val, ns.integer), "3");
     }
@@ -2444,8 +2968,12 @@ mod tests {
     #[test]
     fn limit_respeta_rango_y_paso_entero() {
         let (s, spec) = limit_setting();
-        let cfg = Config::parse("[tasks]\nmax_agent_tasks = 5\n").unwrap();
-        let (ns, _) = number_spec(&s.control, &cfg).unwrap();
+        let view = SettingsView::new(
+            Config::parse("[tasks]\nmax_agent_tasks = 5\n").unwrap(),
+            &LaunchSpecs::default(),
+            None,
+        );
+        let (ns, _) = number_spec(&s.control, &view).unwrap();
         assert_eq!(ns.min, 0.0);
         assert_eq!(ns.max, 99.0);
         assert_eq!(ns.step, 1.0);
@@ -2469,7 +2997,11 @@ mod tests {
             let cv = number_value(v as f32, &ns);
             assert_eq!(cv, ConfigValue::Integer(v as i64));
             let nuevo = config::set_value_in(Config::TEMPLATE, s.table, s.key, &cv).unwrap();
-            let parsed = Config::parse(&nuevo).unwrap();
+            let parsed = SettingsView::new(
+                Config::parse(&nuevo).unwrap(),
+                &LaunchSpecs::default(),
+                None,
+            );
             assert_eq!((spec.get)(&parsed), Some(v));
         }
     }
@@ -2496,7 +3028,8 @@ mod tests {
 
     #[test]
     fn colores_van_y_vuelven_en_template_y_theme_apply_toma_el_guardado() {
-        let appearance_keys: Vec<&str> = section_items(Section::Appearance)
+        let default_view = SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
+        let appearance_keys: Vec<&str> = section_items(Section::Appearance, &default_view)
             .into_iter()
             .map(|i| SETTINGS[i].key)
             .collect();
@@ -2509,7 +3042,11 @@ mod tests {
             &["background", "foreground", "accent", "animations"]
         );
 
-        let base = Config::parse(Config::TEMPLATE).unwrap();
+        let base = SettingsView::new(
+            Config::parse(Config::TEMPLATE).unwrap(),
+            &LaunchSpecs::default(),
+            None,
+        );
         let default_theme = Theme::one_dark();
         let mut count = 0usize;
         for s in &SETTINGS {
@@ -2528,8 +3065,12 @@ mod tests {
                 &ConfigValue::Text("#112233".to_string()),
             )
             .unwrap_or_else(|e| panic!("set_value_in falló para {}: {e}", s.key));
-            let parsed = Config::parse(&saved)
-                .unwrap_or_else(|e| panic!("Config::parse falló para {}: {e}", s.key));
+            let parsed = SettingsView::new(
+                Config::parse(&saved)
+                    .unwrap_or_else(|e| panic!("Config::parse falló para {}: {e}", s.key)),
+                &LaunchSpecs::default(),
+                None,
+            );
             assert_eq!((spec.get)(&parsed), Some("#112233".to_string()));
 
             let mut applied = Theme::one_dark();
@@ -2543,8 +3084,12 @@ mod tests {
 
             let removed = config::remove_key_in(&saved, s.table, s.key)
                 .unwrap_or_else(|e| panic!("remove_key_in falló para {}: {e}", s.key));
-            let parsed_removed = Config::parse(&removed)
-                .unwrap_or_else(|e| panic!("Config::parse tras quitar {}: {e}", s.key));
+            let parsed_removed = SettingsView::new(
+                Config::parse(&removed)
+                    .unwrap_or_else(|e| panic!("Config::parse tras quitar {}: {e}", s.key)),
+                &LaunchSpecs::default(),
+                None,
+            );
             assert_eq!((spec.get)(&parsed_removed), None);
 
             let mut restored = Theme::one_dark();
@@ -2552,5 +3097,533 @@ mod tests {
             assert_eq!((spec.default)(&restored), (spec.default)(&default_theme));
         }
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn settings_view_resuelve_perfil_y_efforts() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            "[profiles.rapido]\nagent = \"claude\"\nargs = \"--model haiku --effort low --verbose\"\n\n[profiles.otro]\nagent = \"sin-spec\"\n",
+        )
+        .unwrap();
+
+        let rapido = SettingsView::new(cfg.clone(), &specs, Some("rapido"));
+        assert_eq!(rapido.profile_name, "rapido");
+        assert_eq!(rapido.profile.agent, "claude");
+        assert_eq!(rapido.profile.model, "haiku");
+        assert_eq!(rapido.profile.effort, "low");
+        assert_eq!(rapido.profile.args, "--verbose");
+        assert!(!rapido.efforts.is_empty());
+
+        let sin_spec = SettingsView::new(cfg, &specs, Some("otro"));
+        assert_eq!(sin_spec.profile_name, "otro");
+        assert_eq!(sin_spec.profile.agent, "sin-spec");
+        assert!(sin_spec.efforts.is_empty());
+    }
+
+    #[test]
+    fn el_aviso_del_agente_solo_se_ve_en_su_fila() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse("[profiles.pi]\nagent = \"pi\"\n").unwrap();
+        let con_aviso = |view: &SettingsView| {
+            section_items(Section::Agents, view)
+                .into_iter()
+                .filter(|&i| view.warning_for(&SETTINGS[i]).is_some())
+                .map(|i| SETTINGS[i].key)
+                .collect::<Vec<_>>()
+        };
+
+        let pi = SettingsView::new(cfg.clone(), &specs, Some("pi"));
+        assert_eq!(con_aviso(&pi), vec!["agent"]);
+        let claude = SettingsView::new(cfg, &specs, None);
+        assert!(con_aviso(&claude).is_empty());
+    }
+
+    #[test]
+    fn switch_agent_recuerda_valores_por_agente() {
+        let mut memory = BTreeMap::new();
+        let claude = Profile {
+            agent: "claude".into(),
+            model: "opus".into(),
+            effort: "high".into(),
+            args: "--verbose".into(),
+        };
+
+        let codex = switch_agent(&claude, "codex", &mut memory);
+        assert_eq!(
+            codex,
+            Profile {
+                agent: "codex".into(),
+                model: String::new(),
+                effort: String::new(),
+                args: String::new(),
+            }
+        );
+
+        let codex_editado = Profile {
+            agent: "codex".into(),
+            model: "o3".into(),
+            effort: "medium".into(),
+            args: "--full-auto".into(),
+        };
+        let vuelta_claude = switch_agent(&codex_editado, "claude", &mut memory);
+        assert_eq!(vuelta_claude, claude);
+
+        let vuelta_codex = switch_agent(&vuelta_claude, "codex", &mut memory);
+        assert_eq!(vuelta_codex, codex_editado);
+    }
+
+    #[test]
+    fn etiquetas_y_opciones_de_profiles_y_efforts() {
+        let profiles_spec = ChoiceSpec {
+            get: |_| String::new(),
+            options: ChoiceOptions::Profiles,
+        };
+        assert_eq!(
+            choice_label(&profiles_spec, DEFAULT_PROFILE),
+            "Predeterminado"
+        );
+        assert_eq!(choice_label(&profiles_spec, "rapido"), "rapido");
+
+        let efforts_spec = ChoiceSpec {
+            get: |_| String::new(),
+            options: ChoiceOptions::Efforts,
+        };
+        assert_eq!(choice_label(&efforts_spec, ""), "El del agente");
+        assert_eq!(choice_label(&efforts_spec, "xhigh"), "xhigh");
+
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            "[profiles.zeta]\nagent = \"claude\"\n\n[profiles.alfa]\nagent = \"claude\"\n",
+        )
+        .unwrap();
+        let view = SettingsView::new(cfg, &specs, None);
+        assert_eq!(
+            profile_choice_options(&view),
+            vec![
+                (DEFAULT_PROFILE.to_string(), "Predeterminado".to_string()),
+                ("alfa".to_string(), "alfa".to_string()),
+                ("zeta".to_string(), "zeta".to_string()),
+            ]
+        );
+
+        let efforts = effort_choice_options(&view);
+        assert_eq!(
+            efforts.first(),
+            Some(&(String::new(), "El del agente".to_string()))
+        );
+        let expected_tail: Vec<(String, String)> = view
+            .efforts
+            .iter()
+            .map(|e| (e.clone(), e.clone()))
+            .collect();
+        assert_eq!(&efforts[1..], expected_tail.as_slice());
+    }
+
+    #[test]
+    fn check_model_valida_vacio_espacios_y_guion_inicial() {
+        assert_eq!(check_model(""), Ok(()));
+        assert_eq!(check_model("opus"), Ok(()));
+        assert_eq!(check_model("claude-sonnet-4-6"), Ok(()));
+        assert_eq!(check_model("gpt-5.4"), Ok(()));
+
+        let err = Err("Escribe el nombre del modelo, sin espacios");
+        assert_eq!(check_model("-opus"), err);
+        assert_eq!(check_model("-"), err);
+        assert_eq!(check_model("claude opus"), err);
+        assert_eq!(check_model("opus\tfast"), err);
+    }
+
+    #[test]
+    fn filas_de_perfil_leen_de_view_y_esfuerzo_respeta_visibilidad() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            "[profiles.rapido]\nagent = \"claude\"\nmodel = \"sonnet\"\neffort = \"low\"\nargs = \"--verbose\"\n\n[profiles.sin_esfuerzo]\nagent = \"sin-spec\"\n\n[profiles.con_esfuerzo]\nagent = \"sin-spec\"\neffort = \"high\"\n",
+        )
+        .unwrap();
+
+        let view = SettingsView::new(cfg.clone(), &specs, Some("rapido"));
+        let agent_items = section_items(Section::Agents, &view);
+        let keys: Vec<&str> = agent_items.iter().map(|&i| SETTINGS[i].key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "task",
+                "edit",
+                "name",
+                "agent",
+                "model",
+                "effort",
+                "args",
+                "delete",
+                "resume_agents",
+                "allow_task_commands",
+                "confirm_close_working",
+            ]
+        );
+
+        for &idx in &agent_items {
+            let s = &SETTINGS[idx];
+            if s.table != Some(PROFILE_TABLE) {
+                continue;
+            }
+            if s.key == "delete" {
+                assert!(matches!(
+                    s.control,
+                    Control::Button {
+                        label: "Borrar",
+                        armed: "Borrar de verdad",
+                    }
+                ));
+                continue;
+            }
+            let got = match &s.control {
+                Control::Choice(spec) => (spec.get)(&view),
+                Control::Text(spec) => (spec.get)(&view),
+                _ => panic!("control inesperado en {}", s.key),
+            };
+            let expected = match s.key {
+                "edit" | "name" => "rapido",
+                "agent" => "claude",
+                "model" => "sonnet",
+                "effort" => "low",
+                "args" => "--verbose",
+                other => panic!("clave de perfil inesperada: {other}"),
+            };
+            assert_eq!(got, expected, "clave {}", s.key);
+        }
+
+        let sin_esfuerzo = SettingsView::new(cfg.clone(), &specs, Some("sin_esfuerzo"));
+        let keys_sin: Vec<&str> = section_items(Section::Agents, &sin_esfuerzo)
+            .into_iter()
+            .map(|i| SETTINGS[i].key)
+            .collect();
+        assert!(!keys_sin.contains(&"effort"));
+
+        let con_esfuerzo = SettingsView::new(cfg, &specs, Some("con_esfuerzo"));
+        let keys_con: Vec<&str> = section_items(Section::Agents, &con_esfuerzo)
+            .into_iter()
+            .map(|i| SETTINGS[i].key)
+            .collect();
+        assert!(keys_con.contains(&"effort"));
+    }
+
+    #[test]
+    fn escribir_model_en_predeterminado_migra_agent_args_y_limpia_tasks() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let texto = "[tasks]\nagent = \"claude\"\nagent_args = \"--model opus --effort xhigh\"\nworktree = true\n";
+        let cfg = Config::parse(texto).unwrap();
+        let view = SettingsView::new(cfg, &specs, None);
+
+        let nuevo = set_profile_setting_in(texto, &view, "model", "sonnet").unwrap();
+        let parsed = Config::parse(&nuevo).unwrap();
+        assert_eq!(
+            parsed.profiles.get(DEFAULT_PROFILE),
+            Some(&Profile {
+                agent: "claude".into(),
+                model: "sonnet".into(),
+                effort: "xhigh".into(),
+                args: String::new(),
+            })
+        );
+
+        let mut in_tasks = false;
+        let mut tasks_lines = Vec::new();
+        for line in nuevo.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                in_tasks = trimmed == "[tasks]";
+                continue;
+            }
+            if in_tasks {
+                tasks_lines.push(trimmed);
+            }
+        }
+        assert!(tasks_lines.iter().any(|l| l.starts_with("worktree =")));
+        assert!(!tasks_lines.iter().any(|l| l.starts_with("agent =")));
+        assert!(!tasks_lines.iter().any(|l| l.starts_with("agent_args =")));
+    }
+
+    #[test]
+    fn new_profile_name_elige_el_primer_nombre_libre() {
+        assert_eq!(new_profile_name(&[]), "perfil 2");
+        assert_eq!(new_profile_name(&[DEFAULT_PROFILE.to_string()]), "perfil 2");
+        assert_eq!(
+            new_profile_name(&[DEFAULT_PROFILE.to_string(), "perfil 2".to_string()]),
+            "perfil 3"
+        );
+        assert_eq!(
+            new_profile_name(&[
+                DEFAULT_PROFILE.to_string(),
+                "perfil 2".to_string(),
+                "perfil 4".to_string(),
+            ]),
+            "perfil 3"
+        );
+        assert_eq!(
+            new_profile_name(&[
+                DEFAULT_PROFILE.to_string(),
+                "perfil 2".to_string(),
+                "perfil 3".to_string(),
+                "perfil 4".to_string(),
+            ]),
+            "perfil 5"
+        );
+    }
+
+    #[test]
+    fn visibilidad_de_filas_en_agentes_segun_perfiles_y_seleccion() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+
+        let uno = SettingsView::new(Config::default(), &specs, None);
+        let keys_uno: Vec<&str> = section_items(Section::Agents, &uno)
+            .into_iter()
+            .map(|i| SETTINGS[i].key)
+            .collect();
+        assert_eq!(
+            keys_uno,
+            vec![
+                "edit",
+                "agent",
+                "model",
+                "effort",
+                "args",
+                "resume_agents",
+                "allow_task_commands",
+                "confirm_close_working",
+            ]
+        );
+
+        let cfg_dos = Config::parse("[profiles.rapido]\nagent = \"claude\"\n").unwrap();
+        let dos_pred = SettingsView::new(cfg_dos.clone(), &specs, Some(DEFAULT_PROFILE));
+        let keys_dos_pred: Vec<&str> = section_items(Section::Agents, &dos_pred)
+            .into_iter()
+            .map(|i| SETTINGS[i].key)
+            .collect();
+        assert_eq!(
+            keys_dos_pred,
+            vec![
+                "task",
+                "edit",
+                "agent",
+                "model",
+                "effort",
+                "args",
+                "resume_agents",
+                "allow_task_commands",
+                "confirm_close_working",
+            ]
+        );
+
+        let dos_otro = SettingsView::new(cfg_dos, &specs, Some("rapido"));
+        let keys_dos_otro: Vec<&str> = section_items(Section::Agents, &dos_otro)
+            .into_iter()
+            .map(|i| SETTINGS[i].key)
+            .collect();
+        assert_eq!(
+            keys_dos_otro,
+            vec![
+                "task",
+                "edit",
+                "name",
+                "agent",
+                "model",
+                "effort",
+                "args",
+                "delete",
+                "resume_agents",
+                "allow_task_commands",
+                "confirm_close_working",
+            ]
+        );
+    }
+
+    #[test]
+    fn keep_focus_mantiene_fila_visible_o_cae_en_perfil_tras_borrar() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg_dos = Config::parse("[profiles.rapido]\nagent = \"claude\"\n").unwrap();
+        let antes = section_items(
+            Section::Agents,
+            &SettingsView::new(cfg_dos, &specs, Some("rapido")),
+        );
+        let despues = section_items(
+            Section::Agents,
+            &SettingsView::new(Config::default(), &specs, None),
+        );
+
+        let edit_idx = SETTINGS
+            .iter()
+            .position(|s| s.table == Some(PROFILE_TABLE) && s.key == "edit")
+            .unwrap();
+        let delete_idx = SETTINGS
+            .iter()
+            .position(|s| s.table == Some(PROFILE_TABLE) && s.key == "delete")
+            .unwrap();
+        let agent_idx = SETTINGS
+            .iter()
+            .position(|s| s.table == Some(PROFILE_TABLE) && s.key == "agent")
+            .unwrap();
+
+        assert!(antes.contains(&delete_idx));
+        assert!(!despues.contains(&delete_idx));
+        assert_eq!(
+            keep_focus(Some(delete_idx), &despues),
+            despues.iter().position(|&i| i == edit_idx).unwrap()
+        );
+        assert_eq!(
+            keep_focus(Some(agent_idx), &despues),
+            despues.iter().position(|&i| i == agent_idx).unwrap()
+        );
+        assert_eq!(keep_focus(None, &despues), despues.len());
+    }
+
+    #[test]
+    fn delete_armed_se_arma_se_confirma_y_se_desarma() {
+        let mut modal = SettingsModal {
+            section: Section::Agents,
+            profile: Some("rapido".to_string()),
+            agent_memory: BTreeMap::new(),
+            delete_armed: false,
+            focus: 7,
+            scroll: 0.0,
+            max_scroll: 0.0,
+            reveal: false,
+            error: None,
+            edit: None,
+            menu: None,
+            menu_anchor: None,
+            fonts: None,
+        };
+
+        assert!(!modal.arm_or_confirm_delete());
+        assert!(modal.delete_armed);
+        assert!(!modal.set_focus(7));
+        assert!(modal.delete_armed);
+        assert!(modal.arm_or_confirm_delete());
+        assert!(!modal.delete_armed);
+
+        assert!(!modal.arm_or_confirm_delete());
+        assert!(modal.delete_armed);
+        assert!(modal.set_focus(1));
+        assert!(!modal.delete_armed);
+
+        assert!(!modal.arm_or_confirm_delete());
+        assert!(modal.delete_armed);
+        assert!(modal.select_section(Section::Tasks));
+        assert!(!modal.delete_armed);
+
+        assert!(!modal.arm_or_confirm_delete());
+        assert!(modal.delete_armed);
+        modal.select_profile(Some(DEFAULT_PROFILE.to_string()));
+        assert!(!modal.delete_armed);
+    }
+
+    #[test]
+    fn replace_task_profile_actualiza_tareas_y_conversaciones_de_todos_los_proyectos() {
+        use std::path::PathBuf;
+
+        use hw_core::task::Conversation;
+        use hw_core::{Task, TaskId, TaskStatus};
+
+        let conversation = |profile: &str| Conversation {
+            agent: "claude".into(),
+            session: "550e8400-e29b-41d4-a716-446655440000".into(),
+            cwd: PathBuf::from("/tmp/proyecto-a"),
+            profile: Some(profile.into()),
+            started: 1,
+            last_used: 1,
+        };
+
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/proyecto-a"));
+        session.add_workspace(PathBuf::from("/tmp/proyecto-b"));
+        let (ws1, ws2) = (0, 1);
+
+        let mut t1 = Task::new(TaskId(1), "abierta".into(), String::new(), 1);
+        t1.profile = Some("rapido".into());
+        let mut t2 = Task::new(TaskId(2), "terminada".into(), String::new(), 2);
+        t2.status = TaskStatus::Closed;
+        t2.profile = Some("rapido".into());
+        let mut t3 = Task::new(TaskId(3), "otro".into(), String::new(), 3);
+        t3.profile = Some("lento".into());
+        t3.conversations = vec![conversation("rapido"), conversation("lento")];
+        let t4 = Task::new(TaskId(4), "sin perfil".into(), String::new(), 4);
+        session.workspaces[ws1].tasks.extend([t1, t2, t3, t4]);
+
+        let mut t5 = Task::new(TaskId(5), "en otro proyecto".into(), String::new(), 5);
+        t5.status = TaskStatus::Closed;
+        t5.profile = Some("rapido".into());
+        session.workspaces[ws2].tasks.push(t5);
+
+        assert_eq!(
+            replace_task_profile(&mut session, "rapido", Some("veloz")),
+            4
+        );
+        let perfiles = |session: &Session| {
+            session.workspaces[ws1].tasks[2]
+                .conversations
+                .iter()
+                .map(|c| c.profile.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            perfiles(&session),
+            vec![Some("veloz".to_string()), Some("lento".to_string())]
+        );
+        assert_eq!(
+            session.workspaces[ws1].tasks[0].profile.as_deref(),
+            Some("veloz")
+        );
+        assert_eq!(
+            session.workspaces[ws1].tasks[1].profile.as_deref(),
+            Some("veloz")
+        );
+        assert_eq!(
+            session.workspaces[ws1].tasks[2].profile.as_deref(),
+            Some("lento")
+        );
+        assert_eq!(session.workspaces[ws1].tasks[3].profile, None);
+        assert_eq!(
+            session.workspaces[ws2].tasks[0].profile.as_deref(),
+            Some("veloz")
+        );
+
+        assert_eq!(replace_task_profile(&mut session, "veloz", None), 4);
+        assert_eq!(perfiles(&session), vec![None, Some("lento".to_string())]);
+        assert_eq!(session.workspaces[ws1].tasks[0].profile, None);
+        assert_eq!(session.workspaces[ws1].tasks[1].profile, None);
+        assert_eq!(
+            session.workspaces[ws1].tasks[2].profile.as_deref(),
+            Some("lento")
+        );
+        assert_eq!(session.workspaces[ws1].tasks[3].profile, None);
+        assert_eq!(session.workspaces[ws2].tasks[0].profile, None);
+    }
+
+    #[test]
+    fn flechas_en_perfil_no_llegan_a_nuevo_perfil() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse("[profiles.rapido]\nagent = \"claude\"\n").unwrap();
+        let view = SettingsView::new(cfg, &specs, Some("rapido"));
+
+        assert!(profile_name_error(NEW_PROFILE_VALUE).is_some());
+
+        let menu = profile_edit_menu_options(&view);
+        assert_eq!(
+            menu.last(),
+            Some(&(NEW_PROFILE_VALUE.to_string(), NEW_PROFILE_LABEL.to_string()))
+        );
+
+        let step_opts = profile_choice_options(&view);
+        assert!(!step_opts.iter().any(|(v, _)| v == NEW_PROFILE_VALUE));
+        assert_eq!(
+            step_choice(&step_opts, DEFAULT_PROFILE, 1),
+            Some("rapido".to_string())
+        );
+        assert_eq!(step_choice(&step_opts, "rapido", 1), None);
+        assert_eq!(
+            step_choice(&step_opts, "rapido", -1),
+            Some(DEFAULT_PROFILE.to_string())
+        );
     }
 }

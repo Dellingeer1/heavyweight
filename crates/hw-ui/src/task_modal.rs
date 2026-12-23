@@ -1,12 +1,14 @@
 use std::cell::RefCell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hw_core::{Session, TaskId, WorkspaceId};
+use hw_core::config::Config;
+use hw_core::{DEFAULT_PROFILE, LaunchSpecs, Session, TaskId, WorkspaceId};
 use hw_render::FontStyle;
 use winit::event_loop::ActiveEventLoop;
 
 use crate::keys::{Action, MOD_ALT, MOD_CMD, MOD_CTRL, MOD_SHIFT};
 use crate::line_edit::{EditKey, EditOutcome, LineEdit};
+use crate::task_launch::resolve_profile;
 use crate::text_area::{AreaKey, AreaOutcome, TextArea};
 use crate::{App, macos};
 
@@ -21,6 +23,7 @@ pub(crate) const TASK_MODAL_KEYS: &[(&str, &str)] = &[
     ("⇧↩", "Salto de línea en la descripción"),
     ("⌘↩", "Crear la tarea desde cualquier campo"),
     ("↩  Espacio", "Alternar el interruptor con foco"),
+    ("←  →", "Cambiar el perfil con foco"),
     (
         "↩  Espacio",
         "Activar Crear o Cancelar (con foco en el botón)",
@@ -28,11 +31,19 @@ pub(crate) const TASK_MODAL_KEYS: &[(&str, &str)] = &[
     ("Esc", "Cancelar"),
 ];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileOption {
+    pub name: String,
+    pub label: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalFocus {
     Title,
     Description,
     Worktree,
+    Profile,
     Launch,
     Create,
     Cancel,
@@ -43,7 +54,8 @@ impl ModalFocus {
         match self {
             Self::Title => Self::Description,
             Self::Description => Self::Worktree,
-            Self::Worktree => Self::Launch,
+            Self::Worktree => Self::Profile,
+            Self::Profile => Self::Launch,
             Self::Launch => Self::Create,
             Self::Create => Self::Cancel,
             Self::Cancel => Self::Title,
@@ -55,7 +67,8 @@ impl ModalFocus {
             Self::Title => Self::Cancel,
             Self::Description => Self::Title,
             Self::Worktree => Self::Description,
-            Self::Launch => Self::Worktree,
+            Self::Profile => Self::Worktree,
+            Self::Launch => Self::Profile,
             Self::Create => Self::Launch,
             Self::Cancel => Self::Create,
         }
@@ -72,6 +85,7 @@ pub enum ModalOutcome {
         description: String,
         use_worktree: bool,
         launch_now: bool,
+        profile: Option<String>,
     },
     EmptyTitle,
     Cancel,
@@ -85,6 +99,9 @@ pub struct TaskModal {
     pub description: TextArea,
     pub use_worktree: bool,
     pub launch_now: bool,
+    pub profiles: Vec<ProfileOption>,
+    pub profile: usize,
+    pub role_profile: usize,
     pub focus: ModalFocus,
     pub description_width: f32,
     pub description_scroll: usize,
@@ -104,6 +121,9 @@ impl TaskModal {
             description: TextArea::new("", MAX_TASK_DESCRIPTION_CHARS),
             use_worktree: true,
             launch_now: false,
+            profiles: Vec::new(),
+            profile: 0,
+            role_profile: 0,
             focus: ModalFocus::Title,
             description_width: DEFAULT_DESCRIPTION_WIDTH,
             description_scroll: 0,
@@ -114,13 +134,42 @@ impl TaskModal {
         matches!(self.focus, ModalFocus::Title | ModalFocus::Description)
     }
 
+    pub fn shows_profile(&self) -> bool {
+        self.profiles.len() >= 2
+    }
+
+    pub fn step_focus(&mut self, back: bool) {
+        let mut next = if back {
+            self.focus.prev()
+        } else {
+            self.focus.next()
+        };
+        if next == ModalFocus::Profile && !self.shows_profile() {
+            next = if back { next.prev() } else { next.next() };
+        }
+        self.focus = next;
+    }
+
+    pub fn step_profile(&mut self, delta: isize) -> bool {
+        let len = self.profiles.len();
+        if len < 2 || delta == 0 {
+            return false;
+        }
+        let cur = self.profile.min(len - 1) as isize;
+        self.profile = (cur + delta).rem_euclid(len as isize) as usize;
+        self.focus = ModalFocus::Profile;
+        true
+    }
+
     pub fn insert(&mut self, text: &str) -> bool {
         match self.focus {
             ModalFocus::Title => self.title.insert(text),
             ModalFocus::Description => self.description.insert(text),
-            ModalFocus::Worktree | ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => {
-                false
-            }
+            ModalFocus::Worktree
+            | ModalFocus::Profile
+            | ModalFocus::Launch
+            | ModalFocus::Create
+            | ModalFocus::Cancel => false,
         }
     }
 
@@ -140,9 +189,11 @@ impl TaskModal {
                 self.description.select_all();
                 true
             }
-            ModalFocus::Worktree | ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => {
-                false
-            }
+            ModalFocus::Worktree
+            | ModalFocus::Profile
+            | ModalFocus::Launch
+            | ModalFocus::Create
+            | ModalFocus::Cancel => false,
         }
     }
 
@@ -153,9 +204,11 @@ impl TaskModal {
             ModalFocus::Description => (self.description.is_all_selected()
                 && !self.description.text().is_empty())
             .then_some(self.description.text()),
-            ModalFocus::Worktree | ModalFocus::Launch | ModalFocus::Create | ModalFocus::Cancel => {
-                None
-            }
+            ModalFocus::Worktree
+            | ModalFocus::Profile
+            | ModalFocus::Launch
+            | ModalFocus::Create
+            | ModalFocus::Cancel => None,
         }
     }
 
@@ -175,11 +228,17 @@ impl TaskModal {
             self.focus = ModalFocus::Title;
             return ModalOutcome::EmptyTitle;
         }
+        let profile = if self.profile == self.role_profile {
+            None
+        } else {
+            self.profiles.get(self.profile).map(|p| p.name.clone())
+        };
         ModalOutcome::Submit {
             title: title.to_string(),
             description: self.description.text().trim().to_string(),
             use_worktree: self.use_worktree,
             launch_now: self.launch_now,
+            profile,
         }
     }
 
@@ -202,16 +261,14 @@ impl TaskModal {
             return self.try_submit();
         }
         if key == Some("tab") && !cmd && !ctrl && !alt {
-            self.focus = if shift {
-                self.focus.prev()
-            } else {
-                self.focus.next()
-            };
+            self.step_focus(shift);
             return ModalOutcome::Moved;
         }
 
         let is_space = mods == 0 && (key == Some("space") || text == Some(" "));
         let is_plain_enter = mods == 0 && key == Some("enter");
+        let is_left = mods == 0 && key == Some("left");
+        let is_right = mods == 0 && key == Some("right");
         let effective_text = text.or(if key == Some("space") {
             Some(" ")
         } else {
@@ -267,6 +324,20 @@ impl TaskModal {
                     ModalOutcome::Unchanged
                 }
             }
+            ModalFocus::Profile => {
+                let delta = if is_right || is_space || is_plain_enter {
+                    1
+                } else if is_left {
+                    -1
+                } else {
+                    0
+                };
+                if delta != 0 && self.step_profile(delta) {
+                    ModalOutcome::Changed
+                } else {
+                    ModalOutcome::Unchanged
+                }
+            }
             ModalFocus::Create => {
                 if is_space || is_plain_enter {
                     self.try_submit()
@@ -283,6 +354,45 @@ impl TaskModal {
             }
         }
     }
+}
+
+pub fn profile_options(cfg: &Config, specs: &LaunchSpecs) -> (Vec<ProfileOption>, usize) {
+    let options: Vec<ProfileOption> = cfg
+        .profile_names()
+        .into_iter()
+        .map(|name| {
+            let label = if name == DEFAULT_PROFILE {
+                "Predeterminado".to_string()
+            } else {
+                name.clone()
+            };
+            let resolved = resolve_profile(cfg, specs, Some(&name));
+            let agent = hw_core::agent::display_name(&resolved.agent);
+            let mut parts = Vec::with_capacity(3);
+            if !agent.is_empty() {
+                parts.push(agent);
+            }
+            let model = resolved.model.trim();
+            if !model.is_empty() {
+                parts.push(model.to_string());
+            }
+            let effort = resolved.effort.trim();
+            if !effort.is_empty() {
+                parts.push(effort.to_string());
+            }
+            ProfileOption {
+                name,
+                label,
+                detail: parts.join(" · "),
+            }
+        })
+        .collect();
+    let role_name = cfg.task_profile_name(None);
+    let index = options
+        .iter()
+        .position(|opt| opt.name == role_name)
+        .unwrap_or(0);
+    (options, index)
 }
 
 fn fallback_measure(s: &str, scale: f32) -> f32 {
@@ -324,9 +434,13 @@ impl App {
         self.preedit = None;
         self.nav = None;
         self.shortcuts = None;
+        let (profiles, role_profile) = profile_options(&self.config, &self.launch_specs);
         self.task_modal = Some(TaskModal {
             workspace: Some(workspace),
             use_worktree: self.config.tasks.worktree,
+            profiles,
+            profile: role_profile,
+            role_profile,
             ..TaskModal::new()
         });
         self.needs_redraw = true;
@@ -395,6 +509,7 @@ impl App {
                 description,
                 use_worktree,
                 launch_now,
+                profile,
             } => {
                 self.preedit = None;
                 let workspace = self.task_modal.take().and_then(|m| m.workspace);
@@ -407,6 +522,7 @@ impl App {
                 if let Some(id) = created {
                     if let Some(task) = self.session.task_mut(id) {
                         task.use_worktree = use_worktree;
+                        task.profile = profile;
                     }
                     self.task_list.set_show_finished(false);
                     self.task_list.select(Some(id));
@@ -512,6 +628,7 @@ mod tests {
                 description: "Detalle".into(),
                 use_worktree: true,
                 launch_now: false,
+                profile: None,
             }
         );
 
@@ -523,6 +640,7 @@ mod tests {
                 description: "Detalle".into(),
                 use_worktree: true,
                 launch_now: false,
+                profile: None,
             }
         );
 
@@ -538,6 +656,7 @@ mod tests {
                 description: "Detalle".into(),
                 use_worktree: true,
                 launch_now: true,
+                profile: None,
             }
         );
         assert_eq!(
@@ -547,6 +666,7 @@ mod tests {
                 description: "Detalle".into(),
                 use_worktree: true,
                 launch_now: true,
+                profile: None,
             }
         );
 
@@ -585,6 +705,7 @@ mod tests {
             ModalFocus::Title,
             ModalFocus::Description,
             ModalFocus::Worktree,
+            ModalFocus::Profile,
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
@@ -602,6 +723,7 @@ mod tests {
                     description: String::new(),
                     use_worktree: true,
                     launch_now: false,
+                    profile: None,
                 }
             );
         }
@@ -719,6 +841,7 @@ mod tests {
                 description: String::new(),
                 use_worktree: false,
                 launch_now: false,
+                profile: None,
             }
         );
         assert_eq!(key(&mut m, 0, "enter", None), ModalOutcome::Changed);
@@ -777,5 +900,229 @@ mod tests {
             target_workspace_for_new_task(&session, Some(TaskId(999))),
             Some(ws_a)
         );
+    }
+
+    fn sample_profiles(n: usize) -> Vec<ProfileOption> {
+        let all = [
+            ProfileOption {
+                name: DEFAULT_PROFILE.into(),
+                label: "Predeterminado".into(),
+                detail: "Claude · opus".into(),
+            },
+            ProfileOption {
+                name: "rapido".into(),
+                label: "rapido".into(),
+                detail: "Codex · o4-mini · low".into(),
+            },
+            ProfileOption {
+                name: "revision".into(),
+                label: "revision".into(),
+                detail: "Claude · sonnet".into(),
+            },
+        ];
+        all.into_iter().take(n).collect()
+    }
+
+    #[test]
+    fn foco_salta_perfil_con_cero_o_un_perfil_y_pasa_con_dos() {
+        for count in [0, 1] {
+            let mut m = TaskModal::new();
+            m.profiles = sample_profiles(count);
+            assert!(!m.shows_profile());
+
+            let forward = [
+                ModalFocus::Description,
+                ModalFocus::Worktree,
+                ModalFocus::Launch,
+                ModalFocus::Create,
+                ModalFocus::Cancel,
+                ModalFocus::Title,
+            ];
+            for expected in forward {
+                assert_eq!(key(&mut m, 0, "tab", None), ModalOutcome::Moved);
+                assert_eq!(m.focus, expected);
+            }
+
+            let backward = [
+                ModalFocus::Cancel,
+                ModalFocus::Create,
+                ModalFocus::Launch,
+                ModalFocus::Worktree,
+                ModalFocus::Description,
+                ModalFocus::Title,
+            ];
+            for expected in backward {
+                assert_eq!(key(&mut m, MOD_SHIFT, "tab", None), ModalOutcome::Moved);
+                assert_eq!(m.focus, expected);
+            }
+        }
+
+        let mut m = TaskModal::new();
+        m.profiles = sample_profiles(2);
+        assert!(m.shows_profile());
+
+        let forward = [
+            ModalFocus::Description,
+            ModalFocus::Worktree,
+            ModalFocus::Profile,
+            ModalFocus::Launch,
+            ModalFocus::Create,
+            ModalFocus::Cancel,
+            ModalFocus::Title,
+        ];
+        for expected in forward {
+            assert_eq!(key(&mut m, 0, "tab", None), ModalOutcome::Moved);
+            assert_eq!(m.focus, expected);
+        }
+
+        let backward = [
+            ModalFocus::Cancel,
+            ModalFocus::Create,
+            ModalFocus::Launch,
+            ModalFocus::Profile,
+            ModalFocus::Worktree,
+            ModalFocus::Description,
+            ModalFocus::Title,
+        ];
+        for expected in backward {
+            assert_eq!(key(&mut m, MOD_SHIFT, "tab", None), ModalOutcome::Moved);
+            assert_eq!(m.focus, expected);
+        }
+    }
+
+    #[test]
+    fn flechas_espacio_y_enter_en_perfil_dan_la_vuelta() {
+        let mut m = TaskModal::new();
+        m.profiles = sample_profiles(3);
+        m.focus = ModalFocus::Profile;
+        assert_eq!(m.profile, 0);
+
+        assert_eq!(key(&mut m, 0, "left", None), ModalOutcome::Changed);
+        assert_eq!(m.profile, 2);
+
+        assert_eq!(key(&mut m, 0, "right", None), ModalOutcome::Changed);
+        assert_eq!(m.profile, 0);
+
+        assert_eq!(key(&mut m, 0, "space", Some(" ")), ModalOutcome::Changed);
+        assert_eq!(m.profile, 1);
+
+        assert_eq!(key(&mut m, 0, "enter", None), ModalOutcome::Changed);
+        assert_eq!(m.profile, 2);
+
+        assert_eq!(key(&mut m, 0, "right", None), ModalOutcome::Changed);
+        assert_eq!(m.profile, 0);
+
+        assert_eq!(key(&mut m, 0, "a", Some("a")), ModalOutcome::Unchanged);
+        assert!(!m.insert("x"));
+        assert!(!m.select_all());
+        assert_eq!(m.copy_text(), None);
+    }
+
+    #[test]
+    fn submit_devuelve_none_con_perfil_del_rol_y_some_con_otro() {
+        let mut m = TaskModal::new();
+        m.insert("Tarea");
+        m.profiles = sample_profiles(2);
+        m.role_profile = 1;
+        m.profile = 1;
+
+        assert_eq!(
+            m.try_submit(),
+            ModalOutcome::Submit {
+                title: "Tarea".into(),
+                description: String::new(),
+                use_worktree: true,
+                launch_now: false,
+                profile: None,
+            }
+        );
+
+        assert!(m.step_profile(1));
+        assert_eq!(m.profile, 0);
+        assert_eq!(
+            m.try_submit(),
+            ModalOutcome::Submit {
+                title: "Tarea".into(),
+                description: String::new(),
+                use_worktree: true,
+                launch_now: false,
+                profile: Some(DEFAULT_PROFILE.into()),
+            }
+        );
+
+        m.role_profile = 0;
+        m.profile = 1;
+        assert_eq!(
+            m.try_submit(),
+            ModalOutcome::Submit {
+                title: "Tarea".into(),
+                description: String::new(),
+                use_worktree: true,
+                launch_now: false,
+                profile: Some("rapido".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn profile_options_por_defecto_con_dos_perfiles_y_con_rol_task() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+
+        let default_cfg = Config::default();
+        let (opts, idx) = profile_options(&default_cfg, &specs);
+        assert_eq!(idx, 0);
+        assert_eq!(
+            opts,
+            vec![ProfileOption {
+                name: DEFAULT_PROFILE.into(),
+                label: "Predeterminado".into(),
+                detail: "Claude · opus".into(),
+            }]
+        );
+
+        let two_cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+model = "o4-mini"
+effort = "low"
+"#,
+        )
+        .unwrap();
+        let (opts, idx) = profile_options(&two_cfg, &specs);
+        assert_eq!(idx, 0);
+        assert_eq!(
+            opts,
+            vec![
+                ProfileOption {
+                    name: DEFAULT_PROFILE.into(),
+                    label: "Predeterminado".into(),
+                    detail: "Claude · opus".into(),
+                },
+                ProfileOption {
+                    name: "rapido".into(),
+                    label: "rapido".into(),
+                    detail: "Codex · o4-mini · low".into(),
+                },
+            ]
+        );
+
+        let role_cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+model = "o4-mini"
+effort = "low"
+
+[roles]
+task = "rapido"
+"#,
+        )
+        .unwrap();
+        let (opts, idx) = profile_options(&role_cfg, &specs);
+        assert_eq!(idx, 1);
+        assert_eq!(opts[idx].name, "rapido");
+        assert_eq!(opts[idx].label, "rapido");
+        assert_eq!(opts[idx].detail, "Codex · o4-mini · low");
     }
 }

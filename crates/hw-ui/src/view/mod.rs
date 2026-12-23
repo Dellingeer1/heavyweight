@@ -76,6 +76,7 @@ pub enum Hit {
     },
     SettingsField(usize),
     SettingsChoice(usize),
+    SettingsButton(usize),
     SettingsMenu,
     SettingsMenuItem(usize),
     /// Botón "Abrir config.toml" del modal de configuración.
@@ -86,6 +87,7 @@ pub enum Hit {
     TaskModalCard,
     TaskModalField(ModalFocus),
     TaskModalToggle(ModalFocus),
+    TaskModalProfile(i8),
     TaskModalCreate,
     TaskModalCancel,
     NoteBackdrop,
@@ -100,6 +102,10 @@ pub enum Hit {
     },
     TaskRelaunch(TaskId),
     TaskOpenAgent(TaskId),
+    TaskConversation {
+        id: TaskId,
+        index: usize,
+    },
     TaskFinish(TaskId),
     TaskOpenPr(TaskId),
     TaskOpenLink(TaskId),
@@ -160,9 +166,13 @@ impl Hit {
             | Hit::SettingsOpenConfig
             | Hit::TaskModalField(_)
             | Hit::TaskModalToggle(_)
+            | Hit::TaskModalProfile(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
-            Hit::SettingsStep { .. } | Hit::SettingsField(_) | Hit::SettingsChoice(_) => 13,
+            Hit::SettingsStep { .. }
+            | Hit::SettingsField(_)
+            | Hit::SettingsChoice(_)
+            | Hit::SettingsButton(_) => 13,
             Hit::SettingsMenu => 14,
             Hit::SettingsMenuItem(_) => 15,
             _ => 4,

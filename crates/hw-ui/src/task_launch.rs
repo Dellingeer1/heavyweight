@@ -1,8 +1,14 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hw_core::{PaneId, TaskId, TaskStatus, WorkspaceId, WorkspaceView, git};
+use hw_core::config::Config;
+use hw_core::resume::ResumeInfo;
+use hw_core::{
+    LaunchArgs, LaunchSpec, LaunchSpecs, PaneId, Profile, TaskId, TaskStatus, WorkspaceId,
+    WorkspaceView, git, paths,
+};
 use hw_term::CommandSpec;
 
 use crate::App;
@@ -194,6 +200,123 @@ pub(crate) fn step_timeout(step: LaunchStep) -> Duration {
     }
 }
 
+pub(crate) fn missing_profile_notice(cfg: &Config, chosen: Option<&str>) -> Option<String> {
+    let name = chosen.map(str::trim).filter(|s| !s.is_empty())?;
+    if cfg.profile(name).is_some() {
+        return None;
+    }
+    let fallback = cfg.task_profile_name(None);
+    Some(format!(
+        "El perfil «{name}» ya no existe: se usa «{fallback}»"
+    ))
+}
+
+fn is_safe_agent_name(agent: &str) -> bool {
+    !agent.is_empty()
+        && agent
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub(crate) fn prepare_permissions(
+    agent: &str,
+    spec: &LaunchSpec,
+    allow: bool,
+    dir: &Path,
+) -> Option<PathBuf> {
+    if !allow || !is_safe_agent_name(agent) {
+        return None;
+    }
+    let perms = spec.permissions.as_ref()?;
+    let source = paths::expand_home(&perms.file);
+    let settings = match std::fs::read_to_string(&source) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            log::warn!(
+                "no se pudieron leer los permisos de {agent} en {}: {e}",
+                source.display()
+            );
+            return None;
+        }
+    };
+    let Some(merged) = hw_core::merge_permissions(settings.as_deref(), &perms.allow) else {
+        log::warn!(
+            "no se pudieron combinar los permisos de {agent} desde {}",
+            source.display()
+        );
+        return None;
+    };
+    let target = dir.join(format!("{agent}-permisos.json"));
+    if std::fs::read_to_string(&target).ok().as_deref() == Some(merged.as_str()) {
+        return Some(target);
+    }
+    if let Err(e) = std::fs::create_dir_all(dir)
+        .and_then(|()| hw_core::config::write_atomic(&target, &merged))
+        .and_then(|()| std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)))
+    {
+        log::warn!(
+            "no se pudieron guardar los permisos de {agent} en {}: {e}",
+            target.display()
+        );
+        return None;
+    }
+    Some(target)
+}
+
+pub(crate) fn prepare_integration(spec: &LaunchSpec, dir: &Path) -> Option<PathBuf> {
+    if spec.integration.is_empty() {
+        return None;
+    }
+    let Some(content) = hw_core::integration_source(&spec.integration) else {
+        log::warn!("integración desconocida: {}", spec.integration);
+        return None;
+    };
+    let target = dir.join(&spec.integration);
+    if std::fs::read_to_string(&target).ok().as_deref() == Some(content) {
+        return Some(target);
+    }
+    if let Err(e) = std::fs::create_dir_all(dir)
+        .and_then(|()| hw_core::config::write_atomic(&target, content))
+        .and_then(|()| std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)))
+    {
+        log::warn!(
+            "no se pudo guardar la integración {} en {}: {e}",
+            spec.integration,
+            target.display()
+        );
+        return None;
+    }
+    Some(target)
+}
+
+pub(crate) fn hw_binary() -> String {
+    std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn resolve_profile(cfg: &Config, specs: &LaunchSpecs, chosen: Option<&str>) -> Profile {
+    let name = cfg.task_profile_name(chosen);
+    split_profile(cfg.profile(&name).unwrap_or_default(), specs)
+}
+
+pub(crate) fn split_profile(mut profile: Profile, specs: &LaunchSpecs) -> Profile {
+    if profile.model.is_empty()
+        && profile.effort.is_empty()
+        && !profile.args.is_empty()
+        && let Some(spec) = specs.get(&profile.agent)
+    {
+        let split = spec.split_args(&profile.args);
+        profile.model = split.model;
+        profile.effort = split.effort;
+        profile.args = split.rest;
+    }
+    profile
+}
+
 pub(crate) fn should_open_task_view(
     active_workspace: Option<(WorkspaceId, WorkspaceView)>,
     task_workspace: WorkspaceId,
@@ -220,6 +343,7 @@ pub(crate) struct Launches {
     resolving_path: bool,
     waiting_path: Vec<TaskId>,
     pending_first: HashMap<PaneId, String>,
+    resuming: HashMap<PaneId, ResumeInfo>,
 }
 
 impl Launches {
@@ -236,6 +360,31 @@ impl Launches {
             Some(path) => path.clone(),
             None => fallback_path(std::env::var("PATH").ok().as_deref()),
         }
+    }
+
+    pub(crate) fn set_resuming(&mut self, pane: PaneId, info: ResumeInfo) {
+        self.resuming.insert(pane, info);
+    }
+
+    pub(crate) fn is_resuming(&self, pane: PaneId, agent: &str, session: &str) -> bool {
+        self.resuming
+            .get(&pane)
+            .is_some_and(|r| r.agent == agent && r.session == session)
+    }
+
+    pub(crate) fn take_resuming(&mut self, pane: PaneId, agent: &str) -> Option<ResumeInfo> {
+        if self.resuming.get(&pane)?.agent != agent {
+            return None;
+        }
+        self.resuming.remove(&pane)
+    }
+
+    pub(crate) fn forget_resuming(&mut self, pane: PaneId) {
+        self.resuming.remove(&pane);
+    }
+
+    pub(crate) fn has_first_command(&self, pane: PaneId) -> bool {
+        self.pending_first.contains_key(&pane)
     }
 
     pub(crate) fn set_first_command(&mut self, pane: PaneId, command: String) {
@@ -365,6 +514,50 @@ impl App {
         true
     }
 
+    pub(crate) fn task_profile(&self, id: TaskId) -> Profile {
+        let chosen = self
+            .session
+            .task(id)
+            .and_then(|task| task.profile.as_deref());
+        resolve_profile(&self.config, &self.launch_specs, chosen)
+    }
+
+    fn missing_profile_notice(&self, id: TaskId) -> Option<String> {
+        let chosen = self
+            .session
+            .task(id)
+            .and_then(|task| task.profile.as_deref());
+        missing_profile_notice(&self.config, chosen)
+    }
+
+    fn task_agent_command(&self, id: TaskId, prompt: Option<&str>) -> Result<String, String> {
+        let profile = self.task_profile(id);
+        let Some(spec) = self.launch_specs.get(&profile.agent) else {
+            return Err(format!("Agente no soportado: {}", profile.agent));
+        };
+        let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
+        let integrations_dir = paths::integrations_dir();
+        let permissions = prepare_permissions(
+            &profile.agent,
+            spec,
+            self.config.tasks.allow_task_commands,
+            &integrations_dir,
+        );
+        let integration = prepare_integration(spec, &integrations_dir);
+        let hw = hw_binary();
+        Ok(spec.start_command(&LaunchArgs {
+            model: &profile.model,
+            effort: &profile.effort,
+            extra: &profile.args,
+            instructions: Some(git::task_instructions(use_worktree)),
+            allow_task_commands: self.config.tasks.allow_task_commands,
+            permissions: permissions.as_deref().and_then(|p| p.to_str()),
+            integration: integration.as_deref().and_then(|p| p.to_str()),
+            prompt,
+            hw: &hw,
+        }))
+    }
+
     pub(crate) fn open_task_agent(&mut self, id: TaskId) -> bool {
         let workdir = match self.task_active_workdir(id) {
             Ok(dir) => dir,
@@ -376,16 +569,14 @@ impl App {
         let Some(pane) = self.session.add_task_tab(id, workdir) else {
             return false;
         };
-        let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
-        match git::agent_command(
-            &self.config.tasks.agent,
-            &self.config.tasks.agent_args,
-            Some(git::task_instructions(use_worktree)),
-            git::task_allowed_tools(self.config.tasks.allow_task_commands),
-            None,
-        ) {
-            Some(cmd) => self.launches.set_first_command(pane, cmd),
-            None => self.toast(format!("Agente no soportado: {}", self.config.tasks.agent)),
+        match self.task_agent_command(id, None) {
+            Ok(cmd) => {
+                self.launches.set_first_command(pane, cmd);
+                if let Some(msg) = self.missing_profile_notice(id) {
+                    self.toast(msg);
+                }
+            }
+            Err(msg) => self.toast(msg),
         }
         self.schedule_save();
         self.after_layout_change();
@@ -628,25 +819,20 @@ impl App {
             self.needs_redraw = true;
             return;
         };
-        let (use_worktree, by_agent) = self
-            .session
-            .task(task_id)
-            .map(|t| (t.use_worktree, t.by_agent))
-            .unwrap_or((true, false));
+        let by_agent = self.session.task(task_id).is_some_and(|t| t.by_agent);
         let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
-        let unsupported_agent = match git::agent_command(
-            &self.config.tasks.agent,
-            &self.config.tasks.agent_args,
-            Some(git::task_instructions(use_worktree)),
-            git::task_allowed_tools(self.config.tasks.allow_task_commands),
-            prompt.as_deref(),
-        ) {
-            Some(cmd) => {
+        let noticed = match self.task_agent_command(task_id, prompt.as_deref()) {
+            Ok(cmd) => {
                 self.launches.pending_first.insert(pane, cmd);
-                false
+                if let Some(msg) = self.missing_profile_notice(task_id) {
+                    self.toast(msg);
+                    true
+                } else {
+                    false
+                }
             }
-            None => {
-                self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
+            Err(msg) => {
+                self.toast(msg);
                 true
             }
         };
@@ -658,7 +844,7 @@ impl App {
             .flatten();
         if !by_agent && should_open_task_view(active, info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
-        } else if !unsupported_agent {
+        } else if !noticed {
             self.toast(format!("Tarea lista: {}", info.title));
         }
 
@@ -683,31 +869,29 @@ impl App {
         };
         self.task_list.clear_missing(task_id);
 
-        let unsupported_agent = if !has_tabs {
+        let noticed = if !has_tabs {
             let Some(pane) = self.session.add_task_tab(task_id, worktree) else {
                 self.needs_redraw = true;
                 return;
             };
-            let use_worktree = self.session.task(task_id).is_none_or(|t| t.use_worktree);
-            let unsupported = match git::agent_command(
-                &self.config.tasks.agent,
-                &self.config.tasks.agent_args,
-                Some(git::task_instructions(use_worktree)),
-                git::task_allowed_tools(self.config.tasks.allow_task_commands),
-                None,
-            ) {
-                Some(cmd) => {
+            let noticed = match self.task_agent_command(task_id, None) {
+                Ok(cmd) => {
                     self.launches.pending_first.insert(pane, cmd);
-                    false
+                    if let Some(msg) = self.missing_profile_notice(task_id) {
+                        self.toast(msg);
+                        true
+                    } else {
+                        false
+                    }
                 }
-                None => {
-                    self.toast(format!("Agente no soportado: {}", self.config.tasks.agent));
+                Err(msg) => {
+                    self.toast(msg);
                     true
                 }
             };
             let content = self.content_rect(self.main_rect());
             self.ensure_spawned(pane, content);
-            unsupported
+            noticed
         } else {
             false
         };
@@ -717,7 +901,7 @@ impl App {
             .flatten();
         if should_open_task_view(active, info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
-        } else if !unsupported_agent {
+        } else if !noticed {
             self.toast(format!("Worktree recreado: {}", info.title));
         }
 
@@ -1158,6 +1342,26 @@ mod tests {
     }
 
     #[test]
+    fn take_resuming_entrega_la_conversacion_solo_al_agente_que_se_retoma() {
+        let mut launches = Launches::default();
+        let pane = PaneId(7);
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let info = ResumeInfo::new("claude", id, PathBuf::from("/tmp/a")).unwrap();
+        launches.set_resuming(pane, info.clone());
+
+        assert!(launches.is_resuming(pane, "claude", id));
+        assert!(!launches.is_resuming(pane, "codex", id));
+        assert!(!launches.is_resuming(PaneId(8), "claude", id));
+        assert_eq!(launches.take_resuming(pane, "codex"), None);
+        assert_eq!(launches.take_resuming(pane, "claude"), Some(info.clone()));
+        assert_eq!(launches.take_resuming(pane, "claude"), None);
+
+        launches.set_resuming(pane, info);
+        launches.forget_resuming(pane);
+        assert!(!launches.is_resuming(pane, "claude", id));
+    }
+
+    #[test]
     fn step_timeout_asigna_plazos_por_paso() {
         assert_eq!(
             step_timeout(LaunchStep::ResolvePath),
@@ -1215,5 +1419,379 @@ mod tests {
             task
         ));
         assert!(!should_open_task_view(None, ws, task));
+    }
+
+    #[test]
+    fn resolve_profile_mantiene_comando_identico_con_config_actual() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[tasks]
+agent = "claude"
+agent_args = "--model opus --effort xhigh"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "claude");
+        assert_eq!(profile.model, "opus");
+        assert_eq!(profile.effort, "xhigh");
+        assert_eq!(profile.args, "");
+
+        let spec = specs.get("claude").unwrap();
+        let instructions = Some(git::task_instructions(true));
+        let prompt = Some("Arreglar error");
+        let comando_nuevo = spec.start_command(&LaunchArgs {
+            model: &profile.model,
+            effort: &profile.effort,
+            extra: &profile.args,
+            instructions,
+            allow_task_commands: cfg.tasks.allow_task_commands,
+            permissions: None,
+            integration: None,
+            prompt,
+            hw: "",
+        });
+        let comando_anterior = spec.start_command(&LaunchArgs {
+            extra: &cfg.tasks.agent_args,
+            instructions,
+            allow_task_commands: cfg.tasks.allow_task_commands,
+            prompt,
+            ..LaunchArgs::default()
+        });
+        assert_eq!(comando_nuevo, comando_anterior);
+    }
+
+    #[test]
+    fn resolve_profile_deja_intactos_args_con_sintaxis_de_shell() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[tasks]
+agent = "claude"
+agent_args = "--model 'a b'"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "claude");
+        assert_eq!(profile.model, "");
+        assert_eq!(profile.effort, "");
+        assert_eq!(profile.args, "--model 'a b'");
+    }
+
+    #[test]
+    fn resolve_profile_usa_perfil_de_rol_task() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+model = "o4-mini"
+effort = "low"
+args = "--full-auto"
+
+[roles]
+task = "rapido"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "codex");
+        assert_eq!(profile.model, "o4-mini");
+        assert_eq!(profile.effort, "low");
+        assert_eq!(profile.args, "--full-auto");
+    }
+
+    #[test]
+    fn resolve_profile_cae_al_predeterminado_si_rol_task_no_existe() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[tasks]
+agent = "claude"
+agent_args = "--model opus"
+
+[roles]
+task = "inexistente"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "claude");
+        assert_eq!(profile.model, "opus");
+        assert_eq!(profile.effort, "");
+        assert_eq!(profile.args, "");
+    }
+
+    #[test]
+    fn resolve_profile_conserva_args_si_el_agente_no_tiene_spec() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[tasks]
+agent = "agente-desconocido"
+agent_args = "--model opus --effort high"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, None);
+        assert_eq!(profile.agent, "agente-desconocido");
+        assert_eq!(profile.model, "");
+        assert_eq!(profile.effort, "");
+        assert_eq!(profile.args, "--model opus --effort high");
+    }
+
+    #[test]
+    fn resolve_profile_usa_perfil_elegido_distinto_del_rol() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+model = "o4-mini"
+
+[profiles.lento]
+agent = "claude"
+model = "opus"
+effort = "high"
+
+[roles]
+task = "rapido"
+"#,
+        )
+        .unwrap();
+
+        let profile = resolve_profile(&cfg, &specs, Some("lento"));
+        assert_eq!(profile.agent, "claude");
+        assert_eq!(profile.model, "opus");
+        assert_eq!(profile.effort, "high");
+    }
+
+    #[test]
+    fn missing_profile_notice_avisa_solo_cuando_el_perfil_elegido_no_existe() {
+        let cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+
+[roles]
+task = "rapido"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(missing_profile_notice(&cfg, None), None);
+        assert_eq!(missing_profile_notice(&cfg, Some("rapido")), None);
+        assert_eq!(missing_profile_notice(&cfg, Some("predeterminado")), None);
+        assert_eq!(
+            missing_profile_notice(&cfg, Some("borrado")),
+            Some("El perfil «borrado» ya no existe: se usa «rapido»".to_string())
+        );
+
+        let sin_rol = Config::parse("").unwrap();
+        assert_eq!(
+            missing_profile_notice(&sin_rol, Some("borrado")),
+            Some("El perfil «borrado» ya no existe: se usa «predeterminado»".to_string())
+        );
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hw-perms-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn spec_with_permissions(file: &Path) -> LaunchSpec {
+        LaunchSpec {
+            command: "agy".into(),
+            env: std::collections::BTreeMap::new(),
+            integration: String::new(),
+            args: Vec::new(),
+            allow: Vec::new(),
+            permissions: Some(hw_core::PermissionsSpec {
+                file: file.to_string_lossy().into_owned(),
+                allow: vec!["command(hw task pr)".into(), "command(hw task done)".into()],
+                args: vec!["--settings".into(), "{permissions}".into()],
+            }),
+            instructions: Vec::new(),
+            note: String::new(),
+            model: Vec::new(),
+            effort: Vec::new(),
+            efforts: Vec::new(),
+            warning: String::new(),
+            prompt: vec!["-i".into(), "{prompt}".into()],
+            resume: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn prepare_permissions_conserva_deny_y_no_modifica_ajustes_del_usuario() {
+        let root = temp_dir("deny");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        let original = r#"{"permissions":{"deny":["command(rm -rf *)"],"allow":["command(git status)"]},"tema":"oscuro"}"#;
+        std::fs::write(&user_file, original).unwrap();
+
+        let spec = spec_with_permissions(&user_file);
+        let written = prepare_permissions("agy", &spec, true, &out_dir).unwrap();
+        assert_eq!(written, out_dir.join("agy-permisos.json"));
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+        assert_eq!(
+            parsed["permissions"]["deny"],
+            serde_json::json!(["command(rm -rf *)"])
+        );
+        assert_eq!(
+            parsed["permissions"]["allow"],
+            serde_json::json!([
+                "command(git status)",
+                "command(hw task pr)",
+                "command(hw task done)"
+            ])
+        );
+        assert!(parsed.get("tema").is_none());
+        assert_eq!(std::fs::read_to_string(&user_file).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_con_ajustes_ausentes_escribe_solo_allow() {
+        let root = temp_dir("ausentes");
+        let missing = root.join("no-existe.json");
+        let out_dir = root.join("integrations");
+
+        let spec = spec_with_permissions(&missing);
+        let written = prepare_permissions("agy", &spec, true, &out_dir).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "permissions": {
+                    "allow": ["command(hw task pr)", "command(hw task done)"]
+                }
+            })
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_con_ajustes_invalidos_devuelve_none_y_no_escribe() {
+        let root = temp_dir("invalidos");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        std::fs::write(&user_file, "{ json roto").unwrap();
+
+        let spec = spec_with_permissions(&user_file);
+        assert_eq!(prepare_permissions("agy", &spec, true, &out_dir), None);
+        assert!(!out_dir.join("agy-permisos.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_con_allow_false_o_sin_spec_devuelve_none() {
+        let root = temp_dir("allow-false");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        let spec = spec_with_permissions(&user_file);
+
+        assert_eq!(prepare_permissions("agy", &spec, false, &out_dir), None);
+        assert!(!out_dir.exists());
+
+        let sin_perms = LaunchSpec {
+            permissions: None,
+            ..spec
+        };
+        assert_eq!(prepare_permissions("agy", &sin_perms, true, &out_dir), None);
+        assert!(!out_dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_no_reescribe_si_no_cambio_y_usa_modo_0600() {
+        let root = temp_dir("idempotente");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        let spec = spec_with_permissions(&user_file);
+
+        let first = prepare_permissions("agy", &spec, true, &out_dir).unwrap();
+        let meta_before = std::fs::metadata(&first).unwrap();
+        assert_eq!(meta_before.permissions().mode() & 0o777, 0o600);
+        let mtime_before = meta_before.modified().unwrap();
+
+        std::thread::sleep(Duration::from_millis(20));
+        let second = prepare_permissions("agy", &spec, true, &out_dir).unwrap();
+        assert_eq!(second, first);
+        let mtime_after = std::fs::metadata(&second).unwrap().modified().unwrap();
+        assert_eq!(mtime_after, mtime_before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_permissions_rechaza_nombres_de_agente_invalidos() {
+        let root = temp_dir("nombre-raro");
+        let user_file = root.join("settings.json");
+        let out_dir = root.join("integrations");
+        let spec = spec_with_permissions(&user_file);
+
+        for malo in ["", "../escape", "a/b", "agy cli", "agy.1", "ñ"] {
+            assert_eq!(prepare_permissions(malo, &spec, true, &out_dir), None);
+        }
+        assert!(!out_dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_integration_escribe_no_reescribe_si_es_igual_y_reescribe_si_cambio() {
+        let root = temp_dir("integration");
+        let out_dir = root.join("integrations");
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let opencode = specs.get("opencode").unwrap();
+        let expected = hw_core::integration_source("opencode.js").unwrap();
+
+        let first = prepare_integration(opencode, &out_dir).unwrap();
+        assert_eq!(first, out_dir.join("opencode.js"));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), expected);
+        let meta_before = std::fs::metadata(&first).unwrap();
+        assert_eq!(meta_before.permissions().mode() & 0o777, 0o600);
+        let mtime_before = meta_before.modified().unwrap();
+
+        std::thread::sleep(Duration::from_millis(20));
+        let second = prepare_integration(opencode, &out_dir).unwrap();
+        assert_eq!(second, first);
+        let mtime_after = std::fs::metadata(&second).unwrap().modified().unwrap();
+        assert_eq!(mtime_after, mtime_before);
+
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&first, "contenido viejo").unwrap();
+        let third = prepare_integration(opencode, &out_dir).unwrap();
+        assert_eq!(third, first);
+        assert_eq!(std::fs::read_to_string(&third).unwrap(), expected);
+        assert_eq!(
+            std::fs::metadata(&third).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let sin_integracion = LaunchSpec {
+            integration: String::new(),
+            ..opencode.clone()
+        };
+        assert_eq!(prepare_integration(&sin_integracion, &out_dir), None);
+
+        let desconocida = LaunchSpec {
+            integration: "no-existe.js".into(),
+            ..opencode.clone()
+        };
+        assert_eq!(prepare_integration(&desconocida, &out_dir), None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

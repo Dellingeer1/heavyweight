@@ -179,8 +179,9 @@ reglas de compatibilidad de [AGENTS.md](../AGENTS.md).
 
 **Implementado (2026-12-16):** respecto al diseño siguiente, las instrucciones
 de cierre (`git::task_instructions`) se pasan con `--append-system-prompt`
-antes de `agent_args` al lanzar, relanzar o reanudar (`hw_core::resume::command`)
-una tarea (sin rama propia solo se menciona `hw task done`; si ya usas
+antes de `agent_args` al lanzar, relanzar o reanudar (`LaunchSpec::resume_command`,
+en `hw_core::launch`) una tarea (sin rama propia solo se menciona `hw task done`;
+si ya usas
 `--append-system-prompt` en `agent_args`, gana el tuyo); desde el 2026-12-20
 (E2.3 de [docs/PLAN.md](PLAN.md)), al lanzar, relanzar o reanudar con
 instrucciones, Heavyweight preautoriza con `--allowedTools` (antes de

@@ -80,8 +80,10 @@ un tema:
   con `Session::add_task_to`, título con `LineEdit` de hasta 200 caracteres,
   descripción con `TextArea` de hasta 4000 caracteres y último ancho
   `description_width`, interruptores `use_worktree` —inicializado desde
-  `config.tasks.worktree`— y `launch_now`, y foco circular `ModalFocus`:
-  `Title`, `Description`, `Worktree`, `Launch`, `Create`, `Cancel`),
+  `config.tasks.worktree`— y `launch_now`, perfil elegido entre los de
+  `profile_options`, y foco circular `ModalFocus`: `Title`, `Description`,
+  `Worktree`, `Profile` —se salta con menos de dos perfiles—, `Launch`,
+  `Create`, `Cancel`),
   enrutamiento exclusivo (solo pasa `Action::Quit`, ⌘C/⌘V/⌘A/⌘X al campo con
   foco y ⌘↩ desde cualquier foco), creación con lanzamiento opcional
   (`launch_task(id, true)`) y tabla fija `TASK_MODAL_KEYS` para el panel de
@@ -141,24 +143,30 @@ un tema:
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
   `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
-  más `App::settings_section` para conservar la última sección), secciones
+  más `profile`, `agent_memory` y `delete_armed` para el perfil que se edita, y
+  `App::settings_section` para conservar la última sección), secciones
   `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `Atajos`, `General`),
-  tabla `SETTINGS` de las 28 opciones —10 interruptores, 5 números, 5 textos, 4
-  listas, 1 límite y 3 colores— (`Setting`, `Control::Toggle`, `Control::Number`
+  tabla `SETTINGS` de las 34 opciones —10 interruptores, 5 números, 7 textos, 7
+  listas, 1 límite, 3 colores y 1 botón— (`Setting`, `Control::Toggle`, `Control::Number`
   con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
   `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
-  (`Fixed`, `Agents`, `Fonts`), `Control::Limit` con `LimitSpec` y
-  `Control::Color` con `ColorSpec`, incluidos
-  `[tasks] agent`, `[tasks] allow_task_commands`, `[tasks] worktree`,
-  `[tasks] agent_args`, `[tasks] worktrees_dir`, `[tasks] base`,
+  (`Fixed`, `Profiles`, `Agents`, `Efforts`, `Fonts`), `Control::Limit` con
+  `LimitSpec`, `Control::Color` con `ColorSpec` y `Control::Button`, incluidos
+  `[roles] task`, `[tasks] allow_task_commands`, `[tasks] worktree`,
+  `[tasks] worktrees_dir`, `[tasks] base`,
   `[tasks] remote`, `[tasks] max_agent_tasks`, `[colors] background`,
   `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd` y
   `option_as_alt`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
   que es de solo lectura y `draw_settings_shortcuts` en `view/settings.rs` arma
   sus grupos con `shortcuts::sections` y `shortcuts::agent_key_sections`),
+  `SettingsView` (la configuración guardada más el perfil que se edita y los
+  esfuerzos de su agente; de ella leen todas las filas, y las de tabla
+  `PROFILE_TABLE` cambian ese perfil con `save_profile_setting`),
   campo en edición (`FieldEdit`, sobre `LineEdit`),
-  `section_items`, `config_error_summary`, guardado atómico en `config.toml` con
-  `save_setting` (relee, escribe con `config::set_value_in` o `remove_key_in`, y
+  `section_items` (las filas visibles: el nombre, el esfuerzo y el borrado
+  dependen del perfil, y `keep_focus` conserva el foco cuando cambian),
+  `config_error_summary`, guardado atómico en `config.toml` con
+  `save_setting` (relee con `update_config_file`, escribe con `config::set_value_in` o `remove_key_in`, y
   aplica con `App::apply_config`, que comparte con `reload_config` para rehacer
   solo lo que cambió) y navegación por teclado (`settings_input`, que recibe
   también el texto de la tecla y, con un campo en edición, decide mediante
@@ -387,8 +395,9 @@ trayendo la ventana al frente (`raise_window`).
   `branch`, `worktree`, `base` y `prompt_sent`), se agrega su tab en el
   worktree (`Session::add_task_tab`, que asigna `main_tab` también si la
   referencia previa ya no existe) y se guarda en `Launches.pending_first` el
-  comando del agente (`git::agent_command`, con `task_prompt` cuando se pidió
-  enviar prompt; si el agente no está soportado se muestra un toast). Enseguida,
+  comando del agente (`App::task_agent_command`, con `task_prompt` cuando se pidió
+  enviar prompt; si el agente no tiene `[launch]` en su manifest se muestra un
+  toast). Enseguida,
   `start_task_session` llama a `App::ensure_spawned` (`hw-ui/src/panes.rs`) con
   `self.content_rect(self.main_rect())` —donde `Launches::take_first_command`
   (vía `choose_first_command`) consume `pending_first` con prioridad sobre
@@ -417,10 +426,11 @@ trayendo la ventana al frente (`raise_window`).
   120 s). Al
   terminar (`finish_relaunch`), limpia la marca de faltante, conserva estado,
   rama y PR, y si la tarea no tenía tabs abre una con `add_task_tab` y
-  `agent_command` sin prompt; si no pasa a `Task(id)` avisa `"Worktree recreado:
-  <título>"` (o `"No se pudo recrear el worktree: <detalle>"` si falla). En una
-  tarea lanzada sin tabs cuyo worktree existe, `App::open_task_agent` abre la
-  tab principal con `add_task_tab` y `agent_command` sin prompt.
+  `App::task_agent_command` sin prompt; si no pasa a `Task(id)` avisa `"Worktree
+  recreado: <título>"` (o `"No se pudo recrear el worktree: <detalle>"` si falla).
+  En una tarea lanzada sin tabs cuyo worktree existe, `App::open_task_agent`
+  abre la tab principal con `add_task_tab` y `App::task_agent_command` sin
+  prompt.
 
 ### Crear el PR
 
@@ -758,6 +768,9 @@ Prioridad de las señales:
    conversación (sin repetir el mismo id) y `None` cuando recibe `Clear`
    (`SessionEnd`, p. ej. `/exit` o `/clear`). También se olvida si el agente
    sale (`Agent { agent: None }`).
+   Los hooks de Antigravity mandan `conversationId` en todos sus eventos, y
+   `hook_request` lo usa como sesión; si `rootConversationId` es otro, el evento
+   es de un subagente: no cambia la sesión ni marca `idle`.
    `SubagentStart` (`hw hook subagent-start`) y `SubagentStop` (`hw hook subagent-stop`)
    leen `agent_id` del JSON de stdin y envían la petición nueva
    `Request::Subagent { pane, id, active }` (si la app abierta es anterior,
@@ -780,9 +793,16 @@ Prioridad de las señales:
    identificar cuando muere el proceso detectado o cambia el grupo.
    `HEAVYWEIGHT_AGENT=<agente>` (o `VORD_AGENT`) en el entorno fuerza la
    identificación.
-3. **Pantalla**: las últimas N líneas contra los regex del manifest. `blocked`
+3. **Pantalla**: las últimas N líneas con texto (`screen_tail` descarta las
+   vacías del final) contra los regex del manifest. `blocked`
    tiene prioridad y es estricto; `working` lo marcan "esc to interrupt" y
    similares; si no coincide nada, es `idle`.
+
+La pantalla también corrige un `working` reportado por hooks si el manifest lo
+pide, para los agentes que no avisan de todo: `prompts` reconoce un cuadro de
+permiso (`blocked` hasta que desaparece, con `prompt_blocked`) e `interrupted`,
+un turno cancelado con Esc (`idle` hasta el siguiente reporte). Un `blocked` que
+mandó un hook no se toca, y sin esas listas no se lee la pantalla.
 
 La evaluación se dispara como máximo cada 250 ms mientras hay salida, más una
 vez al terminar la ráfaga. Un pane inactivo cuesta cero.
@@ -790,18 +810,79 @@ vez al terminar la ráfaga. Un pane inactivo cuesta cero.
 La UI agrega **listo sin ver**: un agente que pasa de working a idle en un pane
 que no estás mirando queda en verde y suma al badge del Dock hasta que lo ves.
 
-Para las tareas, Claude Code recibe con `--append-system-prompt` las
-instrucciones de cierre (`git::task_instructions`, antes de `agent_args` en
-`git::agent_command`, y también al reanudar en `hw_core::resume::command`).
-Las llamadas desde `hw-ui/src/task_launch.rs` y `hw-ui/src/panes.rs` pasan
-`git::task_allowed_tools(config.tasks.allow_task_commands)`
-(`TASK_ALLOWED_TOOLS`: `Bash(hw task pr:*)`, `done`, `list`, `show` y `wait`,
-sin `new`; `allow_task_commands` es `true` por defecto y se apaga en `[tasks]`),
-y `git::agent_command` y `hw_core::resume::command` agregan esas reglas con
-`git::push_allowed_tools` solo cuando también agregan instrucciones no vacías.
-Van justo antes de `--append-system-prompt` porque `--allowedTools` acepta
-varios valores y, sin una opción detrás, se tragaría el siguiente argumento
-(por ejemplo, el prompt). Al ejecutar `hw task done`, la tarea marca
+Cada agente puede definir cómo lanzarse y reanudarse en la tabla `[launch]` de su
+manifest (`hw_core::launch::LaunchSpec`, en `crates/hw-core/src/launch.rs`, junto
+al mapa `LaunchSpecs`): `command` y `prompt` son obligatorios, y `args`, `allow`,
+`instructions`, `model`, `effort`, `efforts` y `resume` son opcionales (un
+`[launch]` inválido descarta todo el manifest con un `WARN` en el log).
+`LaunchSpec::start_command` recibe un `LaunchArgs` y arma `command`, `args`, `allow`,
+`instructions`, `model`, `effort`, los argumentos extra y `prompt`;
+`LaunchSpec::resume_command` arma `command`, `resume`, `args`, `allow`, `instructions`,
+`model`, `effort` y los argumentos extra. Si el manifest no trae
+`instructions`, al lanzar van al inicio del prompt; `note` se suma a ellas. Los marcadores
+`{instructions}`, `{model}`, `{effort}`, `{prompt}` y `{session}` se sustituyen en su
+lista: los argumentos con instrucciones o prompt van siempre entre comillas
+simples (`git::shell_quote`), los demás solo si lo necesitan y `command` se
+escribe tal cual. `Registry::load` (`crates/hw-term/src/agents.rs`) hace que un manifest
+propio con el mismo `name` que uno incluido y sin `[launch]` herede el del
+incluido; `Registry::launch_specs()` entrega los que lo tienen y
+`App.launch_specs` (`hw-ui/src/lib.rs`) los carga una vez al arrancar (cambiar
+un manifest pide reiniciar la app). De los incluidos, tienen `[launch]`
+`claude.toml`, `antigravity.toml`, `codex.toml`, `opencode.toml` y `pi.toml` (los
+demás abren un shell con `Agente no soportado: <valor>`), y un manifest propio
+con `[launch]` permite usar un agente no incluido.
+
+`Task.profile` guarda el perfil elegido al crear la tarea; `None` significa «el
+del rol en el momento de lanzar», y `missing_profile_notice` avisa si el elegido
+ya no existe. El agente, el modelo, el esfuerzo y los argumentos salen de ese perfil
+(`hw_core::profile::Profile`, en `[profiles.<nombre>]`).
+`Config::task_profile_name` elige el nombre —el pedido, el de `[roles] task` o
+`predeterminado`, el primero que exista— y `Config::profile` arma
+«predeterminado» con `[tasks] agent` y `agent_args` si no está definido.
+`resolve_profile` (`hw-ui/src/task_launch.rs`) separa además el modelo y el
+esfuerzo escritos en los argumentos (`LaunchSpec::split_args`) cuando el perfil
+no los trae; si el texto lleva comillas u otra sintaxis del shell, no lo toca.
+`set_profile_in`, `remove_profile_in` y `rename_profile_in`
+(`crates/hw-core/src/config.rs`) editan esas tablas sin perder el resto del
+archivo.
+
+Codex no tiene integración instalada: sus hooks van en `args` con `-c`, solo en
+los agentes que lanza Heavyweight, y llaman al binario de la app abierta (`{hw}`,
+`hw_binary()` y `hook_binary`). Codex pide revisarlos una vez; Heavyweight no
+usa la opción que se salta esa revisión.
+
+OpenCode recibe un plugin (`assets/integrations/opencode.js`, incluido en el
+binario): `prepare_integration` lo escribe en `paths::integrations_dir()` solo si
+cambió, y `[launch.env]` lo suma a los plugins de la persona con
+`OPENCODE_CONFIG_CONTENT`. El plugin llama a `hw hook` con la sesión, los
+permisos pendientes y los subagentes, y agrega `HEAVYWEIGHT_INSTRUCTIONS` al
+prompt de sistema de la conversación principal. Sin el archivo se omiten esas
+variables y el agente arranca igual, sin instrucciones ni conversación. Pi usa el
+mismo mecanismo con una extensión (`assets/integrations/pi.ts`, con `-e`) y
+recibe las instrucciones con su propia opción. Como no pide permisos, su
+`warning` se ve en `⌘,` al elegirlo.
+
+`[launch.permissions]` es para agentes cuya opción de permisos reemplaza los de
+la persona, como `agy --settings`: `prepare_permissions`
+(`hw-ui/src/task_launch.rs`) lee sus ajustes, `launch::merge_permissions` suma
+las reglas de `hw task` a `permissions.allow` conservando `deny`, `ask` y lo que
+no conoce, y el resultado se escribe en `paths::integrations_dir()` con permisos
+0600, solo si cambió. Si algo falla no se pasa la opción: es preferible que el
+agente pregunte a perder una regla `deny`.
+
+Para las tareas, `App::task_agent_command` (`hw-ui/src/task_launch.rs`) y la
+reanudación en `hw-ui/src/panes.rs` pasan a `LaunchSpec::start_command` y
+`LaunchSpec::resume_command` las instrucciones de cierre
+(`git::task_instructions`) y `config.tasks.allow_task_commands` (`true` por
+defecto, configurable en `[tasks]`). Ambas omiten `allow` e `instructions`
+cuando no hay instrucciones (fuera de una tarea), y omiten `allow` si
+`allow_task_commands` es `false`; `allow` va antes de `instructions` porque
+`--allowedTools` acepta varios valores y, sin una opción detrás, se tragaría el
+siguiente argumento. En
+`assets/manifests/claude.toml`, `instructions` usa `--append-system-prompt` y
+`allow` preautoriza `Bash(hw task pr:*)`, `done`, `list`, `show` y `wait` (sin
+`new`), de modo que Claude Code recibe el mismo comando que antes. Al ejecutar
+`hw task done`, la tarea marca
 `ready = Some(now)` y guarda el resumen en `summary` (hasta
 `MAX_SUMMARY_CHARS`, 2000 caracteres). En `App::agent_changed`
 (`hw-ui/src/panes.rs`), la marca se quita con `Task::clear_ready` solo cuando el
@@ -920,7 +1001,8 @@ persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `prompt_sent`, `finished`, `outcome`, `notes` (`Vec<ReviewNote>`, con
 `#[serde(default, skip_serializing_if = "Vec::is_empty")]`), `ready` (`Option<u64>`),
 `summary` (`Option<String>`), `by_agent` (`bool`, con
-`#[serde(default, skip_serializing_if = "std::ops::Not::not")]`) y `link`
+`#[serde(default, skip_serializing_if = "std::ops::Not::not")]`),
+`conversations` (abajo) y `link`
 (`Option<String>`, todos opcionales con `#[serde(default)]`, de modo que una
 versión anterior sigue leyendo `tasks.json`). Mientras `dashboard`,
 `review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve
@@ -955,13 +1037,38 @@ rail, sin número de tabs ni punto de estado) y, si el activo no tiene tabs,
 botón clicable `nueva terminal` (`Hit::NewTab`) y `quitar proyecto` con los
 atajos resueltos desde `Keymap` (`chord_for` + `Chord::to_symbols`).
 
-`resume` se guarda siempre que el agente reporta un id válido con forma de UUID
-(`hw_core::resume`), aunque `resume_agents` esté apagado, y se borra cuando el
-agente termina (`Agent { agent: None }`) o llega `AgentSession(None)`. Al
-arrancar con `resume_agents = false` se limpian todos los `resume` cargados. Con
-`resume_agents = true`, al lanzar un pane restaurado por primera vez se consume
-su `resume` una sola vez y, si la carpeta existe, se pasa `claude --resume
-<uuid>` en `first_command`.
+`resume` se guarda (`record_resume` en `hw-ui/src/panes.rs`) cuando cualquier
+agente reporta un id válido (`ResumeInfo::new` en `hw_core::resume`: de 8 a 128
+letras, dígitos, `-` o `_`, sin empezar por `-`, porque va en un comando) y
+puede reanudarse (`LaunchSpec::can_resume`), aunque
+`resume_agents` esté apagado, y se borra cuando el agente termina (`Agent {
+agent: None }`) o llega `AgentSession(None)`. Al arrancar con `resume_agents =
+false` se limpian todos los `resume` cargados. Con `resume_agents = true`, al
+lanzar un pane restaurado por primera vez se consume su `resume` una sola vez y,
+si la carpeta existe y el agente tiene `resume` en su `LaunchSpec`, se pasa el
+comando de `LaunchSpec::resume_command` (en Claude Code, `claude --resume
+<uuid>`) en `first_command`.
+
+Las conversaciones de una tarea se guardan además en ella
+(`Task.conversations`: agente, sesión, carpeta, perfil, `started` y
+`last_used`), porque `resume` se pierde al cerrar el pane. `record_resume` llama
+a `Task::record_conversation` cuando llega una sesión de un pane de la tarea, y
+`forget_resume` solo actualiza su fecha: nunca la quita. Una conversación se
+reconoce por agente y sesión, y hay un tope de 50 (`MAX_CONVERSATIONS`): al
+pasarlo sale la que lleva más tiempo sin usarse. No se escribe en cada cambio de
+estado, solo cuando llega una sesión o el agente termina.
+
+La ficha las lista (`draw_task_detail`, `Hit::TaskConversation`) y
+`App::resume_conversation` (`hw-ui/src/conversations.rs`) las retoma: si un pane
+de la tarea ya la tiene, lo enfoca (`conversation_pane`); si no, abre una tab en
+su carpeta con `LaunchSpec::resume_command` como primer comando. Entre el
+lanzamiento y la detección del agente, `Launches::resuming` recuerda qué
+conversación retoma cada pane, también al abrir la app: así un segundo clic no
+la abre dos veces, y al aparecer el agente pasa a `resume` aunque sus hooks no
+avisen hasta el primer mensaje. Si el agente no arranca, no se guarda. El perfil
+sale de `conversation_profile`: el guardado si todavía existe y es del mismo
+agente, si no el de la tarea, y si tampoco, solo el agente. Al abrir la app, los
+panes de una tarea usan la misma regla.
 
 Migración desde Vord (y GerTerm): en el primer arranque, antes de abrir el
 log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o

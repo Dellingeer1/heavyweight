@@ -1,0 +1,20 @@
+name = "pi"
+process = ["pi"]
+args = ["@earendil-works/pi-coding-agent", "pi-coding-agent"]
+working = ['(?i)esc(ape)? to (interrupt|cancel)', '(?i)working\.\.\.']
+blocked = []
+
+[launch]
+command = "pi"
+integration = "pi.ts"
+args = ["-e", "{integration}"]
+instructions = ["--append-system-prompt", "{instructions}"]
+model = ["--model", "{model}"]
+effort = ["--thinking", "{effort}"]
+efforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+warning = "Pi no pide permiso para ejecutar comandos ni editar archivos"
+prompt = ["{prompt}"]
+resume = ["--session", "{session}"]
+
+[launch.env]
+HEAVYWEIGHT_BIN = "{hw}"

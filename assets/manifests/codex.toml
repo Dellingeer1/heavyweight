@@ -11,4 +11,24 @@ blocked = [
   '(?i)allow command\?',
   '(?i)yes, proceed',
   '(?i)approve this',
+  '(?i)trust this folder\?',
+  '(?i)hooks need review',
 ]
+prompts = ['(?s)Would you like to (run|make|grant).*\n\s*(›\s*)?1\. Yes']
+interrupted = ['Conversation interrupted[^\n]*\n\s*\n\s*›[^\n]*\n(\s*\n)*[^\n›]* · ']
+
+[launch]
+command = "codex"
+args = [
+  "--no-daemon",
+  "-c", 'hooks.SessionStart=[{hooks=[{type="command",command="{hw} hook start --agent codex"}]}]',
+  "-c", 'hooks.UserPromptSubmit=[{hooks=[{type="command",command="{hw} hook prompt --agent codex"}]}]',
+  "-c", 'hooks.Stop=[{hooks=[{type="command",command="{hw} hook stop --agent codex"}]}]',
+]
+instructions = ["-c", "developer_instructions={instructions}"]
+model = ["--model", "{model}"]
+effort = ["-c", "model_reasoning_effort={effort}"]
+efforts = ["minimal", "low", "medium", "high", "xhigh"]
+note = "Los comandos hw task hablan con Heavyweight por un socket que tu sandbox bloquea: ejecútalos pidiendo permiso para correr fuera del sandbox, cada uno en su propia llamada."
+prompt = ["{prompt}"]
+resume = ["resume", "{session}"]

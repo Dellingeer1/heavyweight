@@ -6,9 +6,11 @@ use crate::agent::AgentStatus;
 use crate::model::{Tab, TabId, WorkspaceId};
 use crate::note::{MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NoteSide, ReviewNote};
 use crate::pr::PrNeed;
+use crate::resume::ResumeInfo;
 
 pub const DEFAULT_BASE: &str = "origin/main";
 pub const MAX_SUMMARY_CHARS: usize = 2000;
+pub const MAX_CONVERSATIONS: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -35,6 +37,19 @@ pub enum TaskOutcome {
 pub struct PrInfo {
     pub number: u64,
     pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conversation {
+    pub agent: String,
+    pub session: String,
+    pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub started: u64,
+    #[serde(default)]
+    pub last_used: u64,
 }
 
 fn default_base() -> String {
@@ -88,6 +103,10 @@ pub struct Task {
     pub by_agent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversations: Vec<Conversation>,
 }
 
 impl Task {
@@ -114,6 +133,8 @@ impl Task {
             summary: None,
             by_agent: false,
             link: None,
+            profile: None,
+            conversations: Vec::new(),
         }
     }
 
@@ -216,6 +237,56 @@ impl Task {
 
     pub fn clear_ready(&mut self) -> bool {
         self.ready.take().is_some()
+    }
+
+    pub fn record_conversation(&mut self, info: &ResumeInfo, profile: Option<String>, now: u64) {
+        if let Some(conv) = self
+            .conversations
+            .iter_mut()
+            .find(|c| c.agent == info.agent && c.session == info.session)
+        {
+            conv.cwd = info.cwd.clone();
+            conv.last_used = now;
+            if conv.profile.is_none() {
+                conv.profile = profile;
+            }
+            return;
+        }
+        self.conversations.push(Conversation {
+            agent: info.agent.clone(),
+            session: info.session.clone(),
+            cwd: info.cwd.clone(),
+            profile,
+            started: now,
+            last_used: now,
+        });
+        while self.conversations.len() > MAX_CONVERSATIONS {
+            let Some((oldest, _)) = self.conversations[..self.conversations.len() - 1]
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, c)| c.last_used)
+            else {
+                break;
+            };
+            self.conversations.remove(oldest);
+        }
+    }
+
+    pub fn touch_conversation(&mut self, agent: &str, session: &str, now: u64) {
+        if let Some(conv) = self
+            .conversations
+            .iter_mut()
+            .find(|c| c.agent == agent && c.session == session)
+        {
+            conv.last_used = now;
+        }
+    }
+
+    pub fn recent_conversations(&self) -> Vec<&Conversation> {
+        let mut indexed: Vec<(usize, &Conversation)> =
+            self.conversations.iter().enumerate().collect();
+        indexed.sort_by_key(|(i, c)| std::cmp::Reverse((c.last_used, *i)));
+        indexed.into_iter().map(|(_, c)| c).collect()
     }
 }
 
@@ -953,6 +1024,157 @@ mod tests {
         let json = serde_json::to_string(&t).unwrap();
         assert!(json.contains(r#""by_agent":true"#));
         assert!(json.contains(r#""link":"https://example.invalid/issues/9""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+    }
+
+    #[test]
+    fn tarea_sin_profile_se_lee_y_no_escribe_la_clave() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.profile, None);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("profile"));
+
+        let mut t = old;
+        t.profile = Some("rapido".into());
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""profile":"rapido""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+    }
+
+    fn make_resume(agent: &str, session: &str, cwd: &str) -> ResumeInfo {
+        ResumeInfo {
+            agent: agent.into(),
+            session: session.into(),
+            cwd: PathBuf::from(cwd),
+        }
+    }
+
+    #[test]
+    fn record_conversation_agrega_y_actualiza_sin_duplicar() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        let s1 = "550e8400-e29b-41d4-a716-446655440001";
+
+        t.record_conversation(
+            &make_resume("claude", s1, "/tmp/a"),
+            Some("rapido".into()),
+            100,
+        );
+        assert_eq!(t.conversations.len(), 1);
+        assert_eq!(
+            t.conversations[0],
+            Conversation {
+                agent: "claude".into(),
+                session: s1.into(),
+                cwd: PathBuf::from("/tmp/a"),
+                profile: Some("rapido".into()),
+                started: 100,
+                last_used: 100,
+            }
+        );
+
+        t.record_conversation(&make_resume("claude", s1, "/tmp/b"), None, 200);
+        assert_eq!(t.conversations.len(), 1);
+        assert_eq!(t.conversations[0].cwd, PathBuf::from("/tmp/b"));
+        assert_eq!(t.conversations[0].started, 100);
+        assert_eq!(t.conversations[0].last_used, 200);
+        assert_eq!(t.conversations[0].profile.as_deref(), Some("rapido"));
+
+        t.record_conversation(
+            &make_resume("claude", s1, "/tmp/c"),
+            Some("lento".into()),
+            300,
+        );
+        assert_eq!(t.conversations.len(), 1);
+        assert_eq!(t.conversations[0].cwd, PathBuf::from("/tmp/c"));
+        assert_eq!(t.conversations[0].started, 100);
+        assert_eq!(t.conversations[0].last_used, 300);
+        assert_eq!(t.conversations[0].profile.as_deref(), Some("rapido"));
+    }
+
+    #[test]
+    fn record_conversation_distingue_mismo_id_en_otro_agente() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        let s1 = "550e8400-e29b-41d4-a716-446655440001";
+
+        t.record_conversation(&make_resume("claude", s1, "/tmp/a"), None, 100);
+        t.record_conversation(&make_resume("codex", s1, "/tmp/a"), None, 150);
+
+        assert_eq!(t.conversations.len(), 2);
+        assert_eq!(t.conversations[0].agent, "claude");
+        assert_eq!(t.conversations[1].agent, "codex");
+    }
+
+    #[test]
+    fn record_conversation_respeta_tope_de_cincuenta_y_conserva_la_nueva() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        for i in 0..MAX_CONVERSATIONS {
+            let sid = format!("550e8400-e29b-41d4-a716-44665544{:04x}", i);
+            let ts = if i == 7 { 5 } else { 100 + i as u64 };
+            t.record_conversation(&make_resume("claude", &sid, "/tmp/a"), None, ts);
+        }
+        assert_eq!(t.conversations.len(), MAX_CONVERSATIONS);
+
+        let nueva = "550e8400-e29b-41d4-a716-44665544ffff";
+        t.record_conversation(&make_resume("claude", nueva, "/tmp/a"), None, 1);
+
+        assert_eq!(t.conversations.len(), MAX_CONVERSATIONS);
+        let eliminada = format!("550e8400-e29b-41d4-a716-44665544{:04x}", 7);
+        assert!(!t.conversations.iter().any(|c| c.session == eliminada));
+        assert!(t.conversations.iter().any(|c| c.session == nueva));
+    }
+
+    #[test]
+    fn recent_conversations_ordena_por_ultimo_uso_y_desempata_por_orden_inverso() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        let s1 = "550e8400-e29b-41d4-a716-446655440001";
+        let s2 = "550e8400-e29b-41d4-a716-446655440002";
+        let s3 = "550e8400-e29b-41d4-a716-446655440003";
+        let s4 = "550e8400-e29b-41d4-a716-446655440004";
+
+        t.record_conversation(&make_resume("claude", s1, "/tmp/a"), None, 100);
+        t.record_conversation(&make_resume("claude", s2, "/tmp/a"), None, 200);
+        t.record_conversation(&make_resume("claude", s3, "/tmp/a"), None, 200);
+        t.record_conversation(&make_resume("claude", s4, "/tmp/a"), None, 50);
+
+        let orden: Vec<&str> = t
+            .recent_conversations()
+            .into_iter()
+            .map(|c| c.session.as_str())
+            .collect();
+        assert_eq!(orden, vec![s3, s2, s1, s4]);
+
+        t.touch_conversation("claude", s4, 500);
+        t.touch_conversation("claude", "inexistente", 999);
+        let orden: Vec<&str> = t
+            .recent_conversations()
+            .into_iter()
+            .map(|c| c.session.as_str())
+            .collect();
+        assert_eq!(orden, vec![s4, s3, s2, s1]);
+        assert_eq!(t.conversations[3].started, 50);
+        assert_eq!(t.conversations[3].last_used, 500);
+    }
+
+    #[test]
+    fn tarea_sin_conversations_se_lee_vacia_y_no_escribe_la_clave() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert!(old.conversations.is_empty());
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("conversations"));
+
+        let mut t = old;
+        let s1 = "550e8400-e29b-41d4-a716-446655440001";
+        let s2 = "550e8400-e29b-41d4-a716-446655440002";
+        t.record_conversation(
+            &make_resume("claude", s1, "/tmp/a"),
+            Some("predeterminado".into()),
+            100,
+        );
+        t.record_conversation(&make_resume("codex", s2, "/tmp/b"), None, 200);
+
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""conversations""#));
+        assert!(json.contains(r#""profile":"predeterminado""#));
         assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
     }
 }

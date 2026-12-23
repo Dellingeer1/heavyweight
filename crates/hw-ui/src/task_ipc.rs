@@ -1,3 +1,4 @@
+use hw_core::config::Config;
 use hw_core::ipc::{Response, TaskEntry};
 use hw_core::task::{agent_task_count, valid_link};
 use hw_core::{AgentStatus, PaneId, Task, TaskId, TaskOutcome, TaskStatus, Workspace};
@@ -53,6 +54,19 @@ pub(crate) fn task_state(
             TaskStatus::Pending | TaskStatus::Closed => unreachable!(),
         },
         Some(AgentStatus::Blocked | AgentStatus::Working) => unreachable!(),
+    }
+}
+
+fn validate_profile(cfg: &Config, raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let name = raw.trim();
+    if cfg.profile(name).is_some() {
+        Ok(Some(name.to_string()))
+    } else {
+        let available = cfg.profile_names().join(", ");
+        Err(format!("no existe el perfil «{name}»; hay: {available}"))
     }
 }
 
@@ -117,6 +131,7 @@ impl App {
             summary: task.summary.clone(),
             link: task.link.clone(),
             by_agent: task.by_agent,
+            profile: task.profile.clone(),
         }
     }
 
@@ -143,6 +158,7 @@ impl App {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn task_new(
         &mut self,
         pane: PaneId,
@@ -151,6 +167,7 @@ impl App {
         launch: bool,
         worktree: Option<bool>,
         link: Option<String>,
+        profile: Option<String>,
     ) -> Response {
         let Some(loc) = self.session.locate(pane) else {
             return Response::error("pane inexistente");
@@ -183,6 +200,11 @@ impl App {
             None => None,
         };
 
+        let profile = match validate_profile(&self.config, profile) {
+            Ok(profile) => profile,
+            Err(msg) => return Response::error(msg),
+        };
+
         if launch {
             let open = open_agent_tasks(
                 self.session.workspaces.iter().flat_map(|w| w.tasks.iter()),
@@ -202,6 +224,7 @@ impl App {
         if let Some(task) = self.session.task_mut(id) {
             task.by_agent = true;
             task.link = link;
+            task.profile = profile;
             task.use_worktree = worktree.unwrap_or(self.config.tasks.worktree);
         }
 
@@ -546,5 +569,30 @@ mod tests {
             matches!(id, TaskId(1) | TaskId(3) | TaskId(5) | TaskId(6))
         });
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn validate_profile_acepta_existentes_recorta_y_lista_disponibles() {
+        let cfg = Config::parse(
+            r#"
+[profiles.rapido]
+agent = "codex"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(validate_profile(&cfg, None), Ok(None));
+        assert_eq!(
+            validate_profile(&cfg, Some("  rapido  ".into())),
+            Ok(Some("rapido".into()))
+        );
+        assert_eq!(
+            validate_profile(&cfg, Some("predeterminado".into())),
+            Ok(Some("predeterminado".into()))
+        );
+        assert_eq!(
+            validate_profile(&cfg, Some("  inexistente ".into())),
+            Err("no existe el perfil «inexistente»; hay: predeterminado, rapido".into())
+        );
     }
 }

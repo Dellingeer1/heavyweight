@@ -91,8 +91,9 @@ hw integration install agy         # agrega hooks a ~/.gemini/config/hooks.json 
 hw integration uninstall agy       # los quita y deja intacto lo demás
 ```
 
-Con los hooks, el estado working, blocked o idle es exacto y los de Claude también
-permiten reanudar chats (`resume_agents`) y contar subagentes activos mediante
+Con los hooks, el estado working, blocked o idle es exacto y Heavyweight sabe qué
+conversación tiene abierta cada agente, para reanudarla (`resume_agents`). Los de
+Claude también permiten contar subagentes activos mediante
 `SubagentStart` y `SubagentStop` (la barra lateral muestra
 `working · 3s · 2 subagentes` y la lista `trabajando · 2 subagentes`; si `Stop`
 llega con `background_tasks` que incluya subagentes `running`, sigue como
@@ -429,10 +430,15 @@ terminada`. No se guarda en disco en qué modo estaba la lista.
   editable también en `⌘,`). Apagado, la tarea trabaja en la carpeta del
   proyecto sin crear worktree ni rama; la elección se guarda en la tarea y no se
   puede cambiar después.
+- **Perfil**: aparece cuando hay más de un
+  [perfil de agente](#perfiles-de-agentes). Empieza en el de `[roles] task`; las
+  flechas `‹` y `›` (o `←`/`→`, `Espacio` y `↩` con foco) lo cambian. Si eliges
+  otro, la tarea lo guarda y lo usa al lanzar, relanzar, abrir otro agente y
+  reanudar, y la ficha lo muestra.
 - **Lanzar ahora**: apagado por defecto. Encendido, la tarea se lanza al crearla.
 
-`Tab` y `⇧Tab` cambian de campo (título, descripción, Crear worktree, Lanzar
-ahora, Crear y Cancelar). En los interruptores, `Espacio` o `↩` los alternan;
+`Tab` y `⇧Tab` cambian de campo (título, descripción, Crear worktree, Perfil,
+Lanzar ahora, Crear y Cancelar). En los interruptores, `Espacio` o `↩` los alternan;
 en el título o la descripción, `↩` crea la tarea; en Crear o Cancelar, `↩` o
 `Espacio` activan el botón. `⌘↩` crea desde cualquier campo y `Esc` cancela.
 Una tarea sin lanzar queda pendiente: no crea worktree ni procesos.
@@ -457,10 +463,11 @@ Si la tarea no usa worktree, se omiten los pasos 1 y 2: no ejecuta `git` ni crea
 rama, funciona aunque el proyecto no sea un repo y abre el agente directo en la
 carpeta del proyecto (con la rama que esté puesta).
 
-Con `agent` distinto de `claude`, la terminal principal es un shell normal y
-avisa `Agente no soportado: <valor>`. En una tarea pendiente, `a` lanza la tarea
-sin prompt; en una tarea lanzada sin tabs, `a` abre el agente en la carpeta de
-la tarea sin prompt.
+Si el [perfil](#perfiles-de-agentes) de la tarea apunta a un agente que
+Heavyweight no sabe lanzar (los que sí están en
+[Agentes para las tareas](#agentes-para-las-tareas)), la terminal principal es un shell normal y avisa `Agente no soportado:
+<valor>`. En una tarea pendiente, `a` lanza la tarea sin prompt; en una tarea
+lanzada sin tabs, `a` abre el agente en la carpeta de la tarea sin prompt.
 
 ### Ver los cambios y comentar
 
@@ -540,10 +547,11 @@ tiene un PR abierto):
 
 ### Cuando el agente termina
 
-Al lanzar, relanzar o reanudar una tarea con Claude Code, Heavyweight le pasa
-instrucciones (`--append-system-prompt`, antes de `agent_args`; si ya usas esa
-opción en `agent_args`, gana la tuya) para que, al terminar y verificar su
-trabajo:
+Al lanzar o relanzar una tarea, Heavyweight le pasa instrucciones al agente para
+que, al terminar y verificar su trabajo, haga lo de abajo. Claude Code las recibe
+con `--append-system-prompt`, también al reanudar (si ya usas esa opción en los
+argumentos del perfil, gana la tuya). Antigravity CLI no tiene una opción para
+eso: van al inicio del prompt, así que no las recibe si lanzas sin prompt.
 
 1. Commitee todo sin dejar cambios sueltos.
 2. Si la tarea tiene rama propia, ejecute `hw task pr` para subir la rama y
@@ -562,23 +570,40 @@ vuelve a trabajar por un mensaje nuevo (incluidos los comentarios enviados desde
 el visor) o al terminar la tarea; responder un permiso en el mismo turno no la
 quita. El resumen se conserva siempre.
 
-Heavyweight preautoriza con `--allowedTools` los comandos `hw task pr`, `done`,
-`list`, `show` y `wait` solo en los agentes que lanza o reanuda dentro de una
-tarea (sin tocar `~/.claude/settings.json`); `hw task new` sigue pidiendo
-permiso porque delega trabajo en otros agentes. Si prefieres que también pida
+Heavyweight preautoriza los comandos `hw task pr`, `done`, `list`, `show` y
+`wait` solo en los agentes que lanza o reanuda dentro de una tarea, sin tocar los
+ajustes de ninguno; `hw task new` sigue pidiendo permiso porque delega trabajo en
+otros agentes. Si prefieres que también pida
 permiso para esos comandos, pon `[tasks] allow_task_commands = false`. Aprobar
 el PR, quitar el borrador y mergear siguen siendo acciones tuyas (desde la app
 con `M` o en GitHub).
+
+### Conversaciones
+
+La ficha de la tarea (`⌘I`) lista las conversaciones que tuvieron sus agentes,
+de la más reciente a la más antigua, con el agente, el perfil y cuánto hace que
+se usaron. Siguen ahí aunque cierres la tab o el agente termine.
+
+Un clic retoma la conversación en una tab nueva de la tarea, en su misma carpeta
+y con el perfil con que se usó. Si ya está abierta (`abierta`), te lleva a su
+tab. Se ven las 5 más recientes y se guardan hasta 50 por tarea; en una tarea
+terminada quedan solo como registro.
+
+Hacen falta los hooks del agente, que son los que dicen qué conversación tiene
+abierta (`hw integration install claude|agy`). `Iniciar agente` sigue empezando
+una conversación nueva.
 
 ### Delegar en otros agentes
 
 Un agente puede crear y seguir tareas desde su terminal en el proyecto de su
 pane (`--pane` es opcional dentro de Heavyweight):
 
-- `hw task new --title T [--description D | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL]`:
+- `hw task new --title T [--description D | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE]`:
   crea la tarea; con `--launch`, arranca de inmediato su agente usando la
   descripción como prompt aunque nadie esté mirando esa tarea. `--link` guarda
-  un enlace `http://` o `https://` a un ticket externo (sin sincronizar estados).
+  un enlace `http://` o `https://` a un ticket externo (sin sincronizar estados)
+  y `--profile` elige el [perfil de agente](#perfiles-de-agentes) (si no existe,
+  falla sin crear nada y lista los que hay).
 - `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
   `wait` espera sin polling hasta que la tarea queda para revisar, necesita
   input, pasa a reposo tras haber trabajado o termina (código `3` si vence el
@@ -641,6 +666,8 @@ agente a crear y lanzar otros agentes por su cuenta.
 
 - Cada worktree es una copia del árbol de trabajo (en proyectos Rust, también su
   `target/`): termina las tareas acabadas para liberar disco.
+- Cada tarea recuerda sus conversaciones: ver
+  [Conversaciones](#conversaciones).
 - Las tareas se guardan en `~/.config/heavyweight/tasks.json`. Si ese archivo no se
   puede leer, se renombra a `tasks.json.bad` y la app arranca sin tareas.
 - Si la carpeta de un worktree ya no existe, la fila queda marcada como
@@ -661,7 +688,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 
 | Sección | Opciones |
 |---|---|
-| **Agentes** | Agente por defecto (`[tasks] agent`), Reanudar chats de Claude (`resume_agents`), Argumentos del agente (`[tasks] agent_args`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
+| **Agentes** | Perfil de las tareas (`[roles] task`), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
@@ -685,7 +712,7 @@ Con el teclado, `⌘↑`/`⌘↓` cambian de sección. En las demás secciones, 
   cambiar. `←`/`→` cambian al valor anterior o siguiente sin abrirla. Si el
   valor escrito en el archivo no está en la lista, se agrega al principio
   («Agente por defecto» lista los agentes que Heavyweight conoce, con `claude`
-  primero —solo Claude recibe la tarea; los demás abren un shell por ahora—, y
+  primero; los que Heavyweight no sabe lanzar en una tarea abren un shell—, y
   «Fuente de la terminal», las fuentes monoespaciadas instaladas).
 - **Límite**: un interruptor que al encenderlo muestra un número (empieza en
   `5`, de `0` a `99`) y al apagarlo quita la clave. `Espacio` o `↩` lo alternan;
@@ -719,12 +746,14 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
   (`⌘W`), un tab (la `×` de la pestaña) o un proyecto (`⌘⇧W`) pide repetir la acción.
 - `confirm_quit = true`: al intentar salir (`⌘Q`, menú o botón de cierre), pide
   confirmación si hay agentes de IA abiertos o algún proceso ejecutándose en primer plano.
-- `resume_agents = false`: al abrir, reanuda los chats de Claude Code que
-  estaban abiertos en cada pane restaurado (`claude --resume <id>` cuando el
-  pane se muestra por primera vez, y al salir de Claude deja un shell de login).
-  Solo funciona con Claude Code y requiere sus hooks (`hw integration install claude`);
-  corta cualquier tarea en curso (al reanudar se ve la conversación) y no
-  conserva los flags con que se lanzó Claude ni restaura otros procesos.
+- `resume_agents = false`: al abrir, reanuda los chats que estaban abiertos en
+  cada pane restaurado (por ejemplo `claude --resume <id>`, cuando el pane se
+  muestra por primera vez, y al salir del agente deja un shell de login).
+  Funciona con los [agentes para las tareas](#agentes-para-las-tareas) y requiere
+  sus hooks (`hw integration install claude|agy`); corta cualquier tarea en curso
+  (al reanudar se ve la conversación) y no conserva los flags con que se lanzó el
+  agente, salvo los del perfil en los panes de una tarea, ni restaura otros
+  procesos.
 - `animations = true`, `notify_sound = true`, `notify_bounce = true`.
 - `check_updates = true`: buscar actualizaciones al abrir y una vez al día.
 
@@ -735,10 +764,14 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
 - `[tasks]`: worktrees y agente de las tareas (ver [Tareas](#tareas)).
   - `worktree = true`: valor inicial del interruptor «Crear worktree» al crear
     una tarea (también editable desde `⌘,` como «Worktree en tareas nuevas»).
-  - `agent = "claude"`: agente de la terminal principal de cada tarea. Solo
-    `claude` está soportado; con otro valor la terminal es un shell normal y se avisa.
-  - `agent_args = "--model opus"`: flags que se agregan tal cual al comando
-    `claude`, sin escapar.
+  - `agent = "claude"`: agente del perfil «predeterminado», que usa la terminal
+    principal de cada tarea si no eliges otro (ver
+    [Perfiles de agentes](#perfiles-de-agentes)). Vale cualquiera de los
+    [agentes para las tareas](#agentes-para-las-tareas) o uno propio con tabla
+    `[launch]` en su manifest. Con otro valor la terminal es un shell normal y se
+    avisa.
+  - `agent_args = "--model opus"`: flags del perfil «predeterminado», que se
+    agregan tal cual al comando del agente, sin escapar.
   - `worktrees_dir = "~/heavyweight-worktrees"`: carpeta de los worktrees, que
     quedan en `<worktrees_dir>/<proyecto>/<nombre>`. `~` se expande.
   - `base = "origin/main"`: rama base del worktree; si tiene la forma
@@ -750,10 +783,58 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
     escrito en `config.toml` se respeta; también editable desde `⌘,` como
     «Limitar tareas lanzadas por agentes» (al encenderlo empieza en `5`, de
     `0` a `99`, y al apagarlo quita la clave).
-  - `allow_task_commands = true`: preautoriza con `--allowedTools` en Claude
-    Code `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
+  - `allow_task_commands = true`: preautoriza `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
     reanudar una tarea (`hw task new` sigue pidiendo permiso; también editable
     desde `⌘,` como «Comandos hw task sin permiso»).
+
+### Perfiles de agentes
+
+Un perfil es un nombre con un agente, su modelo, su esfuerzo y argumentos
+extra. Se crean, cambian y borran en `⌘,` → **Agentes**, y las tareas se lanzan
+con el de `[roles] task`:
+
+```toml
+[profiles.rapido]
+agent = "claude"
+model = "haiku"
+effort = "low"
+args = ""
+
+[roles]
+task = "rapido"
+```
+
+- Sin `[roles] task`, o si nombra un perfil que no existe, se usa
+  «predeterminado», que sale de `[tasks] agent` y `[tasks] agent_args`: un
+  `config.toml` anterior sigue lanzando el mismo comando. Definir
+  `[profiles.predeterminado]` lo reemplaza.
+- Una tarea puede usar otro perfil: se elige al crearla, en el modal o con
+  `hw task new --profile NOMBRE`. Si lo renombras o lo borras en `⌘,`, la tarea
+  se actualiza; si lo borras del archivo, avisa y usa el de `[roles] task`.
+- `model` y `effort` se escriben como los nombra cada agente y se pasan con la
+  opción que indica su manifest (en Claude Code, `--model` y `--effort`). Vacíos
+  no agregan nada y el agente usa los suyos. `args` se agrega tal cual, después.
+- Al reanudar un pane de una tarea se repiten el modelo, el esfuerzo y los
+  argumentos de su perfil, si el agente es el mismo.
+- El nombre admite hasta 32 caracteres; con espacios o acentos va entre
+  comillas: `[profiles."Revisión rápida"]`.
+
+### Agentes para las tareas
+
+| Agente | En el perfil | Qué necesita | Al usarlo |
+|---|---|---|---|
+| Claude Code | `claude` | `hw integration install claude` | Los comandos `hw task` van preautorizados con `--allowedTools` |
+| Antigravity CLI | `antigravity` | `hw integration install agy` | Los comandos `hw task` van preautorizados. Al reanudar no repite las instrucciones, que ya están en la conversación. Pregunta si confías en cada carpeta nueva, también en cada worktree |
+| Codex | `codex` | Una versión reciente (probado con 0.178; la 0.44 ignora las instrucciones y los hooks) | La primera vez pide revisar los hooks de Heavyweight («Hooks need review») y confiar en la carpeta. Pide permiso para los comandos `hw task`, porque su sandbox los bloquea |
+| OpenCode | `opencode` | Nada más (probado con 1.19.6) | Un plugin de Heavyweight, solo en esa sesión, le da las instrucciones y avisa su estado. No tiene opción de esfuerzo y los permisos son los de tu configuración |
+| Pi | `pi` | Iniciar sesión con `/login` (probado con 1.10.0) | **No pide permiso** antes de ejecutar comandos ni de editar archivos: la configuración lo avisa al elegirlo |
+
+Heavyweight no cambia los ajustes de ninguno al lanzarlo. La opción de permisos
+de Antigravity (`--settings`) reemplaza los tuyos en esa sesión, así que
+Heavyweight copia los de `~/.gemini/antigravity-cli/settings.json` (también
+`deny` y `ask`), suma los de `hw task` y los guarda en
+`~/.config/heavyweight/integrations/antigravity-permisos.json`. Si no puede
+leerlos, no pasa nada y Antigravity pregunta.
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
@@ -762,7 +843,52 @@ atajos de Heavyweight (`go_back` y `go_forward`), ya no llegan al programa; para
 devolverlas pon `"cmd+left" = "none"` y `"cmd+right" = "none"` en `[keys]`.
 
 Los manifests propios de agentes van en `~/.config/heavyweight/agents/<agente>.toml`
-y tienen prioridad sobre los incluidos.
+y tienen prioridad sobre los incluidos; si editas o agregas uno, hace falta
+reiniciar Heavyweight. Un manifest propio con tabla `[launch]` permite usar en
+`[tasks] agent` un agente que Heavyweight no incluye (si comparte `name` con un
+manifest incluido y omite `[launch]`, hereda el `[launch]` del incluido):
+
+```toml
+name = "mi-agente"
+process = ["mi-agente"]
+
+[launch]
+command = "mi-agente"
+prompt = ["{prompt}"]
+resume = ["--resume", "{session}"]
+```
+
+En `[launch]`, `command` y `prompt` son obligatorios; el resto es opcional:
+
+- `args`: argumentos que van siempre. `{hw}` es la ruta de Heavyweight, para
+  definir hooks que llamen a `hw hook`.
+- `allow`: argumentos que autorizan `hw task pr`, `done`, `list`, `show` y
+  `wait`.
+- `instructions`: cómo recibe las instrucciones para `hw task pr` y
+  `hw task done`, con `{instructions}`. Sin ella van al inicio del prompt.
+- `model` y `effort`: cómo recibe el modelo y el esfuerzo del perfil, con
+  `{model}` y `{effort}`. `efforts` lista los esfuerzos que acepta.
+- `resume`: cómo se retoma una conversación, con `{session}`. Sin ella no se
+  reanuda.
+- `note`: un aviso propio del agente que se suma a las instrucciones.
+- `warning`: un aviso para ti, que se ve en `⌘,` al elegir el agente en un
+  perfil.
+- `[launch.env]`: variables de entorno, con `{instructions}` y `{hw}`. Si falta
+  el valor de un marcador, la variable no se pone.
+- `integration`: un plugin que Heavyweight trae dentro y escribe en
+  `~/.config/heavyweight/integrations/` al lanzar; su ruta es `{integration}` en
+  `args` y en `[launch.env]`.
+- `[launch.permissions]`: para agentes cuya opción de permisos reemplaza los de
+  la persona. `file` es el JSON con sus ajustes, `allow` las reglas que se suman
+  a `permissions.allow` y `args` cómo se pasa el archivo combinado, con
+  `{permissions}`.
+
+Fuera de `[launch]`, `working` y `blocked` reconocen el estado en la pantalla
+cuando no hay hooks. Con hooks, `prompts` reconoce un cuadro que espera una
+respuesta (pasa a blocked) e `interrupted` un turno cancelado (pasa a idle), para
+los agentes que no avisan de eso.
+
+Un `[launch]` inválido descarta el manifest con un `WARN` en el log.
 
 ## CLI e IPC
 
@@ -783,7 +909,7 @@ hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
 hw task done --summary "Arreglé el foco y pasaron los tests"                # marca la tarea «para revisar» (deduce la tarea del pane, o --pane N)
-hw task new --title "…" [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--pane N] [--json]
+hw task new --title "…" [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]
                                           # crea una tarea en el proyecto del pane (con --launch arranca el agente)
 hw task list [--all] [--pane N] [--json]  # lista tareas abiertas del proyecto (o todas con --all o sin pane)
 hw task show ID [--json]                  # muestra la ficha completa de una tarea

@@ -2,8 +2,8 @@ use std::borrow::Cow;
 
 use hw_core::theme::{Color, Theme};
 use hw_core::{
-    AgentStatus, PaneId, PrChecks, PrNeed, PrPhase, PrStatus, Rect, Task, TaskId, TaskOutcome,
-    TaskStatus,
+    AgentStatus, Conversation, DEFAULT_PROFILE, PaneId, PrChecks, PrNeed, PrPhase, PrStatus, Rect,
+    Task, TaskId, TaskOutcome, TaskStatus,
 };
 use hw_render::{FontStyle, Layer};
 
@@ -36,6 +36,11 @@ const BY_AGENT_DETAIL_LABEL: &str = "creada por un agente";
 const DISCARDED_LABEL: &str = "descartada";
 const READY_LABEL: &str = "para revisar";
 const SUMMARY_LABEL: &str = "Resumen del agente";
+const CONVERSATIONS_LABEL: &str = "Conversaciones";
+const CONVERSATION_OPEN_LABEL: &str = "abierta";
+const CONVERSATION_OPEN_TIP: &str = "Ir a la tab donde está abierta";
+const CONVERSATION_RESUME_TIP: &str = "Retomar en una tab nueva";
+const MAX_CONVERSATION_ROWS: usize = 5;
 const EMPTY_LIST_TEXT: &str = "Sin tareas. Pulsa n para crear una.";
 const EMPTY_DASHBOARD_TEXT: &str = "Sin tareas en ningún proyecto. Pulsa n para crear una.";
 const PENDING_DELETE_LABEL: &str = "⌫ otra vez para borrar";
@@ -282,6 +287,12 @@ fn detail_meta(
         .map(|p| pr_column(p.number, pr_status, theme).0);
     let age = task.is_closed().then(|| task_age(task, now));
     let origin = task.by_agent.then(|| BY_AGENT_DETAIL_LABEL.to_string());
+    let profile = task
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("Perfil {name}"));
     let parts: Vec<String> = task_place(task)
         .map(str::to_string)
         .into_iter()
@@ -289,6 +300,7 @@ fn detail_meta(
         .chain(pr)
         .chain(age)
         .chain(origin)
+        .chain(profile)
         .collect();
     (!parts.is_empty()).then(|| parts.join("  ·  "))
 }
@@ -542,6 +554,41 @@ fn split_lines(desc: usize, summary: usize, capacity: usize) -> (usize, usize) {
     let shown_summary = summary.min((capacity / 2).max(capacity.saturating_sub(desc)));
     let shown_desc = desc.min(capacity - shown_summary);
     (shown_desc, shown_summary)
+}
+
+fn conversation_label(conv: &Conversation) -> String {
+    let agent = hw_core::agent::display_name(&conv.agent);
+    match conv
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(profile) if profile == DEFAULT_PROFILE => format!("{agent} · Predeterminado"),
+        Some(profile) => format!("{agent} · {profile}"),
+        None => agent,
+    }
+}
+
+fn older_label(n: usize) -> String {
+    if n == 1 {
+        "y 1 más antigua".into()
+    } else {
+        format!("y {n} más antiguas")
+    }
+}
+
+fn conversation_rows(total: usize, room_rows: usize) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    room_rows.clamp(1, total.min(MAX_CONVERSATION_ROWS))
+}
+
+struct DetailConversation {
+    label: String,
+    right: String,
+    open: bool,
 }
 
 fn dashboard_summary(
@@ -1131,12 +1178,31 @@ impl App {
             ready,
             subagents,
             meta,
+            conversations,
             buttons,
         )) = self
             .session
             .active_workspace()
             .and_then(|ws| ws.tasks.iter().find(|task| task.id == id))
             .map(|task| {
+                let conversations = task
+                    .recent_conversations()
+                    .into_iter()
+                    .map(|conv| {
+                        let open = self
+                            .conversation_pane(task, &conv.agent, &conv.session)
+                            .is_some();
+                        DetailConversation {
+                            label: conversation_label(conv),
+                            right: if open {
+                                CONVERSATION_OPEN_LABEL.into()
+                            } else {
+                                format_age(conv.last_used, now)
+                            },
+                            open,
+                        }
+                    })
+                    .collect::<Vec<_>>();
                 (
                     task.title.clone(),
                     task.description.clone(),
@@ -1147,6 +1213,7 @@ impl App {
                     task.ready.is_some(),
                     self.task_subagents(task),
                     detail_meta(task, pr_status, now, &t),
+                    conversations,
                     task_detail_buttons(
                         task,
                         missing_worktree,
@@ -1235,6 +1302,18 @@ impl App {
         let footer_gap = if footer_h > 0.0 { 20.0 * s } else { 0.0 };
 
         let fixed_h = bold_lh + meta_gap + meta_h + footer_gap + footer_h;
+        let conv_total = conversations.len();
+        let conv_row_h = (btn_h - 4.0 * s).round();
+        let conv_row_gap = 2.0 * s;
+        let conv_step = conv_row_h + conv_row_gap;
+        let conv_chrome_h = desc_top_gap + summary_header_h;
+        let older_gap = 4.0 * s;
+        let older_h = older_gap + small_lh;
+        let conv_min_h = if conv_total > 0 {
+            conv_chrome_h + conv_row_h + if conv_total > 1 { older_h } else { 0.0 }
+        } else {
+            0.0
+        };
         let has_desc = !desc_lines.is_empty();
         let has_summary = !summary_lines.is_empty();
         let text_chrome_h = if has_desc { desc_top_gap } else { 0.0 }
@@ -1243,7 +1322,7 @@ impl App {
             } else {
                 0.0
             };
-        let avail_text_h = (main.h - 2.0 * pad_y - fixed_h - text_chrome_h).max(0.0);
+        let avail_text_h = (main.h - 2.0 * pad_y - fixed_h - text_chrome_h - conv_min_h).max(0.0);
         let line_capacity = if has_desc || has_summary {
             (avail_text_h / desc_step).floor() as usize
         } else {
@@ -1262,7 +1341,36 @@ impl App {
         } else {
             desc_top_gap + summary_header_h + shown_summary.len() as f32 * desc_step - 4.0 * s
         };
-        let total_h = fixed_h + desc_block_h + summary_block_h;
+        let conv_avail_h =
+            (main.h - 2.0 * pad_y - fixed_h - desc_block_h - summary_block_h).max(0.0);
+        let room_rows = if conv_total == 0 {
+            0
+        } else if conv_total <= MAX_CONVERSATION_ROWS
+            && conv_avail_h
+                >= conv_chrome_h
+                    + conv_total as f32 * conv_row_h
+                    + (conv_total - 1) as f32 * conv_row_gap
+        {
+            conv_total
+        } else {
+            let rows_h = (conv_avail_h - conv_chrome_h - older_h).max(0.0);
+            if rows_h >= conv_row_h {
+                1 + ((rows_h - conv_row_h) / conv_step).floor() as usize
+            } else {
+                0
+            }
+        };
+        let conv_n = conversation_rows(conv_total, room_rows);
+        let hidden_convs = conv_total.saturating_sub(conv_n);
+        let conv_block_h = if conv_n == 0 {
+            0.0
+        } else {
+            conv_chrome_h
+                + conv_n as f32 * conv_row_h
+                + (conv_n - 1) as f32 * conv_row_gap
+                + if hidden_convs > 0 { older_h } else { 0.0 }
+        };
+        let total_h = fixed_h + desc_block_h + summary_block_h + conv_block_h;
         let mut y = (main.y + (main.h - total_h) / 2.0)
             .max(main.y + pad_y)
             .round();
@@ -1371,9 +1479,130 @@ impl App {
             y -= 4.0 * s;
         }
 
+        let closed = status == TaskStatus::Closed;
+        let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
+        if conv_n > 0 {
+            y += desc_top_gap;
+            {
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    CONVERSATIONS_LABEL,
+                    col_x,
+                    (y + small_a).round(),
+                    FontStyle::UiSmall,
+                    if closed {
+                        ca(t.text_dim, 0.65)
+                    } else {
+                        c(t.text_dim)
+                    },
+                    col_w,
+                );
+            }
+            y += summary_header_h;
+            let conv_pad_x = 8.0 * s;
+            for (i, conv) in conversations.iter().take(conv_n).enumerate() {
+                let row_rect = Rect::new(col_x, y.round(), col_w, conv_row_h);
+                let hover = !closed && allow_hover && self.hovered(row_rect);
+                if hover {
+                    l.rounded(
+                        row_rect.x,
+                        row_rect.y,
+                        row_rect.w,
+                        row_rect.h,
+                        6.0 * s,
+                        c(t.hover_bg),
+                    );
+                }
+                let left_color = if closed {
+                    ca(t.text_dim, 0.65)
+                } else if hover {
+                    c(t.text_bright)
+                } else {
+                    c(t.text)
+                };
+                let right_color = if closed {
+                    ca(t.text_dim, 0.65)
+                } else if conv.open {
+                    c(t.accent)
+                } else {
+                    c(t.text_dim)
+                };
+                let left_baseline = (row_rect.y + (row_rect.h - ui_lh) / 2.0 + ui_a).round();
+                let right_baseline = (row_rect.y + (row_rect.h - small_lh) / 2.0 + small_a).round();
+                {
+                    let ts = self.ts();
+                    let right_w = ts.measure(&conv.right, FontStyle::UiSmall);
+                    let right_x =
+                        (row_rect.right() - conv_pad_x - right_w).max(row_rect.x + conv_pad_x);
+                    let left_x = row_rect.x + conv_pad_x;
+                    let left_max = (right_x - 10.0 * s - left_x).max(0.0);
+                    if left_max > 0.0 {
+                        l.text(
+                            ts,
+                            &conv.label,
+                            left_x,
+                            left_baseline,
+                            FontStyle::Ui,
+                            left_color,
+                            left_max,
+                        );
+                    }
+                    let right_max = (row_rect.right() - conv_pad_x - right_x).max(0.0);
+                    if right_max > 0.0 {
+                        l.text(
+                            ts,
+                            &conv.right,
+                            right_x,
+                            right_baseline,
+                            FontStyle::UiSmall,
+                            right_color,
+                            right_max,
+                        );
+                    }
+                }
+                if !closed {
+                    hits.push(HitBox {
+                        rect: row_rect,
+                        hit: Hit::TaskConversation { id, index: i },
+                        tooltip: Some(
+                            if conv.open {
+                                CONVERSATION_OPEN_TIP
+                            } else {
+                                CONVERSATION_RESUME_TIP
+                            }
+                            .into(),
+                        ),
+                    });
+                }
+                y += conv_row_h;
+                if i + 1 < conv_n {
+                    y += conv_row_gap;
+                }
+            }
+            if hidden_convs > 0 {
+                y += older_gap;
+                let older = older_label(hidden_convs);
+                let ts = self.ts();
+                l.text(
+                    ts,
+                    &older,
+                    col_x,
+                    (y + small_a).round(),
+                    FontStyle::UiSmall,
+                    if closed {
+                        ca(t.text_dim, 0.65)
+                    } else {
+                        c(t.text_dim)
+                    },
+                    col_w,
+                );
+                y += small_lh;
+            }
+        }
+
         y += footer_gap;
         if !buttons.is_empty() {
-            let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
             for (i, button) in buttons.into_iter().enumerate() {
                 let (row, dx) = btn_slots[i];
                 let rect = Rect::new(
@@ -1445,17 +1674,18 @@ mod tests {
 
     use hw_core::theme::Theme;
     use hw_core::{
-        AgentStatus, PaneId, PaneTree, PrChecks, PrInfo, PrNeed, PrPhase, PrStatus, SplitDir, Tab,
-        TabId, Task, TaskId, TaskOutcome, TaskStatus,
+        AgentStatus, Conversation, DEFAULT_PROFILE, PaneId, PaneTree, PrChecks, PrInfo, PrNeed,
+        PrPhase, PrStatus, SplitDir, Tab, TabId, Task, TaskId, TaskOutcome, TaskStatus,
     };
 
     use super::{
         CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL, ListRow,
         MERGING_LABEL, MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, READY_LABEL, RowStatusFlags,
-        build_list_rows, dashboard_summary, detail_meta, flow_buttons, format_age, is_discarded,
-        list_header_buttons, main_tab_subagents, pr_column, reveal_range, row_place, split_lines,
-        task_age, task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status,
-        task_status_badge, wrap_words,
+        build_list_rows, conversation_label, conversation_rows, dashboard_summary, detail_meta,
+        flow_buttons, format_age, is_discarded, list_header_buttons, main_tab_subagents,
+        older_label, pr_column, reveal_range, row_place, split_lines, task_age,
+        task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status, task_status_badge,
+        wrap_words,
     };
     use crate::keys::Keymap;
 
@@ -2272,6 +2502,13 @@ mod tests {
         );
         assert!(Hit::TaskRelaunch(TaskId(1)).is_button());
         assert!(Hit::TaskOpenAgent(TaskId(1)).is_button());
+        assert!(
+            Hit::TaskConversation {
+                id: TaskId(1),
+                index: 0,
+            }
+            .is_button()
+        );
         assert!(Hit::TaskOpenPr(TaskId(1)).is_button());
         assert!(Hit::TaskOpenLink(TaskId(1)).is_button());
         assert!(Hit::TaskMerge(TaskId(1)).is_button());
@@ -2993,5 +3230,77 @@ mod tests {
             detail_meta(&task, None, 7200, &theme).as_deref(),
             Some("hw/activa  ·  hace 1 h")
         );
+    }
+
+    #[test]
+    fn metadatos_de_detalle_con_y_sin_perfil() {
+        let theme = Theme::one_dark();
+
+        let mut pending = Task::new(TaskId(20), "Pendiente".into(), String::new(), 10);
+        assert_eq!(detail_meta(&pending, None, 7200, &theme), None);
+
+        pending.profile = Some("rapido".into());
+        assert_eq!(
+            detail_meta(&pending, None, 7200, &theme).as_deref(),
+            Some("Perfil rapido")
+        );
+
+        pending.profile = Some(hw_core::DEFAULT_PROFILE.into());
+        assert_eq!(
+            detail_meta(&pending, None, 7200, &theme).as_deref(),
+            Some("Perfil predeterminado")
+        );
+
+        let mut active = launched_task(21, TaskStatus::Active);
+        active.by_agent = true;
+        active.profile = Some("rapido".into());
+        assert_eq!(
+            detail_meta(&active, None, 7200, &theme).as_deref(),
+            Some("hw/activa  ·  /tmp/wt/activa  ·  creada por un agente  ·  Perfil rapido")
+        );
+    }
+
+    #[test]
+    fn etiqueta_de_conversacion_muestra_agente_y_perfil() {
+        let make = |agent: &str, profile: Option<&str>| Conversation {
+            agent: agent.into(),
+            session: "s1".into(),
+            cwd: PathBuf::from("/tmp/proyecto"),
+            profile: profile.map(str::to_string),
+            started: 1,
+            last_used: 2,
+        };
+        assert_eq!(conversation_label(&make("claude", None)), "Claude");
+        assert_eq!(
+            conversation_label(&make("claude", Some(DEFAULT_PROFILE))),
+            "Claude · Predeterminado"
+        );
+        assert_eq!(
+            conversation_label(&make("codex", Some("rapido"))),
+            "Codex · rapido"
+        );
+        assert_eq!(conversation_label(&make("gemini", Some("   "))), "Gemini");
+    }
+
+    #[test]
+    fn etiqueta_de_conversaciones_mas_antiguas() {
+        assert_eq!(older_label(1), "y 1 más antigua");
+        assert_eq!(older_label(2), "y 2 más antiguas");
+        assert_eq!(older_label(3), "y 3 más antiguas");
+    }
+
+    #[test]
+    fn filas_de_conversacion_respetan_minimo_y_tope() {
+        assert_eq!(conversation_rows(0, 0), 0);
+        assert_eq!(conversation_rows(0, 5), 0);
+        assert_eq!(conversation_rows(1, 0), 1);
+        assert_eq!(conversation_rows(1, 4), 1);
+        assert_eq!(conversation_rows(3, 0), 1);
+        assert_eq!(conversation_rows(3, 2), 2);
+        assert_eq!(conversation_rows(3, 5), 3);
+        assert_eq!(conversation_rows(8, 0), 1);
+        assert_eq!(conversation_rows(8, 3), 3);
+        assert_eq!(conversation_rows(8, 5), 5);
+        assert_eq!(conversation_rows(8, 10), 5);
     }
 }

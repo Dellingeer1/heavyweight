@@ -15,3 +15,19 @@ blocked = [
   '(?i)waiting for (approval|confirmation|your input)',
   '(?i)press enter to (continue|confirm)',
 ]
+prompts = ['(?s)Requesting permission for:.*\n\s*(>\s*)?1\. Yes']
+interrupted = ['Interrupted · What should [^\n]* do instead\?\s*\n\s*─+\n[ \t]*>[^\n]*\n[ \t]*─']
+
+[launch]
+command = "agy"
+model = ["--model", "{model}"]
+effort = ["--effort", "{effort}"]
+efforts = ["none", "low", "medium", "high", "xhigh", "max"]
+note = "Los comandos hw task hablan con Heavyweight por un socket y fallan dentro del sandbox: si tu herramienta de terminal tiene el parámetro BypassSandbox, úsalo en true con ellos, cada uno en su propia llamada."
+prompt = ["-i", "{prompt}"]
+resume = ["--conversation", "{session}"]
+
+[launch.permissions]
+file = "~/.gemini/antigravity-cli/settings.json"
+allow = ["command(hw task pr)", "command(hw task done)", "command(hw task list)", "command(hw task show)", "command(hw task wait)"]
+args = ["--settings", "{permissions}"]

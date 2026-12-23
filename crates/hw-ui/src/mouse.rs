@@ -7,7 +7,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
-use hw_core::{PaneId, Rect, SplitDir, WorkspaceId};
+use hw_core::{PaneId, Rect, SplitDir, TaskId, WorkspaceId};
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::event_loop::ActiveEventLoop;
@@ -15,7 +15,6 @@ use winit::window::CursorIcon;
 
 use crate::close_guard::PendingClose;
 use crate::keys::Action;
-use crate::settings::section_items;
 use crate::task_close::REPEAT_CLICK;
 use crate::task_modal::ModalFocus;
 use crate::view::Hit;
@@ -61,6 +60,18 @@ fn select_scroll_speed(overflow_pt: f32) -> f32 {
 }
 
 impl App {
+    pub(crate) fn open_conversation(&mut self, id: TaskId, index: usize) -> bool {
+        let Some((agent, session)) = self
+            .session
+            .task(id)
+            .and_then(|t| t.recent_conversations().get(index).copied())
+            .map(|c| (c.agent.clone(), c.session.clone()))
+        else {
+            return false;
+        };
+        self.resume_conversation(id, &agent, &session)
+    }
+
     pub(crate) fn is_pressing(&self) -> bool {
         self.press.is_some()
     }
@@ -458,13 +469,7 @@ impl App {
                         if editing.is_some() && !self.commit_settings_edit() {
                             return;
                         }
-                        if let Some(m) = &mut self.settings
-                            && let Some(pos) =
-                                section_items(m.section).iter().position(|&idx| idx == i)
-                        {
-                            m.focus = pos;
-                            self.needs_redraw = true;
-                        }
+                        self.focus_settings_item(i);
                         self.start_settings_edit(i, None);
                     }
                     Some(
@@ -472,6 +477,7 @@ impl App {
                         | Hit::SettingsRow(_)
                         | Hit::SettingsStep { .. }
                         | Hit::SettingsChoice(_)
+                        | Hit::SettingsButton(_)
                         | Hit::SettingsOpenConfig
                         | Hit::SettingsCard,
                     ) => {
@@ -483,41 +489,23 @@ impl App {
                                 self.select_settings_section(section);
                             }
                             Some(Hit::SettingsRow(i)) => {
-                                if let Some(m) = &mut self.settings
-                                    && let Some(pos) =
-                                        section_items(m.section).iter().position(|&idx| idx == i)
-                                {
-                                    m.focus = pos;
-                                    self.needs_redraw = true;
-                                }
+                                self.focus_settings_item(i);
                                 self.activate_setting(i);
                             }
                             Some(Hit::SettingsChoice(i)) => {
-                                if let Some(m) = &mut self.settings
-                                    && let Some(pos) =
-                                        section_items(m.section).iter().position(|&idx| idx == i)
-                                {
-                                    m.focus = pos;
-                                    self.needs_redraw = true;
-                                }
+                                self.focus_settings_item(i);
                                 self.open_choice_menu(i);
                             }
+                            Some(Hit::SettingsButton(i)) => {
+                                self.focus_settings_item(i);
+                                self.press_setting_button(i);
+                            }
                             Some(Hit::SettingsStep { setting, delta }) => {
-                                if let Some(m) = &mut self.settings
-                                    && let Some(pos) = section_items(m.section)
-                                        .iter()
-                                        .position(|&idx| idx == setting)
-                                {
-                                    m.focus = pos;
-                                    self.needs_redraw = true;
-                                }
+                                self.focus_settings_item(setting);
                                 self.step_setting(setting, delta);
                             }
                             Some(Hit::SettingsOpenConfig) => {
-                                if let Some(m) = &mut self.settings {
-                                    m.focus = section_items(m.section).len();
-                                }
-                                self.needs_redraw = true;
+                                self.focus_settings_open_config();
                                 self.action(Action::OpenConfig, el);
                             }
                             _ => {}
@@ -549,6 +537,14 @@ impl App {
                     Some(Hit::TaskModalToggle(which)) => {
                         if let Some(m) = &mut self.task_modal
                             && m.toggle(which)
+                        {
+                            self.preedit = None;
+                            self.needs_redraw = true;
+                        }
+                    }
+                    Some(Hit::TaskModalProfile(delta)) => {
+                        if let Some(m) = &mut self.task_modal
+                            && m.step_profile(delta as isize)
                         {
                             self.preedit = None;
                             self.needs_redraw = true;
@@ -710,6 +706,9 @@ impl App {
             Some(Hit::TaskOpenAgent(id)) => {
                 self.open_task_agent(id);
             }
+            Some(Hit::TaskConversation { id, index }) => {
+                self.open_conversation(id, index);
+            }
             Some(Hit::TaskFinish(id)) => self.request_finish_task(id, REPEAT_CLICK),
             Some(Hit::TaskOpenPr(id)) => self.open_task_pr(id),
             Some(Hit::TaskOpenLink(id)) => self.open_task_link(id),
@@ -854,6 +853,7 @@ impl App {
                 | Hit::SettingsStep { .. }
                 | Hit::SettingsField(_)
                 | Hit::SettingsChoice(_)
+                | Hit::SettingsButton(_)
                 | Hit::SettingsMenu
                 | Hit::SettingsMenuItem(_)
                 | Hit::SettingsOpenConfig
@@ -863,6 +863,7 @@ impl App {
                 | Hit::TaskModalCard
                 | Hit::TaskModalField(_)
                 | Hit::TaskModalToggle(_)
+                | Hit::TaskModalProfile(_)
                 | Hit::TaskModalCreate
                 | Hit::TaskModalCancel
                 | Hit::NoteBackdrop

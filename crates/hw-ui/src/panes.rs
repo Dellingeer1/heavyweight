@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::term::test::TermSize;
-use hw_core::{AgentState, PaneCtx, PaneId, Rect, Task, TaskId, git, paths};
+use hw_core::resume::ResumeInfo;
+use hw_core::{AgentState, PaneCtx, PaneId, PaneMeta, Rect, Task, TaskId, git, paths};
 use hw_term::{ReactorEvent, SpawnOptions};
 
+use crate::conversations::{build_resume_command, conversation_profile};
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
-use crate::task_launch::StepResult;
+use crate::task_launch::{StepResult, hw_binary};
 use crate::{AgentUi, App, PaneUi, macos, term_view, view};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,23 @@ pub(crate) fn clears_ready(task: &Task, tab: usize) -> bool {
     task.main_tab.is_none() || task.main_tab == Some(t.id)
 }
 
+pub(crate) fn take_spawn_resume(
+    resume_agents: bool,
+    has_pending_first: bool,
+    meta: Option<&mut PaneMeta>,
+) -> (PathBuf, Option<ResumeInfo>) {
+    let Some(meta) = meta else {
+        return (paths::home(), None);
+    };
+    if !has_pending_first
+        && resume_agents
+        && let Some(r) = meta.resume.take()
+    {
+        return (meta.cwd.clone(), Some(r));
+    }
+    (meta.cwd.clone(), None)
+}
+
 impl App {
     pub(crate) fn task_of_pane(&self, pane: PaneId) -> Option<TaskId> {
         let loc = self.session.locate(pane)?;
@@ -97,35 +116,64 @@ impl App {
             }
             return;
         }
-        let resume_instructions = self.task_of_pane(pane).map(|id| {
-            let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
-            git::task_instructions(use_worktree)
-        });
-        let allow_task_commands = self.config.tasks.allow_task_commands;
-        let (cwd, resume_command) = if self.config.resume_agents
-            && let Some(meta) = self.session.pane_meta_mut(pane)
-            && let Some(r) = meta.resume.take()
-        {
-            let fallback = meta.cwd.clone();
+        let has_pending_first = self.launches.has_first_command(pane);
+        let (fallback_cwd, pending_resume) = take_spawn_resume(
+            self.config.resume_agents,
+            has_pending_first,
+            self.session.pane_meta_mut(pane),
+        );
+        let (cwd, resume_command) = if let Some(r) = pending_resume {
             self.schedule_save();
+            let task_id = self.task_of_pane(pane);
             if r.cwd.is_dir()
-                && let Some(cmd) = hw_core::resume::command(
-                    &r,
-                    resume_instructions,
-                    git::task_allowed_tools(allow_task_commands),
-                )
+                && let Some(spec) = self.launch_specs.get(&r.agent)
             {
-                (r.cwd, Some(cmd))
+                let (instructions, profile) = match task_id {
+                    Some(id) => {
+                        let task = self.session.task(id);
+                        let use_worktree = task.is_none_or(|t| t.use_worktree);
+                        let profile = if let Some(task) = task
+                            && let Some(conv) = task
+                                .conversations
+                                .iter()
+                                .find(|c| c.agent == r.agent && c.session == r.session)
+                        {
+                            Some(conversation_profile(
+                                &self.config,
+                                &self.launch_specs,
+                                conv,
+                                task.profile.as_deref(),
+                            ))
+                        } else {
+                            let p = self.task_profile(id);
+                            (p.agent == r.agent).then_some(p)
+                        };
+                        (Some(git::task_instructions(use_worktree)), profile)
+                    }
+                    None => (None, None),
+                };
+                let hw = hw_binary();
+                match build_resume_command(
+                    &r.agent,
+                    spec,
+                    &r.session,
+                    profile.as_ref(),
+                    instructions,
+                    self.config.tasks.allow_task_commands,
+                    &paths::integrations_dir(),
+                    &hw,
+                ) {
+                    Some(cmd) => {
+                        self.launches.set_resuming(pane, r.clone());
+                        (r.cwd, Some(cmd))
+                    }
+                    None => (fallback_cwd, None),
+                }
             } else {
-                (fallback, None)
+                (fallback_cwd, None)
             }
         } else {
-            let cwd = self
-                .session
-                .pane_meta(pane)
-                .map(|m| m.cwd.clone())
-                .unwrap_or_else(paths::home);
-            (cwd, None)
+            (fallback_cwd, None)
         };
         let first_command = self.launches.take_first_command(pane, resume_command);
         self.spawn_pane(pane, cwd, None, first_command, size);
@@ -253,8 +301,13 @@ impl App {
                 }
                 ReactorEvent::ClipboardStore { text } => macos::clipboard_set(&text),
                 ReactorEvent::Agent { pane, agent } => {
-                    if agent.is_none() {
-                        self.forget_resume(pane);
+                    match &agent {
+                        Some(snap) => {
+                            if let Some(info) = self.launches.take_resuming(pane, &snap.kind) {
+                                self.record_conversation(pane, info);
+                            }
+                        }
+                        None => self.forget_resume(pane),
                     }
                     self.agent_changed(pane, agent, &visible);
                 }
@@ -347,6 +400,13 @@ impl App {
     }
 
     fn record_resume(&mut self, pane: PaneId, session: hw_term::AgentSession) {
+        if !self
+            .launch_specs
+            .get(&session.kind)
+            .is_some_and(hw_core::LaunchSpec::can_resume)
+        {
+            return;
+        }
         let Some(meta) = self.session.pane_meta_mut(pane) else {
             return;
         };
@@ -357,21 +417,53 @@ impl App {
         let Some(info) = hw_core::resume::ResumeInfo::new(&session.kind, &session.id, cwd) else {
             return;
         };
-        if meta.resume.as_ref() != Some(&info) {
-            meta.resume = Some(info);
+        self.record_conversation(pane, info);
+    }
+
+    fn record_conversation(&mut self, pane: PaneId, info: ResumeInfo) {
+        let mut save = false;
+        if let Some(meta) = self.session.pane_meta_mut(pane)
+            && meta.resume.as_ref() != Some(&info)
+        {
+            meta.resume = Some(info.clone());
+            save = true;
+        }
+        if let Some(task_id) = self.task_of_pane(pane)
+            && let Some(task) = self.session.task_mut(task_id)
+        {
+            let profile_name = self.config.task_profile_name(task.profile.as_deref());
+            let profile = self
+                .config
+                .profile(&profile_name)
+                .filter(|p| p.agent == info.agent)
+                .map(|_| profile_name);
+            task.record_conversation(&info, profile, crate::task_modal::unix_now());
+            save = true;
+        }
+        if save {
             self.schedule_save();
         }
     }
 
     fn forget_resume(&mut self, pane: PaneId) {
-        if self
+        let task_id = self.task_of_pane(pane);
+        let Some(resume) = self
             .session
             .pane_meta_mut(pane)
             .and_then(|m| m.resume.take())
-            .is_some()
+        else {
+            return;
+        };
+        if let Some(task_id) = task_id
+            && let Some(task) = self.session.task_mut(task_id)
         {
-            self.schedule_save();
+            task.touch_conversation(
+                &resume.agent,
+                &resume.session,
+                crate::task_modal::unix_now(),
+            );
         }
+        self.schedule_save();
     }
 
     fn agent_changed(
@@ -523,6 +615,7 @@ impl App {
 
     fn pane_exited(&mut self, pane: PaneId) {
         self.panes.remove(&pane);
+        self.launches.forget_resuming(pane);
         if self.has_notes_tracking() {
             self.notes_agent_changed(pane);
         }
@@ -647,5 +740,30 @@ mod tests {
         assert!(clears_ready(&task, 0));
         assert!(!clears_ready(&task, 1));
         assert!(!clears_ready(&task, 2));
+    }
+
+    #[test]
+    fn take_spawn_resume_conserva_meta_resume_si_hay_primer_comando_pendiente() {
+        let info = ResumeInfo::new(
+            "claude",
+            "550e8400-e29b-41d4-a716-446655440000",
+            PathBuf::from("/tmp/conv"),
+        )
+        .unwrap();
+        let mut meta = PaneMeta {
+            cwd: PathBuf::from("/tmp/panel"),
+            name: None,
+            resume: Some(info.clone()),
+        };
+
+        let (cwd, resume) = take_spawn_resume(true, true, Some(&mut meta));
+        assert_eq!(cwd, PathBuf::from("/tmp/panel"));
+        assert_eq!(resume, None);
+        assert_eq!(meta.resume, Some(info.clone()));
+
+        let (cwd, resume) = take_spawn_resume(true, false, Some(&mut meta));
+        assert_eq!(cwd, PathBuf::from("/tmp/panel"));
+        assert_eq!(resume, Some(info));
+        assert_eq!(meta.resume, None);
     }
 }

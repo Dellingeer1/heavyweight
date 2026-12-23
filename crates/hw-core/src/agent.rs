@@ -80,6 +80,7 @@ pub fn display_name(kind: &str) -> String {
         "claude" => "Claude".into(),
         "codex" => "Codex".into(),
         "opencode" => "OpenCode".into(),
+        "pi" => "Pi".into(),
         "antigravity" | "agy" => "Antigravity".into(),
         "cursor-agent" | "cursor" => "Cursor".into(),
         "amp" => "Amp".into(),
@@ -110,6 +111,7 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(display_name("claude"), "Claude");
+        assert_eq!(display_name("pi"), "Pi");
         assert_eq!(display_name("foo"), "Foo");
     }
 }

@@ -242,7 +242,16 @@ impl App {
                 launch,
                 worktree,
                 link,
-            } => self.task_new(PaneId(pane), title, description, launch, worktree, link),
+                profile,
+            } => self.task_new(
+                PaneId(pane),
+                title,
+                description,
+                launch,
+                worktree,
+                link,
+                profile,
+            ),
             Request::TaskList { pane, all } => self.task_list_entries(pane.map(PaneId), all),
             Request::TaskShow { id } => self.task_show(id),
             Request::Subagent { pane, id, active } => {
