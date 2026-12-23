@@ -107,6 +107,7 @@ const HARNESS_PREFIXES: &[&str] = &[
     "copilot",
     "aider",
     "amp",
+    "pi",
 ];
 
 fn strip_harness_affixes(mut s: &str) -> &str {
@@ -176,7 +177,15 @@ fn is_cli_invocation(cleaned: &str, agent_kind: &str) -> bool {
     let is_agent_cmd = f == agent_kind.to_ascii_lowercase()
         || matches!(
             f.as_str(),
-            "claude" | "agy" | "antigravity" | "opencode" | "codex" | "aider" | "amp" | "copilot"
+            "claude"
+                | "agy"
+                | "antigravity"
+                | "opencode"
+                | "codex"
+                | "aider"
+                | "amp"
+                | "copilot"
+                | "pi"
         );
     if is_agent_cmd && second.starts_with('-') {
         return true;

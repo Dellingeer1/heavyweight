@@ -23,7 +23,8 @@ pub mod update;
 
 pub use agent::{AgentState, AgentStatus};
 pub use launch::{
-    LaunchArgs, LaunchSpec, LaunchSpecs, PermissionsSpec, integration_source, merge_permissions,
+    LaunchArgs, LaunchSpec, LaunchSpecs, PermissionsSpec, agent_warning, integration_source,
+    merge_permissions,
 };
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
 pub use model::{

@@ -36,6 +36,8 @@ pub struct LaunchSpec {
     pub effort: Vec<String>,
     #[serde(default)]
     pub efforts: Vec<String>,
+    #[serde(default)]
+    pub warning: String,
     pub prompt: Vec<String>,
     #[serde(default)]
     pub resume: Vec<String>,
@@ -57,8 +59,14 @@ pub struct LaunchArgs<'a> {
 pub fn integration_source(name: &str) -> Option<&'static str> {
     match name {
         "opencode.js" => Some(include_str!("../../../assets/integrations/opencode.js")),
+        "pi.ts" => Some(include_str!("../../../assets/integrations/pi.ts")),
         _ => None,
     }
+}
+
+pub fn agent_warning<'a>(specs: &'a LaunchSpecs, agent: &str) -> Option<&'a str> {
+    let warning = specs.get(agent)?.warning.trim();
+    (!warning.is_empty()).then_some(warning)
 }
 
 pub fn hook_binary(path: &str) -> String {
@@ -568,6 +576,7 @@ mod tests {
             model: vec!["--model".into(), "{model}".into()],
             effort: vec!["--effort".into(), "{effort}".into()],
             efforts: vec!["low".into(), "high".into()],
+            warning: String::new(),
             prompt: vec!["{prompt}".into()],
             resume: vec!["--resume".into(), "{session}".into()],
         }
@@ -682,6 +691,7 @@ mod tests {
             model: Vec::new(),
             effort: Vec::new(),
             efforts: Vec::new(),
+            warning: String::new(),
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
         };
@@ -959,6 +969,7 @@ mod tests {
             model: Vec::new(),
             effort: Vec::new(),
             efforts: Vec::new(),
+            warning: String::new(),
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
         };
@@ -1164,6 +1175,7 @@ command = "codex"
             model: Vec::new(),
             effort: Vec::new(),
             efforts: Vec::new(),
+            warning: String::new(),
             prompt: vec!["{prompt}".into()],
             resume: vec!["resume".into(), "{session}".into()],
         };
@@ -1220,6 +1232,7 @@ command = "codex"
             model: vec!["--model".into(), "{model}".into()],
             effort: Vec::new(),
             efforts: Vec::new(),
+            warning: String::new(),
             prompt: vec!["--prompt".into(), "{prompt}".into()],
             resume: vec!["--session".into(), "{session}".into()],
         };
@@ -1282,6 +1295,7 @@ command = "codex"
             model: Vec::new(),
             effort: Vec::new(),
             efforts: Vec::new(),
+            warning: String::new(),
             prompt: vec!["{prompt}".into()],
             resume: Vec::new(),
         };
@@ -1351,6 +1365,32 @@ command = "codex"
         );
 
         assert!(integration_source("opencode.js").is_some());
+        assert!(integration_source("pi.ts").is_some());
         assert!(integration_source("otro.js").is_none());
+    }
+
+    #[test]
+    fn agent_warning_devuelve_aviso_solo_si_existe_y_no_esta_vacio() {
+        let mut specs = LaunchSpecs::new();
+        specs.insert(
+            "pi".into(),
+            LaunchSpec {
+                warning: "Aviso de Pi".into(),
+                ..claude_spec()
+            },
+        );
+        specs.insert("claude".into(), claude_spec());
+        specs.insert(
+            "blanco".into(),
+            LaunchSpec {
+                warning: "   ".into(),
+                ..claude_spec()
+            },
+        );
+
+        assert_eq!(agent_warning(&specs, "pi"), Some("Aviso de Pi"));
+        assert_eq!(agent_warning(&specs, "claude"), None);
+        assert_eq!(agent_warning(&specs, "blanco"), None);
+        assert_eq!(agent_warning(&specs, "desconocido"), None);
     }
 }

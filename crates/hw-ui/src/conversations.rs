@@ -187,6 +187,7 @@ mod tests {
             model: vec!["--model".into(), "{model}".into()],
             effort: vec!["--effort".into(), "{effort}".into()],
             efforts: vec!["low".into(), "high".into()],
+            warning: String::new(),
             prompt: vec!["{prompt}".into()],
             resume: vec!["--resume".into(), "{session}".into()],
         }

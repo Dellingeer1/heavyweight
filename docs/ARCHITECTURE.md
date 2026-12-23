@@ -828,7 +828,7 @@ propio con el mismo `name` que uno incluido y sin `[launch]` herede el del
 incluido; `Registry::launch_specs()` entrega los que lo tienen y
 `App.launch_specs` (`hw-ui/src/lib.rs`) los carga una vez al arrancar (cambiar
 un manifest pide reiniciar la app). De los incluidos, tienen `[launch]`
-`claude.toml`, `antigravity.toml`, `codex.toml` y `opencode.toml` (los demás abren un shell con
+`claude.toml`, `antigravity.toml`, `codex.toml`, `opencode.toml` y `pi.toml` (los demás abren un shell con
 `Agente no soportado: <valor>`), y un manifest propio con
 `[launch]` permite usar en `[tasks] agent` un agente no incluido.
 
@@ -857,7 +857,10 @@ cambió, y `[launch.env]` lo suma a los plugins de la persona con
 `OPENCODE_CONFIG_CONTENT`. El plugin llama a `hw hook` con la sesión, los
 permisos pendientes y los subagentes, y agrega `HEAVYWEIGHT_INSTRUCTIONS` al
 prompt de sistema de la conversación principal. Sin el archivo se omiten esas
-variables y el agente arranca igual, sin instrucciones ni conversación.
+variables y el agente arranca igual, sin instrucciones ni conversación. Pi usa el
+mismo mecanismo con una extensión (`assets/integrations/pi.ts`, con `-e`) y
+recibe las instrucciones con su propia opción. Como no pide permisos, su
+`warning` se ve en `⌘,` al elegirlo.
 
 `[launch.permissions]` es para agentes cuya opción de permisos reemplaza los de
 la persona, como `agy --settings`: `prepare_permissions`

@@ -359,13 +359,17 @@ impl App {
                     label_color,
                     text_max_w,
                 );
+                let (help, help_color) = match view.warning_for(setting) {
+                    Some(warning) if !has_error => (warning, c(t.blocked)),
+                    _ => (setting.help, c(t.text_dim)),
+                };
                 l.text(
                     ts,
-                    setting.help,
+                    help,
                     text_x,
                     (top_y + ui_lh + text_gap + small_a).round(),
                     FontStyle::UiSmall,
-                    c(t.text_dim),
+                    help_color,
                     text_max_w,
                 );
                 if let Some(msg) = field_error {

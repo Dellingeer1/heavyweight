@@ -182,6 +182,7 @@ const BUNDLED: &[&str] = &[
     include_str!("../../../assets/manifests/antigravity.toml"),
     include_str!("../../../assets/manifests/codex.toml"),
     include_str!("../../../assets/manifests/opencode.toml"),
+    include_str!("../../../assets/manifests/pi.toml"),
     include_str!("../../../assets/manifests/cursor-agent.toml"),
     include_str!("../../../assets/manifests/amp.toml"),
     include_str!("../../../assets/manifests/aider.toml"),
@@ -319,9 +320,10 @@ mod tests {
     #[test]
     fn bundled_manifests_compile() {
         let r = Registry::bundled();
-        assert!(r.manifests.len() >= 8);
+        assert!(r.manifests.len() >= 9);
         assert!(r.by_name("claude").is_some());
         assert!(r.by_name("antigravity").is_some());
+        assert!(r.by_name("pi").is_some());
         assert!(r.by_name("gemini").is_none());
     }
 
@@ -413,6 +415,19 @@ mod tests {
             ]
         ));
         assert!(!agy.matches("/bin/zsh", &["-zsh".into()]));
+
+        let pi = r.by_name("pi").unwrap();
+        assert!(pi.matches("pi", &["pi".into()]));
+        assert!(pi.matches("/opt/homebrew/bin/pi", &["/opt/homebrew/bin/pi".into()]));
+        assert!(pi.matches(
+            "/opt/homebrew/bin/node",
+            &["node".into(), "/x/pi-coding-agent/dist/cli.js".into()]
+        ));
+        assert!(!pi.matches(
+            "/usr/bin/python3",
+            &["python3".into(), "/ruta/pi_calculo.py".into()]
+        ));
+        assert!(!pi.matches("/usr/bin/vim", &["vim".into(), "pi".into()]));
     }
 
     struct CarpetaTemporal(std::path::PathBuf);
@@ -438,10 +453,13 @@ mod tests {
     }
 
     #[test]
-    fn launch_specs_incluidos_contiene_antigravity_claude_codex_y_opencode() {
+    fn launch_specs_incluidos_contiene_antigravity_claude_codex_opencode_y_pi() {
         let specs = Registry::bundled().launch_specs();
         let claves: Vec<&str> = specs.keys().map(String::as_str).collect();
-        assert_eq!(claves, vec!["antigravity", "claude", "codex", "opencode"]);
+        assert_eq!(
+            claves,
+            vec!["antigravity", "claude", "codex", "opencode", "pi"]
+        );
     }
 
     #[test]
@@ -716,6 +734,88 @@ mod tests {
                 ..hw_core::LaunchArgs::default()
             }),
             "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' HEAVYWEIGHT_INSTRUCTIONS='Usa {hw} y {integration}' OPENCODE_CONFIG_CONTENT='{\"plugin\":[\"file:///tmp/integrations/opencode.js\"]}' opencode --prompt 'Mantener {hw} y {integration}'"
+        );
+    }
+
+    #[test]
+    fn launch_de_pi_arma_comandos_completos_y_expone_aviso() {
+        let specs = Registry::bundled().launch_specs();
+        let pi = specs.get("pi").unwrap();
+        let hw = "/Applications/Heavyweight.app/Contents/MacOS/heavyweight";
+        let extension = "/tmp/integrations/pi.ts";
+        let session = "550e8400-e29b-41d4-a716-446655440000";
+
+        assert_eq!(
+            pi.efforts,
+            vec!["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            hw_core::agent_warning(&specs, "pi"),
+            Some("Pi no pide permiso para ejecutar comandos ni editar archivos")
+        );
+        assert_eq!(hw_core::agent_warning(&specs, "claude"), None);
+        assert_eq!(hw_core::agent_warning(&specs, "desconocido"), None);
+
+        assert_eq!(
+            pi.start_command(&hw_core::LaunchArgs {
+                model: "anthropic/claude-sonnet-4-5",
+                effort: "high",
+                instructions: Some("Regla"),
+                integration: Some(extension),
+                prompt: Some("Arreglar bug"),
+                hw,
+                ..hw_core::LaunchArgs::default()
+            }),
+            "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' pi -e /tmp/integrations/pi.ts --append-system-prompt 'Regla' --model anthropic/claude-sonnet-4-5 --thinking high 'Arreglar bug'"
+        );
+
+        assert_eq!(
+            pi.start_command(&hw_core::LaunchArgs {
+                model: "anthropic/claude-sonnet-4-5",
+                effort: "high",
+                instructions: Some("Regla"),
+                integration: None,
+                prompt: Some("Arreglar bug"),
+                hw,
+                ..hw_core::LaunchArgs::default()
+            }),
+            "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' pi --append-system-prompt 'Regla' --model anthropic/claude-sonnet-4-5 --thinking high 'Arreglar bug'"
+        );
+
+        assert_eq!(
+            pi.resume_command(
+                session,
+                &hw_core::LaunchArgs {
+                    model: "anthropic/claude-sonnet-4-5",
+                    effort: "xhigh",
+                    instructions: Some("Regla"),
+                    integration: Some(extension),
+                    hw,
+                    ..hw_core::LaunchArgs::default()
+                },
+            )
+            .as_deref(),
+            Some(
+                "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' pi --session 550e8400-e29b-41d4-a716-446655440000 -e /tmp/integrations/pi.ts --append-system-prompt 'Regla' --model anthropic/claude-sonnet-4-5 --thinking xhigh"
+            )
+        );
+
+        assert_eq!(
+            pi.resume_command(
+                session,
+                &hw_core::LaunchArgs {
+                    model: "anthropic/claude-sonnet-4-5",
+                    effort: "low",
+                    instructions: None,
+                    integration: None,
+                    hw,
+                    ..hw_core::LaunchArgs::default()
+                },
+            )
+            .as_deref(),
+            Some(
+                "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' pi --session 550e8400-e29b-41d4-a716-446655440000 --model anthropic/claude-sonnet-4-5 --thinking low"
+            )
         );
     }
 

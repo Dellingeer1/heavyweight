@@ -67,6 +67,7 @@ pub(crate) struct SettingsView {
     pub profile_name: String,
     pub profile: Profile,
     pub efforts: Vec<String>,
+    warning: String,
 }
 
 impl std::ops::Deref for SettingsView {
@@ -85,12 +86,21 @@ impl SettingsView {
             .get(&profile.agent)
             .map(|spec| spec.efforts.clone())
             .unwrap_or_default();
+        let warning = hw_core::agent_warning(specs, &profile.agent)
+            .unwrap_or_default()
+            .to_string();
         Self {
             config,
             profile_name,
             profile,
             efforts,
+            warning,
         }
+    }
+
+    pub(crate) fn warning_for(&self, setting: &Setting) -> Option<&str> {
+        (setting.table == Some(PROFILE_TABLE) && setting.key == "agent" && !self.warning.is_empty())
+            .then_some(self.warning.as_str())
     }
 }
 
@@ -3109,6 +3119,24 @@ mod tests {
         assert_eq!(sin_spec.profile_name, "otro");
         assert_eq!(sin_spec.profile.agent, "sin-spec");
         assert!(sin_spec.efforts.is_empty());
+    }
+
+    #[test]
+    fn el_aviso_del_agente_solo_se_ve_en_su_fila() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let cfg = Config::parse("[profiles.pi]\nagent = \"pi\"\n").unwrap();
+        let con_aviso = |view: &SettingsView| {
+            section_items(Section::Agents, view)
+                .into_iter()
+                .filter(|&i| view.warning_for(&SETTINGS[i]).is_some())
+                .map(|i| SETTINGS[i].key)
+                .collect::<Vec<_>>()
+        };
+
+        let pi = SettingsView::new(cfg.clone(), &specs, Some("pi"));
+        assert_eq!(con_aviso(&pi), vec!["agent"]);
+        let claude = SettingsView::new(cfg, &specs, None);
+        assert!(con_aviso(&claude).is_empty());
     }
 
     #[test]

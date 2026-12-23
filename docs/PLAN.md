@@ -211,7 +211,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 
 - [x] **E4.8** Codex. Para usarlo, la persona actualiza el Codex instalado (0.44.0): en esa versión no se encontró cómo pasarle instrucciones ni cómo saber el ID de la conversación
 - [x] **E4.9** OpenCode, con un plugin para las instrucciones y el ID de la conversación, cuyo formato no es un UUID
-- [ ] **E4.10** Pi, con el aviso de que no pide permisos. Antes, la persona inicia sesión en Pi
+- [x] **E4.10** Pi, con el aviso de que no pide permisos. Para usarlo, la persona inicia sesión en Pi
 - [ ] **E4.11** Bloque nuevo de `docs/TEST_PLAN.md` con agentes reales, que incluye la reanudación pendiente de E2.4, e instalación
 
 ## 5. Arquitectura en breve

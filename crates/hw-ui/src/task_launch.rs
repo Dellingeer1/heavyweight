@@ -1625,6 +1625,7 @@ task = "rapido"
             model: Vec::new(),
             effort: Vec::new(),
             efforts: Vec::new(),
+            warning: String::new(),
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
         }
