@@ -387,21 +387,47 @@ impl App {
         let Some(info) = hw_core::resume::ResumeInfo::new(&session.kind, &session.id, cwd) else {
             return;
         };
+        let mut save = false;
         if meta.resume.as_ref() != Some(&info) {
-            meta.resume = Some(info);
+            meta.resume = Some(info.clone());
+            save = true;
+        }
+        if let Some(task_id) = self.task_of_pane(pane)
+            && let Some(task) = self.session.task_mut(task_id)
+        {
+            let profile_name = self.config.task_profile_name(task.profile.as_deref());
+            let profile = self
+                .config
+                .profile(&profile_name)
+                .filter(|p| p.agent == info.agent)
+                .map(|_| profile_name);
+            task.record_conversation(&info, profile, crate::task_modal::unix_now());
+            save = true;
+        }
+        if save {
             self.schedule_save();
         }
     }
 
     fn forget_resume(&mut self, pane: PaneId) {
-        if self
+        let task_id = self.task_of_pane(pane);
+        let Some(resume) = self
             .session
             .pane_meta_mut(pane)
             .and_then(|m| m.resume.take())
-            .is_some()
+        else {
+            return;
+        };
+        if let Some(task_id) = task_id
+            && let Some(task) = self.session.task_mut(task_id)
         {
-            self.schedule_save();
+            task.touch_conversation(
+                &resume.agent,
+                &resume.session,
+                crate::task_modal::unix_now(),
+            );
         }
+        self.schedule_save();
     }
 
     fn agent_changed(

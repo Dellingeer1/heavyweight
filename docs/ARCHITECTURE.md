@@ -985,7 +985,8 @@ persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `prompt_sent`, `finished`, `outcome`, `notes` (`Vec<ReviewNote>`, con
 `#[serde(default, skip_serializing_if = "Vec::is_empty")]`), `ready` (`Option<u64>`),
 `summary` (`Option<String>`), `by_agent` (`bool`, con
-`#[serde(default, skip_serializing_if = "std::ops::Not::not")]`) y `link`
+`#[serde(default, skip_serializing_if = "std::ops::Not::not")]`),
+`conversations` (abajo) y `link`
 (`Option<String>`, todos opcionales con `#[serde(default)]`, de modo que una
 versión anterior sigue leyendo `tasks.json`). Mientras `dashboard`,
 `review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve
@@ -1030,6 +1031,15 @@ lanzar un pane restaurado por primera vez se consume su `resume` una sola vez y,
 si la carpeta existe y el agente tiene `resume` en su `LaunchSpec`, se pasa el
 comando de `LaunchSpec::resume_command` (en Claude Code, `claude --resume
 <uuid>`) en `first_command`.
+
+Las conversaciones de una tarea se guardan además en ella
+(`Task.conversations`: agente, sesión, carpeta, perfil, `started` y
+`last_used`), porque `resume` se pierde al cerrar el pane. `record_resume` llama
+a `Task::record_conversation` cuando llega una sesión de un pane de la tarea, y
+`forget_resume` solo actualiza su fecha: nunca la quita. Una conversación se
+reconoce por agente y sesión, y hay un tope de 50 (`MAX_CONVERSATIONS`): al
+pasarlo sale la que lleva más tiempo sin usarse. No se escribe en cada cambio de
+estado, solo cuando llega una sesión o el agente termina.
 
 Migración desde Vord (y GerTerm): en el primer arranque, antes de abrir el
 log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o

@@ -204,7 +204,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 **Tarea 3 · Antigravity y conversaciones**
 
 - [x] **E4.5** Antigravity CLI: lanzar con las instrucciones al inicio del prompt, permisos de `hw task`, retomar, y el ID de la conversación desde sus hooks
-- [ ] **E4.6** La tarea guarda sus conversaciones (agente, ID, carpeta y fecha), aunque se cierre el pane o termine el agente
+- [x] **E4.6** La tarea guarda sus conversaciones (agente, ID, carpeta y fecha), aunque se cierre el pane o termine el agente
 - [ ] **E4.7** Las conversaciones se ven en la ficha de la tarea y se retoman en una tab nueva
 
 **Tarea 4 · Los demás agentes y cierre**
