@@ -1,8 +1,7 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-21): plan y diseños de E2 y E3 acordados en conversación.
-**Siguiente: E4**, que empieza por conversar su diseño. E2.5 se cierra al mergear
-el PR de E3, que es su tarea real.
+Estado (2026-12-22): plan y diseños de E2, E3 y E4 acordados en conversación.
+**Siguiente: E4.1**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -134,7 +133,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E1 | Plan maestro | Este plan, acordado en conversación | hecha |
 | E2 | Cerrar lo abierto | Lo que quedó pendiente de decidir o probar en E0 | hecha |
 | E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | hecha |
-| E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | **siguiente** |
+| E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | **en curso** |
 | E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | pendiente |
 | E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | pendiente |
 | E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
@@ -186,6 +185,34 @@ en este orden, en un solo PR y con un commit por pieza.
 - [x] **E3.7** Colores: fondo, texto y acento, con muestra y código hex; vacío es el color del tema
 - [x] **E3.8** Sección Atajos, de solo ver: los mismos de `⌘?` y las traducciones por agente
 - [x] **E3.9** Bloque de pruebas del modal (P) en `docs/TEST_PLAN.md`, que se corre junto con los bloques A y D, e instalación. Resultado (2026-12-21): PASS en los tres. Gemini midió el bloque A y se cortó por errores de conexión antes de escribir el reporte; D y P los corrió el agente de la tarea con los comandos del plan
+
+### E4 · Agentes
+
+Diseño acordado el 2026-12-22 (§6, «E4 · Agentes»). Las piezas se hacen en este
+orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
+
+**Tarea 1 · Diseño y adaptador**
+
+- [ ] **E4.1** Adaptador de agente como datos: sección `[launch]` en el manifest con el comando, los permisos de `hw task`, las instrucciones, el prompt y la reanudación. Claude Code pasa a usarla y su comando queda idéntico; los demás agentes siguen abriendo un shell hasta su pieza
+
+**Tarea 2 · Perfiles**
+
+- [ ] **E4.2** Perfiles en `config.toml` (agente, modelo, esfuerzo y argumentos extra) y perfil del rol «agente de la tarea». `[tasks] agent` y `agent_args` pasan a ser el perfil inicial, sin que la persona tenga que cambiar nada. El manifest suma cómo pasar el modelo y el esfuerzo
+- [ ] **E4.3** Elegir el perfil en el modal de nueva tarea y con `hw task new --profile`; la tarea lo guarda y lo usa al relanzar y al reanudar
+- [ ] **E4.4** Crear, editar y borrar perfiles en `⌘,`
+
+**Tarea 3 · Antigravity y conversaciones**
+
+- [ ] **E4.5** Antigravity CLI: lanzar con las instrucciones al inicio del prompt, permisos de `hw task`, retomar, y el ID de la conversación desde sus hooks
+- [ ] **E4.6** La tarea guarda sus conversaciones (agente, ID, carpeta y fecha), aunque se cierre el pane o termine el agente
+- [ ] **E4.7** Las conversaciones se ven en la ficha de la tarea y se retoman en una tab nueva
+
+**Tarea 4 · Los demás agentes y cierre**
+
+- [ ] **E4.8** Codex. Antes, la persona actualiza el Codex instalado (0.44.0): en esa versión no se encontró cómo pasarle instrucciones ni cómo saber el ID de la conversación
+- [ ] **E4.9** OpenCode, con un plugin para las instrucciones y el ID de la conversación, cuyo formato no es un UUID
+- [ ] **E4.10** Pi, con el aviso de que no pide permisos. Antes, la persona inicia sesión en Pi
+- [ ] **E4.11** Bloque nuevo de `docs/TEST_PLAN.md` con agentes reales, que incluye la reanudación pendiente de E2.4, e instalación
 
 ## 5. Arquitectura en breve
 
@@ -648,6 +675,36 @@ después en su tema:
 - **Gemini desde la shell:** el agente de la tarea lanza `agy` directamente,
   sin un subagente intermediario.
   *Por qué:* así ve todo lo que hacen.
+
+### E4 · Agentes (2026-12-22)
+
+- **Adaptador como datos:** cada manifest describe en `[launch]` cómo se lanza
+  el agente, cómo recibe las instrucciones y el prompt, y cómo se retoma.
+  Sumar un agente es sobre todo escribir datos, y la persona puede describir uno
+  propio en `~/.config/heavyweight/agents/`.
+  *Por qué:* el comando estaba fijo en el código y solo aceptaba Claude Code.
+- **El adaptador va antes que los perfiles,** aunque no se vea en la app.
+  *Por qué:* hechos sobre el comando fijo, los perfiles habría que rehacerlos en
+  parte.
+- **Perfil:** un nombre con agente, modelo, esfuerzo y argumentos extra. Los
+  argumentos dejan de ser comunes a todos los agentes. El modelo se escribe a
+  mano al principio.
+  *Por qué:* `--model opus` solo le sirve a Claude Code, y cada agente nombra
+  sus modelos a su manera.
+- **Solo se muestra el rol «agente de la tarea».** El refinador, el revisor y el
+  orquestador aparecen con E5, E6 y E9.
+  *Por qué:* el criterio de E3: no se muestra una opción que todavía no hace
+  nada.
+- **Conversaciones en la tarea:** hoy el ID vive en el pane y se pierde al
+  cerrarlo o al salir del agente. La tarea guarda las de sus agentes
+  principales, no las de los subagentes. Reconectarlas solas al abrir la app
+  sigue en E8.
+- **Instrucciones sin opción propia:** al agente que no tenga una opción para
+  recibirlas (Antigravity CLI) se le ponen al inicio del prompt.
+- **Pi se acepta en las tareas,** al final de la épica y con un aviso al
+  elegirlo en un perfil.
+  *Por qué:* no pide permiso antes de cada acción; la persona lo decide
+  sabiéndolo.
 
 ## 7. Ideas
 
