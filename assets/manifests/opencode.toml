@@ -10,3 +10,15 @@ blocked = [
   '(?i)allow once',
   '(?i)always allow',
 ]
+
+[launch]
+command = "opencode"
+integration = "opencode.js"
+model = ["--model", "{model}"]
+prompt = ["--prompt", "{prompt}"]
+resume = ["--session", "{session}"]
+
+[launch.env]
+HEAVYWEIGHT_BIN = "{hw}"
+HEAVYWEIGHT_INSTRUCTIONS = "{instructions}"
+OPENCODE_CONFIG_CONTENT = '{"plugin":["file://{integration}"]}'

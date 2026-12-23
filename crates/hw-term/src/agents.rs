@@ -438,10 +438,10 @@ mod tests {
     }
 
     #[test]
-    fn launch_specs_incluidos_contiene_antigravity_claude_y_codex() {
+    fn launch_specs_incluidos_contiene_antigravity_claude_codex_y_opencode() {
         let specs = Registry::bundled().launch_specs();
         let claves: Vec<&str> = specs.keys().map(String::as_str).collect();
-        assert_eq!(claves, vec!["antigravity", "claude", "codex"]);
+        assert_eq!(claves, vec!["antigravity", "claude", "codex", "opencode"]);
     }
 
     #[test]
@@ -618,6 +618,104 @@ mod tests {
         assert_eq!(
             codex.start_command(&hw_core::LaunchArgs::default()),
             "codex --no-daemon -c 'hooks.SessionStart=[{hooks=[{type=\"command\",command=\"hw hook start --agent codex\"}]}]' -c 'hooks.UserPromptSubmit=[{hooks=[{type=\"command\",command=\"hw hook prompt --agent codex\"}]}]' -c 'hooks.Stop=[{hooks=[{type=\"command\",command=\"hw hook stop --agent codex\"}]}]'"
+        );
+    }
+
+    #[test]
+    fn launch_de_opencode_arma_comandos_completos() {
+        let specs = Registry::bundled().launch_specs();
+        let opencode = specs.get("opencode").unwrap();
+        let hw = "/Applications/Heavyweight.app/Contents/MacOS/heavyweight";
+        let plugin = "/tmp/integrations/opencode.js";
+        let session = "ses_01a2B3c4D5e6F7g8H9";
+
+        assert_eq!(
+            opencode.start_command(&hw_core::LaunchArgs {
+                model: "anthropic/claude-sonnet-4-5",
+                instructions: Some("Regla"),
+                integration: Some(plugin),
+                prompt: Some("Arreglar bug"),
+                hw,
+                ..hw_core::LaunchArgs::default()
+            }),
+            "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' HEAVYWEIGHT_INSTRUCTIONS='Regla' OPENCODE_CONFIG_CONTENT='{\"plugin\":[\"file:///tmp/integrations/opencode.js\"]}' opencode --model anthropic/claude-sonnet-4-5 --prompt 'Arreglar bug'"
+        );
+
+        assert_eq!(
+            opencode.start_command(&hw_core::LaunchArgs {
+                model: "anthropic/claude-sonnet-4-5",
+                instructions: None,
+                integration: Some(plugin),
+                prompt: Some("Arreglar bug"),
+                hw,
+                ..hw_core::LaunchArgs::default()
+            }),
+            "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' OPENCODE_CONFIG_CONTENT='{\"plugin\":[\"file:///tmp/integrations/opencode.js\"]}' opencode --model anthropic/claude-sonnet-4-5 --prompt 'Arreglar bug'"
+        );
+
+        assert_eq!(
+            opencode.start_command(&hw_core::LaunchArgs {
+                instructions: Some("Regla"),
+                integration: None,
+                prompt: Some("Arreglar bug"),
+                hw,
+                ..hw_core::LaunchArgs::default()
+            }),
+            "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' HEAVYWEIGHT_INSTRUCTIONS='Regla' opencode --prompt 'Arreglar bug'"
+        );
+
+        assert_eq!(
+            opencode.start_command(&hw_core::LaunchArgs {
+                prompt: Some("Arreglar bug"),
+                ..hw_core::LaunchArgs::default()
+            }),
+            "opencode --prompt 'Arreglar bug'"
+        );
+
+        assert_eq!(
+            opencode
+                .resume_command(
+                    session,
+                    &hw_core::LaunchArgs {
+                        model: "anthropic/claude-sonnet-4-5",
+                        instructions: Some("Regla"),
+                        integration: Some(plugin),
+                        hw,
+                        ..hw_core::LaunchArgs::default()
+                    },
+                )
+                .as_deref(),
+            Some(
+                "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' HEAVYWEIGHT_INSTRUCTIONS='Regla' OPENCODE_CONFIG_CONTENT='{\"plugin\":[\"file:///tmp/integrations/opencode.js\"]}' opencode --session ses_01a2B3c4D5e6F7g8H9 --model anthropic/claude-sonnet-4-5"
+            )
+        );
+
+        assert_eq!(
+            opencode
+                .resume_command(
+                    session,
+                    &hw_core::LaunchArgs {
+                        instructions: None,
+                        integration: None,
+                        hw,
+                        ..hw_core::LaunchArgs::default()
+                    },
+                )
+                .as_deref(),
+            Some(
+                "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' opencode --session ses_01a2B3c4D5e6F7g8H9"
+            )
+        );
+
+        assert_eq!(
+            opencode.start_command(&hw_core::LaunchArgs {
+                instructions: Some("Usa {hw} y {integration}"),
+                integration: Some(plugin),
+                prompt: Some("Mantener {hw} y {integration}"),
+                hw,
+                ..hw_core::LaunchArgs::default()
+            }),
+            "env HEAVYWEIGHT_BIN='/Applications/Heavyweight.app/Contents/MacOS/heavyweight' HEAVYWEIGHT_INSTRUCTIONS='Usa {hw} y {integration}' OPENCODE_CONFIG_CONTENT='{\"plugin\":[\"file:///tmp/integrations/opencode.js\"]}' opencode --prompt 'Mantener {hw} y {integration}'"
         );
     }
 

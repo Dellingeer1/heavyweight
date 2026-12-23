@@ -826,6 +826,7 @@ task = "rapido"
 | Claude Code | `claude` | `hw integration install claude` | Los comandos `hw task` van preautorizados con `--allowedTools` |
 | Antigravity CLI | `antigravity` | `hw integration install agy` | Los comandos `hw task` van preautorizados. Al reanudar no repite las instrucciones, que ya están en la conversación. Pregunta si confías en cada carpeta nueva, también en cada worktree |
 | Codex | `codex` | Una versión reciente (probado con 0.178; la 0.44 ignora las instrucciones y los hooks) | La primera vez pide revisar los hooks de Heavyweight («Hooks need review») y confiar en la carpeta. Pide permiso para los comandos `hw task`, porque su sandbox los bloquea |
+| OpenCode | `opencode` | Nada más (probado con 1.19.6) | Un plugin de Heavyweight, solo en esa sesión, le da las instrucciones y avisa su estado. No tiene opción de esfuerzo y los permisos son los de tu configuración |
 
 Heavyweight no cambia los ajustes de ninguno al lanzarlo. La opción de permisos
 de Antigravity (`--settings`) reemplaza los tuyos en esa sesión, así que
@@ -869,6 +870,11 @@ En `[launch]`, `command` y `prompt` son obligatorios; el resto es opcional:
 - `resume`: cómo se retoma una conversación, con `{session}`. Sin ella no se
   reanuda.
 - `note`: un aviso propio del agente que se suma a las instrucciones.
+- `[launch.env]`: variables de entorno, con `{instructions}` y `{hw}`. Si falta
+  el valor de un marcador, la variable no se pone.
+- `integration`: un plugin que Heavyweight trae dentro y escribe en
+  `~/.config/heavyweight/integrations/` al lanzar; su ruta es `{integration}` en
+  `args` y en `[launch.env]`.
 - `[launch.permissions]`: para agentes cuya opción de permisos reemplaza los de
   la persona. `file` es el JSON con sus ajustes, `allow` las reglas que se suman
   a `permissions.allow` y `args` cómo se pasa el archivo combinado, con

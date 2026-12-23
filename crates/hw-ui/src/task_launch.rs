@@ -264,6 +264,32 @@ pub(crate) fn prepare_permissions(
     Some(target)
 }
 
+pub(crate) fn prepare_integration(spec: &LaunchSpec, dir: &Path) -> Option<PathBuf> {
+    if spec.integration.is_empty() {
+        return None;
+    }
+    let Some(content) = hw_core::integration_source(&spec.integration) else {
+        log::warn!("integración desconocida: {}", spec.integration);
+        return None;
+    };
+    let target = dir.join(&spec.integration);
+    if std::fs::read_to_string(&target).ok().as_deref() == Some(content) {
+        return Some(target);
+    }
+    if let Err(e) = std::fs::create_dir_all(dir)
+        .and_then(|()| hw_core::config::write_atomic(&target, content))
+        .and_then(|()| std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)))
+    {
+        log::warn!(
+            "no se pudo guardar la integración {} en {}: {e}",
+            spec.integration,
+            target.display()
+        );
+        return None;
+    }
+    Some(target)
+}
+
 pub(crate) fn hw_binary() -> String {
     std::env::current_exe()
         .and_then(|p| p.canonicalize())
@@ -510,12 +536,14 @@ impl App {
             return Err(format!("Agente no soportado: {}", profile.agent));
         };
         let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
+        let integrations_dir = paths::integrations_dir();
         let permissions = prepare_permissions(
             &profile.agent,
             spec,
             self.config.tasks.allow_task_commands,
-            &paths::integrations_dir(),
+            &integrations_dir,
         );
+        let integration = prepare_integration(spec, &integrations_dir);
         let hw = hw_binary();
         Ok(spec.start_command(&LaunchArgs {
             model: &profile.model,
@@ -524,6 +552,7 @@ impl App {
             instructions: Some(git::task_instructions(use_worktree)),
             allow_task_commands: self.config.tasks.allow_task_commands,
             permissions: permissions.as_deref().and_then(|p| p.to_str()),
+            integration: integration.as_deref().and_then(|p| p.to_str()),
             prompt,
             hw: &hw,
         }))
@@ -1420,6 +1449,7 @@ agent_args = "--model opus --effort xhigh"
             instructions,
             allow_task_commands: cfg.tasks.allow_task_commands,
             permissions: None,
+            integration: None,
             prompt,
             hw: "",
         });
@@ -1581,6 +1611,8 @@ task = "rapido"
     fn spec_with_permissions(file: &Path) -> LaunchSpec {
         LaunchSpec {
             command: "agy".into(),
+            env: std::collections::BTreeMap::new(),
+            integration: String::new(),
             args: Vec::new(),
             allow: Vec::new(),
             permissions: Some(hw_core::PermissionsSpec {
@@ -1713,6 +1745,52 @@ task = "rapido"
             assert_eq!(prepare_permissions(malo, &spec, true, &out_dir), None);
         }
         assert!(!out_dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_integration_escribe_no_reescribe_si_es_igual_y_reescribe_si_cambio() {
+        let root = temp_dir("integration");
+        let out_dir = root.join("integrations");
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let opencode = specs.get("opencode").unwrap();
+        let expected = hw_core::integration_source("opencode.js").unwrap();
+
+        let first = prepare_integration(opencode, &out_dir).unwrap();
+        assert_eq!(first, out_dir.join("opencode.js"));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), expected);
+        let meta_before = std::fs::metadata(&first).unwrap();
+        assert_eq!(meta_before.permissions().mode() & 0o777, 0o600);
+        let mtime_before = meta_before.modified().unwrap();
+
+        std::thread::sleep(Duration::from_millis(20));
+        let second = prepare_integration(opencode, &out_dir).unwrap();
+        assert_eq!(second, first);
+        let mtime_after = std::fs::metadata(&second).unwrap().modified().unwrap();
+        assert_eq!(mtime_after, mtime_before);
+
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&first, "contenido viejo").unwrap();
+        let third = prepare_integration(opencode, &out_dir).unwrap();
+        assert_eq!(third, first);
+        assert_eq!(std::fs::read_to_string(&third).unwrap(), expected);
+        assert_eq!(
+            std::fs::metadata(&third).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let sin_integracion = LaunchSpec {
+            integration: String::new(),
+            ..opencode.clone()
+        };
+        assert_eq!(prepare_integration(&sin_integracion, &out_dir), None);
+
+        let desconocida = LaunchSpec {
+            integration: "no-existe.js".into(),
+            ..opencode.clone()
+        };
+        assert_eq!(prepare_integration(&desconocida, &out_dir), None);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

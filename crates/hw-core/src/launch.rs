@@ -17,6 +17,10 @@ pub struct PermissionsSpec {
 pub struct LaunchSpec {
     pub command: String,
     #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub integration: String,
+    #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub allow: Vec<String>,
@@ -45,8 +49,16 @@ pub struct LaunchArgs<'a> {
     pub instructions: Option<&'a str>,
     pub allow_task_commands: bool,
     pub permissions: Option<&'a str>,
+    pub integration: Option<&'a str>,
     pub prompt: Option<&'a str>,
     pub hw: &'a str,
+}
+
+pub fn integration_source(name: &str) -> Option<&'static str> {
+    match name {
+        "opencode.js" => Some(include_str!("../../../assets/integrations/opencode.js")),
+        _ => None,
+    }
 }
 
 pub fn hook_binary(path: &str) -> String {
@@ -106,6 +118,22 @@ impl LaunchSpec {
         if !self.resume.is_empty() && !self.resume.iter().any(|arg| arg.contains("{session}")) {
             return Err("launch.resume debe incluir {session}".into());
         }
+        for name in self.env.keys() {
+            if !is_env_name(name) {
+                return Err(format!("launch.env: nombre inválido {name}"));
+            }
+        }
+        if !self.integration.is_empty() && integration_source(&self.integration).is_none() {
+            return Err(format!(
+                "launch.integration no existe: {}",
+                self.integration
+            ));
+        }
+        let uses_integration = self.env.values().any(|v| v.contains("{integration}"))
+            || self.args.iter().any(|a| a.contains("{integration}"));
+        if uses_integration && self.integration.is_empty() {
+            return Err("launch.integration falta".into());
+        }
         if let Some(permissions) = &self.permissions {
             if permissions.file.trim().is_empty() {
                 return Err("launch.permissions.file no puede estar vacío".into());
@@ -129,9 +157,10 @@ impl LaunchSpec {
     }
 
     pub fn start_command(&self, args: &LaunchArgs) -> String {
-        let mut cmd = self.command.trim().to_string();
-        self.push_args(&mut cmd, args.hw);
         let inst = self.effective_instructions(args.instructions);
+        let integration = args.integration.filter(|s| !s.trim().is_empty());
+        let mut cmd = self.build_prefix(inst.as_deref(), integration, args.hw);
+        self.push_args(&mut cmd, args.hw, integration);
         self.push_instructions(
             &mut cmd,
             inst.as_deref(),
@@ -143,7 +172,7 @@ impl LaunchSpec {
         push_extra(&mut cmd, args.extra);
         if let Some(prompt_text) = args.prompt {
             let combined;
-            let text = if self.instructions.is_empty()
+            let text = if !self.has_own_instructions()
                 && let Some(inst) = inst.as_deref()
             {
                 combined = format!("{inst}\n\n{prompt_text}");
@@ -162,12 +191,13 @@ impl LaunchSpec {
         if !self.can_resume() || !crate::resume::is_session_id(session) {
             return None;
         }
-        let mut cmd = self.command.trim().to_string();
+        let inst = self.effective_instructions(args.instructions);
+        let integration = args.integration.filter(|s| !s.trim().is_empty());
+        let mut cmd = self.build_prefix(inst.as_deref(), integration, args.hw);
         for arg in &self.resume {
             push_arg(&mut cmd, arg, Some(("{session}", session, false)));
         }
-        self.push_args(&mut cmd, args.hw);
-        let inst = self.effective_instructions(args.instructions);
+        self.push_args(&mut cmd, args.hw, integration);
         self.push_instructions(
             &mut cmd,
             inst.as_deref(),
@@ -235,13 +265,53 @@ impl LaunchSpec {
         }
     }
 
-    fn push_args(&self, cmd: &mut String, hw: &str) {
+    fn has_own_instructions(&self) -> bool {
+        !self.instructions.is_empty() || self.env.values().any(|v| v.contains("{instructions}"))
+    }
+
+    fn build_prefix(
+        &self,
+        instructions: Option<&str>,
+        integration: Option<&str>,
+        hw: &str,
+    ) -> String {
+        let hw = (!hw.trim().is_empty()).then_some(hw);
+        let mut cmd = String::new();
+        for (name, template) in &self.env {
+            let Some(value) = expand_env_value(template, instructions, integration, hw) else {
+                continue;
+            };
+            if cmd.is_empty() {
+                cmd.push_str("env");
+            }
+            cmd.push(' ');
+            cmd.push_str(name);
+            cmd.push('=');
+            cmd.push_str(&crate::git::shell_quote(&value));
+        }
+        if !cmd.is_empty() {
+            cmd.push(' ');
+        }
+        cmd.push_str(self.command.trim());
+        cmd
+    }
+
+    fn push_args(&self, cmd: &mut String, hw: &str, integration: Option<&str>) {
         if self.args.is_empty() {
+            return;
+        }
+        if integration.is_none() && self.args.iter().any(|a| a.contains("{integration}")) {
             return;
         }
         let bin = hook_binary(hw);
         for arg in &self.args {
-            push_arg(cmd, arg, Some(("{hw}", &bin, false)));
+            let replaced = expand_arg(arg, &bin, integration);
+            cmd.push(' ');
+            if needs_quote(&replaced) {
+                cmd.push_str(&crate::git::shell_quote(&replaced));
+            } else {
+                cmd.push_str(&replaced);
+            }
         }
     }
 
@@ -402,6 +472,72 @@ fn push_arg(cmd: &mut String, arg: &str, substitution: Option<(&str, &str, bool)
     }
 }
 
+fn is_env_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && (b[0].is_ascii_uppercase() || b[0] == b'_')
+        && b[1..]
+            .iter()
+            .all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+}
+
+fn expand_env_value(
+    template: &str,
+    instructions: Option<&str>,
+    integration: Option<&str>,
+    hw: Option<&str>,
+) -> Option<String> {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(pos) = rest.find('{') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let matched = [
+            ("{instructions}", instructions),
+            ("{integration}", integration),
+            ("{hw}", hw),
+        ]
+        .into_iter()
+        .find_map(|(placeholder, value)| after.strip_prefix(placeholder).map(|tail| (value, tail)));
+        match matched {
+            Some((Some(val), tail)) => {
+                out.push_str(val);
+                rest = tail;
+            }
+            Some((None, _)) => return None,
+            None => {
+                out.push('{');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn expand_arg(arg: &str, hw: &str, integration: Option<&str>) -> String {
+    let mut out = String::with_capacity(arg.len());
+    let mut rest = arg;
+    while let Some(pos) = rest.find('{') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some(tail) = after.strip_prefix("{hw}") {
+            out.push_str(hw);
+            rest = tail;
+        } else if let Some(val) = integration
+            && let Some(tail) = after.strip_prefix("{integration}")
+        {
+            out.push_str(val);
+            rest = tail;
+        } else {
+            out.push('{');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn needs_quote(s: &str) -> bool {
     s.is_empty()
         || !s.chars().all(|c| {
@@ -418,6 +554,8 @@ mod tests {
     fn claude_spec() -> LaunchSpec {
         LaunchSpec {
             command: "claude".into(),
+            env: BTreeMap::new(),
+            integration: String::new(),
             args: Vec::new(),
             allow: vec![
                 "--allowedTools".into(),
@@ -534,6 +672,8 @@ mod tests {
     fn agente_con_bandera_de_prompt_y_sin_instrucciones() {
         let spec = LaunchSpec {
             command: "gemini".into(),
+            env: BTreeMap::new(),
+            integration: String::new(),
             args: Vec::new(),
             allow: Vec::new(),
             permissions: None,
@@ -579,6 +719,7 @@ mod tests {
             instructions: Some("Regla"),
             allow_task_commands: false,
             permissions: None,
+            integration: None,
             prompt: Some("Arreglar bug"),
             hw: "",
         };
@@ -808,6 +949,8 @@ mod tests {
 
         let sin_opcion = LaunchSpec {
             command: "agy".into(),
+            env: BTreeMap::new(),
+            integration: String::new(),
             args: Vec::new(),
             allow: Vec::new(),
             permissions: None,
@@ -1007,6 +1150,8 @@ command = "codex"
     fn args_fijos_van_siempre_con_o_sin_instrucciones() {
         let spec = LaunchSpec {
             command: "codex".into(),
+            env: BTreeMap::new(),
+            integration: String::new(),
             args: vec![
                 "--no-daemon".into(),
                 "-c".into(),
@@ -1052,5 +1197,160 @@ command = "codex"
             }),
             "codex --no-daemon -c 'cmd=\"'\\''/Applications/Mi App/hw'\\'' hook start\"' -c 'developer_instructions=Regla' 'Hola'"
         );
+    }
+
+    #[test]
+    fn env_e_integracion_en_comando_y_una_sola_pasada() {
+        let mut env = BTreeMap::new();
+        env.insert("HEAVYWEIGHT_BIN".into(), "{hw}".into());
+        env.insert("HEAVYWEIGHT_INSTRUCTIONS".into(), "{instructions}".into());
+        env.insert(
+            "OPENCODE_CONFIG_CONTENT".into(),
+            r#"{"plugin":["file://{integration}"]}"#.into(),
+        );
+        let spec = LaunchSpec {
+            command: "opencode".into(),
+            env,
+            integration: "opencode.js".into(),
+            args: Vec::new(),
+            allow: Vec::new(),
+            permissions: None,
+            instructions: Vec::new(),
+            note: "Nota extra".into(),
+            model: vec!["--model".into(), "{model}".into()],
+            effort: Vec::new(),
+            efforts: Vec::new(),
+            prompt: vec!["--prompt".into(), "{prompt}".into()],
+            resume: vec!["--session".into(), "{session}".into()],
+        };
+        assert_eq!(spec.validate(), Ok(()));
+
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                model: "anthropic/claude-sonnet-4-5",
+                instructions: Some("Regla con {hw} y {integration}"),
+                integration: Some("/tmp/integrations/opencode.js"),
+                prompt: Some("Prompt con {hw} y {integration}"),
+                hw: "/Applications/Mi App/hw",
+                ..LaunchArgs::default()
+            }),
+            concat!(
+                "env HEAVYWEIGHT_BIN='/Applications/Mi App/hw'",
+                " HEAVYWEIGHT_INSTRUCTIONS='Regla con {hw} y {integration}\n\nNota extra'",
+                " OPENCODE_CONFIG_CONTENT='{\"plugin\":[\"file:///tmp/integrations/opencode.js\"]}'",
+                " opencode --model anthropic/claude-sonnet-4-5",
+                " --prompt 'Prompt con {hw} y {integration}'"
+            )
+        );
+
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                prompt: Some("Hola"),
+                ..LaunchArgs::default()
+            }),
+            "opencode --prompt 'Hola'"
+        );
+
+        assert_eq!(
+            spec.resume_command(
+                "ses_01a2B3c4D5e6F7g8H9",
+                &LaunchArgs {
+                    instructions: Some("Regla"),
+                    integration: Some("/tmp/opencode.js"),
+                    hw: "/opt/hw",
+                    ..LaunchArgs::default()
+                },
+            )
+            .as_deref(),
+            Some(
+                "env HEAVYWEIGHT_BIN='/opt/hw' HEAVYWEIGHT_INSTRUCTIONS='Regla\n\nNota extra' OPENCODE_CONFIG_CONTENT='{\"plugin\":[\"file:///tmp/opencode.js\"]}' opencode --session ses_01a2B3c4D5e6F7g8H9"
+            )
+        );
+    }
+
+    #[test]
+    fn args_con_integracion_se_omiten_enteros_si_falta_ruta() {
+        let spec = LaunchSpec {
+            command: "agente".into(),
+            env: BTreeMap::new(),
+            integration: "opencode.js".into(),
+            args: vec!["--plugin".into(), "{integration}".into()],
+            allow: Vec::new(),
+            permissions: None,
+            instructions: Vec::new(),
+            note: String::new(),
+            model: Vec::new(),
+            effort: Vec::new(),
+            efforts: Vec::new(),
+            prompt: vec!["{prompt}".into()],
+            resume: Vec::new(),
+        };
+        assert_eq!(spec.validate(), Ok(()));
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                integration: Some("/tmp/opencode.js"),
+                prompt: Some("Hola"),
+                ..LaunchArgs::default()
+            }),
+            "agente --plugin /tmp/opencode.js 'Hola'"
+        );
+        assert_eq!(
+            spec.start_command(&LaunchArgs {
+                integration: None,
+                prompt: Some("Hola"),
+                ..LaunchArgs::default()
+            }),
+            "agente 'Hola'"
+        );
+    }
+
+    #[test]
+    fn valida_env_e_integracion() {
+        let base = claude_spec();
+
+        for nombre in ["", "1ABC", "minuscula", "CON-GUION", "CON ESPACIO", "A=B"] {
+            let mut env = BTreeMap::new();
+            env.insert(nombre.into(), "1".into());
+            let spec = LaunchSpec {
+                env,
+                ..base.clone()
+            };
+            assert_eq!(
+                spec.validate().unwrap_err(),
+                format!("launch.env: nombre inválido {nombre}")
+            );
+        }
+
+        let inexistente = LaunchSpec {
+            integration: "no-existe.js".into(),
+            ..base.clone()
+        };
+        assert_eq!(
+            inexistente.validate().unwrap_err(),
+            "launch.integration no existe: no-existe.js"
+        );
+
+        let mut env_sin_integracion = BTreeMap::new();
+        env_sin_integracion.insert("PLUGIN".into(), "{integration}".into());
+        let falta_en_env = LaunchSpec {
+            env: env_sin_integracion,
+            ..base.clone()
+        };
+        assert_eq!(
+            falta_en_env.validate().unwrap_err(),
+            "launch.integration falta"
+        );
+
+        let falta_en_args = LaunchSpec {
+            args: vec!["--plugin".into(), "{integration}".into()],
+            ..base
+        };
+        assert_eq!(
+            falta_en_args.validate().unwrap_err(),
+            "launch.integration falta"
+        );
+
+        assert!(integration_source("opencode.js").is_some());
+        assert!(integration_source("otro.js").is_none());
     }
 }

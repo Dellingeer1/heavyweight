@@ -828,7 +828,7 @@ propio con el mismo `name` que uno incluido y sin `[launch]` herede el del
 incluido; `Registry::launch_specs()` entrega los que lo tienen y
 `App.launch_specs` (`hw-ui/src/lib.rs`) los carga una vez al arrancar (cambiar
 un manifest pide reiniciar la app). De los incluidos, tienen `[launch]`
-`claude.toml`, `antigravity.toml` y `codex.toml` (los demás abren un shell con
+`claude.toml`, `antigravity.toml`, `codex.toml` y `opencode.toml` (los demás abren un shell con
 `Agente no soportado: <valor>`), y un manifest propio con
 `[launch]` permite usar en `[tasks] agent` un agente no incluido.
 
@@ -850,6 +850,14 @@ Codex no tiene integración instalada: sus hooks van en `args` con `-c`, solo en
 los agentes que lanza Heavyweight, y llaman al binario de la app abierta (`{hw}`,
 `hw_binary()` y `hook_binary`). Codex pide revisarlos una vez; Heavyweight no
 usa la opción que se salta esa revisión.
+
+OpenCode recibe un plugin (`assets/integrations/opencode.js`, incluido en el
+binario): `prepare_integration` lo escribe en `paths::integrations_dir()` solo si
+cambió, y `[launch.env]` lo suma a los plugins de la persona con
+`OPENCODE_CONFIG_CONTENT`. El plugin llama a `hw hook` con la sesión, los
+permisos pendientes y los subagentes, y agrega `HEAVYWEIGHT_INSTRUCTIONS` al
+prompt de sistema de la conversación principal. Sin el archivo se omiten esas
+variables y el agente arranca igual, sin instrucciones ni conversación.
 
 `[launch.permissions]` es para agentes cuya opción de permisos reemplaza los de
 la persona, como `agy --settings`: `prepare_permissions`
@@ -1027,8 +1035,9 @@ botón clicable `nueva terminal` (`Hit::NewTab`) y `quitar proyecto` con los
 atajos resueltos desde `Keymap` (`chord_for` + `Chord::to_symbols`).
 
 `resume` se guarda (`record_resume` en `hw-ui/src/panes.rs`) cuando cualquier
-agente reporta un id válido con forma de UUID (`ResumeInfo::new` en
-`hw_core::resume`) y puede reanudarse (`LaunchSpec::can_resume`), aunque
+agente reporta un id válido (`ResumeInfo::new` en `hw_core::resume`: de 8 a 128
+letras, dígitos, `-` o `_`, sin empezar por `-`, porque va en un comando) y
+puede reanudarse (`LaunchSpec::can_resume`), aunque
 `resume_agents` esté apagado, y se borra cuando el agente termina (`Agent {
 agent: None }`) o llega `AgentSession(None)`. Al arrancar con `resume_agents =
 false` se limpian todos los `resume` cargados. Con `resume_agents = true`, al

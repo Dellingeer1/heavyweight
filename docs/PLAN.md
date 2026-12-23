@@ -210,7 +210,7 @@ orden, repartidas en cuatro tareas de Heavyweight, cada una con su PR.
 **Tarea 4 · Los demás agentes y cierre**
 
 - [x] **E4.8** Codex. Para usarlo, la persona actualiza el Codex instalado (0.44.0): en esa versión no se encontró cómo pasarle instrucciones ni cómo saber el ID de la conversación
-- [ ] **E4.9** OpenCode, con un plugin para las instrucciones y el ID de la conversación, cuyo formato no es un UUID
+- [x] **E4.9** OpenCode, con un plugin para las instrucciones y el ID de la conversación, cuyo formato no es un UUID
 - [ ] **E4.10** Pi, con el aviso de que no pide permisos. Antes, la persona inicia sesión en Pi
 - [ ] **E4.11** Bloque nuevo de `docs/TEST_PLAN.md` con agentes reales, que incluye la reanudación pendiente de E2.4, e instalación
 
@@ -721,6 +721,10 @@ después en su tema:
   los aprueba la primera vez. Sus comandos `hw task` no se preautorizan.
   *Por qué:* así no se toca su `config.toml`, y las opciones que evitan esas
   preguntas también quitan protecciones que no son nuestras.
+- **OpenCode y Pi avisan con un plugin que Heavyweight trae dentro** y pasa solo
+  a los agentes que lanza.
+  *Por qué:* no tienen hooks de comandos, e instalarlo en su configuración lo
+  activaría también fuera de Heavyweight.
 - **Pi se acepta en las tareas,** al final de la épica y con un aviso al
   elegirlo en un perfil.
   *Por qué:* no pide permiso antes de cada acción; la persona lo decide

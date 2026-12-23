@@ -22,7 +22,9 @@ pub mod theme;
 pub mod update;
 
 pub use agent::{AgentState, AgentStatus};
-pub use launch::{LaunchArgs, LaunchSpec, LaunchSpecs, PermissionsSpec, merge_permissions};
+pub use launch::{
+    LaunchArgs, LaunchSpec, LaunchSpecs, PermissionsSpec, integration_source, merge_permissions,
+};
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
 pub use model::{
     PaneCtx, PaneId, PaneLoc, PaneMeta, Session, Tab, TabId, Workspace, WorkspaceId, project_name,

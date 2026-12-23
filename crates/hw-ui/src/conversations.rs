@@ -7,7 +7,9 @@ use hw_core::{
 };
 
 use crate::App;
-use crate::task_launch::{hw_binary, prepare_permissions, resolve_profile, split_profile};
+use crate::task_launch::{
+    hw_binary, prepare_integration, prepare_permissions, resolve_profile, split_profile,
+};
 
 pub(crate) fn conversation_profile(
     cfg: &Config,
@@ -49,6 +51,7 @@ pub(crate) fn build_resume_command(
     }
     let permissions = instructions
         .and_then(|_| prepare_permissions(agent, spec, allow_task_commands, permissions_dir));
+    let integration = prepare_integration(spec, permissions_dir);
     spec.resume_command(
         session,
         &LaunchArgs {
@@ -58,6 +61,7 @@ pub(crate) fn build_resume_command(
             instructions,
             allow_task_commands,
             permissions: permissions.as_deref().and_then(|p| p.to_str()),
+            integration: integration.as_deref().and_then(|p| p.to_str()),
             hw,
             ..LaunchArgs::default()
         },
@@ -173,6 +177,8 @@ mod tests {
     fn claude_spec() -> LaunchSpec {
         LaunchSpec {
             command: "claude".into(),
+            env: std::collections::BTreeMap::new(),
+            integration: String::new(),
             args: Vec::new(),
             allow: vec!["--allowedTools".into(), "Bash(hw task pr:*)".into()],
             permissions: None,
@@ -352,5 +358,42 @@ mod tests {
                 "claude --resume 550e8400-e29b-41d4-a716-446655440000 --allowedTools 'Bash(hw task pr:*)' --append-system-prompt 'Regla' --model sonnet --effort low --verbose"
             )
         );
+    }
+
+    #[test]
+    fn build_resume_command_prepara_integracion_para_opencode() {
+        let dir = std::env::temp_dir().join(format!("hw-conv-opencode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let spec = specs.get("opencode").unwrap();
+        let profile = Profile {
+            agent: "opencode".into(),
+            model: "anthropic/claude-sonnet-4-5".into(),
+            effort: String::new(),
+            args: String::new(),
+        };
+        let cmd = build_resume_command(
+            "opencode",
+            spec,
+            "ses_01a2B3c4D5e6F7g8H9",
+            Some(&profile),
+            Some("Regla"),
+            true,
+            &dir,
+            "/opt/hw",
+        );
+        let plugin = dir.join("opencode.js");
+        assert!(plugin.is_file());
+        assert_eq!(
+            cmd.as_deref(),
+            Some(
+                format!(
+                    "env HEAVYWEIGHT_BIN='/opt/hw' HEAVYWEIGHT_INSTRUCTIONS='Regla' OPENCODE_CONFIG_CONTENT='{{\"plugin\":[\"file://{}\"]}}' opencode --session ses_01a2B3c4D5e6F7g8H9 --model anthropic/claude-sonnet-4-5",
+                    plugin.display()
+                )
+                .as_str()
+            )
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
