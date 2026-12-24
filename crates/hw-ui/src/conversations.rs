@@ -112,7 +112,7 @@ impl App {
         else {
             return false;
         };
-        let use_worktree = task.use_worktree;
+        let instructions = git::task_instructions(task.use_worktree, task.kind);
         let task_profile = task.profile.clone();
 
         if let Err(reason) = self.task_active_workdir(id) {
@@ -146,7 +146,7 @@ impl App {
             spec,
             &conv.session,
             Some(&profile),
-            Some(git::task_instructions(use_worktree)),
+            Some(&instructions),
             self.config.tasks.allow_task_commands,
             &paths::integrations_dir(),
             &hw,

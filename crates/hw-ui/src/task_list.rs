@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use hw_core::{
-    AgentStatus, PaneId, PrNeed, PrPhase, Session, Task, TaskId, TaskStatus, Workspace,
+    AgentStatus, PaneId, PrNeed, PrPhase, Session, Task, TaskId, TaskKind, TaskStatus, Workspace,
     WorkspaceId, WorkspaceView,
 };
 
@@ -22,6 +22,7 @@ pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
     ("e", "Editar una tarea pendiente"),
     ("p", "Ir a las terminales del proyecto"),
     ("h", "Ver las terminadas o las abiertas"),
+    ("t", "Filtrar las pendientes por tipo"),
     ("⌫  d", "Borrar una tarea pendiente o terminada"),
     ("c", "Terminar la tarea"),
     ("x", "Descartar la tarea y sus cambios"),
@@ -199,6 +200,7 @@ pub struct TaskListState {
     in_list: bool,
     missing_worktrees: HashSet<TaskId>,
     show_finished: bool,
+    kind_filter: Option<TaskKind>,
     next_finished: Option<bool>,
     viewing_finished: bool,
     scroll: usize,
@@ -236,6 +238,30 @@ impl TaskListState {
 
     pub(crate) fn set_show_finished(&mut self, show: bool) {
         self.show_finished = show;
+        self.restart_list();
+    }
+
+    pub(crate) fn kind_filter(&self) -> Option<TaskKind> {
+        self.kind_filter
+    }
+
+    pub(crate) fn cycle_kind_filter(&mut self) {
+        self.kind_filter = match self.kind_filter {
+            None => Some(TaskKind::Idea),
+            Some(TaskKind::Idea) => Some(TaskKind::Feature),
+            Some(TaskKind::Feature) => Some(TaskKind::Fix),
+            Some(TaskKind::Fix) => None,
+        };
+        self.restart_list();
+    }
+
+    pub(crate) fn clear_kind_filter(&mut self) {
+        if self.kind_filter.take().is_some() {
+            self.restart_list();
+        }
+    }
+
+    fn restart_list(&mut self) {
         self.pending_delete = None;
         self.pending_close = None;
         self.scroll_to_top();
@@ -417,9 +443,14 @@ impl TaskListState {
 pub(crate) type VisibleTask<'a> = (&'a Task, Option<AgentStatus>);
 pub(crate) type TaskGroup<'a> = (usize, Vec<VisibleTask<'a>>);
 
+pub(crate) fn hidden_by_kind(task: &Task, kind_filter: Option<TaskKind>) -> bool {
+    task.status == TaskStatus::Pending && kind_filter.is_some() && task.kind != kind_filter
+}
+
 fn sorted_workspace_tasks<'a>(
     ws: &'a Workspace,
     show_finished: bool,
+    kind_filter: Option<TaskKind>,
     status: &impl Fn(&Task) -> Option<AgentStatus>,
     need: &impl Fn(TaskId) -> Option<PrNeed>,
 ) -> Vec<VisibleTask<'a>> {
@@ -429,13 +460,19 @@ fn sorted_workspace_tasks<'a>(
             .map(|t| (t, None))
             .collect()
     } else {
-        hw_core::sort_for_list(ws.tasks.iter().map(|t| (t, status(t), need(t.id))))
+        hw_core::sort_for_list(
+            ws.tasks
+                .iter()
+                .filter(|t| !hidden_by_kind(t, kind_filter))
+                .map(|t| (t, status(t), need(t.id))),
+        )
     }
 }
 
 pub(crate) fn session_task_groups(
     session: &Session,
     show_finished: bool,
+    kind_filter: Option<TaskKind>,
     status: impl Fn(&Task) -> Option<AgentStatus>,
     need: impl Fn(TaskId) -> Option<PrNeed>,
 ) -> Vec<TaskGroup<'_>> {
@@ -445,7 +482,7 @@ pub(crate) fn session_task_groups(
             .iter()
             .enumerate()
             .filter_map(|(i, ws)| {
-                let tasks = sorted_workspace_tasks(ws, show_finished, &status, &need);
+                let tasks = sorted_workspace_tasks(ws, show_finished, kind_filter, &status, &need);
                 (!tasks.is_empty()).then_some((i, tasks))
             })
             .collect()
@@ -453,7 +490,7 @@ pub(crate) fn session_task_groups(
         let Some(ws) = session.workspaces.get(session.active) else {
             return Vec::new();
         };
-        let tasks = sorted_workspace_tasks(ws, show_finished, &status, &need);
+        let tasks = sorted_workspace_tasks(ws, show_finished, kind_filter, &status, &need);
         if tasks.is_empty() {
             Vec::new()
         } else {
@@ -590,6 +627,7 @@ impl App {
         session_task_groups(
             &self.session,
             self.task_list.show_finished,
+            self.task_list.kind_filter,
             |t| self.task_live_status(t),
             |id| self.pr_states.need(id),
         )
@@ -608,6 +646,20 @@ impl App {
         }
         self.task_list
             .set_show_finished(!self.task_list.show_finished);
+        self.reselect_visible_task();
+        self.after_layout_change();
+    }
+
+    pub(crate) fn cycle_task_kind_filter(&mut self) {
+        if !self.in_task_list() || self.task_list.show_finished {
+            return;
+        }
+        self.task_list.cycle_kind_filter();
+        self.reselect_visible_task();
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn reselect_visible_task(&mut self) {
         let visible: Vec<TaskId> = self
             .visible_tasks()
             .into_iter()
@@ -615,7 +667,6 @@ impl App {
             .collect();
         let next = valid_selection(self.task_list.selected, &visible);
         self.task_list.select(next);
-        self.after_layout_change();
     }
 
     pub(crate) fn prune_task_list(&mut self) {
@@ -715,6 +766,7 @@ impl App {
         }
         match token.as_str() {
             "h" => self.toggle_finished_tasks(),
+            "t" => self.cycle_task_kind_filter(),
             "up" | "k" => {
                 let ids: Vec<TaskId> = self
                     .visible_tasks()
@@ -1250,7 +1302,7 @@ mod tests {
         session.task_mut(t_c_closed).unwrap().status = TaskStatus::Closed;
 
         session.activate_workspace(0);
-        let groups = session_task_groups(&session, false, |_| None, |_| None);
+        let groups = session_task_groups(&session, false, None, |_| None, |_| None);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, 0);
         assert_eq!(
@@ -1259,10 +1311,10 @@ mod tests {
         );
 
         session.activate_workspace(1);
-        assert!(session_task_groups(&session, false, |_| None, |_| None).is_empty());
+        assert!(session_task_groups(&session, false, None, |_| None, |_| None).is_empty());
 
         assert!(session.toggle_dashboard());
-        let groups = session_task_groups(&session, false, |_| None, |_| None);
+        let groups = session_task_groups(&session, false, None, |_| None, |_| None);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].0, 0);
         assert_eq!(
@@ -1275,13 +1327,102 @@ mod tests {
             vec![t_c_open]
         );
 
-        let finished = session_task_groups(&session, true, |_| None, |_| None);
+        let finished = session_task_groups(&session, true, None, |_| None, |_| None);
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].0, 2);
         assert_eq!(
             finished[0].1.iter().map(|(t, _)| t.id).collect::<Vec<_>>(),
             vec![t_c_closed]
         );
+    }
+
+    #[test]
+    fn el_filtro_por_tipo_da_la_vuelta_y_reinicia_la_lista() {
+        let mut st = TaskListState::new(Some(WorkspaceId(1)));
+        assert_eq!(st.kind_filter(), None);
+        for expected in [
+            Some(TaskKind::Idea),
+            Some(TaskKind::Feature),
+            Some(TaskKind::Fix),
+            None,
+        ] {
+            st.pending_delete = Some(TaskId(1));
+            st.pending_close = Some((TaskId(1), CloseKind::Close));
+            st.max_scroll = 10;
+            st.scroll = 4;
+            st.cycle_kind_filter();
+            assert_eq!(st.kind_filter(), expected);
+            assert_eq!(st.pending_delete, None);
+            assert_eq!(st.pending_close, None);
+            assert_eq!(st.scroll, 0);
+        }
+
+        st.scroll = 4;
+        st.clear_kind_filter();
+        assert_eq!(st.scroll, 4);
+        st.cycle_kind_filter();
+        st.scroll = 4;
+        st.clear_kind_filter();
+        assert_eq!((st.kind_filter(), st.scroll), (None, 0));
+    }
+
+    #[test]
+    fn el_filtro_por_tipo_solo_oculta_pendientes_de_otro_tipo_o_sin_tipo() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/a"));
+        session.add_workspace(PathBuf::from("/tmp/b"));
+        let ws_a = session.workspaces[0].id;
+        let ws_b = session.workspaces[1].id;
+        let mut add = |ws, created, status, kind| {
+            let id = session
+                .add_task_to(ws, format!("T{created}"), String::new(), created)
+                .unwrap();
+            let task = session.task_mut(id).unwrap();
+            task.status = status;
+            task.kind = kind;
+            id
+        };
+        let pending_fix = add(ws_a, 10, TaskStatus::Pending, Some(TaskKind::Fix));
+        let pending_idea = add(ws_a, 20, TaskStatus::Pending, Some(TaskKind::Idea));
+        let pending_untyped = add(ws_a, 30, TaskStatus::Pending, None);
+        let active_idea = add(ws_a, 40, TaskStatus::Active, Some(TaskKind::Idea));
+        let closed_idea = add(ws_a, 50, TaskStatus::Closed, Some(TaskKind::Idea));
+        let other_idea = add(ws_b, 60, TaskStatus::Pending, Some(TaskKind::Idea));
+
+        let ids = |session: &Session, finished, filter| -> Vec<(usize, Vec<TaskId>)> {
+            session_task_groups(session, finished, filter, |_| None, |_| None)
+                .into_iter()
+                .map(|(i, tasks)| (i, tasks.into_iter().map(|(t, _)| t.id).collect()))
+                .collect()
+        };
+        let fix = Some(TaskKind::Fix);
+
+        session.activate_workspace(0);
+        assert_eq!(
+            ids(&session, false, None),
+            vec![(
+                0,
+                vec![active_idea, pending_fix, pending_idea, pending_untyped]
+            )]
+        );
+        assert_eq!(
+            ids(&session, false, fix),
+            vec![(0, vec![active_idea, pending_fix])]
+        );
+        assert_eq!(ids(&session, true, fix), vec![(0, vec![closed_idea])]);
+        session.activate_workspace(1);
+        assert!(ids(&session, false, fix).is_empty());
+
+        assert!(session.toggle_dashboard());
+        assert_eq!(
+            ids(&session, false, fix),
+            vec![(0, vec![active_idea, pending_fix])]
+        );
+        assert_eq!(
+            ids(&session, false, Some(TaskKind::Idea)),
+            vec![(0, vec![active_idea, pending_idea]), (1, vec![other_idea])]
+        );
+        assert_eq!(ids(&session, true, fix), vec![(0, vec![closed_idea])]);
     }
 
     #[test]
@@ -1548,7 +1689,8 @@ mod tests {
         assert!(TASK_LIST_KEYS.contains(&("e", "Editar una tarea pendiente")));
         assert!(TASK_LIST_KEYS.contains(&("c", "Terminar la tarea")));
         assert!(TASK_LIST_KEYS.contains(&("x", "Descartar la tarea y sus cambios")));
-        assert_eq!(TASK_LIST_KEYS.len(), 14);
+        assert!(TASK_LIST_KEYS.contains(&("t", "Filtrar las pendientes por tipo")));
+        assert_eq!(TASK_LIST_KEYS.len(), 15);
     }
 
     #[test]

@@ -307,9 +307,9 @@ En el modo navegación, `f` etiqueta «Todas las tareas», los proyectos, los
 agentes, los tabs visibles y los panes del tab activo (cuando hay más de uno
 visible); en las vistas de tareas también etiqueta los encabezados de proyecto
 en «Todas las tareas», sus filas y los botones visibles («+ Nueva tarea»,
-«Terminales», «Terminadas», «Lanzar», «Lanzar sin prompt», «Editar», «Iniciar agente»,
-«Relanzar», «Abrir PR», «Terminar» y «← Tareas»), con letras del alfabeto
-`asdfghjklqweruiop` (una letra hasta 17 objetivos; una o dos letras sin prefijos
+«Terminales», «Terminadas», «Tipo: todas», «Lanzar», «Lanzar sin prompt», «Editar»,
+«Iniciar agente», «Relanzar», «Abrir PR», «Terminar» y «← Tareas»), con letras del
+alfabeto `asdfghjklqweruiop` (una letra hasta 17 objetivos; una o dos letras sin prefijos
 ambiguos si hay más). Escribir la etiqueta enfoca ese objetivo y vuelve a la
 terminal; `⌫` borra la última letra escrita y `Esc` cancela los hints y vuelve
 al modo navegación.
@@ -329,8 +329,9 @@ abrir el panel, o a la terminal en caso contrario.
 Cada proyecto puede tener una lista de tareas. Al lanzar una tarea, Heavyweight
 abre en ella la terminal principal con el agente (Claude Code), que recibe el
 título y la descripción como prompt; por defecto crea un `git worktree` con su
-rama `hw/<nombre>`, aunque también puedes trabajar directo en la carpeta del
-proyecto. Dentro de la tarea puedes abrir más tabs y terminales.
+rama `hw/<nombre>` (o `feat/<nombre>` y `fix/<nombre>` si es feature o fix),
+aunque también puedes trabajar directo en la carpeta del proyecto. Dentro de la
+tarea puedes abrir más tabs y terminales.
 
 Requisitos: `git` (para worktrees, diff y PR; sin worktree, lanzar funciona
 aunque el proyecto no sea un repo). Para crear el PR desde la app, `gh` con
@@ -353,7 +354,8 @@ vez, `Esc`, un clic en cualquier tab, `⌘1`…`⌘9`, una tab nueva o cambiar d
 vista vuelven a la terminal (estado transitorio, fuera de `tasks.json` y del
 historial `⌘←`/`⌘→`).
 
-Cada fila muestra el punto de estado, el título, la etiqueta (`necesita input`,
+Cada fila muestra el punto de estado, el tipo (en su propia columna, antes del
+título), el título, la etiqueta (`necesita input`,
 `para revisar`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
 `mergeado`, `listo`, `trabajando`, `en reposo`, `con PR`, `PR cerrado`,
 `falta el worktree` o `pendiente`; con `de un agente` junto al estado si la creó
@@ -374,6 +376,7 @@ los checks mientras esté abierto) y la antigüedad. Dentro de la lista:
 | `M` | Aprobar y mergear el PR (pide repetir) |
 | `p` | Ir a las terminales del proyecto |
 | `h` | Alternar entre tareas abiertas y terminadas (historial) |
+| `t` | Filtrar las pendientes por tipo (todas, ideas, features, fixes) |
 | `⌫` o `d` | Borrar tarea pendiente (pide repetir) |
 | `c` | Terminar la tarea (pide repetir) |
 | `x` | Descartar la tarea y sus cambios (pide repetir) |
@@ -381,6 +384,13 @@ los checks mientras esté abierto) y la antigüedad. Dentro de la lista:
 Las confirmaciones de `⌫`, `c` y `x` piden repetir la tecla (cualquier otra
 tecla cancela); `M` pide repetir antes de 3 s. Mientras `c` o `x` corren, la
 fila muestra `cerrando…`, y durante el merge, `mergeando…`.
+
+`t` cambia el filtro por tipo entre todas, ideas, features y fixes; el botón
+`Tipo: todas` del encabezado de la lista hace lo mismo (y tiene hint `f`). El
+filtro solo oculta pendientes: las tareas lanzadas se ven siempre, y en el
+historial no se aplica. No se guarda en disco. Si no queda ninguna pendiente de
+ese tipo, la lista dice «Ninguna pendiente de este tipo». Si creas una tarea con
+`n` que el filtro ocultaría, el filtro se quita; la captura con `⌘⇧N` no lo toca.
 
 Los botones de la vista de tareas muestran su atajo en el tooltip. Una tarea
 pendiente (sin lanzar) tiene su propia pantalla, con los botones `Lanzar` (`l`),
@@ -418,7 +428,7 @@ ordenadas de la más reciente a la más antigua, con la etiqueta `terminada` o
 `descartada` y la antigüedad desde que acabó (las cerradas por versiones
 anteriores salen como `terminada`).
 
-`↩` abre su ficha (título, rama, descripción, `Abrir PR` si tiene y `Abrir
+`↩` abre su ficha (tipo, título, rama, descripción, `Abrir PR` si tiene y `Abrir
 enlace` si tiene enlace; `← Tareas` vuelve al historial), `o` abre el PR en el
 navegador y `⌫` o `d` dos veces la borra del historial sin borrar la rama. `e`, `l`, `r`, `v`, `c` y `x` avisan `La tarea ya está
 terminada`. No se guarda en disco en qué modo estaba la lista.
@@ -435,6 +445,9 @@ abiertos avisa `Abre un proyecto para crear tareas`.
   el proyecto activo (en la vista global, en el de la tarea seleccionada). Se
   cambia con `‹` y `›`, con un clic en el nombre o, con el foco en él, con
   `←`/`→`, `Espacio` y `↩`.
+- **Tipo**: en el encabezado del modal, a la derecha del proyecto. Empieza en
+  `idea`; se cambia con `‹` y `›`, con un clic en el nombre o, con el foco en
+  él, con `←`/`→`, `Espacio` y `↩`. Son `idea`, `feature` y `fix`.
 - **Título**: una línea, hasta 200 caracteres. Sin título no crea nada y avisa.
 - **Descripción**: varias líneas, hasta 20 000 caracteres. `⇧↩` salta de línea.
 - **Crear worktree**: empieza según `[tasks] worktree` (encendido por defecto;
@@ -448,9 +461,9 @@ abiertos avisa `Abre un proyecto para crear tareas`.
   reanudar, y la ficha lo muestra.
 - **Lanzar ahora**: apagado por defecto. Encendido, la tarea se lanza al crearla.
 
-`Tab` y `⇧Tab` cambian de campo (Proyecto, título, descripción, Crear worktree,
-Perfil, Lanzar ahora, Crear y Cancelar). El foco empieza en el título, así que
-`⇧Tab` pasa al selector de proyecto. En los interruptores, `Espacio` o `↩` los
+`Tab` y `⇧Tab` cambian de campo (Proyecto, Tipo, título, descripción, Crear
+worktree, Perfil, Lanzar ahora, Crear y Cancelar). El foco empieza en el título,
+así que `⇧Tab` pasa al tipo. En los interruptores, `Espacio` o `↩` los
 alternan; en el título o la descripción, `↩` crea la tarea; en Crear o
 Cancelar, `↩` o `Espacio` activan el botón. `⌘↩` crea desde cualquier campo y
 `Esc` cancela.
@@ -463,8 +476,9 @@ no crea worktree ni procesos.
 Con `e` en la lista de tareas o en la ficha (o con el botón `Editar` en la
 ficha de una pendiente, que tiene su hint `f`), se abre el mismo modal con los
 datos de la tarea bajo el título «Editar tarea» y el botón «Guardar». Permite
-cambiar el título, la descripción, «Crear worktree» y el perfil (si no se toca
-el perfil, la tarea conserva el que tenía); «Lanzar ahora» empieza apagado y,
+cambiar el título, la descripción, el tipo (las tareas de versiones anteriores
+pueden quedar en «Sin tipo»), «Crear worktree» y el perfil (si no se toca el
+perfil, la tarea conserva el que tenía); «Lanzar ahora» empieza apagado y,
 encendido, guarda los cambios y lanza la tarea. Solo se editan tareas
 pendientes: en una lanzada avisa `Solo se pueden editar tareas pendientes`, en
 el historial avisa `La tarea ya está terminada` y, si la tarea se lanzó
@@ -478,10 +492,15 @@ abierto con lo escrito.
 1. Si la base tiene la forma `remoto/rama` (por defecto `origin/main`), hace
    `git fetch` de esa rama usando ese remoto. Sin red avisa `Sin conexión: se usa la última copia
    de la rama base` y sigue con la copia local.
-2. Ejecuta `git worktree add --no-track -b hw/<nombre> <ruta> <base>`. El nombre
-   es el título en minúsculas con guiones (`Arreglar login` → `hw/arreglar-login`);
-   si la rama ya existe, agrega `-2`, `-3`… La ruta es
-   `<worktrees_dir>/<proyecto>/<nombre>`.
+2. Ejecuta `git worktree add --no-track -b <rama> <ruta> <base>`. La rama es
+   `feat/<nombre>` o `fix/<nombre>` si la tarea es feature o fix, y `hw/<nombre>`
+   si es idea o no tiene tipo. El nombre es el título en minúsculas con guiones
+   (`Arreglar login` → `hw/arreglar-login`; si es feature, `feat/arreglar-login`);
+   si la rama ya existe (también si solo está en el remoto) o la carpeta está
+   ocupada, agrega `-2`, `-3`… La ruta es `<worktrees_dir>/<proyecto>/<carpeta>`,
+   donde la carpeta es el nombre con guiones: `feat/menu` va en `feat-menu`, y
+   `hw/menu`, en `menu`. Si el repositorio tiene una rama `feat` o `fix` a secas,
+   Git no permite esos prefijos y se usa `hw/<nombre>`.
 3. Abre la terminal principal con el agente. El prompt es el título, una línea en
    blanco y la descripción, escapados para el shell. Si estabas en la lista de ese
    proyecto o ya en esa tarea, la vista pasa a la tarea; si no, aparece
@@ -593,6 +612,11 @@ eso: van al inicio del prompt, así que no las recibe si lanzas sin prompt.
    columna de archivos del visor y en la ficha de la tarea (también en el
    historial).
 
+Si la tarea es feature o fix, las instrucciones también le piden el tipo de
+commit (`feat` o `fix`) en los commits y en el título del PR, salvo que el
+proyecto pida otro formato. Con idea o sin tipo no se le dice nada sobre el
+formato.
+
 La marca `para revisar` se quita sola cuando el agente de la tab principal
 vuelve a trabajar por un mensaje nuevo (incluidos los comentarios enviados desde
 el visor) o al terminar la tarea; responder un permiso en el mismo turno no la
@@ -626,16 +650,18 @@ una conversación nueva.
 Un agente puede crear y seguir tareas desde su terminal en el proyecto de su
 pane (`--pane` es opcional dentro de Heavyweight):
 
-- `hw task new --title T [--description D | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE]`:
+- `hw task new --title T [--type idea|feature|fix] [--description D | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE]`:
   crea la tarea; con `--launch`, arranca de inmediato su agente usando la
   descripción como prompt aunque nadie esté mirando esa tarea. `--link` guarda
   un enlace `http://` o `https://` a un ticket externo (sin sincronizar estados)
   y `--profile` elige el [perfil de agente](#perfiles-de-agentes) (si no existe,
-  falla sin crear nada y lista los que hay).
+  falla sin crear nada y lista los que hay). `--type` elige el tipo; sin la
+  opción, es `idea`.
 - `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
   `wait` espera sin polling hasta que la tarea queda para revisar, necesita
   input, pasa a reposo tras haber trabajado o termina (código `3` si vence el
-  plazo, 24 h por defecto). Todos aceptan `--json`.
+  plazo, 24 h por defecto). Todos aceptan `--json`. `list` y `show` muestran el
+  tipo; en `--json` es el campo `kind`.
 
 Las tareas creadas por un agente aparecen en la lista como las demás y nunca
 cambian tu vista actual. Por defecto no hay límite para las tareas que lanzan;
@@ -938,7 +964,7 @@ hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
 hw task done --summary "Arreglé el foco y pasaron los tests"                # marca la tarea «para revisar» (deduce la tarea del pane, o --pane N)
-hw task new --title "…" [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]
+hw task new --title "…" [--type idea|feature|fix] [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]
                                           # crea una tarea en el proyecto del pane (con --launch arranca el agente)
 hw task list [--all] [--pane N] [--json]  # lista tareas abiertas del proyecto (o todas con --all o sin pane)
 hw task show ID [--json]                  # muestra la ficha completa de una tarea

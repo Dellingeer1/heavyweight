@@ -550,6 +550,14 @@ impl App {
                             self.needs_redraw = true;
                         }
                     }
+                    Some(Hit::TaskModalKind(delta)) => {
+                        if let Some(m) = &mut self.task_modal
+                            && m.step_kind(delta as isize)
+                        {
+                            self.preedit = None;
+                            self.needs_redraw = true;
+                        }
+                    }
                     Some(Hit::TaskModalProfile(delta)) => {
                         if let Some(m) = &mut self.task_modal
                             && m.step_profile(delta as isize)
@@ -731,6 +739,7 @@ impl App {
                 }
             }
             Some(Hit::TaskListMode) => self.toggle_finished_tasks(),
+            Some(Hit::TaskKindFilter) => self.cycle_task_kind_filter(),
             Some(Hit::BackToList) => self.toggle_task_list(),
             Some(Hit::Dashboard) => self.open_dashboard(),
             Some(Hit::DashboardProject(i)) => self.open_dashboard_project(i),
@@ -873,6 +882,7 @@ impl App {
                 | Hit::TaskModalField(_)
                 | Hit::TaskModalToggle(_)
                 | Hit::TaskModalProject(_)
+                | Hit::TaskModalKind(_)
                 | Hit::TaskModalProfile(_)
                 | Hit::TaskModalCreate
                 | Hit::TaskModalCancel

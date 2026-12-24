@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentState, AgentStatus};
+use crate::task::TaskKind;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -140,6 +141,8 @@ pub enum Request {
         link: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<TaskKind>,
     },
     TaskList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,6 +224,8 @@ pub struct TaskEntry {
     pub by_agent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TaskKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -619,6 +624,7 @@ mod tests {
             worktree: None,
             link: None,
             profile: None,
+            kind: None,
         };
         assert_eq!(
             serde_json::from_str::<Request>(
@@ -643,6 +649,7 @@ mod tests {
             worktree: Some(false),
             link: Some("https://example.invalid/1".into()),
             profile: None,
+            kind: None,
         };
         let full_new_json = r#"{"cmd":"task_new","pane":3,"title":"Arreglar bug","description":"Detalle","launch":true,"worktree":false,"link":"https://example.invalid/1"}"#;
         assert_eq!(serde_json::to_string(&full_new).unwrap(), full_new_json);
@@ -659,6 +666,7 @@ mod tests {
             worktree: Some(false),
             link: Some("https://example.invalid/1".into()),
             profile: Some("rapido".into()),
+            kind: None,
         };
         let with_profile_new_json = r#"{"cmd":"task_new","pane":3,"title":"Arreglar bug","description":"Detalle","launch":true,"worktree":false,"link":"https://example.invalid/1","profile":"rapido"}"#;
         assert_eq!(
@@ -704,6 +712,41 @@ mod tests {
     }
 
     #[test]
+    fn el_tipo_de_la_tarea_es_opcional_en_el_ipc() {
+        for (kind, id) in [
+            (TaskKind::Idea, "idea"),
+            (TaskKind::Feature, "feature"),
+            (TaskKind::Fix, "fix"),
+        ] {
+            let json = format!(
+                r#"{{"cmd":"task_new","pane":3,"title":"A","description":"","launch":false,"kind":"{id}"}}"#
+            );
+            let request = Request::TaskNew {
+                pane: 3,
+                title: "A".into(),
+                description: String::new(),
+                launch: false,
+                worktree: None,
+                link: None,
+                profile: None,
+                kind: Some(kind),
+            };
+            assert_eq!(serde_json::to_string(&request).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
+        }
+
+        let old_json = r#"{"id":1,"project":"hw","title":"A","state":"pendiente"}"#;
+        let old: TaskEntry = serde_json::from_str(old_json).unwrap();
+        assert_eq!(old.kind, None);
+        assert_eq!(serde_json::to_string(&old).unwrap(), old_json);
+
+        let typed_json = r#"{"id":1,"project":"hw","title":"A","state":"pendiente","kind":"fix"}"#;
+        let typed: TaskEntry = serde_json::from_str(typed_json).unwrap();
+        assert_eq!(typed.kind, Some(TaskKind::Fix));
+        assert_eq!(serde_json::to_string(&typed).unwrap(), typed_json);
+    }
+
+    #[test]
     fn response_task_y_tasks_y_compatibilidad_untagged() {
         let min_entry = TaskEntry {
             id: 1,
@@ -719,6 +762,7 @@ mod tests {
             link: None,
             by_agent: false,
             profile: None,
+            kind: None,
         };
         let min_resp = Response::Task {
             ok: true,
@@ -745,6 +789,7 @@ mod tests {
             link: Some("https://example.invalid/issues/2".into()),
             by_agent: true,
             profile: None,
+            kind: None,
         };
         let profile_entry = TaskEntry {
             profile: Some("rapido".into()),

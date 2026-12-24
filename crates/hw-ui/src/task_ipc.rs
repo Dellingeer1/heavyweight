@@ -1,7 +1,7 @@
 use hw_core::config::Config;
 use hw_core::ipc::{Response, TaskEntry};
 use hw_core::task::{MAX_DESCRIPTION_CHARS, agent_task_count, valid_link};
-use hw_core::{AgentStatus, PaneId, Task, TaskId, TaskOutcome, TaskStatus, Workspace};
+use hw_core::{AgentStatus, PaneId, Task, TaskId, TaskKind, TaskOutcome, TaskStatus, Workspace};
 
 use crate::App;
 use crate::task_modal::{MAX_TASK_TITLE_CHARS, unix_now};
@@ -131,6 +131,7 @@ impl App {
             link: task.link.clone(),
             by_agent: task.by_agent,
             profile: task.profile.clone(),
+            kind: task.kind,
         }
     }
 
@@ -167,6 +168,7 @@ impl App {
         worktree: Option<bool>,
         link: Option<String>,
         profile: Option<String>,
+        kind: Option<TaskKind>,
     ) -> Response {
         let Some(loc) = self.session.locate(pane) else {
             return Response::error("pane inexistente");
@@ -224,6 +226,7 @@ impl App {
             task.by_agent = true;
             task.link = link;
             task.profile = profile;
+            task.kind = Some(kind.unwrap_or(TaskKind::Idea));
             task.use_worktree = worktree.unwrap_or(self.config.tasks.worktree);
         }
 

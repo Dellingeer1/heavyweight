@@ -6,8 +6,8 @@ use std::time::Duration;
 use hw_core::config::Config;
 use hw_core::resume::ResumeInfo;
 use hw_core::{
-    LaunchArgs, LaunchSpec, LaunchSpecs, PaneId, Profile, TaskId, TaskStatus, WorkspaceId,
-    WorkspaceView, git, paths,
+    LaunchArgs, LaunchSpec, LaunchSpecs, PaneId, Profile, TaskId, TaskKind, TaskStatus,
+    WorkspaceId, WorkspaceView, git, paths,
 };
 use hw_term::CommandSpec;
 
@@ -176,10 +176,6 @@ pub(crate) fn git_env(path: &str) -> Vec<(String, String)> {
         ("PATH".to_string(), path.to_string()),
         ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
     ]
-}
-
-pub(crate) fn worktree_slug(branch: &str) -> &str {
-    branch.strip_prefix("hw/").unwrap_or(branch)
 }
 
 pub(crate) fn choose_first_command(
@@ -406,6 +402,7 @@ struct TaskWorkspaceInfo {
     project_name: String,
     title: String,
     description: String,
+    kind: Option<TaskKind>,
 }
 
 impl App {
@@ -535,7 +532,9 @@ impl App {
         let Some(spec) = self.launch_specs.get(&profile.agent) else {
             return Err(format!("Agente no soportado: {}", profile.agent));
         };
-        let use_worktree = self.session.task(id).is_none_or(|t| t.use_worktree);
+        let task = self.session.task(id);
+        let use_worktree = task.is_none_or(|t| t.use_worktree);
+        let instructions = git::task_instructions(use_worktree, task.and_then(|t| t.kind));
         let integrations_dir = paths::integrations_dir();
         let permissions = prepare_permissions(
             &profile.agent,
@@ -549,7 +548,7 @@ impl App {
             model: &profile.model,
             effort: &profile.effort,
             extra: &profile.args,
-            instructions: Some(git::task_instructions(use_worktree)),
+            instructions: Some(&instructions),
             allow_task_commands: self.config.tasks.allow_task_commands,
             permissions: permissions.as_deref().and_then(|p| p.to_str()),
             integration: integration.as_deref().and_then(|p| p.to_str()),
@@ -627,6 +626,7 @@ impl App {
                     project_name: ws.name.clone(),
                     title: task.title.clone(),
                     description: task.description.clone(),
+                    kind: task.kind,
                 })
         })
     }
@@ -686,7 +686,7 @@ impl App {
                 let worktree = git::worktree_path(
                     &self.config.tasks.worktrees_dir_path(),
                     &info.project_name,
-                    worktree_slug(&branch),
+                    &git::worktree_slug(&branch),
                 );
                 if let Some(parent) = worktree.parent()
                     && let Err(e) = std::fs::create_dir_all(parent)
@@ -751,7 +751,10 @@ impl App {
         if step == LaunchStep::ListBranches {
             let mut existing = git::parse_branch_list(&result.stdout);
             existing.extend(self.reserved_branches_in_workspace(info.workspace_id, task_id));
-            let branch = git::unique_branch(&git::branch_name(&info.title), &existing);
+            let worktrees_dir = self.config.tasks.worktrees_dir_path();
+            let branch = git::choose_branch(info.kind, &info.title, &existing, |slug| {
+                git::worktree_path(&worktrees_dir, &info.project_name, slug).exists()
+            });
             if let Some(state) = self.launches.tasks.get_mut(&task_id) {
                 state.branch = Some(branch);
             }
@@ -1298,14 +1301,6 @@ mod tests {
     }
 
     #[test]
-    fn worktree_slug_quita_solo_prefijo_hw() {
-        assert_eq!(worktree_slug("hw/arreglar-bug"), "arreglar-bug");
-        assert_eq!(worktree_slug("hw/sub/rama"), "sub/rama");
-        assert_eq!(worktree_slug("main"), "main");
-        assert_eq!(worktree_slug("otro/hw/rama"), "otro/hw/rama");
-    }
-
-    #[test]
     fn choose_first_command_prioriza_pendiente() {
         assert_eq!(
             choose_first_command(Some("claude 'hola'".into()), Some("claude --resume".into())),
@@ -1440,7 +1435,8 @@ agent_args = "--model opus --effort xhigh"
         assert_eq!(profile.args, "");
 
         let spec = specs.get("claude").unwrap();
-        let instructions = Some(git::task_instructions(true));
+        let instructions = git::task_instructions(true, None);
+        let instructions = Some(instructions.as_str());
         let prompt = Some("Arreglar error");
         let comando_nuevo = spec.start_command(&LaunchArgs {
             model: &profile.model,

@@ -34,6 +34,49 @@ pub enum TaskOutcome {
     Discarded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Idea,
+    Feature,
+    Fix,
+}
+
+impl TaskKind {
+    pub const ALL: [TaskKind; 3] = [TaskKind::Idea, TaskKind::Feature, TaskKind::Fix];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            TaskKind::Idea => "idea",
+            TaskKind::Feature => "feature",
+            TaskKind::Fix => "fix",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskKind::Idea => "Idea",
+            TaskKind::Feature => "Feature",
+            TaskKind::Fix => "Fix",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.id().eq_ignore_ascii_case(text))
+    }
+
+    pub fn commit_type(self) -> Option<&'static str> {
+        match self {
+            TaskKind::Idea => None,
+            TaskKind::Feature => Some("feat"),
+            TaskKind::Fix => Some("fix"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrInfo {
     pub number: u64,
@@ -68,6 +111,8 @@ pub struct Task {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TaskKind>,
     #[serde(default)]
     pub status: TaskStatus,
     #[serde(default = "default_use_worktree")]
@@ -116,6 +161,7 @@ impl Task {
             id,
             title,
             description,
+            kind: None,
             status: TaskStatus::Pending,
             use_worktree: true,
             branch: None,
@@ -456,6 +502,37 @@ mod tests {
             assert_eq!(t.workdir(root), launched.then_some(root));
             assert_eq!(t.has_workdir(), launched);
         }
+    }
+
+    #[test]
+    fn el_tipo_es_opcional_y_va_y_vuelve_en_json() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.kind, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("kind"));
+
+        for kind in TaskKind::ALL {
+            let mut t = make_task(8, TaskStatus::Pending, 1);
+            t.kind = Some(kind);
+            let json = serde_json::to_string(&t).unwrap();
+            assert!(json.contains(&format!(r#""kind":"{}""#, kind.id())));
+            assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+        }
+    }
+
+    #[test]
+    fn el_tipo_se_lee_sin_distinguir_mayusculas_ni_espacios() {
+        for kind in TaskKind::ALL {
+            assert_eq!(TaskKind::parse(kind.id()), Some(kind));
+            assert_eq!(TaskKind::parse(kind.label()), Some(kind));
+        }
+        assert_eq!(TaskKind::parse("  FIX \n"), Some(TaskKind::Fix));
+        assert_eq!(TaskKind::parse(""), None);
+        assert_eq!(TaskKind::parse("feat"), None);
+
+        assert_eq!(
+            TaskKind::ALL.map(TaskKind::commit_type),
+            [None, Some("feat"), Some("fix")]
+        );
     }
 
     #[test]

@@ -243,6 +243,7 @@ impl App {
                 worktree,
                 link,
                 profile,
+                kind,
             } => self.task_new(
                 PaneId(pane),
                 title,
@@ -251,6 +252,7 @@ impl App {
                 worktree,
                 link,
                 profile,
+                kind,
             ),
             Request::TaskList { pane, all } => self.task_list_entries(pane.map(PaneId), all),
             Request::TaskShow { id } => self.task_show(id),

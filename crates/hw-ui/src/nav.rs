@@ -297,7 +297,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     )
                     | (Hit::BackToList, 9)
                     | (Hit::TaskFinish(_), 10)
-                    | (Hit::TaskListMode, 11)
+                    | (Hit::TaskListMode | Hit::TaskKindFilter, 11)
                     | (Hit::ReviewFile(_), 12)
                     | (Hit::ReviewSend | Hit::ReviewClose, 13)
             );
@@ -565,6 +565,7 @@ impl App {
             Hit::TaskMerge(id) => self.request_merge(id, REPEAT_CLICK),
             Hit::TaskReview(id) => self.open_review(id),
             Hit::TaskListMode => self.toggle_finished_tasks(),
+            Hit::TaskKindFilter => self.cycle_task_kind_filter(),
             Hit::BackToList => self.toggle_task_list(),
             Hit::ReviewFile(i) => self.review_select(i),
             Hit::ReviewSend => {
@@ -814,6 +815,16 @@ mod tests {
 
         let single_pane = vec![hb(Hit::Pane(PaneId(1))), hb(Hit::TaskNew)];
         assert_eq!(collect_hint_targets(&single_pane), vec![Hit::TaskNew]);
+
+        let list_header = vec![
+            hb(Hit::TaskNew),
+            hb(Hit::TaskListMode),
+            hb(Hit::TaskKindFilter),
+        ];
+        assert_eq!(
+            collect_hint_targets(&list_header),
+            vec![Hit::TaskNew, Hit::TaskListMode, Hit::TaskKindFilter]
+        );
     }
 
     #[test]

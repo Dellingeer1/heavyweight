@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use hw_core::theme::{Color, Theme};
 use hw_core::{
     AgentStatus, Conversation, DEFAULT_PROFILE, PaneId, PrChecks, PrNeed, PrPhase, PrStatus, Rect,
-    Task, TaskId, TaskOutcome, TaskStatus,
+    Task, TaskId, TaskKind, TaskOutcome, TaskStatus,
 };
 use hw_render::{FontStyle, Layer};
 
@@ -24,6 +24,8 @@ const FINISHED_TITLE: &str = "Terminadas";
 const OPEN_LABEL: &str = "Abiertas";
 const SHOW_FINISHED_TIP: &str = "Ver las terminadas (h)";
 const SHOW_OPEN_TIP: &str = "Ver las abiertas (h)";
+const KIND_FILTER_TIP: &str = "Filtrar las pendientes por tipo (t)";
+const EMPTY_KIND_TEXT: &str = "Ninguna pendiente de este tipo";
 const EMPTY_FINISHED_TEXT: &str = "Todavía no hay tareas terminadas.";
 const FINISH_LABEL: &str = "Terminar";
 const FINISH_CONFIRM_LABEL: &str = "¿Terminar?";
@@ -273,6 +275,23 @@ fn task_place(task: &Task) -> Option<&str> {
         .or((!task.use_worktree).then_some(IN_PROJECT_LABEL))
 }
 
+fn kind_color(kind: TaskKind, theme: &Theme) -> Color {
+    match kind {
+        TaskKind::Idea => theme.text_dim,
+        TaskKind::Feature => theme.accent,
+        TaskKind::Fix => theme.ansi[5],
+    }
+}
+
+fn kind_filter_label(kind_filter: Option<TaskKind>) -> &'static str {
+    match kind_filter {
+        None => "Tipo: todas",
+        Some(TaskKind::Idea) => "Tipo: ideas",
+        Some(TaskKind::Feature) => "Tipo: features",
+        Some(TaskKind::Fix) => "Tipo: fixes",
+    }
+}
+
 fn detail_meta(
     task: &Task,
     pr_status: Option<&PrStatus>,
@@ -295,9 +314,11 @@ fn detail_meta(
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(|name| format!("Perfil {name}"));
-    let parts: Vec<String> = task_place(task)
-        .map(str::to_string)
+    let parts: Vec<String> = task
+        .kind
+        .map(|kind| kind.label().to_string())
         .into_iter()
+        .chain(task_place(task).map(str::to_string))
         .chain(worktree)
         .chain(pr)
         .chain(age)
@@ -664,6 +685,7 @@ fn dashboard_summary(
 struct TaskRowView {
     id: TaskId,
     title: String,
+    kind: Option<TaskKind>,
     status: TaskStatus,
     live: Option<AgentStatus>,
     flags: RowStatusFlags,
@@ -687,16 +709,28 @@ fn list_header_buttons(
     show_finished: bool,
     open: usize,
     finished: usize,
+    pending: usize,
+    kind_filter: Option<TaskKind>,
 ) -> Vec<DetailButton> {
     let (label, tip) = if show_finished {
         (counted(OPEN_LABEL, open), SHOW_OPEN_TIP)
     } else {
         (counted(FINISHED_TITLE, finished), SHOW_FINISHED_TIP)
     };
-    let mut buttons = vec![
-        DetailButton::new(label, tip, Hit::TaskListMode),
-        DetailButton::new(NEW_TASK_LABEL, NEW_TASK_TIP, Hit::TaskNew),
-    ];
+    let mut buttons = Vec::with_capacity(4);
+    if !show_finished && (pending > 0 || kind_filter.is_some()) {
+        buttons.push(DetailButton::new(
+            kind_filter_label(kind_filter),
+            KIND_FILTER_TIP,
+            Hit::TaskKindFilter,
+        ));
+    }
+    buttons.push(DetailButton::new(label, tip, Hit::TaskListMode));
+    buttons.push(DetailButton::new(
+        NEW_TASK_LABEL,
+        NEW_TASK_TIP,
+        Hit::TaskNew,
+    ));
     if !dashboard {
         buttons.push(DetailButton::new(
             PRINCIPAL_LABEL,
@@ -750,7 +784,24 @@ impl App {
         } else {
             HEADER_TITLE
         };
-        let buttons = list_header_buttons(dashboard, show_finished, open, finished);
+        let kind_filter = self.task_list.kind_filter();
+        let pending = self
+            .session
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| dashboard || *i == self.session.active)
+            .flat_map(|(_, w)| &w.tasks)
+            .filter(|t| t.status == TaskStatus::Pending)
+            .count();
+        let buttons = list_header_buttons(
+            dashboard,
+            show_finished,
+            open,
+            finished,
+            pending,
+            kind_filter,
+        );
 
         let selected_id = self.task_list.selected;
         let pending_delete = self.task_list.pending_delete;
@@ -778,6 +829,7 @@ impl App {
                         TaskRowView {
                             id: task.id,
                             title: task.title.clone(),
+                            kind: task.kind,
                             status: task.status,
                             live,
                             flags: RowStatusFlags {
@@ -851,9 +903,15 @@ impl App {
         for (button, text_w) in buttons.into_iter().zip(btn_text_ws).rev() {
             let w = (text_w + 2.0 * btn_pad_x).round();
             let rect = Rect::new((btn_right - w).round(), btn_y, w, btn_h);
+            let is_kind_filter = button.hit == Hit::TaskKindFilter;
+            if is_kind_filter && rect.x < x0 {
+                continue;
+            }
             btn_right = rect.x - btn_gap;
             let hover = allow_hover && self.hovered(rect);
-            let (bg, border, fg) = if button.hit == Hit::TaskNew {
+            let highlighted =
+                button.hit == Hit::TaskNew || (is_kind_filter && kind_filter.is_some());
+            let (bg, border, fg) = if highlighted {
                 (
                     ca(t.accent, if hover { 0.24 } else { 0.14 }),
                     ca(t.accent, if hover { 0.85 } else { 0.55 }),
@@ -923,6 +981,8 @@ impl App {
         if rows.is_empty() {
             let empty_text = if show_finished {
                 EMPTY_FINISHED_TEXT
+            } else if kind_filter.is_some() && open > 0 {
+                EMPTY_KIND_TEXT
             } else if dashboard {
                 EMPTY_DASHBOARD_TEXT
             } else {
@@ -959,6 +1019,19 @@ impl App {
         let right_pad = 12.0 * s;
         let dot_d = 7.0 * s;
         let label_gap = 10.0 * s;
+        let shows_kinds = rows
+            .iter()
+            .any(|r| matches!(r, ListRow::Task(row) if row.kind.is_some()));
+        let kind_col_w = if shows_kinds {
+            let ts = self.ts();
+            TaskKind::ALL
+                .into_iter()
+                .map(|kind| ts.measure(kind.id(), FontStyle::UiSmall))
+                .fold(0.0, f32::max)
+                + 10.0 * s
+        } else {
+            0.0
+        };
 
         for (vis_i, item) in rows[range].iter().enumerate() {
             let ry = (list_y + vis_i as f32 * pitch).round();
@@ -1035,7 +1108,8 @@ impl App {
                 None,
             );
 
-            let left_start = rect.x + 28.0 * s;
+            let kind_x = rect.x + 28.0 * s;
+            let left_start = kind_x + kind_col_w;
             let title_baseline = (rect.y + (rect.h - ui_lh) / 2.0 + ui_a).round();
             let meta_baseline = (rect.y + (rect.h - small_lh) / 2.0 + small_a).round();
             let title_color = if row.selected || hover {
@@ -1045,6 +1119,17 @@ impl App {
             };
 
             let ts = self.ts();
+            if let Some(kind) = row.kind {
+                l.text(
+                    ts,
+                    kind.id(),
+                    kind_x,
+                    meta_baseline,
+                    FontStyle::UiSmall,
+                    c(kind_color(kind, &t)),
+                    kind_col_w,
+                );
+            }
             let age_w = ts.measure(&row.age, FontStyle::UiSmall);
             let pr_w = row
                 .pr
@@ -1678,15 +1763,15 @@ mod tests {
     use hw_core::theme::Theme;
     use hw_core::{
         AgentStatus, Conversation, DEFAULT_PROFILE, PaneId, PaneTree, PrChecks, PrInfo, PrNeed,
-        PrPhase, PrStatus, SplitDir, Tab, TabId, Task, TaskId, TaskOutcome, TaskStatus,
+        PrPhase, PrStatus, SplitDir, Tab, TabId, Task, TaskId, TaskKind, TaskOutcome, TaskStatus,
     };
 
     use super::{
         CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, Hit, LAUNCHING_LABEL, ListRow,
         MERGING_LABEL, MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, READY_LABEL, RowStatusFlags,
         build_list_rows, conversation_label, conversation_rows, dashboard_summary, detail_meta,
-        flow_buttons, format_age, is_discarded, list_header_buttons, main_tab_subagents,
-        older_label, pr_column, reveal_range, row_place, split_lines, task_age,
+        flow_buttons, format_age, is_discarded, kind_color, list_header_buttons,
+        main_tab_subagents, older_label, pr_column, reveal_range, row_place, split_lines, task_age,
         task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status, task_status_badge,
         wrap_words,
     };
@@ -2180,7 +2265,7 @@ mod tests {
     #[test]
     fn encabezado_alterna_entre_terminadas_y_abiertas() {
         let labels = |dashboard, show, open, finished| -> Vec<String> {
-            list_header_buttons(dashboard, show, open, finished)
+            list_header_buttons(dashboard, show, open, finished, 0, None)
                 .into_iter()
                 .map(|b| b.label)
                 .collect()
@@ -2199,6 +2284,49 @@ mod tests {
         assert_eq!(labels(true, false, 4, 0), ["Terminadas", "+ Nueva tarea"]);
         assert_eq!(labels(true, true, 4, 3), ["Abiertas (4)", "+ Nueva tarea"]);
         assert_eq!(labels(true, true, 0, 3), ["Abiertas", "+ Nueva tarea"]);
+    }
+
+    #[test]
+    fn encabezado_filtra_por_tipo_si_hay_pendientes_o_filtro_activo() {
+        let first = |show_finished, pending, filter| {
+            let button = list_header_buttons(false, show_finished, 4, 3, pending, filter).remove(0);
+            (button.label, button.hit)
+        };
+        let filter_button = |label: &str| (label.to_string(), Hit::TaskKindFilter);
+        assert_eq!(first(false, 2, None), filter_button("Tipo: todas"));
+        for (kind, label) in [
+            (TaskKind::Idea, "Tipo: ideas"),
+            (TaskKind::Feature, "Tipo: features"),
+            (TaskKind::Fix, "Tipo: fixes"),
+        ] {
+            assert_eq!(first(false, 2, Some(kind)), filter_button(label));
+            assert_eq!(first(false, 0, Some(kind)), filter_button(label));
+        }
+        assert_eq!(first(false, 0, None).1, Hit::TaskListMode);
+        assert_eq!(first(true, 2, None).1, Hit::TaskListMode);
+        assert_eq!(first(true, 2, Some(TaskKind::Fix)).1, Hit::TaskListMode);
+    }
+
+    #[test]
+    fn el_tipo_tiene_color_propio_y_abre_los_metadatos_de_la_ficha() {
+        let theme = Theme::one_dark();
+        assert_eq!(
+            TaskKind::ALL.map(|kind| kind_color(kind, &theme)),
+            [theme.text_dim, theme.accent, theme.ansi[5]]
+        );
+
+        let mut pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        pending.kind = Some(TaskKind::Idea);
+        assert_eq!(
+            detail_meta(&pending, None, 7200, &theme).as_deref(),
+            Some("Idea")
+        );
+        let mut active = launched_task(2, TaskStatus::Active);
+        active.kind = Some(TaskKind::Fix);
+        assert_eq!(
+            detail_meta(&active, None, 7200, &theme).as_deref(),
+            Some("Fix  ·  hw/activa  ·  /tmp/wt/activa")
+        );
     }
 
     #[test]
@@ -2448,10 +2576,11 @@ mod tests {
         let active = launched_task(2, TaskStatus::Active);
         let mut texts: Vec<(String, String)> = Vec::new();
         for buttons in [
-            list_header_buttons(false, false, 1, 1),
-            list_header_buttons(false, true, 1, 1),
-            list_header_buttons(true, false, 1, 1),
-            list_header_buttons(true, true, 1, 1),
+            list_header_buttons(false, false, 1, 1, 1, None),
+            list_header_buttons(false, false, 1, 1, 1, Some(TaskKind::Fix)),
+            list_header_buttons(false, true, 1, 1, 1, None),
+            list_header_buttons(true, false, 1, 1, 1, None),
+            list_header_buttons(true, true, 1, 1, 1, None),
             task_detail_buttons(&pending, false, false, false, false, &km),
             task_detail_buttons(&active, false, false, false, false, &km),
             task_detail_buttons(&active, false, false, false, true, &km),

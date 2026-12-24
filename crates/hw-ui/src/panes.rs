@@ -132,6 +132,7 @@ impl App {
                     Some(id) => {
                         let task = self.session.task(id);
                         let use_worktree = task.is_none_or(|t| t.use_worktree);
+                        let kind = task.and_then(|t| t.kind);
                         let profile = if let Some(task) = task
                             && let Some(conv) = task
                                 .conversations
@@ -148,7 +149,7 @@ impl App {
                             let p = self.task_profile(id);
                             (p.agent == r.agent).then_some(p)
                         };
-                        (Some(git::task_instructions(use_worktree)), profile)
+                        (Some(git::task_instructions(use_worktree, kind)), profile)
                     }
                     None => (None, None),
                 };
@@ -158,7 +159,7 @@ impl App {
                     spec,
                     &r.session,
                     profile.as_ref(),
-                    instructions,
+                    instructions.as_deref(),
                     self.config.tasks.allow_task_commands,
                     &paths::integrations_dir(),
                     &hw,

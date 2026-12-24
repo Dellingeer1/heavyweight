@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.3** (Backlog).
+Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.4** (Backlog).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -222,7 +222,7 @@ seguir.
 
 - [x] **E5.1** Editar una tarea pendiente: `e` abre el mismo modal de nueva tarea con sus datos
 - [x] **E5.2** Captura rápida: `⌘⇧N` abre el modal desde cualquier lugar de la app, con el proyecto elegible; se escribe el título, `↩`, y se sigue donde se estaba
-- [ ] **E5.3** Tipo de tarea: idea, feature o fix. Se ve en la fila, filtra las pendientes, nombra la rama y le indica al agente el tipo de commit. Lo capturado empieza como idea
+- [x] **E5.3** Tipo de tarea: idea, feature o fix. Se ve en la fila, filtra las pendientes, nombra la rama y le indica al agente el tipo de commit. Lo capturado empieza como idea
 - [ ] **E5.4** Orden manual: `⌥↑` y `⌥↓` mueven las pendientes, que van en una sección aparte de las que están en curso. Las nuevas entran al final; las que están en curso siguen ordenadas por urgencia
 - [ ] **E5.5** Prueba del refinador: comprobar con agentes reales, en un proyecto temporal, que pueden leer el proyecto, preguntar y entregar el resultado sin modificar nada
 - [ ] **E5.6** Refinar: desde una pendiente, un agente trabaja en una tab de la tarea, en la carpeta del proyecto y sin worktree, y entrega qué hacer, cómo y los criterios de aceptación. Su perfil se elige en `⌘,` como rol «refinador»
@@ -750,7 +750,9 @@ después en su tema:
   *Por qué:* ya crea con `↩` desde el título, y así no hay dos formas de hacer
   lo mismo.
 - **La rama usa el tipo:** `feat/<nombre>` y `fix/<nombre>`. Una idea lanzada
-  sin cambiarle el tipo, y las tareas sin tipo, siguen con `hw/<nombre>`.
+  sin cambiarle el tipo, y las tareas sin tipo, siguen con `hw/<nombre>`. Si el
+  repositorio ya tiene una rama `feat` o `fix` a secas, Git no permite el prefijo
+  y se usa `hw/<nombre>`.
   *Por qué:* se entiende mejor en GitHub.
 - **El refinador propone y la persona decide:** el resultado se ve en la ficha,
   donde se acepta, se ajusta o se descarta, sin perder el texto original. La

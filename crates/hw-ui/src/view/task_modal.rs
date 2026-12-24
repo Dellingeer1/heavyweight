@@ -7,7 +7,7 @@ use hw_render::{FontStyle, Layer};
 use super::overlays::slice_around_cursor;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
-use crate::task_modal::{ModalFocus, ProfileOption};
+use crate::task_modal::{ModalFocus, ProfileOption, kind_label};
 
 const CARD_MAX_W: f32 = 520.0;
 const CARD_MARGIN_X: f32 = 24.0;
@@ -39,6 +39,7 @@ const SELECTOR_LABEL_GAP: f32 = 6.0;
 const SELECTOR_GAP: f32 = 4.0;
 const SELECTOR_TOP_GAP: f32 = 6.0;
 const SELECTOR_VALUE_MAX_W: f32 = 180.0;
+const HEADER_ITEM_GAP: f32 = 16.0;
 const FOOTER_GAP_TOP: f32 = 12.0;
 const FOOTER_PAD_TOP: f32 = 12.0;
 const FOOTER_PAD_BOTTOM: f32 = 16.0;
@@ -60,6 +61,7 @@ const WORKTREE_LABEL: &str = "Crear worktree";
 const WORKTREE_ON_HELP: &str = "En su propia carpeta y rama";
 const WORKTREE_OFF_HELP: &str = "En la carpeta del proyecto, en la rama actual";
 const PROJECT_LABEL: &str = "Proyecto";
+const KIND_LABEL: &str = "Tipo";
 const PROFILE_LABEL: &str = "Perfil";
 const PROFILE_PREV: &str = "‹";
 const PROFILE_NEXT: &str = "›";
@@ -133,6 +135,18 @@ fn selector_layout(
     }
 }
 
+fn header_project_room(content_w: f32, kind_w: f32, gap: f32) -> f32 {
+    (content_w - kind_w - gap).max(0.0)
+}
+
+fn header_kind_offset(project_w: f32, gap: f32) -> f32 {
+    if project_w > 0.0 {
+        project_w + gap
+    } else {
+        0.0
+    }
+}
+
 struct ToggleRow {
     which: ModalFocus,
     label: &'static str,
@@ -141,6 +155,26 @@ struct ToggleRow {
 }
 
 impl App {
+    fn modal_selector_layout(&mut self, selector: &Selector, max_w: f32) -> SelectorLayout {
+        let s = self.scale;
+        let (label_tw, value_tw) = {
+            let ts = self.ts();
+            (
+                ts.measure(selector.label, FontStyle::UiSmall),
+                ts.measure(&selector.value, FontStyle::UiSmall),
+            )
+        };
+        selector_layout(
+            max_w.floor().max(0.0),
+            label_tw.ceil(),
+            value_tw.ceil(),
+            (SELECTOR_VALUE_MAX_W * s).round(),
+            (SELECTOR_BTN_W * s).round(),
+            (SELECTOR_LABEL_GAP * s).round(),
+            (SELECTOR_GAP * s).round(),
+        )
+    }
+
     fn draw_modal_selector(
         &mut self,
         l: &mut Layer,
@@ -152,27 +186,17 @@ impl App {
     ) -> f32 {
         let s = self.scale;
         let t = self.theme.clone();
-        let (small_a, small_lh, label_tw, value_tw, prev_tw, next_tw) = {
+        let (small_a, small_lh, prev_tw, next_tw) = {
             let ts = self.ts();
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
-            let lw = ts.measure(selector.label, FontStyle::UiSmall);
-            let vw = ts.measure(&selector.value, FontStyle::UiSmall);
             let pw = ts.measure(PROFILE_PREV, FontStyle::UiSmall);
             let nw = ts.measure(PROFILE_NEXT, FontStyle::UiSmall);
-            (sa, slh, lw, vw, pw, nw)
+            (sa, slh, pw, nw)
         };
         let row_h = selector_row_h(s, small_lh);
         let x = origin.0.round();
         let y = origin.1.round();
-        let layout = selector_layout(
-            max_w.floor().max(0.0),
-            label_tw.ceil(),
-            value_tw.ceil(),
-            (SELECTOR_VALUE_MAX_W * s).round(),
-            (SELECTOR_BTN_W * s).round(),
-            (SELECTOR_LABEL_GAP * s).round(),
-            (SELECTOR_GAP * s).round(),
-        );
+        let layout = self.modal_selector_layout(selector, max_w);
         let ctrl_rect = Rect::new((x + layout.ctrl_x).round(), y, layout.ctrl_w, row_h);
         let prev_rect = Rect::new(ctrl_rect.x, y, layout.btn_w, row_h);
         let next_rect = Rect::new((x + layout.next_x).round(), y, layout.btn_w, row_h);
@@ -547,6 +571,11 @@ impl App {
         let focus = modal.focus;
         let target_ws = modal.workspace;
         let shows_projects = modal.shows_projects();
+        let kind_selector = Selector {
+            label: KIND_LABEL,
+            value: kind_label(modal.kind).to_string(),
+            hit: Hit::TaskModalKind,
+        };
         let modal_title = if modal.edit.is_some() {
             EDIT_MODAL_TITLE
         } else {
@@ -631,14 +660,8 @@ impl App {
         let label_gap = LABEL_GAP * s;
         let section_gap = SECTION_GAP * s;
         let sep_h = (1.0 * s).max(1.0);
-        let project_h = if shows_projects {
-            SELECTOR_TOP_GAP * s + selector_row_h(s, small_lh)
-        } else if project_name.is_empty() {
-            0.0
-        } else {
-            2.0 * s + small_lh
-        };
-        let header_h = pad + hdr_lh + project_h + HEADER_GAP * s;
+        let selector_h = selector_row_h(s, small_lh);
+        let header_h = pad + hdr_lh + SELECTOR_TOP_GAP * s + selector_h + HEADER_GAP * s;
         let title_h = (TITLE_FIELD_H * s).max(ui_lh + 12.0 * s).round();
         let toggle_h = (TOGGLE_H * s).max(ui_lh + small_lh + 14.0 * s).round();
         let btn_h = (BTN_H * s).round();
@@ -730,19 +753,14 @@ impl App {
                 c(t.text_dim),
                 esc_w + 1.0,
             );
-            if !shows_projects && !project_name.is_empty() {
-                l.text(
-                    ts,
-                    &project_name,
-                    card.x + pad,
-                    (hdr_y + hdr_lh + 2.0 * s + small_a).round(),
-                    FontStyle::UiSmall,
-                    c(t.text_dim),
-                    content_w,
-                );
-            }
         }
-        if shows_projects {
+        let line_x = card.x + pad;
+        let line_y = (hdr_y + hdr_lh + SELECTOR_TOP_GAP * s).round();
+        let line_w = content_w.floor();
+        let item_gap = (HEADER_ITEM_GAP * s).round();
+        let kind_w = self.modal_selector_layout(&kind_selector, line_w).total_w;
+        let project_room = header_project_room(line_w, kind_w, item_gap);
+        let project_w = if shows_projects {
             let selector = Selector {
                 label: PROJECT_LABEL,
                 value: project_name,
@@ -751,12 +769,39 @@ impl App {
             self.draw_modal_selector(
                 l,
                 hits,
-                (card.x + pad, hdr_y + hdr_lh + SELECTOR_TOP_GAP * s),
-                content_w,
+                (line_x, line_y),
+                project_room,
                 &selector,
                 focus == ModalFocus::Project,
-            );
-        }
+            )
+        } else {
+            let ts = self.ts();
+            let name_w = ts
+                .measure(&project_name, FontStyle::UiSmall)
+                .ceil()
+                .min(project_room);
+            if name_w > 0.0 {
+                l.text(
+                    ts,
+                    &project_name,
+                    line_x,
+                    (line_y + (selector_h - small_lh) / 2.0 + small_a).round(),
+                    FontStyle::UiSmall,
+                    c(t.text_dim),
+                    name_w,
+                );
+            }
+            name_w
+        };
+        let kind_x = header_kind_offset(project_w, item_gap);
+        self.draw_modal_selector(
+            l,
+            hits,
+            (line_x + kind_x, line_y),
+            line_w - kind_x,
+            &kind_selector,
+            focus == ModalFocus::Kind,
+        );
 
         let mut y = (card.y + header_h).round();
 
@@ -1177,6 +1222,23 @@ mod tests {
         assert_eq!(scroll_top(20, 10, 19, 0), 10);
         assert_eq!(scroll_top(20, 10, 19, 10), 10);
         assert_eq!(scroll_top(12, 10, 5, 8), 2);
+    }
+
+    #[test]
+    fn el_tipo_cabe_siempre_y_el_proyecto_es_el_que_se_corta() {
+        let (kind_w, gap) = (120.0, 16.0);
+        for (content_w, natural_w, project_w, kind_x) in [
+            (480.0, 90.0, 90.0, 106.0),
+            (480.0, 600.0, 344.0, 360.0),
+            (200.0, 90.0, 64.0, 80.0),
+            (130.0, 90.0, 0.0, 0.0),
+            (480.0, 0.0, 0.0, 0.0),
+        ] {
+            let shown = header_project_room(content_w, kind_w, gap).min(natural_w);
+            assert_eq!(shown, project_w);
+            assert_eq!(header_kind_offset(shown, gap), kind_x);
+            assert!(kind_x + kind_w <= content_w);
+        }
     }
 
     #[test]

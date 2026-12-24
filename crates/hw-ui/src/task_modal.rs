@@ -3,8 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hw_core::config::Config;
 use hw_core::{
-    DEFAULT_PROFILE, LaunchSpecs, MAX_DESCRIPTION_CHARS, Session, Task, TaskId, TaskStatus,
-    WorkspaceId,
+    DEFAULT_PROFILE, LaunchSpecs, MAX_DESCRIPTION_CHARS, Session, Task, TaskId, TaskKind,
+    TaskStatus, WorkspaceId,
 };
 use hw_render::FontStyle;
 use winit::event_loop::ActiveEventLoop;
@@ -12,6 +12,7 @@ use winit::event_loop::ActiveEventLoop;
 use crate::keys::{Action, MOD_ALT, MOD_CMD, MOD_CTRL, MOD_SHIFT};
 use crate::line_edit::{EditKey, EditOutcome, LineEdit};
 use crate::task_launch::resolve_profile;
+use crate::task_list::hidden_by_kind;
 use crate::text_area::{AreaKey, AreaOutcome, TextArea};
 use crate::{App, macos};
 
@@ -28,7 +29,7 @@ pub(crate) const TASK_MODAL_KEYS: &[(&str, &str)] = &[
     ("⇧↩", "Salto de línea en la descripción"),
     ("⌘↩", "Crear o guardar la tarea desde cualquier campo"),
     ("↩  Espacio", "Alternar el interruptor con foco"),
-    ("←  →", "Cambiar el proyecto o el perfil con foco"),
+    ("←  →", "Cambiar el proyecto, el tipo o el perfil con foco"),
     (
         "↩  Espacio",
         "Activar Crear o Cancelar (con foco en el botón)",
@@ -52,6 +53,7 @@ pub struct ProfileOption {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalFocus {
     Project,
+    Kind,
     Title,
     Description,
     Worktree,
@@ -64,7 +66,8 @@ pub enum ModalFocus {
 impl ModalFocus {
     pub fn next(self) -> Self {
         match self {
-            Self::Project => Self::Title,
+            Self::Project => Self::Kind,
+            Self::Kind => Self::Title,
             Self::Title => Self::Description,
             Self::Description => Self::Worktree,
             Self::Worktree => Self::Profile,
@@ -78,7 +81,8 @@ impl ModalFocus {
     pub fn prev(self) -> Self {
         match self {
             Self::Project => Self::Cancel,
-            Self::Title => Self::Project,
+            Self::Kind => Self::Project,
+            Self::Title => Self::Kind,
             Self::Description => Self::Title,
             Self::Worktree => Self::Description,
             Self::Profile => Self::Worktree,
@@ -100,6 +104,7 @@ pub enum ModalOutcome {
         use_worktree: bool,
         launch_now: bool,
         profile: Option<String>,
+        kind: Option<TaskKind>,
     },
     EmptyTitle,
     Cancel,
@@ -110,9 +115,10 @@ pub enum ModalOutcome {
 pub struct TaskModal {
     pub workspace: Option<WorkspaceId>,
     pub projects: Vec<ProjectOption>,
-    #[allow(dead_code)]
     pub capture: bool,
     pub edit: Option<TaskId>,
+    pub kind: Option<TaskKind>,
+    pub allows_no_kind: bool,
     pub title: LineEdit,
     pub description: TextArea,
     pub use_worktree: bool,
@@ -140,6 +146,8 @@ impl TaskModal {
             projects: Vec::new(),
             capture: false,
             edit: None,
+            kind: Some(TaskKind::Idea),
+            allows_no_kind: false,
             title: LineEdit::new("", MAX_TASK_TITLE_CHARS),
             description: TextArea::new("", MAX_DESCRIPTION_CHARS),
             use_worktree: true,
@@ -175,6 +183,8 @@ impl TaskModal {
             projects: Vec::new(),
             capture: false,
             edit: Some(task.id),
+            kind: task.kind,
+            allows_no_kind: task.kind.is_none(),
             title,
             description,
             use_worktree: task.use_worktree,
@@ -231,6 +241,22 @@ impl TaskModal {
         true
     }
 
+    pub fn step_kind(&mut self, delta: isize) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let options: Vec<Option<TaskKind>> = self
+            .allows_no_kind
+            .then_some(None)
+            .into_iter()
+            .chain(TaskKind::ALL.map(Some))
+            .collect();
+        let cur = options.iter().position(|k| *k == self.kind).unwrap_or(0) as isize;
+        self.kind = options[(cur + delta).rem_euclid(options.len() as isize) as usize];
+        self.focus = ModalFocus::Kind;
+        true
+    }
+
     pub fn step_profile(&mut self, delta: isize) -> bool {
         let len = self.profiles.len();
         if len < 2 || delta == 0 {
@@ -247,6 +273,7 @@ impl TaskModal {
             ModalFocus::Title => self.title.insert(text),
             ModalFocus::Description => self.description.insert(text),
             ModalFocus::Project
+            | ModalFocus::Kind
             | ModalFocus::Worktree
             | ModalFocus::Profile
             | ModalFocus::Launch
@@ -272,6 +299,7 @@ impl TaskModal {
                 true
             }
             ModalFocus::Project
+            | ModalFocus::Kind
             | ModalFocus::Worktree
             | ModalFocus::Profile
             | ModalFocus::Launch
@@ -288,6 +316,7 @@ impl TaskModal {
                 && !self.description.text().is_empty())
             .then_some(self.description.text()),
             ModalFocus::Project
+            | ModalFocus::Kind
             | ModalFocus::Worktree
             | ModalFocus::Profile
             | ModalFocus::Launch
@@ -325,6 +354,7 @@ impl TaskModal {
             use_worktree: self.use_worktree,
             launch_now: self.launch_now,
             profile,
+            kind: self.kind,
         }
     }
 
@@ -371,6 +401,20 @@ impl TaskModal {
                     0
                 };
                 if delta != 0 && self.step_project(delta) {
+                    ModalOutcome::Changed
+                } else {
+                    ModalOutcome::Unchanged
+                }
+            }
+            ModalFocus::Kind => {
+                let delta = if is_right || is_space || is_plain_enter {
+                    1
+                } else if is_left {
+                    -1
+                } else {
+                    0
+                };
+                if self.step_kind(delta) {
                     ModalOutcome::Changed
                 } else {
                     ModalOutcome::Unchanged
@@ -456,6 +500,10 @@ impl TaskModal {
     }
 }
 
+pub fn kind_label(kind: Option<TaskKind>) -> &'static str {
+    kind.map_or("Sin tipo", TaskKind::label)
+}
+
 pub fn profile_options(cfg: &Config, specs: &LaunchSpecs) -> (Vec<ProfileOption>, usize) {
     let options: Vec<ProfileOption> = cfg
         .profile_names()
@@ -531,11 +579,13 @@ pub(crate) fn apply_edit(
     description: String,
     use_worktree: bool,
     profile: Option<String>,
+    kind: Option<TaskKind>,
 ) {
     task.title = title;
     task.description = description;
     task.use_worktree = use_worktree;
     task.profile = profile;
+    task.kind = kind;
 }
 
 pub(crate) fn created_toast(project: &str, title: &str) -> String {
@@ -683,6 +733,7 @@ impl App {
                 use_worktree,
                 launch_now,
                 profile,
+                kind,
             } => {
                 self.preedit = None;
                 if let Some(id) = self.task_modal.as_ref().and_then(|m| m.edit) {
@@ -697,9 +748,12 @@ impl App {
                     }
                     self.task_modal = None;
                     if let Some(task) = self.session.task_mut(id) {
-                        apply_edit(task, title, description, use_worktree, profile);
+                        apply_edit(task, title, description, use_worktree, profile, kind);
                     }
                     self.task_list.select(Some(id));
+                    if self.in_task_list() {
+                        self.reselect_visible_task();
+                    }
                     self.schedule_save();
                     if launch_now {
                         self.launch_task(id, true);
@@ -720,9 +774,18 @@ impl App {
                     if let Some(task) = self.session.task_mut(id) {
                         task.use_worktree = use_worktree;
                         task.profile = profile;
+                        task.kind = kind;
                     }
                     if !capture {
                         self.task_list.set_show_finished(false);
+                        let filter = self.task_list.kind_filter();
+                        if self
+                            .session
+                            .task(id)
+                            .is_some_and(|t| hidden_by_kind(t, filter))
+                        {
+                            self.task_list.clear_kind_filter();
+                        }
                     }
                     if self.in_task_list() && self.visible_tasks().iter().any(|(t, _)| t.id == id) {
                         self.task_list.select(Some(id));
@@ -798,6 +861,7 @@ mod tests {
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
+            ModalFocus::Kind,
             ModalFocus::Title,
         ];
         for expected in forward {
@@ -806,6 +870,7 @@ mod tests {
         }
 
         let backward = [
+            ModalFocus::Kind,
             ModalFocus::Cancel,
             ModalFocus::Create,
             ModalFocus::Launch,
@@ -840,6 +905,7 @@ mod tests {
                 use_worktree: true,
                 launch_now: false,
                 profile: None,
+                kind: Some(TaskKind::Idea),
             }
         );
 
@@ -852,6 +918,7 @@ mod tests {
                 use_worktree: true,
                 launch_now: false,
                 profile: None,
+                kind: Some(TaskKind::Idea),
             }
         );
 
@@ -868,6 +935,7 @@ mod tests {
                 use_worktree: true,
                 launch_now: true,
                 profile: None,
+                kind: Some(TaskKind::Idea),
             }
         );
         assert_eq!(
@@ -878,6 +946,7 @@ mod tests {
                 use_worktree: true,
                 launch_now: true,
                 profile: None,
+                kind: Some(TaskKind::Idea),
             }
         );
 
@@ -920,6 +989,7 @@ mod tests {
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
+            ModalFocus::Kind,
         ];
 
         for focus in foci {
@@ -935,6 +1005,7 @@ mod tests {
                     use_worktree: true,
                     launch_now: false,
                     profile: None,
+                    kind: Some(TaskKind::Idea),
                 }
             );
         }
@@ -965,6 +1036,7 @@ mod tests {
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
+            ModalFocus::Kind,
         ] {
             m.focus = focus;
             assert_eq!(
@@ -992,6 +1064,7 @@ mod tests {
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
+            ModalFocus::Kind,
         ] {
             m.focus = focus;
             assert!(!m.insert("ignorado"));
@@ -1053,6 +1126,7 @@ mod tests {
                 use_worktree: false,
                 launch_now: false,
                 profile: None,
+                kind: Some(TaskKind::Idea),
             }
         );
         assert_eq!(key(&mut m, 0, "enter", None), ModalOutcome::Changed);
@@ -1144,6 +1218,7 @@ mod tests {
                 ModalFocus::Launch,
                 ModalFocus::Create,
                 ModalFocus::Cancel,
+                ModalFocus::Kind,
                 ModalFocus::Title,
             ];
             for expected in forward {
@@ -1152,6 +1227,7 @@ mod tests {
             }
 
             let backward = [
+                ModalFocus::Kind,
                 ModalFocus::Cancel,
                 ModalFocus::Create,
                 ModalFocus::Launch,
@@ -1176,6 +1252,7 @@ mod tests {
             ModalFocus::Launch,
             ModalFocus::Create,
             ModalFocus::Cancel,
+            ModalFocus::Kind,
             ModalFocus::Title,
         ];
         for expected in forward {
@@ -1184,6 +1261,7 @@ mod tests {
         }
 
         let backward = [
+            ModalFocus::Kind,
             ModalFocus::Cancel,
             ModalFocus::Create,
             ModalFocus::Launch,
@@ -1242,6 +1320,7 @@ mod tests {
                 use_worktree: true,
                 launch_now: false,
                 profile: None,
+                kind: Some(TaskKind::Idea),
             }
         );
 
@@ -1255,6 +1334,7 @@ mod tests {
                 use_worktree: true,
                 launch_now: false,
                 profile: Some(DEFAULT_PROFILE.into()),
+                kind: Some(TaskKind::Idea),
             }
         );
 
@@ -1268,6 +1348,7 @@ mod tests {
                 use_worktree: true,
                 launch_now: false,
                 profile: Some("rapido".into()),
+                kind: Some(TaskKind::Idea),
             }
         );
     }
@@ -1378,6 +1459,7 @@ task = "rapido"
                 use_worktree: true,
                 launch_now: false,
                 profile: None,
+                kind: None,
             }
         );
 
@@ -1394,6 +1476,7 @@ task = "rapido"
                 use_worktree: true,
                 launch_now: false,
                 profile: Some("rapido".into()),
+                kind: None,
             }
         );
 
@@ -1411,6 +1494,7 @@ task = "rapido"
                 use_worktree: true,
                 launch_now: false,
                 profile: Some("inexistente".into()),
+                kind: None,
             }
         );
 
@@ -1425,6 +1509,7 @@ task = "rapido"
                 use_worktree: true,
                 launch_now: false,
                 profile: None,
+                kind: None,
             }
         );
     }
@@ -1449,7 +1534,7 @@ task = "rapido"
     }
 
     #[test]
-    fn apply_edit_solo_cambia_los_cuatro_campos_editables() {
+    fn apply_edit_solo_cambia_los_cinco_campos_editables() {
         let mut task = Task::new(TaskId(9), "Viejo".into(), "Desc vieja".into(), 12345);
         task.link = Some("https://example.com/1".into());
         task.by_agent = true;
@@ -1460,9 +1545,11 @@ task = "rapido"
             "Desc nueva".into(),
             false,
             Some("rapido".into()),
+            Some(TaskKind::Fix),
         );
 
         assert_eq!(task.title, "Nuevo");
+        assert_eq!(task.kind, Some(TaskKind::Fix));
         assert_eq!(task.description, "Desc nueva");
         assert!(!task.use_worktree);
         assert_eq!(task.profile.as_deref(), Some("rapido"));
@@ -1503,6 +1590,7 @@ task = "rapido"
                     ModalFocus::Launch,
                     ModalFocus::Create,
                     ModalFocus::Cancel,
+                    ModalFocus::Kind,
                     ModalFocus::Title,
                 ],
             ),
@@ -1516,6 +1604,7 @@ task = "rapido"
                     ModalFocus::Create,
                     ModalFocus::Cancel,
                     ModalFocus::Project,
+                    ModalFocus::Kind,
                     ModalFocus::Title,
                 ],
             ),
@@ -1529,6 +1618,7 @@ task = "rapido"
                     ModalFocus::Launch,
                     ModalFocus::Create,
                     ModalFocus::Cancel,
+                    ModalFocus::Kind,
                     ModalFocus::Title,
                 ],
             ),
@@ -1543,6 +1633,7 @@ task = "rapido"
                     ModalFocus::Create,
                     ModalFocus::Cancel,
                     ModalFocus::Project,
+                    ModalFocus::Kind,
                     ModalFocus::Title,
                 ],
             ),
@@ -1648,6 +1739,82 @@ task = "rapido"
         assert_eq!(m.title.text(), "Titulo");
         assert_eq!(m.description.text(), "Descripcion");
         assert_eq!(m.workspace, Some(WorkspaceId(1)));
+    }
+
+    #[test]
+    fn step_kind_recorre_los_tipos_en_circulo() {
+        let mut m = TaskModal::new();
+        assert_eq!(m.kind, Some(TaskKind::Idea));
+        assert!(!m.allows_no_kind);
+        assert!(!m.step_kind(0));
+        assert_eq!(m.focus, ModalFocus::Title);
+
+        for expected in [TaskKind::Feature, TaskKind::Fix, TaskKind::Idea] {
+            assert!(m.step_kind(1));
+            assert_eq!(m.kind, Some(expected));
+            assert_eq!(m.focus, ModalFocus::Kind);
+        }
+        assert!(m.step_kind(-1));
+        assert_eq!(m.kind, Some(TaskKind::Fix));
+
+        for (k, expected) in [
+            ("right", TaskKind::Idea),
+            ("space", TaskKind::Feature),
+            ("enter", TaskKind::Fix),
+            ("left", TaskKind::Feature),
+        ] {
+            assert_eq!(key(&mut m, 0, k, None), ModalOutcome::Changed);
+            assert_eq!(m.kind, Some(expected));
+        }
+    }
+
+    #[test]
+    fn step_kind_incluye_sin_tipo_solo_en_tareas_que_no_lo_tienen() {
+        let mut task = Task::new(TaskId(1), "Vieja".into(), String::new(), 10);
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        assert!(m.allows_no_kind);
+        assert_eq!(m.kind, None);
+        for expected in [
+            Some(TaskKind::Idea),
+            Some(TaskKind::Feature),
+            Some(TaskKind::Fix),
+            None,
+        ] {
+            assert!(m.step_kind(1));
+            assert_eq!(m.kind, expected);
+        }
+        assert!(m.step_kind(-1));
+        assert_eq!(m.kind, Some(TaskKind::Fix));
+
+        task.kind = Some(TaskKind::Fix);
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        assert!(!m.allows_no_kind);
+        assert!(m.step_kind(1));
+        assert_eq!(m.kind, Some(TaskKind::Idea));
+    }
+
+    #[test]
+    fn editar_conserva_o_cambia_el_tipo() {
+        let submitted_kind = |m: &mut TaskModal| match m.try_submit() {
+            ModalOutcome::Submit { kind, .. } => kind,
+            other => panic!("{other:?}"),
+        };
+        let mut task = Task::new(TaskId(1), "Vieja".into(), String::new(), 10);
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        assert_eq!(submitted_kind(&mut m), None);
+
+        task.kind = Some(TaskKind::Feature);
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        assert_eq!(submitted_kind(&mut m), Some(TaskKind::Feature));
+        assert!(m.step_kind(1));
+        assert_eq!(submitted_kind(&mut m), Some(TaskKind::Fix));
+    }
+
+    #[test]
+    fn kind_label_nombra_cada_tipo_y_la_falta_de_tipo() {
+        assert_eq!(kind_label(None), "Sin tipo");
+        assert_eq!(kind_label(Some(TaskKind::Idea)), "Idea");
+        assert_eq!(kind_label(Some(TaskKind::Fix)), "Fix");
     }
 
     #[test]
