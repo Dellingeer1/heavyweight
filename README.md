@@ -306,7 +306,7 @@ En el modo navegación, `f` etiqueta «Todas las tareas», los proyectos, los
 agentes, los tabs visibles y los panes del tab activo (cuando hay más de uno
 visible); en las vistas de tareas también etiqueta los encabezados de proyecto
 en «Todas las tareas», sus filas y los botones visibles («+ Nueva tarea»,
-«Terminales», «Terminadas», «Lanzar», «Lanzar sin prompt», «Iniciar agente»,
+«Terminales», «Terminadas», «Lanzar», «Lanzar sin prompt», «Editar», «Iniciar agente»,
 «Relanzar», «Abrir PR», «Terminar» y «← Tareas»), con letras del alfabeto
 `asdfghjklqweruiop` (una letra hasta 17 objetivos; una o dos letras sin prefijos
 ambiguos si hay más). Escribir la etiqueta enfoca ese objetivo y vuelve a la
@@ -365,6 +365,7 @@ los checks mientras esté abierto) y la antigüedad. Dentro de la lista:
 | `↑`/`↓` o `k`/`j` | Mover la selección |
 | `↩` | Entrar a la tarea seleccionada |
 | `n` | Nueva tarea |
+| `e` | Editar tarea pendiente |
 | `l` | Lanzar la tarea con su descripción como prompt, o relanzar una marcada `falta el worktree` (`git worktree prune` y `git worktree add` sobre su rama existente) |
 | `r` | Crear el PR |
 | `v` | Ver los cambios en el visor |
@@ -381,8 +382,8 @@ tecla cancela); `M` pide repetir antes de 3 s. Mientras `c` o `x` corren, la
 fila muestra `cerrando…`, y durante el merge, `mergeando…`.
 
 Los botones de la vista de tareas muestran su atajo en el tooltip. Una tarea
-pendiente (sin lanzar) tiene su propia pantalla, con los botones `Lanzar` (`l`)
-y `Lanzar sin prompt` (`a`; la barra de tabs oculta el `+`, y `⌘T` avisa
+pendiente (sin lanzar) tiene su propia pantalla, con los botones `Lanzar` (`l`),
+`Lanzar sin prompt` (`a`) y `Editar` (`e`; la barra de tabs oculta el `+`, y `⌘T` avisa
 `Lanza la tarea para abrir terminales`). Una tarea lanzada sin tabs muestra
 `Iniciar agente` (`a`, abre la terminal principal con el agente por defecto y
 sin prompt; `l` no hace nada ahí), `Nueva terminal` (`⌘T`, con el atajo
@@ -417,7 +418,7 @@ anteriores salen como `terminada`).
 
 `↩` abre su ficha (título, rama, descripción, `Abrir PR` si tiene y `Abrir
 enlace` si tiene enlace; `← Tareas` vuelve al historial), `o` abre el PR en el
-navegador y `⌫` o `d` dos veces la borra del historial sin borrar la rama. `l`, `r`, `v`, `c` y `x` avisan `La tarea ya está
+navegador y `⌫` o `d` dos veces la borra del historial sin borrar la rama. `e`, `l`, `r`, `v`, `c` y `x` avisan `La tarea ya está
 terminada`. No se guarda en disco en qué modo estaba la lista.
 
 ### Nueva tarea
@@ -425,11 +426,11 @@ terminada`. No se guarda en disco en qué modo estaba la lista.
 `n` abre el modal sobre el proyecto activo:
 
 - **Título**: una línea, hasta 200 caracteres. Sin título no crea nada y avisa.
-- **Descripción**: varias líneas, hasta 4000 caracteres. `⇧↩` salta de línea.
+- **Descripción**: varias líneas, hasta 20 000 caracteres. `⇧↩` salta de línea.
 - **Crear worktree**: empieza según `[tasks] worktree` (encendido por defecto;
   editable también en `⌘,`). Apagado, la tarea trabaja en la carpeta del
-  proyecto sin crear worktree ni rama; la elección se guarda en la tarea y no se
-  puede cambiar después.
+  proyecto sin crear worktree ni rama; la elección se guarda en la tarea y solo
+  se puede cambiar mientras esté pendiente.
 - **Perfil**: aparece cuando hay más de un
   [perfil de agente](#perfiles-de-agentes). Empieza en el de `[roles] task`; las
   flechas `‹` y `›` (o `←`/`→`, `Espacio` y `↩` con foco) lo cambian. Si eliges
@@ -442,6 +443,17 @@ Lanzar ahora, Crear y Cancelar). En los interruptores, `Espacio` o `↩` los alt
 en el título o la descripción, `↩` crea la tarea; en Crear o Cancelar, `↩` o
 `Espacio` activan el botón. `⌘↩` crea desde cualquier campo y `Esc` cancela.
 Una tarea sin lanzar queda pendiente: no crea worktree ni procesos.
+
+Con `e` en la lista de tareas o en la ficha (o con el botón `Editar` en la
+ficha de una pendiente, que tiene su hint `f`), se abre el mismo modal con los
+datos de la tarea bajo el título «Editar tarea» y el botón «Guardar». Permite
+cambiar el título, la descripción, «Crear worktree» y el perfil (si no se toca
+el perfil, la tarea conserva el que tenía); «Lanzar ahora» empieza apagado y,
+encendido, guarda los cambios y lanza la tarea. Solo se editan tareas
+pendientes: en una lanzada avisa `Solo se pueden editar tareas pendientes`, en
+el historial avisa `La tarea ya está terminada` y, si la tarea se lanzó
+mientras se editaba, avisa `La tarea ya no está pendiente` y el modal sigue
+abierto con lo escrito.
 
 ### Lanzar
 
@@ -808,8 +820,9 @@ task = "rapido"
   «predeterminado», que sale de `[tasks] agent` y `[tasks] agent_args`: un
   `config.toml` anterior sigue lanzando el mismo comando. Definir
   `[profiles.predeterminado]` lo reemplaza.
-- Una tarea puede usar otro perfil: se elige al crearla, en el modal o con
-  `hw task new --profile NOMBRE`. Si lo renombras o lo borras en `⌘,`, la tarea
+- Una tarea puede usar otro perfil: se elige en el modal (al crearla o al
+  editarla mientras esté pendiente) o con `hw task new --profile NOMBRE`. Si lo
+  renombras o lo borras en `⌘,`, la tarea
   se actualiza; si lo borras del archivo, avisa y usa el de `[roles] task`.
 - `model` y `effort` se escriben como los nombra cada agente y se pasan con la
   opción que indica su manifest (en Claude Code, `--model` y `--effort`). Vacíos

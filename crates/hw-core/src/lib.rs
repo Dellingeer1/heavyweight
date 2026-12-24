@@ -35,6 +35,6 @@ pub use note::{NoteSide, ReviewNote, notes_message};
 pub use pr::{PrChecks, PrNeed, PrPhase, PrStatus};
 pub use profile::{DEFAULT_PROFILE, Profile, RolesConfig};
 pub use task::{
-    Conversation, PrInfo, ProjectTasks, Task, TaskId, TaskOutcome, TaskStatus, TasksStore,
-    WorkspaceView, list_rank, sort_finished, sort_for_list,
+    Conversation, MAX_DESCRIPTION_CHARS, PrInfo, ProjectTasks, Task, TaskId, TaskOutcome,
+    TaskStatus, TasksStore, WorkspaceView, list_rank, sort_finished, sort_for_list,
 };

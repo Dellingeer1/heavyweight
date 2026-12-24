@@ -1,12 +1,11 @@
 use hw_core::config::Config;
 use hw_core::ipc::{Response, TaskEntry};
-use hw_core::task::{agent_task_count, valid_link};
+use hw_core::task::{MAX_DESCRIPTION_CHARS, agent_task_count, valid_link};
 use hw_core::{AgentStatus, PaneId, Task, TaskId, TaskOutcome, TaskStatus, Workspace};
 
 use crate::App;
 use crate::task_modal::{MAX_TASK_TITLE_CHARS, unix_now};
 
-const MAX_DESCRIPTION_CHARS: usize = 20_000;
 const MAX_TASK_WAITERS: usize = 32;
 
 pub(crate) struct TaskWaiter {

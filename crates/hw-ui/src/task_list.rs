@@ -19,6 +19,7 @@ pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
     ("o", "Abrir el PR en GitHub"),
     ("M", "Aprobar y mergear el PR"),
     ("n", "Nueva tarea"),
+    ("e", "Editar una tarea pendiente"),
     ("p", "Ir a las terminales del proyecto"),
     ("h", "Ver las terminadas o las abiertas"),
     ("⌫  d", "Borrar una tarea pendiente o terminada"),
@@ -31,6 +32,7 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
         "l",
         "Lanzar la tarea pendiente con su descripción como prompt",
     ),
+    ("e", "Editar la tarea pendiente"),
     ("a", "Iniciar el agente sin prompt"),
     ("v", "Ver los cambios"),
     ("c", "Terminar la tarea"),
@@ -109,6 +111,7 @@ pub(crate) fn decide_launch(task: &Task, busy: bool, missing_worktree: bool) -> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailKey {
     Launch { with_prompt: bool },
+    Edit,
     Review,
     Finish,
     OpenPr,
@@ -129,6 +132,7 @@ pub(crate) fn task_detail_key(
     }
     match task_list_token(mods, key, text).as_deref() {
         Some("l") => Some(DetailKey::Launch { with_prompt: true }),
+        Some("e") => Some(DetailKey::Edit),
         Some("a") => Some(DetailKey::Launch { with_prompt: false }),
         Some("v") => Some(DetailKey::Review),
         Some("c") => Some(DetailKey::Finish),
@@ -514,6 +518,10 @@ impl App {
     ) {
         let with_prompt = match task_detail_key(mods, key, text) {
             Some(DetailKey::Launch { with_prompt }) => with_prompt,
+            Some(DetailKey::Edit) => {
+                self.open_edit_modal(id);
+                return;
+            }
             Some(DetailKey::Review) => {
                 if self.session.task(id).is_some_and(can_review_in_detail) {
                     self.open_review(id);
@@ -697,7 +705,9 @@ impl App {
         let Some(token) = token else {
             return;
         };
-        if self.task_list.show_finished && matches!(token.as_str(), "l" | "r" | "v" | "c" | "x") {
+        if self.task_list.show_finished
+            && matches!(token.as_str(), "l" | "e" | "r" | "v" | "c" | "x")
+        {
             if self.selected_visible_task().is_some() {
                 self.toast(ALREADY_FINISHED);
             }
@@ -755,6 +765,11 @@ impl App {
                 }
             }
             "n" => self.open_task_modal(),
+            "e" => {
+                if let Some(id) = self.selected_visible_task() {
+                    self.open_edit_modal(id);
+                }
+            }
             "p" => self.open_principal(),
             "backspace" | "d" => self.delete_selected_task(),
             "c" | "x" => {
@@ -1462,6 +1477,10 @@ mod tests {
     fn teclas_en_tarea_sin_tabs() {
         let launch = |with_prompt| Some(DetailKey::Launch { with_prompt });
         assert_eq!(task_detail_key(0, Some("l"), Some("l")), launch(true));
+        assert_eq!(
+            task_detail_key(0, Some("e"), Some("e")),
+            Some(DetailKey::Edit)
+        );
         assert_eq!(task_detail_key(0, Some("a"), Some("a")), launch(false));
         assert_eq!(
             task_detail_key(0, Some("v"), Some("v")),
@@ -1477,8 +1496,10 @@ mod tests {
         );
         for (mods, key, text) in [
             (keys::MOD_SHIFT, "l", Some("L")),
+            (keys::MOD_SHIFT, "e", Some("E")),
             (keys::MOD_SHIFT, "v", Some("V")),
             (keys::MOD_CMD, "l", Some("l")),
+            (keys::MOD_CMD, "e", Some("e")),
             (keys::MOD_CMD, "v", Some("v")),
             (keys::MOD_CTRL, "a", Some("a")),
             (0, "x", Some("x")),
@@ -1486,9 +1507,10 @@ mod tests {
         ] {
             assert_eq!(task_detail_key(mods, Some(key), text), None);
         }
+        assert!(TASK_DETAIL_KEYS.contains(&("e", "Editar la tarea pendiente")));
         assert!(TASK_DETAIL_KEYS.contains(&("v", "Ver los cambios")));
         assert!(TASK_DETAIL_KEYS.contains(&("Esc", "Volver a la terminal desde la ficha")));
-        assert_eq!(TASK_DETAIL_KEYS.len(), 6);
+        assert_eq!(TASK_DETAIL_KEYS.len(), 7);
     }
 
     #[test]
@@ -1523,9 +1545,10 @@ mod tests {
 
     #[test]
     fn tabla_de_teclas_incluye_cerrar_y_descartar() {
+        assert!(TASK_LIST_KEYS.contains(&("e", "Editar una tarea pendiente")));
         assert!(TASK_LIST_KEYS.contains(&("c", "Terminar la tarea")));
         assert!(TASK_LIST_KEYS.contains(&("x", "Descartar la tarea y sus cambios")));
-        assert_eq!(TASK_LIST_KEYS.len(), 13);
+        assert_eq!(TASK_LIST_KEYS.len(), 14);
     }
 
     #[test]

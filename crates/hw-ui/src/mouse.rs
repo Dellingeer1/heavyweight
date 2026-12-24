@@ -700,6 +700,7 @@ impl App {
             Some(Hit::TaskLaunch { id, prompt }) => {
                 self.launch_task(id, prompt);
             }
+            Some(Hit::TaskEdit(id)) => self.open_edit_modal(id),
             Some(Hit::TaskRelaunch(id)) => {
                 self.relaunch_task(id);
             }

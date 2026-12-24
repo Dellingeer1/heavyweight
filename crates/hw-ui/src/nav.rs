@@ -285,6 +285,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     | (Hit::TaskPrincipal, 7)
                     | (
                         Hit::TaskLaunch { .. }
+                            | Hit::TaskEdit(_)
                             | Hit::TaskRelaunch(_)
                             | Hit::TaskOpenAgent(_)
                             | Hit::TaskConversation { .. }
@@ -548,6 +549,7 @@ impl App {
             Hit::TaskLaunch { id, prompt } => {
                 self.launch_task(id, prompt);
             }
+            Hit::TaskEdit(id) => self.open_edit_modal(id),
             Hit::TaskRelaunch(id) => {
                 self.relaunch_task(id);
             }
@@ -753,6 +755,8 @@ mod tests {
                 id: TaskId(2),
                 prompt: true,
             }),
+            hb(Hit::TaskEdit(TaskId(2))),
+            hb(Hit::TaskEdit(TaskId(2))),
             hb(Hit::TaskRelaunch(TaskId(2))),
             hb(Hit::TaskRelaunch(TaskId(2))),
             hb(Hit::TaskOpenAgent(TaskId(2))),
@@ -793,6 +797,7 @@ mod tests {
                     id: TaskId(2),
                     prompt: false,
                 },
+                Hit::TaskEdit(TaskId(2)),
                 Hit::TaskRelaunch(TaskId(2)),
                 Hit::TaskOpenAgent(TaskId(2)),
                 Hit::TaskConversation {

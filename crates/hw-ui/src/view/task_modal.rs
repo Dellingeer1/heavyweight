@@ -43,6 +43,7 @@ const CARD_BG: Color = Color::hex(0x111318);
 const BACKDROP_BG: Color = Color::hex(0x000000);
 
 const MODAL_TITLE: &str = "Nueva tarea";
+const EDIT_MODAL_TITLE: &str = "Editar tarea";
 const TITLE_LABEL: &str = "Título";
 const TITLE_PLACEHOLDER: &str = "Título de la tarea";
 const DESC_LABEL: &str = "Descripción";
@@ -57,6 +58,7 @@ const PROFILE_PREV: &str = "‹";
 const PROFILE_NEXT: &str = "›";
 const CANCEL_LABEL: &str = "Cancelar";
 const CREATE_LABEL: &str = "Crear";
+const SAVE_LABEL: &str = "Guardar";
 
 struct ToggleRow {
     which: ModalFocus,
@@ -321,6 +323,16 @@ impl App {
         };
         let focus = modal.focus;
         let target_ws = modal.workspace;
+        let modal_title = if modal.edit.is_some() {
+            EDIT_MODAL_TITLE
+        } else {
+            MODAL_TITLE
+        };
+        let submit_label = if modal.edit.is_some() {
+            SAVE_LABEL
+        } else {
+            CREATE_LABEL
+        };
         let worktree_toggle = ToggleRow {
             which: ModalFocus::Worktree,
             label: WORKTREE_LABEL,
@@ -385,7 +397,7 @@ impl App {
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
             let ew = ts.measure("esc", FontStyle::UiSmall);
             let cw = ts.measure(CANCEL_LABEL, FontStyle::UiSmall);
-            let crw = ts.measure(CREATE_LABEL, FontStyle::UiSmallBold);
+            let crw = ts.measure(submit_label, FontStyle::UiSmallBold);
             (ha, hlh, ua, ulh, sa, slh, ew, cw, crw)
         };
 
@@ -476,7 +488,7 @@ impl App {
             let ts = self.ts();
             l.text(
                 ts,
-                MODAL_TITLE,
+                modal_title,
                 card.x + pad,
                 (hdr_y + hdr_a).round(),
                 FontStyle::UiBold,
@@ -836,7 +848,7 @@ impl App {
             );
             l.text(
                 ts,
-                CREATE_LABEL,
+                submit_label,
                 create_r.x + (create_r.w - create_tw) / 2.0,
                 btn_base,
                 FontStyle::UiSmallBold,

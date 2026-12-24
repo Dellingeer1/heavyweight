@@ -2,7 +2,10 @@ use std::cell::RefCell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hw_core::config::Config;
-use hw_core::{DEFAULT_PROFILE, LaunchSpecs, Session, TaskId, WorkspaceId};
+use hw_core::{
+    DEFAULT_PROFILE, LaunchSpecs, MAX_DESCRIPTION_CHARS, Session, Task, TaskId, TaskStatus,
+    WorkspaceId,
+};
 use hw_render::FontStyle;
 use winit::event_loop::ActiveEventLoop;
 
@@ -13,15 +16,17 @@ use crate::text_area::{AreaKey, AreaOutcome, TextArea};
 use crate::{App, macos};
 
 pub(crate) const MAX_TASK_TITLE_CHARS: usize = 200;
-pub(crate) const MAX_TASK_DESCRIPTION_CHARS: usize = 4000;
 pub(crate) const DEFAULT_DESCRIPTION_WIDTH: f32 = 440.0;
 pub(crate) const EMPTY_TITLE_TOAST: &str = "La tarea necesita un título";
 
 pub(crate) const TASK_MODAL_KEYS: &[(&str, &str)] = &[
     ("Tab  ⇧Tab", "Cambiar de campo"),
-    ("↩", "Crear la tarea desde el título o la descripción"),
+    (
+        "↩",
+        "Crear o guardar la tarea desde el título o la descripción",
+    ),
     ("⇧↩", "Salto de línea en la descripción"),
-    ("⌘↩", "Crear la tarea desde cualquier campo"),
+    ("⌘↩", "Crear o guardar la tarea desde cualquier campo"),
     ("↩  Espacio", "Alternar el interruptor con foco"),
     ("←  →", "Cambiar el perfil con foco"),
     (
@@ -95,6 +100,7 @@ pub enum ModalOutcome {
 #[derive(Debug, Clone)]
 pub struct TaskModal {
     pub workspace: Option<WorkspaceId>,
+    pub edit: Option<TaskId>,
     pub title: LineEdit,
     pub description: TextArea,
     pub use_worktree: bool,
@@ -102,6 +108,8 @@ pub struct TaskModal {
     pub profiles: Vec<ProfileOption>,
     pub profile: usize,
     pub role_profile: usize,
+    pub initial_profile: usize,
+    pub stored_profile: Option<String>,
     pub focus: ModalFocus,
     pub description_width: f32,
     pub description_scroll: usize,
@@ -117,13 +125,49 @@ impl TaskModal {
     pub fn new() -> Self {
         Self {
             workspace: None,
+            edit: None,
             title: LineEdit::new("", MAX_TASK_TITLE_CHARS),
-            description: TextArea::new("", MAX_TASK_DESCRIPTION_CHARS),
+            description: TextArea::new("", MAX_DESCRIPTION_CHARS),
             use_worktree: true,
             launch_now: false,
             profiles: Vec::new(),
             profile: 0,
             role_profile: 0,
+            initial_profile: 0,
+            stored_profile: None,
+            focus: ModalFocus::Title,
+            description_width: DEFAULT_DESCRIPTION_WIDTH,
+            description_scroll: 0,
+        }
+    }
+
+    pub fn for_edit(
+        task: &Task,
+        workspace: WorkspaceId,
+        profiles: Vec<ProfileOption>,
+        role_profile: usize,
+    ) -> Self {
+        let mut title = LineEdit::new(&task.title, MAX_TASK_TITLE_CHARS);
+        title.deselect();
+        let mut description = TextArea::new(&task.description, MAX_DESCRIPTION_CHARS);
+        description.deselect();
+        let profile = task
+            .profile
+            .as_deref()
+            .and_then(|name| profiles.iter().position(|opt| opt.name == name))
+            .unwrap_or(role_profile);
+        Self {
+            workspace: Some(workspace),
+            edit: Some(task.id),
+            title,
+            description,
+            use_worktree: task.use_worktree,
+            launch_now: false,
+            profiles,
+            profile,
+            role_profile,
+            initial_profile: profile,
+            stored_profile: task.profile.clone(),
             focus: ModalFocus::Title,
             description_width: DEFAULT_DESCRIPTION_WIDTH,
             description_scroll: 0,
@@ -228,7 +272,9 @@ impl TaskModal {
             self.focus = ModalFocus::Title;
             return ModalOutcome::EmptyTitle;
         }
-        let profile = if self.profile == self.role_profile {
+        let profile = if self.edit.is_some() && self.profile == self.initial_profile {
+            self.stored_profile.clone()
+        } else if self.profile == self.role_profile {
             None
         } else {
             self.profiles.get(self.profile).map(|p| p.name.clone())
@@ -421,21 +467,43 @@ pub(crate) fn target_workspace_for_new_task(
     session.active_workspace().map(|w| w.id)
 }
 
+pub(crate) fn can_edit_task(task: &Task, busy: bool) -> bool {
+    !busy && task.status == TaskStatus::Pending && task.worktree.is_none()
+}
+
+pub(crate) fn apply_edit(
+    task: &mut Task,
+    title: String,
+    description: String,
+    use_worktree: bool,
+    profile: Option<String>,
+) {
+    task.title = title;
+    task.description = description;
+    task.use_worktree = use_worktree;
+    task.profile = profile;
+}
+
 impl App {
-    pub(crate) fn open_task_modal(&mut self) {
-        let Some(workspace) =
-            target_workspace_for_new_task(&self.session, self.selected_visible_task())
-        else {
-            return;
-        };
+    fn show_task_modal(&mut self, modal: TaskModal) {
         self.task_list.cancel_delete();
         self.press = None;
         self.link_hover = None;
         self.preedit = None;
         self.nav = None;
         self.shortcuts = None;
+        self.task_modal = Some(modal);
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn open_task_modal(&mut self) {
+        let Some(workspace) =
+            target_workspace_for_new_task(&self.session, self.selected_visible_task())
+        else {
+            return;
+        };
         let (profiles, role_profile) = profile_options(&self.config, &self.launch_specs);
-        self.task_modal = Some(TaskModal {
+        self.show_task_modal(TaskModal {
             workspace: Some(workspace),
             use_worktree: self.config.tasks.worktree,
             profiles,
@@ -443,7 +511,24 @@ impl App {
             role_profile,
             ..TaskModal::new()
         });
-        self.needs_redraw = true;
+    }
+
+    pub(crate) fn open_edit_modal(&mut self, id: TaskId) {
+        let Some((workspace, task)) = self
+            .session
+            .workspaces
+            .iter()
+            .find_map(|w| w.tasks.iter().find(|t| t.id == id).map(|t| (w.id, t)))
+        else {
+            return;
+        };
+        if !can_edit_task(task, self.task_busy(id)) {
+            self.toast("Solo se pueden editar tareas pendientes");
+            return;
+        }
+        let (profiles, role_profile) = profile_options(&self.config, &self.launch_specs);
+        let modal = TaskModal::for_edit(task, workspace, profiles, role_profile);
+        self.show_task_modal(modal);
     }
 
     pub(crate) fn submit_task_modal(&mut self) {
@@ -512,6 +597,28 @@ impl App {
                 profile,
             } => {
                 self.preedit = None;
+                if let Some(id) = self.task_modal.as_ref().and_then(|m| m.edit) {
+                    let busy = self.task_busy(id);
+                    if self
+                        .session
+                        .task(id)
+                        .is_none_or(|t| !can_edit_task(t, busy))
+                    {
+                        self.toast("La tarea ya no está pendiente");
+                        return;
+                    }
+                    self.task_modal = None;
+                    if let Some(task) = self.session.task_mut(id) {
+                        apply_edit(task, title, description, use_worktree, profile);
+                    }
+                    self.task_list.select(Some(id));
+                    self.schedule_save();
+                    if launch_now {
+                        self.launch_task(id, true);
+                    }
+                    self.needs_redraw = true;
+                    return;
+                }
                 let workspace = self.task_modal.take().and_then(|m| m.workspace);
                 let created = match workspace {
                     Some(ws_id) => self
@@ -862,11 +969,8 @@ mod tests {
         assert_eq!(m.title.text().chars().count(), MAX_TASK_TITLE_CHARS);
 
         m.focus = ModalFocus::Description;
-        assert!(m.insert(&"b".repeat(MAX_TASK_DESCRIPTION_CHARS + 50)));
-        assert_eq!(
-            m.description.text().chars().count(),
-            MAX_TASK_DESCRIPTION_CHARS
-        );
+        assert!(m.insert(&"b".repeat(MAX_DESCRIPTION_CHARS + 50)));
+        assert_eq!(m.description.text().chars().count(), MAX_DESCRIPTION_CHARS);
     }
 
     #[test]
@@ -1124,5 +1228,144 @@ task = "rapido"
         assert_eq!(opts[idx].name, "rapido");
         assert_eq!(opts[idx].label, "rapido");
         assert_eq!(opts[idx].detail, "Codex · o4-mini · low");
+    }
+
+    #[test]
+    fn for_edit_conserva_descripcion_larga_y_abre_sin_seleccion() {
+        let long_desc = "x".repeat(15_000);
+        let mut task = Task::new(TaskId(42), "Titulo".into(), long_desc.clone(), 100);
+        task.use_worktree = false;
+
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(7), sample_profiles(2), 0);
+        assert_eq!(m.edit, Some(TaskId(42)));
+        assert_eq!(m.workspace, Some(WorkspaceId(7)));
+        assert_eq!(m.focus, ModalFocus::Title);
+        assert!(!m.use_worktree);
+        assert!(!m.launch_now);
+        assert_eq!(m.title.text(), "Titulo");
+        assert!(!m.title.is_all_selected());
+        assert_eq!(m.description.text().chars().count(), 15_000);
+        assert!(!m.description.is_all_selected());
+
+        assert!(m.insert("!"));
+        assert_eq!(m.title.text(), "Titulo!");
+
+        m.focus = ModalFocus::Description;
+        assert!(m.insert("!"));
+        assert_eq!(m.description.text(), format!("{long_desc}!"));
+        assert_eq!(m.description.text().chars().count(), 15_001);
+    }
+
+    #[test]
+    fn for_edit_conserva_o_cambia_el_perfil_segun_si_se_toca() {
+        let profiles = sample_profiles(3);
+        let ws = WorkspaceId(1);
+
+        let sin_perfil = Task::new(TaskId(1), "Sin perfil".into(), String::new(), 10);
+        let mut m = TaskModal::for_edit(&sin_perfil, ws, profiles.clone(), 0);
+        assert_eq!(m.profile, 0);
+        assert_eq!(m.initial_profile, 0);
+        assert_eq!(m.stored_profile, None);
+        assert_eq!(
+            m.try_submit(),
+            ModalOutcome::Submit {
+                title: "Sin perfil".into(),
+                description: String::new(),
+                use_worktree: true,
+                launch_now: false,
+                profile: None,
+            }
+        );
+
+        let mut con_rapido = Task::new(TaskId(2), "Rapida".into(), String::new(), 10);
+        con_rapido.profile = Some("rapido".into());
+        let mut m = TaskModal::for_edit(&con_rapido, ws, profiles.clone(), 0);
+        assert_eq!(m.profile, 1);
+        assert_eq!(m.initial_profile, 1);
+        assert_eq!(
+            m.try_submit(),
+            ModalOutcome::Submit {
+                title: "Rapida".into(),
+                description: String::new(),
+                use_worktree: true,
+                launch_now: false,
+                profile: Some("rapido".into()),
+            }
+        );
+
+        let mut con_borrado = Task::new(TaskId(3), "Borrado".into(), String::new(), 10);
+        con_borrado.profile = Some("inexistente".into());
+        let mut m = TaskModal::for_edit(&con_borrado, ws, profiles.clone(), 2);
+        assert_eq!(m.profile, 2);
+        assert_eq!(m.initial_profile, 2);
+        assert_eq!(m.stored_profile.as_deref(), Some("inexistente"));
+        assert_eq!(
+            m.try_submit(),
+            ModalOutcome::Submit {
+                title: "Borrado".into(),
+                description: String::new(),
+                use_worktree: true,
+                launch_now: false,
+                profile: Some("inexistente".into()),
+            }
+        );
+
+        let mut m = TaskModal::for_edit(&con_rapido, ws, profiles, 0);
+        assert!(m.step_profile(-1));
+        assert_eq!(m.profile, 0);
+        assert_eq!(
+            m.try_submit(),
+            ModalOutcome::Submit {
+                title: "Rapida".into(),
+                description: String::new(),
+                use_worktree: true,
+                launch_now: false,
+                profile: None,
+            }
+        );
+    }
+
+    #[test]
+    fn can_edit_task_solo_permite_pendientes_sin_worktree_ni_operacion() {
+        use std::path::PathBuf;
+
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        assert!(can_edit_task(&pending, false));
+        assert!(!can_edit_task(&pending, true));
+
+        let mut with_wt = Task::new(TaskId(2), "Con wt".into(), String::new(), 10);
+        with_wt.worktree = Some(PathBuf::from("/tmp/wt"));
+        assert!(!can_edit_task(&with_wt, false));
+
+        for status in [TaskStatus::Active, TaskStatus::WithPr, TaskStatus::Closed] {
+            let mut t = Task::new(TaskId(3), "No pendiente".into(), String::new(), 10);
+            t.status = status;
+            assert!(!can_edit_task(&t, false));
+        }
+    }
+
+    #[test]
+    fn apply_edit_solo_cambia_los_cuatro_campos_editables() {
+        let mut task = Task::new(TaskId(9), "Viejo".into(), "Desc vieja".into(), 12345);
+        task.link = Some("https://example.com/1".into());
+        task.by_agent = true;
+
+        apply_edit(
+            &mut task,
+            "Nuevo".into(),
+            "Desc nueva".into(),
+            false,
+            Some("rapido".into()),
+        );
+
+        assert_eq!(task.title, "Nuevo");
+        assert_eq!(task.description, "Desc nueva");
+        assert!(!task.use_worktree);
+        assert_eq!(task.profile.as_deref(), Some("rapido"));
+        assert_eq!(task.id, TaskId(9));
+        assert_eq!(task.created, 12345);
+        assert_eq!(task.link.as_deref(), Some("https://example.com/1"));
+        assert!(task.by_agent);
+        assert_eq!(task.status, TaskStatus::Pending);
     }
 }

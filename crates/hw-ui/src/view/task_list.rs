@@ -57,6 +57,8 @@ const RELAUNCH_LABEL: &str = "Relanzar";
 const RELAUNCH_TIP: &str = "Recrear el worktree de la tarea (l)";
 const LAUNCH_NO_PROMPT_LABEL: &str = "Lanzar sin prompt";
 const LAUNCH_NO_PROMPT_TIP: &str = "Lanzar y abrir el agente sin prompt (a)";
+const EDIT_LABEL: &str = "Editar";
+const EDIT_TIP: &str = "Editar la tarea (e)";
 const OPEN_AGENT_LABEL: &str = "Iniciar agente";
 const OPEN_AGENT_TIP: &str = "Iniciar el agente sin prompt (a)";
 const NEW_TERMINAL_LABEL: &str = "Nueva terminal";
@@ -403,6 +405,7 @@ pub(crate) fn task_detail_buttons(
             LAUNCH_NO_PROMPT_TIP,
             Hit::TaskLaunch { id, prompt: false },
         ));
+        buttons.push(DetailButton::new(EDIT_LABEL, EDIT_TIP, Hit::TaskEdit(id)));
     }
     if let Some(button) = link_button {
         buttons.push(button);
@@ -2109,6 +2112,7 @@ mod tests {
                         prompt: false,
                     }
                 ),
+                ("Editar", Hit::TaskEdit(TaskId(1))),
                 ("Terminar", Hit::TaskFinish(TaskId(1))),
             ])
         );
@@ -2500,6 +2504,7 @@ mod tests {
             }
             .is_button()
         );
+        assert!(Hit::TaskEdit(TaskId(1)).is_button());
         assert!(Hit::TaskRelaunch(TaskId(1)).is_button());
         assert!(Hit::TaskOpenAgent(TaskId(1)).is_button());
         assert!(
@@ -3100,11 +3105,12 @@ mod tests {
                         prompt: false,
                     }
                 ),
+                ("Editar", Hit::TaskEdit(TaskId(1))),
                 ("Abrir enlace", Hit::TaskOpenLink(TaskId(1))),
                 ("Terminar", Hit::TaskFinish(TaskId(1))),
             ])
         );
-        assert_eq!(pending_buttons[2].tooltip, url);
+        assert_eq!(pending_buttons[3].tooltip, url);
 
         let mut active = launched_task(2, TaskStatus::Active);
         active.link = Some(url.into());
@@ -3153,6 +3159,59 @@ mod tests {
                 .iter()
                 .all(|b| b.hit != Hit::TaskOpenLink(TaskId(4)))
         );
+    }
+
+    #[test]
+    fn editar_no_aparece_en_tareas_lanzadas_terminadas_ni_ocupadas() {
+        let km = Keymap::new(&BTreeMap::new());
+        let has_edit = |buttons: Vec<DetailButton>| {
+            buttons
+                .iter()
+                .any(|b| matches!(b.hit, Hit::TaskEdit(_)) || b.label == "Editar")
+        };
+
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        let pending_buttons = task_detail_buttons(&pending, false, false, false, false, &km);
+        let edit_btn = pending_buttons
+            .iter()
+            .find(|b| b.hit == Hit::TaskEdit(TaskId(1)))
+            .expect("una pendiente debe ofrecer Editar");
+        assert_eq!(edit_btn.label, "Editar");
+        assert_eq!(edit_btn.tooltip, "Editar la tarea (e)");
+
+        assert!(!has_edit(task_detail_buttons(
+            &pending, false, true, false, false, &km
+        )));
+
+        let active = launched_task(2, TaskStatus::Active);
+        assert!(!has_edit(task_detail_buttons(
+            &active, false, false, false, false, &km
+        )));
+        assert!(!has_edit(task_detail_buttons(
+            &active, true, false, false, false, &km
+        )));
+
+        let with_pr = launched_task(3, TaskStatus::WithPr);
+        assert!(!has_edit(task_detail_buttons(
+            &with_pr, false, false, false, false, &km
+        )));
+
+        let mut in_project = Task::new(TaskId(4), "En el proyecto".into(), String::new(), 10);
+        in_project.use_worktree = false;
+        in_project.status = TaskStatus::Active;
+        assert!(!has_edit(task_detail_buttons(
+            &in_project,
+            false,
+            false,
+            false,
+            false,
+            &km
+        )));
+
+        let closed = launched_task(5, TaskStatus::Closed);
+        assert!(!has_edit(task_detail_buttons(
+            &closed, false, false, false, false, &km
+        )));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use crate::pr::PrNeed;
 use crate::resume::ResumeInfo;
 
 pub const DEFAULT_BASE: &str = "origin/main";
+pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
 pub const MAX_SUMMARY_CHARS: usize = 2000;
 pub const MAX_CONVERSATIONS: usize = 50;
 

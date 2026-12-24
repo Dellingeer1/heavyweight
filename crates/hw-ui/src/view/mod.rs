@@ -100,6 +100,7 @@ pub enum Hit {
         id: TaskId,
         prompt: bool,
     },
+    TaskEdit(TaskId),
     TaskRelaunch(TaskId),
     TaskOpenAgent(TaskId),
     TaskConversation {
