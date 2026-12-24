@@ -12,6 +12,7 @@ use crate::{App, keys, view};
 
 pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
     ("↑↓  jk", "Mover selección"),
+    ("⌥↑  ⌥↓", "Mover una tarea pendiente"),
     ("↩", "Entrar a la tarea"),
     ("l", "Lanzar la tarea con su descripción como prompt"),
     ("r", "Crear el PR"),
@@ -522,6 +523,17 @@ fn task_list_token(mods: u8, key: Option<&str>, text: Option<&str>) -> Option<St
     }
 }
 
+pub(crate) fn move_key(mods: u8, key: Option<&str>) -> Option<isize> {
+    if mods != keys::MOD_ALT {
+        return None;
+    }
+    match key {
+        Some("up") => Some(-1),
+        Some("down") => Some(1),
+        _ => None,
+    }
+}
+
 impl App {
     pub(crate) fn in_task_list(&self) -> bool {
         self.session.dashboard
@@ -753,6 +765,10 @@ impl App {
         if close_kind.is_none() && self.task_list.cancel_close() {
             self.needs_redraw = true;
         }
+        if let Some(delta) = move_key(mods, key) {
+            self.move_selected_task(delta);
+            return;
+        }
         let Some(token) = token else {
             return;
         };
@@ -839,6 +855,33 @@ impl App {
             .iter()
             .any(|(t, _)| t.id == id)
             .then_some(id)
+    }
+
+    fn move_selected_task(&mut self, delta: isize) {
+        let Some(id) = self.selected_visible_task() else {
+            return;
+        };
+        if self.task_list.show_finished {
+            self.toast(ALREADY_FINISHED);
+            return;
+        }
+        if self
+            .session
+            .task(id)
+            .is_some_and(|t| t.status != TaskStatus::Pending)
+        {
+            self.toast("Solo se ordenan las tareas pendientes");
+            return;
+        }
+        let kind_filter = self.task_list.kind_filter;
+        if self
+            .session
+            .move_pending_task(id, delta, |t| !hidden_by_kind(t, kind_filter))
+        {
+            self.task_list.select(Some(id));
+            self.schedule_save();
+            self.needs_redraw = true;
+        }
     }
 
     fn launch_selected_task(&mut self) {
@@ -1690,7 +1733,53 @@ mod tests {
         assert!(TASK_LIST_KEYS.contains(&("c", "Terminar la tarea")));
         assert!(TASK_LIST_KEYS.contains(&("x", "Descartar la tarea y sus cambios")));
         assert!(TASK_LIST_KEYS.contains(&("t", "Filtrar las pendientes por tipo")));
-        assert_eq!(TASK_LIST_KEYS.len(), 15);
+        assert_eq!(TASK_LIST_KEYS[1], ("⌥↑  ⌥↓", "Mover una tarea pendiente"));
+        assert_eq!(TASK_LIST_KEYS.len(), 16);
+    }
+
+    #[test]
+    fn solo_option_con_flechas_mueve_una_pendiente() {
+        assert_eq!(move_key(keys::MOD_ALT, Some("up")), Some(-1));
+        assert_eq!(move_key(keys::MOD_ALT, Some("down")), Some(1));
+        for mods in [
+            0,
+            keys::MOD_SHIFT,
+            keys::MOD_CMD,
+            keys::MOD_ALT | keys::MOD_SHIFT,
+            keys::MOD_ALT | keys::MOD_CMD,
+            keys::MOD_ALT | keys::MOD_CTRL,
+        ] {
+            assert_eq!(move_key(mods, Some("up")), None);
+            assert_eq!(move_key(mods, Some("down")), None);
+        }
+        for key in [Some("left"), Some("k"), Some("j"), Some("enter"), None] {
+            assert_eq!(move_key(keys::MOD_ALT, key), None);
+        }
+    }
+
+    #[test]
+    fn mover_con_filtro_pasa_a_la_siguiente_pendiente_que_se_ve() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/a"));
+        let ids = [TaskKind::Fix, TaskKind::Idea, TaskKind::Fix].map(|kind| {
+            let id = session.add_task("T".into(), String::new(), 10).unwrap();
+            session.task_mut(id).unwrap().kind = Some(kind);
+            id
+        });
+        let listed = |session: &Session, filter| -> Vec<TaskId> {
+            session_task_groups(session, false, filter, |_| None, |_| None)
+                .into_iter()
+                .flat_map(|(_, tasks)| tasks)
+                .map(|(t, _)| t.id)
+                .collect()
+        };
+        let fix = Some(TaskKind::Fix);
+        assert_eq!(listed(&session, fix), vec![ids[0], ids[2]]);
+
+        assert!(session.move_pending_task(ids[0], 1, |t| !hidden_by_kind(t, fix)));
+        assert_eq!(listed(&session, fix), vec![ids[2], ids[0]]);
+        assert_eq!(listed(&session, None), vec![ids[1], ids[2], ids[0]]);
+        assert!(!session.move_pending_task(ids[2], -1, |t| !hidden_by_kind(t, fix)));
     }
 
     #[test]

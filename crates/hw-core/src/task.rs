@@ -113,6 +113,8 @@ pub struct Task {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<TaskKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
     #[serde(default)]
     pub status: TaskStatus,
     #[serde(default = "default_use_worktree")]
@@ -162,6 +164,7 @@ impl Task {
             title,
             description,
             kind: None,
+            order: None,
             status: TaskStatus::Pending,
             use_worktree: true,
             branch: None,
@@ -387,9 +390,12 @@ pub fn list_rank(
     ready: bool,
     need: Option<PrNeed>,
 ) -> Option<u8> {
-    if status == TaskStatus::Closed {
-        return None;
-    }
+    let quiet_rank = match status {
+        TaskStatus::Closed => return None,
+        TaskStatus::Pending => return Some(10),
+        TaskStatus::Active => 8,
+        TaskStatus::WithPr => 9,
+    };
     if live == Some(AgentStatus::Blocked) {
         return Some(0);
     }
@@ -409,30 +415,37 @@ pub fn list_rank(
     Some(match live {
         Some(AgentStatus::DoneUnseen) => 6,
         Some(AgentStatus::Working) => 7,
-        Some(AgentStatus::Idle) | None => match status {
-            TaskStatus::Active => 8,
-            TaskStatus::WithPr => 9,
-            TaskStatus::Pending => 10,
-            TaskStatus::Closed => unreachable!(),
-        },
+        Some(AgentStatus::Idle) | None => quiet_rank,
         Some(AgentStatus::Blocked) => unreachable!(),
     })
+}
+
+pub(crate) type TaskOrderKey = (bool, u32, u64, TaskId);
+
+pub(crate) fn task_order_key(task: &Task) -> TaskOrderKey {
+    let order = task.order.filter(|_| task.status == TaskStatus::Pending);
+    (
+        order.is_none(),
+        order.unwrap_or_default(),
+        task.created,
+        task.id,
+    )
 }
 
 pub fn sort_for_list<'a>(
     items: impl IntoIterator<Item = (&'a Task, Option<AgentStatus>, Option<PrNeed>)>,
 ) -> Vec<(&'a Task, Option<AgentStatus>)> {
-    let mut ranked: Vec<(u8, u64, TaskId, &'a Task, Option<AgentStatus>)> = items
+    let mut ranked: Vec<(u8, TaskOrderKey, &'a Task, Option<AgentStatus>)> = items
         .into_iter()
         .filter_map(|(task, live, need)| {
             let rank = list_rank(task.status, live, task.ready.is_some(), need)?;
-            Some((rank, task.created, task.id, task, live))
+            Some((rank, task_order_key(task), task, live))
         })
         .collect();
-    ranked.sort_by_key(|(rank, created, id, _, _)| (*rank, *created, *id));
+    ranked.sort_by_key(|(rank, order, _, _)| (*rank, *order));
     ranked
         .into_iter()
-        .map(|(_, _, _, task, live)| (task, live))
+        .map(|(_, _, task, live)| (task, live))
         .collect()
 }
 
@@ -520,6 +533,19 @@ mod tests {
     }
 
     #[test]
+    fn el_orden_es_opcional_y_va_y_vuelve_en_json() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.order, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("order"));
+
+        let mut t = make_task(8, TaskStatus::Pending, 1);
+        t.order = Some(3);
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""order":3"#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+    }
+
+    #[test]
     fn el_tipo_se_lee_sin_distinguir_mayusculas_ni_espacios() {
         for kind in TaskKind::ALL {
             assert_eq!(TaskKind::parse(kind.id()), Some(kind));
@@ -602,7 +628,7 @@ mod tests {
         );
         assert_eq!(
             list_rank(TaskStatus::Pending, Some(AgentStatus::Blocked), false, None),
-            Some(0)
+            Some(10)
         );
         assert_eq!(
             list_rank(
@@ -628,7 +654,7 @@ mod tests {
                 true,
                 None
             ),
-            Some(1)
+            Some(10)
         );
         assert_eq!(
             list_rank(
@@ -698,6 +724,46 @@ mod tests {
             Some(10)
         );
         assert_eq!(list_rank(TaskStatus::Pending, None, false, None), Some(10));
+    }
+
+    #[test]
+    fn una_pendiente_tiene_siempre_el_mismo_rango() {
+        for live in [
+            None,
+            Some(AgentStatus::Blocked),
+            Some(AgentStatus::Working),
+            Some(AgentStatus::DoneUnseen),
+            Some(AgentStatus::Idle),
+        ] {
+            for ready in [false, true] {
+                for need in [None, Some(PrNeed::ChecksFailed), Some(PrNeed::Merged)] {
+                    assert_eq!(list_rank(TaskStatus::Pending, live, ready, need), Some(10));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sort_for_list_respeta_el_orden_manual_solo_en_las_pendientes() {
+        let ordered = |id, status, created, order| {
+            let mut t = make_task(id, status, created);
+            t.order = order;
+            t
+        };
+        let tasks = [
+            ordered(1, TaskStatus::Pending, 10, None),
+            ordered(2, TaskStatus::Pending, 20, Some(1)),
+            ordered(3, TaskStatus::Pending, 30, Some(0)),
+            ordered(4, TaskStatus::Pending, 5, None),
+            ordered(5, TaskStatus::Active, 40, Some(9)),
+            ordered(6, TaskStatus::Active, 50, Some(0)),
+            ordered(7, TaskStatus::Pending, 15, Some(1)),
+        ];
+        let ids: Vec<u64> = sort_for_list(tasks.iter().map(|t| (t, None, None)))
+            .into_iter()
+            .map(|(t, _)| t.id.0)
+            .collect();
+        assert_eq!(ids, vec![5, 6, 3, 7, 2, 4, 1]);
     }
 
     #[test]

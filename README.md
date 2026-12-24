@@ -366,6 +366,7 @@ los checks mientras esté abierto) y la antigüedad. Dentro de la lista:
 | Tecla | Acción |
 |---|---|
 | `↑`/`↓` o `k`/`j` | Mover la selección |
+| `⌥↑`/`⌥↓` | Mover la tarea pendiente seleccionada (orden manual) |
 | `↩` | Entrar a la tarea seleccionada |
 | `n` | Nueva tarea |
 | `e` | Editar tarea pendiente |
@@ -392,6 +393,15 @@ historial no se aplica. No se guarda en disco. Si no queda ninguna pendiente de
 ese tipo, la lista dice «Ninguna pendiente de este tipo». Si creas una tarea con
 `n` que el filtro ocultaría, el filtro se quita; la captura con `⌘⇧N` no lo toca.
 
+La lista separa «En curso» y «Pendientes», cada una con su número y solo si
+tiene tareas. `⌥↑` y `⌥↓` mueven la pendiente seleccionada; el orden se guarda
+en `tasks.json` y se conserva al reiniciar. Las tareas nuevas entran al final, y
+las de versiones anteriores quedan en su orden de siempre (por antigüedad) hasta
+que se mueva alguna. Con un filtro por tipo activo, la tarea pasa a la anterior
+o a la siguiente que se ve, y el encabezado dice, por ejemplo,
+«Pendientes · ideas». Las que están en curso siguen ordenadas por urgencia:
+sobre ellas `⌥↑` y `⌥↓` avisan `Solo se ordenan las tareas pendientes`.
+
 Los botones de la vista de tareas muestran su atajo en el tooltip. Una tarea
 pendiente (sin lanzar) tiene su propia pantalla, con los botones `Lanzar` (`l`),
 `Lanzar sin prompt` (`a`) y `Editar` (`e`). En ese estado la barra de tabs
@@ -412,8 +422,9 @@ La fila `Todas las tareas` encima de `PROYECTOS` (con el número de tareas
 abiertas) y `⌘⇧L` (`dashboard` en `[keys]`) abren la vista global con las
 tareas de todos los proyectos agrupadas por proyecto y un resumen arriba (que
 cuenta también `para revisar`, `PR con problemas` y `mergeadas`: p. ej.
-`1 necesita input · 1 PR con problemas · 2 listas · 3 trabajando`). Pulsando
-`⌘⇧L` otra vez vuelves al proyecto.
+`1 necesita input · 1 PR con problemas · 2 listas · 3 trabajando`). Dentro de
+cada proyecto, la sección «Pendientes» aparece solo si el proyecto también tiene
+tareas en curso. Pulsando `⌘⇧L` otra vez vuelves al proyecto.
 
 Las teclas de la lista actúan sobre la tarea seleccionada, sea del proyecto que
 sea (`n` abre el modal empezando en ese proyecto; `p` va a sus terminales),
@@ -426,12 +437,13 @@ en disco.
 `h` o el botón `Terminadas (N)` alternan entre tareas abiertas y terminadas,
 ordenadas de la más reciente a la más antigua, con la etiqueta `terminada` o
 `descartada` y la antigüedad desde que acabó (las cerradas por versiones
-anteriores salen como `terminada`).
+anteriores salen como `terminada`). El historial no tiene secciones.
 
 `↩` abre su ficha (tipo, título, rama, descripción, `Abrir PR` si tiene y `Abrir
 enlace` si tiene enlace; `← Tareas` vuelve al historial), `o` abre el PR en el
-navegador y `⌫` o `d` dos veces la borra del historial sin borrar la rama. `e`, `l`, `r`, `v`, `c` y `x` avisan `La tarea ya está
-terminada`. No se guarda en disco en qué modo estaba la lista.
+navegador y `⌫` o `d` dos veces la borra del historial sin borrar la rama. `e`,
+`l`, `r`, `v`, `c`, `x`, `⌥↑` y `⌥↓` avisan `La tarea ya está terminada`. No se
+guarda en disco en qué modo estaba la lista.
 
 ### Nueva tarea
 

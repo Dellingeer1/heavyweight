@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{PaneTree, SplitDir};
-use crate::task::{ProjectTasks, Task, TaskId, TasksStore, WorkspaceView};
+use crate::task::{
+    ProjectTasks, Task, TaskId, TaskStatus, TasksStore, WorkspaceView, task_order_key,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -702,6 +704,47 @@ impl Session {
             self.clear_task_cards();
         }
         removed
+    }
+
+    pub fn move_pending_task(
+        &mut self,
+        id: TaskId,
+        delta: isize,
+        visible: impl Fn(&Task) -> bool,
+    ) -> bool {
+        let Some(ws) = self
+            .workspaces
+            .iter_mut()
+            .find(|w| w.tasks.iter().any(|t| t.id == id))
+        else {
+            return false;
+        };
+        let mut pending: Vec<&mut Task> = ws
+            .tasks
+            .iter_mut()
+            .filter(|t| t.status == TaskStatus::Pending)
+            .collect();
+        pending.sort_by_key(|t| task_order_key(t));
+        let Some(from) = pending.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let to = match delta.signum() {
+            -1 => pending[..from].iter().rposition(|t| visible(t)),
+            1 => pending[from + 1..]
+                .iter()
+                .position(|t| visible(t))
+                .map(|offset| from + 1 + offset),
+            _ => None,
+        };
+        let Some(to) = to else {
+            return false;
+        };
+        let moved = pending.remove(from);
+        pending.insert(to, moved);
+        for (order, task) in (0..).zip(pending) {
+            task.order = Some(order);
+        }
+        true
     }
 
     pub fn task(&self, id: TaskId) -> Option<&Task> {
@@ -1506,6 +1549,94 @@ mod tests {
         assert_eq!(removed_viewed.id, t1);
         assert_eq!(s.workspaces[0].view, WorkspaceView::List);
         assert!(s.remove_task(t1).is_none());
+    }
+
+    fn session_with_pending(count: u64) -> (Session, Vec<TaskId>) {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/a".into());
+        let ids = (1..=count)
+            .map(|n| s.add_task(format!("t{n}"), String::new(), n * 10).unwrap())
+            .collect();
+        (s, ids)
+    }
+
+    fn listed(s: &Session, workspace: usize) -> Vec<TaskId> {
+        crate::task::sort_for_list(
+            s.workspaces[workspace]
+                .tasks
+                .iter()
+                .map(|t| (t, None, None)),
+        )
+        .into_iter()
+        .map(|(t, _)| t.id)
+        .collect()
+    }
+
+    #[test]
+    fn mover_una_pendiente_arriba_y_abajo_renumera_y_deja_las_nuevas_al_final() {
+        let (mut s, ids) = session_with_pending(3);
+        assert_eq!(listed(&s, 0), ids);
+
+        assert!(s.move_pending_task(ids[2], -1, |_| true));
+        assert_eq!(listed(&s, 0), vec![ids[0], ids[2], ids[1]]);
+        let orders: Vec<_> = ids.iter().map(|&id| s.task(id).unwrap().order).collect();
+        assert_eq!(orders, vec![Some(0), Some(2), Some(1)]);
+
+        assert!(s.move_pending_task(ids[0], 1, |_| true));
+        assert_eq!(listed(&s, 0), vec![ids[2], ids[0], ids[1]]);
+
+        let new = s.add_task("nueva".into(), String::new(), 1).unwrap();
+        assert_eq!(listed(&s, 0), vec![ids[2], ids[0], ids[1], new]);
+    }
+
+    #[test]
+    fn mover_en_los_extremos_o_sin_que_corresponda_no_cambia_nada() {
+        let (mut s, ids) = session_with_pending(3);
+        s.task_mut(ids[1]).unwrap().status = TaskStatus::Active;
+        let before = s.workspaces[0].tasks.clone();
+
+        assert!(!s.move_pending_task(ids[0], -1, |_| true));
+        assert!(!s.move_pending_task(ids[2], 1, |_| true));
+        assert!(!s.move_pending_task(ids[0], 0, |_| true));
+        assert!(!s.move_pending_task(ids[1], 1, |_| true));
+        assert!(!s.move_pending_task(TaskId(999), 1, |_| true));
+        assert_eq!(s.workspaces[0].tasks, before);
+
+        let (mut s, ids) = session_with_pending(1);
+        assert!(!s.move_pending_task(ids[0], -1, |_| true));
+        assert!(!s.move_pending_task(ids[0], 1, |_| true));
+        assert_eq!(s.task(ids[0]).unwrap().order, None);
+    }
+
+    #[test]
+    fn mover_salta_las_pendientes_ocultas() {
+        let (mut s, ids) = session_with_pending(5);
+        let hidden = [ids[1], ids[2], ids[4]];
+        let visible = |t: &Task| !hidden.contains(&t.id);
+
+        assert!(s.move_pending_task(ids[0], 1, visible));
+        assert_eq!(listed(&s, 0), vec![ids[1], ids[2], ids[3], ids[0], ids[4]]);
+        assert!(!s.move_pending_task(ids[0], 1, visible));
+
+        assert!(s.move_pending_task(ids[0], -1, visible));
+        assert_eq!(listed(&s, 0), vec![ids[1], ids[2], ids[0], ids[3], ids[4]]);
+        assert!(!s.move_pending_task(ids[0], -1, visible));
+    }
+
+    #[test]
+    fn mover_no_toca_las_tareas_en_curso_ni_las_de_otro_proyecto() {
+        let (mut s, ids) = session_with_pending(3);
+        s.task_mut(ids[1]).unwrap().status = TaskStatus::Active;
+        s.task_mut(ids[1]).unwrap().order = Some(7);
+        s.add_workspace("/tmp/b".into());
+        s.add_task("b1".into(), String::new(), 1).unwrap();
+        s.add_task("b2".into(), String::new(), 2).unwrap();
+        let other = s.workspaces[1].tasks.clone();
+
+        assert!(s.move_pending_task(ids[2], -1, |_| true));
+        assert_eq!(listed(&s, 0), vec![ids[1], ids[2], ids[0]]);
+        assert_eq!(s.task(ids[1]).unwrap().order, Some(7));
+        assert_eq!(s.workspaces[1].tasks, other);
     }
 
     #[test]

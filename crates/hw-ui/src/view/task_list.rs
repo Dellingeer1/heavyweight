@@ -29,6 +29,7 @@ const EMPTY_KIND_TEXT: &str = "Ninguna pendiente de este tipo";
 const EMPTY_FINISHED_TEXT: &str = "Todavía no hay tareas terminadas.";
 const FINISH_LABEL: &str = "Terminar";
 const FINISH_CONFIRM_LABEL: &str = "¿Terminar?";
+const IN_PROGRESS_SECTION_LABEL: &str = "En curso";
 pub(super) const FINISH_TIP: &str = "Terminar la tarea, con o sin PR";
 const OPEN_PR_LABEL: &str = "Abrir PR";
 const OPEN_PR_TIP: &str = "Abrir el PR en el navegador (o)";
@@ -292,6 +293,15 @@ fn kind_filter_label(kind_filter: Option<TaskKind>) -> &'static str {
     }
 }
 
+fn pending_section_label(kind_filter: Option<TaskKind>) -> &'static str {
+    match kind_filter {
+        None => "Pendientes",
+        Some(TaskKind::Idea) => "Pendientes · ideas",
+        Some(TaskKind::Feature) => "Pendientes · features",
+        Some(TaskKind::Fix) => "Pendientes · fixes",
+    }
+}
+
 fn detail_meta(
     task: &Task,
     pr_status: Option<&PrStatus>,
@@ -538,10 +548,19 @@ enum ListRow<T> {
         name: String,
         count: usize,
     },
+    Section {
+        label: String,
+        count: usize,
+    },
     Task(T),
 }
 
-fn build_list_rows<T>(groups: Vec<(usize, String, Vec<T>)>, dashboard: bool) -> Vec<ListRow<T>> {
+fn build_list_rows<T>(
+    groups: Vec<(usize, String, Vec<T>)>,
+    dashboard: bool,
+    pending_label: Option<&str>,
+    is_pending: impl Fn(&T) -> bool,
+) -> Vec<ListRow<T>> {
     let mut rows = Vec::new();
     for (index, name, tasks) in groups {
         if tasks.is_empty() {
@@ -554,7 +573,27 @@ fn build_list_rows<T>(groups: Vec<(usize, String, Vec<T>)>, dashboard: bool) -> 
                 count: tasks.len(),
             });
         }
-        rows.extend(tasks.into_iter().map(ListRow::Task));
+        let Some(pending_label) = pending_label else {
+            rows.extend(tasks.into_iter().map(ListRow::Task));
+            continue;
+        };
+        let (pending, in_progress): (Vec<T>, Vec<T>) = tasks.into_iter().partition(&is_pending);
+        let shows_in_progress = !dashboard && !in_progress.is_empty();
+        let shows_pending = !pending.is_empty() && (!dashboard || !in_progress.is_empty());
+        if shows_in_progress {
+            rows.push(ListRow::Section {
+                label: IN_PROGRESS_SECTION_LABEL.to_string(),
+                count: in_progress.len(),
+            });
+        }
+        rows.extend(in_progress.into_iter().map(ListRow::Task));
+        if shows_pending {
+            rows.push(ListRow::Section {
+                label: pending_label.to_string(),
+                count: pending.len(),
+            });
+        }
+        rows.extend(pending.into_iter().map(ListRow::Task));
     }
     rows
 }
@@ -563,12 +602,12 @@ fn reveal_range<T>(rows: &[ListRow<T>], selected: impl Fn(&T) -> bool) -> Option
     let i = rows
         .iter()
         .position(|r| matches!(r, ListRow::Task(t) if selected(t)))?;
-    let first = if i > 0 && matches!(rows[i - 1], ListRow::Project { .. }) {
-        i - 1
-    } else {
-        i
-    };
-    Some((first, i))
+    let headers = rows[..i]
+        .iter()
+        .rev()
+        .take_while(|r| !matches!(r, ListRow::Task(_)))
+        .count();
+    Some((i - headers, i))
 }
 
 fn split_lines(desc: usize, summary: usize, capacity: usize) -> (usize, usize) {
@@ -869,7 +908,10 @@ impl App {
         } else {
             ws_name
         };
-        let rows = build_list_rows(groups, dashboard);
+        let pending_label = (!show_finished).then(|| pending_section_label(kind_filter));
+        let rows = build_list_rows(groups, dashboard, pending_label, |r| {
+            r.status == TaskStatus::Pending
+        });
 
         let pad_x = (24.0 * s).min((main.w * 0.1).max(8.0 * s));
         let pad_top = 20.0 * s;
@@ -1079,6 +1121,38 @@ impl App {
                             FontStyle::UiSmall,
                             c(t.text_dim),
                             count_avail,
+                        );
+                    }
+                    continue;
+                }
+                ListRow::Section { label, count } => {
+                    let ts = self.ts();
+                    let (label_a, label_lh) = ts.ui_line(FontStyle::UiSmallBold);
+                    let baseline = (rect.bottom() - 4.0 * s - label_lh + label_a).round();
+                    let label_x = rect.x + 14.0 * s - dot_d / 2.0;
+                    let max_right = rect.right() - right_pad;
+                    let count_text = count.to_string();
+                    let count_gap = 8.0 * s;
+                    let count_w = ts.measure(&count_text, FontStyle::UiSmall);
+                    let label_max_w = (max_right - label_x - count_w - count_gap).max(0.0);
+                    if label_max_w > 0.0 {
+                        let label_w = l.text(
+                            ts,
+                            label,
+                            label_x,
+                            baseline,
+                            FontStyle::UiSmallBold,
+                            c(t.text_dim),
+                            label_max_w,
+                        );
+                        l.text(
+                            ts,
+                            &count_text,
+                            label_x + label_w + count_gap,
+                            baseline,
+                            FontStyle::UiSmall,
+                            c(t.text_dim),
+                            count_w + 1.0,
                         );
                     }
                     continue;
@@ -1771,9 +1845,9 @@ mod tests {
         MERGING_LABEL, MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, READY_LABEL, RowStatusFlags,
         build_list_rows, conversation_label, conversation_rows, dashboard_summary, detail_meta,
         flow_buttons, format_age, is_discarded, kind_color, list_header_buttons,
-        main_tab_subagents, older_label, pr_column, reveal_range, row_place, split_lines, task_age,
-        task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status, task_status_badge,
-        wrap_words,
+        main_tab_subagents, older_label, pending_section_label, pr_column, reveal_range, row_place,
+        split_lines, task_age, task_detail_buttons, task_new_tab_tooltip, task_place,
+        task_row_status, task_status_badge, wrap_words,
     };
     use crate::keys::Keymap;
 
@@ -2336,7 +2410,7 @@ mod tests {
             (1, "Vacio".to_string(), vec![]),
             (2, "Beta".to_string(), vec![TaskId(3)]),
         ];
-        let grouped = build_list_rows(groups.clone(), true);
+        let grouped = build_list_rows(groups.clone(), true, None, |_| false);
         assert_eq!(
             grouped,
             vec![
@@ -2361,7 +2435,7 @@ mod tests {
         assert_eq!(reveal_range(&grouped, |&id| id == TaskId(3)), Some((3, 4)));
         assert_eq!(reveal_range(&grouped, |&id| id == TaskId(99)), None);
 
-        let flat = build_list_rows(groups, false);
+        let flat = build_list_rows(groups, false, None, |_| false);
         assert_eq!(
             flat,
             vec![
@@ -2373,6 +2447,115 @@ mod tests {
         assert_eq!(reveal_range(&flat, |&id| id == TaskId(1)), Some((0, 0)));
         assert_eq!(reveal_range(&flat, |&id| id == TaskId(2)), Some((1, 1)));
         assert_eq!(reveal_range(&flat, |&id| id == TaskId(3)), Some((2, 2)));
+    }
+
+    fn section(label: &str, count: usize) -> ListRow<u64> {
+        ListRow::Section {
+            label: label.into(),
+            count,
+        }
+    }
+
+    fn project(index: usize, count: usize) -> ListRow<u64> {
+        ListRow::Project {
+            index,
+            name: format!("p{index}"),
+            count,
+        }
+    }
+
+    fn sectioned_rows(
+        groups: &[&[u64]],
+        dashboard: bool,
+        pending_label: Option<&str>,
+    ) -> Vec<ListRow<u64>> {
+        let groups = groups
+            .iter()
+            .enumerate()
+            .map(|(i, tasks)| (i, format!("p{i}"), tasks.to_vec()))
+            .collect();
+        build_list_rows(groups, dashboard, pending_label, |&id| id >= 10)
+    }
+
+    #[test]
+    fn la_vista_de_un_proyecto_separa_en_curso_y_pendientes() {
+        let label = Some("Pendientes");
+        let both = sectioned_rows(&[&[1, 2, 10]], false, label);
+        assert_eq!(
+            both,
+            vec![
+                section("En curso", 2),
+                ListRow::Task(1),
+                ListRow::Task(2),
+                section("Pendientes", 1),
+                ListRow::Task(10),
+            ]
+        );
+        assert_eq!(reveal_range(&both, |&id| id == 1), Some((0, 1)));
+        assert_eq!(reveal_range(&both, |&id| id == 2), Some((2, 2)));
+        assert_eq!(reveal_range(&both, |&id| id == 10), Some((3, 4)));
+
+        assert_eq!(
+            sectioned_rows(&[&[1]], false, label),
+            vec![section("En curso", 1), ListRow::Task(1)]
+        );
+        assert_eq!(
+            sectioned_rows(&[&[10, 11]], false, label),
+            vec![
+                section("Pendientes", 2),
+                ListRow::Task(10),
+                ListRow::Task(11)
+            ]
+        );
+        assert_eq!(
+            sectioned_rows(&[&[1, 2]], false, None),
+            vec![ListRow::Task(1), ListRow::Task(2)]
+        );
+    }
+
+    #[test]
+    fn la_vista_global_solo_separa_las_pendientes_si_hay_en_curso() {
+        let rows = sectioned_rows(&[&[1, 10], &[11], &[2]], true, Some("Pendientes · ideas"));
+        assert_eq!(
+            rows,
+            vec![
+                project(0, 2),
+                ListRow::Task(1),
+                section("Pendientes · ideas", 1),
+                ListRow::Task(10),
+                project(1, 1),
+                ListRow::Task(11),
+                project(2, 1),
+                ListRow::Task(2),
+            ]
+        );
+        assert_eq!(reveal_range(&rows, |&id| id == 1), Some((0, 1)));
+        assert_eq!(reveal_range(&rows, |&id| id == 10), Some((2, 3)));
+        assert_eq!(reveal_range(&rows, |&id| id == 11), Some((4, 5)));
+    }
+
+    #[test]
+    fn revelar_incluye_la_seccion_y_el_proyecto_que_estan_encima() {
+        let rows = [
+            ListRow::Task(1),
+            project(1, 1),
+            section("Pendientes", 1),
+            ListRow::Task(10),
+        ];
+        assert_eq!(reveal_range(&rows, |&id| id == 10), Some((1, 3)));
+    }
+
+    #[test]
+    fn la_seccion_de_pendientes_nombra_el_filtro_activo() {
+        assert_eq!(pending_section_label(None), "Pendientes");
+        assert_eq!(
+            TaskKind::ALL.map(|kind| pending_section_label(Some(kind))),
+            [
+                "Pendientes · ideas",
+                "Pendientes · features",
+                "Pendientes · fixes"
+            ]
+        );
     }
 
     #[test]
