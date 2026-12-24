@@ -1,7 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-23): E0 a E4 hechas. **Siguiente: conversar el diseño de E5**
-(Backlog).
+Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.1** (Backlog).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -134,7 +133,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E2 | Cerrar lo abierto | Lo que quedó pendiente de decidir o probar en E0 | hecha |
 | E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | hecha |
 | E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | hecha |
-| E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | pendiente |
+| E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | en curso |
 | E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | pendiente |
 | E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
 | E8 | Atención y continuidad | Atajo «siguiente que necesita atención», Dock que cuenta todo, reanudar mejor, reiniciar en reposo, el Mac no se duerme | pendiente |
@@ -213,6 +212,21 @@ cada una con su PR; al final la persona pidió hacerla entera en una sola.
 - [x] **E4.9** OpenCode, con un plugin para las instrucciones y el ID de la conversación, cuyo formato no es un UUID
 - [x] **E4.10** Pi, con el aviso de que no pide permisos. Para usarlo, la persona inicia sesión en Pi
 - [x] **E4.11** Bloque de pruebas de los agentes (Q) en `docs/TEST_PLAN.md`, que incluye la reanudación pendiente de E2.4, junto con los bloques A, D, E y F, e instalación. Resultado (2026-12-23): PASS; no se corrieron E1.3, E1.12, E4.8, E4.9, E6.7, E7.7 ni E7.9, de partes que esta épica no cambia. Los corrió el agente de la tarea: el sandbox de Gemini no da acceso a Metal y la app no arranca ahí. Claude Code y Antigravity CLI se probaron con su cuenta real; Codex 0.178, OpenCode 1.19.6 y Pi 1.10.0 son los programas reales con un modelo simulado, así que falta usarlos con una cuenta
+
+### E5 · Backlog
+
+Diseño acordado el 2026-12-23 (§6, «E5 · Backlog»). Las piezas se hacen en este
+orden, en un solo PR y con un commit por pieza. Si E5.5 muestra que ningún
+agente es seguro como refinador, se termina hasta E5.4 y se conversa antes de
+seguir.
+
+- [ ] **E5.1** Editar una tarea pendiente: `e` abre el mismo modal de nueva tarea con sus datos
+- [ ] **E5.2** Captura rápida: `⌘⇧N` abre el modal desde cualquier lugar de la app, con el proyecto elegible; se escribe el título, `↩`, y se sigue donde se estaba
+- [ ] **E5.3** Tipo de tarea: idea, feature o fix. Se ve en la fila, filtra las pendientes, nombra la rama y le indica al agente el tipo de commit. Lo capturado empieza como idea
+- [ ] **E5.4** Orden manual: `⌥↑` y `⌥↓` mueven las pendientes, que van en una sección aparte de las que están en curso. Las nuevas entran al final; las que están en curso siguen ordenadas por urgencia
+- [ ] **E5.5** Prueba del refinador: comprobar con agentes reales, en un proyecto temporal, que pueden leer el proyecto, preguntar y entregar el resultado sin modificar nada
+- [ ] **E5.6** Refinar: desde una pendiente, un agente trabaja en una tab de la tarea, en la carpeta del proyecto y sin worktree, y entrega qué hacer, cómo y los criterios de aceptación. Su perfil se elige en `⌘,` como rol «refinador»
+- [ ] **E5.7** Bloque de pruebas nuevo (R) en `docs/TEST_PLAN.md`, bloques de regresión que correspondan e instalación
 
 ## 5. Arquitectura en breve
 
@@ -729,6 +743,33 @@ después en su tema:
   elegirlo en un perfil.
   *Por qué:* no pide permiso antes de cada acción; la persona lo decide
   sabiéndolo.
+
+### E5 · Backlog (2026-12-23)
+
+- **La captura usa el mismo modal de nueva tarea,** no una ventana aparte.
+  *Por qué:* ya crea con `↩` desde el título, y así no hay dos formas de hacer
+  lo mismo.
+- **La rama usa el tipo:** `feat/<nombre>` y `fix/<nombre>`. Una idea lanzada
+  sin cambiarle el tipo, y las tareas sin tipo, siguen con `hw/<nombre>`.
+  *Por qué:* se entiende mejor en GitHub.
+- **El refinador propone y la persona decide:** el resultado se ve en la ficha,
+  donde se acepta, se ajusta o se descarta, sin perder el texto original. La
+  tarea sigue pendiente mientras se refina.
+  *Por qué:* es el principio 3 (§3), y la descripción es de la persona.
+- **Los criterios de aceptación** son casillas dentro de la descripción,
+  opcionales y no bloqueantes, como en el tema 3.
+- **Solo se ofrecen como refinador los agentes con un modo de solo lectura
+  comprobado** en E5.5. Cada uno lo describe con datos en su manifest, como el
+  resto de `[launch]`.
+  *Por qué:* el refinador trabaja en la carpeta real del proyecto, no en un
+  worktree.
+- **Conversación nueva al lanzar:** la del refinador queda guardada en la tarea
+  para retomarla, y el agente de la tarea empieza una nueva con la descripción
+  aceptada.
+- **Todo en un solo PR,** con un commit por pieza.
+- **Fuera de E5:** planes para ideas grandes y convertir una idea en plan (E9),
+  prioridades, etiquetas, fechas, kanban, sincronizar con GitHub Issues y un
+  atajo que funcione fuera de la app.
 
 ## 7. Ideas
 
