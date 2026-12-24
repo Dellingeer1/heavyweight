@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.6** (Backlog).
+Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.7** (Backlog).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -225,7 +225,7 @@ seguir.
 - [x] **E5.3** Tipo de tarea: idea, feature o fix. Se ve en la fila, filtra las pendientes, nombra la rama y le indica al agente el tipo de commit. Lo capturado empieza como idea
 - [x] **E5.4** Orden manual: `⌥↑` y `⌥↓` mueven las pendientes, que van en una sección aparte de las que están en curso. Las nuevas entran al final; las que están en curso siguen ordenadas por urgencia
 - [x] **E5.5** Prueba del refinador: comprobar con agentes reales, en un proyecto temporal, que pueden leer el proyecto, preguntar y entregar el resultado sin modificar nada
-- [ ] **E5.6** Refinar: desde una pendiente, un agente trabaja en una tab de la tarea, en la carpeta del proyecto y sin worktree, y entrega qué hacer, cómo y los criterios de aceptación. Su perfil se elige en `⌘,` como rol «refinador»
+- [x] **E5.6** Refinar: desde una pendiente, un agente trabaja en una tab de la tarea, en la carpeta del proyecto y sin worktree, y entrega qué hacer, cómo y los criterios de aceptación. Su perfil se elige en `⌘,` como rol «refinador»
 - [ ] **E5.7** Bloque de pruebas nuevo (R) en `docs/TEST_PLAN.md`, bloques de regresión que correspondan e instalación
 
 ## 5. Arquitectura en breve
@@ -780,6 +780,8 @@ después en su tema:
     proyecto; `--mode plan` solo hace que el modelo no lo intente.
   - *Codex y OpenCode:* sin comprobar, porque la sesión instalada había vencido.
     *Pi:* sin comprobar, no tiene una sesión configurada.
+
+  Límite conocido: los comandos que la configuración de Claude Code excluye del sandbox (`sandbox.excludedCommands`) y permite sin preguntar corren fuera de él y podrían escribir, igual que sus hooks.
 
   Otro agente se agrega cuando pase la misma prueba; basta con describir su
   modo de solo lectura en su manifest.

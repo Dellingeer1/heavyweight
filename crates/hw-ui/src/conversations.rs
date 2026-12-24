@@ -112,6 +112,9 @@ impl App {
         else {
             return false;
         };
+        if conv.refine {
+            return self.resume_refiner(id, &conv);
+        }
         let instructions = git::task_instructions(task.use_worktree, task.kind);
         let task_profile = task.profile.clone();
 
@@ -190,6 +193,7 @@ mod tests {
             warning: String::new(),
             prompt: vec!["{prompt}".into()],
             resume: vec!["--resume".into(), "{session}".into()],
+            refine: None,
         }
     }
 
@@ -207,6 +211,7 @@ mod tests {
             profile: profile.map(str::to_string),
             started: 1,
             last_used: 2,
+            refine: false,
         }
     }
 

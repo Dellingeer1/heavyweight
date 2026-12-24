@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use hw_core::PaneId;
 use hw_core::ipc::{AgentEntry, PaneEntry, Request, Response};
+use hw_core::{PaneId, Proposal, Task, TaskStatus};
 
 use crate::actions::viewed_task_tab_block;
 use crate::keyboard::PendingInput;
@@ -19,6 +19,34 @@ fn update_subagent(subagents: &mut HashSet<String>, id: String, active: bool) ->
         subagents.len() < MAX_SUBAGENTS && subagents.insert(id)
     } else {
         subagents.remove(&id)
+    }
+}
+
+fn proposal_for(
+    task: &Task,
+    from_refiner: bool,
+    busy: bool,
+    what: &str,
+    how: &str,
+    criteria: &[String],
+    now: u64,
+) -> Result<Proposal, &'static str> {
+    if !from_refiner {
+        return Err("este pane no es del refinador de la tarea");
+    }
+    if task.status != TaskStatus::Pending {
+        return Err("la tarea ya se lanzó: la propuesta no se guardó");
+    }
+    if busy {
+        return Err("la tarea se está lanzando: la propuesta no se guardó");
+    }
+    Proposal::new(what, how, criteria, now)
+}
+
+fn proposal_notice(title: &str, card_chord: Option<String>) -> String {
+    match card_chord {
+        Some(chord) => format!("Propuesta lista: {chord} para revisarla"),
+        None => format!("Propuesta lista: {title}"),
     }
 }
 
@@ -52,6 +80,12 @@ impl App {
                 self.check_task_waiters();
                 Some(resp)
             }
+            Request::TaskPropose {
+                pane,
+                what,
+                how,
+                criteria,
+            } => Some(self.task_propose(PaneId(pane), &what, &how, &criteria)),
             other => Some(self.ipc_now(other)),
         }
     }
@@ -286,10 +320,44 @@ impl App {
         self.needs_redraw = true;
         Response::ok()
     }
+
+    fn task_propose(
+        &mut self,
+        pane: PaneId,
+        what: &str,
+        how: &str,
+        criteria: &[String],
+    ) -> Response {
+        let from_refiner = self.session.refine_task_of_pane(pane).is_some();
+        let id = self.task_of_pane(pane);
+        let busy = id.is_some_and(|id| self.task_busy(id));
+        let viewing_terminal = id.is_some()
+            && self.viewed_task() == id
+            && self.session.review.is_none()
+            && self.empty_task_view().is_none();
+        let card_chord = viewing_terminal
+            .then(|| self.keymap.chord_for(keys::Action::TaskCard))
+            .flatten()
+            .map(keys::Chord::to_symbols);
+        let Some(task) = id.and_then(|id| self.session.task_mut(id)) else {
+            return Response::error("este pane no pertenece a una tarea");
+        };
+        match proposal_for(task, from_refiner, busy, what, how, criteria, unix_now()) {
+            Ok(proposal) => task.proposal = Some(proposal),
+            Err(reason) => return Response::error(reason),
+        }
+        let notice = proposal_notice(&task.title, card_chord);
+        self.schedule_save();
+        self.needs_redraw = true;
+        self.toast(notice);
+        Response::ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use hw_core::TaskId;
+
     use super::*;
     use crate::keys::{Chord, MOD_CMD, MOD_SHIFT, chord_text};
 
@@ -332,5 +400,61 @@ mod tests {
         assert!(update_subagent(&mut set, "id-0".into(), false));
         assert!(update_subagent(&mut set, "extra".into(), true));
         assert_eq!(set.len(), MAX_SUBAGENTS);
+    }
+
+    #[test]
+    fn el_aviso_de_propuesta_dice_como_revisarla_si_se_ve_la_terminal() {
+        assert_eq!(
+            proposal_notice("Arreglar X", Some("⌘I".into())),
+            "Propuesta lista: ⌘I para revisarla"
+        );
+        assert_eq!(
+            proposal_notice("Arreglar X", None),
+            "Propuesta lista: Arreglar X"
+        );
+    }
+
+    #[test]
+    fn la_propuesta_solo_se_acepta_del_refinador_de_una_tarea_pendiente() {
+        let mut task = Task::new(TaskId(1), "t".into(), String::new(), 1);
+        task.proposal = Some(Proposal::new("anterior", "", &[], 1).unwrap());
+        let criteria = ["pasa los tests".to_string()];
+
+        let proposal =
+            proposal_for(&task, true, false, " Agregar X ", "en a.rs", &criteria, 9).unwrap();
+        assert_eq!(
+            proposal,
+            Proposal {
+                what: "Agregar X".into(),
+                how: "en a.rs".into(),
+                criteria: criteria.to_vec(),
+                created: 9,
+            }
+        );
+
+        assert_eq!(
+            proposal_for(&task, false, false, "Agregar X", "", &[], 9),
+            Err("este pane no es del refinador de la tarea")
+        );
+        assert_eq!(
+            proposal_for(&task, true, false, "  ", "", &[], 9),
+            Err("falta qué hacer")
+        );
+        assert_eq!(
+            proposal_for(&task, true, true, "Agregar X", "", &[], 9),
+            Err("la tarea se está lanzando: la propuesta no se guardó")
+        );
+        let too_long = "á".repeat(hw_core::MAX_DESCRIPTION_CHARS + 1);
+        assert_eq!(
+            proposal_for(&task, true, false, &too_long, "", &[], 9),
+            Err("la propuesta es demasiado larga (máximo 20000 caracteres)")
+        );
+        for status in [TaskStatus::Active, TaskStatus::WithPr, TaskStatus::Closed] {
+            task.status = status;
+            assert_eq!(
+                proposal_for(&task, true, false, "Agregar X", "", &[], 9),
+                Err("la tarea ya se lanzó: la propuesta no se guardó")
+            );
+        }
     }
 }

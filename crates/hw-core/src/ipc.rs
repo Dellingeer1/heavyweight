@@ -123,6 +123,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
     },
+    TaskPropose {
+        pane: u64,
+        what: String,
+        #[serde(default)]
+        how: String,
+        #[serde(default)]
+        criteria: Vec<String>,
+    },
     Subagent {
         pane: u64,
         id: String,
@@ -546,6 +554,31 @@ mod tests {
             serde_json::from_str::<Request>(&full_done_json).unwrap(),
             full_done
         );
+    }
+
+    #[test]
+    fn propuesta_del_refinador_completa_y_solo_con_que_hacer() {
+        let minimal: Request =
+            serde_json::from_str(r#"{"cmd":"task_propose","pane":3,"what":"Agregar X"}"#).unwrap();
+        assert_eq!(
+            minimal,
+            Request::TaskPropose {
+                pane: 3,
+                what: "Agregar X".into(),
+                how: String::new(),
+                criteria: Vec::new(),
+            }
+        );
+
+        let full = Request::TaskPropose {
+            pane: 3,
+            what: "Agregar X".into(),
+            how: "en a.rs\ny b.rs".into(),
+            criteria: vec!["uno".into(), "dos".into()],
+        };
+        let json = r#"{"cmd":"task_propose","pane":3,"what":"Agregar X","how":"en a.rs\ny b.rs","criteria":["uno","dos"]}"#;
+        assert_eq!(serde_json::to_string(&full).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Request>(json).unwrap(), full);
     }
 
     #[test]

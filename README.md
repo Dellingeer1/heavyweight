@@ -308,6 +308,7 @@ agentes, los tabs visibles y los panes del tab activo (cuando hay más de uno
 visible); en las vistas de tareas también etiqueta los encabezados de proyecto
 en «Todas las tareas», sus filas y los botones visibles («+ Nueva tarea»,
 «Terminales», «Terminadas», «Tipo: todas», «Lanzar», «Lanzar sin prompt», «Editar»,
+«Refinar», «Refinador», «Aceptar», «Ajustar», «Descartar», «Texto original»,
 «Iniciar agente», «Relanzar», «Abrir PR», «Terminar» y «← Tareas»), con letras del
 alfabeto `asdfghjklqweruiop` (una letra hasta 17 objetivos; una o dos letras sin prefijos
 ambiguos si hay más). Escribir la etiqueta enfoca ese objetivo y vuelve a la
@@ -361,7 +362,9 @@ título), el título, la etiqueta (`necesita input`,
 `falta el worktree` o `pendiente`; con `de un agente` junto al estado si la creó
 un agente, y `creada por un agente` en la ficha), la rama (`en el proyecto` si
 no usa worktree, o `sin lanzar`), el PR (`#12`, `borrador` y `✓`/`✗`/`…` según
-los checks mientras esté abierto) y la antigüedad. Dentro de la lista:
+los checks mientras esté abierto) y la antigüedad. Una pendiente con refinador
+muestra `refinando`, `necesita input`, `refinador en espera` o `propuesta lista`
+en lugar de `pendiente` (ver [Refinar](#refinar)). Dentro de la lista:
 
 | Tecla | Acción |
 |---|---|
@@ -371,7 +374,7 @@ los checks mientras esté abierto) y la antigüedad. Dentro de la lista:
 | `n` | Nueva tarea |
 | `e` | Editar tarea pendiente |
 | `l` | Lanzar la tarea con su descripción como prompt, o relanzar una marcada `falta el worktree` (`git worktree prune` y `git worktree add` sobre su rama existente) |
-| `r` | Crear el PR |
+| `r` | Refinar una pendiente o crear el PR (en una tarea lanzada) |
 | `v` | Ver los cambios en el visor |
 | `o` | Abrir el PR en GitHub |
 | `M` | Aprobar y mergear el PR (pide repetir) |
@@ -404,7 +407,9 @@ sobre ellas `⌥↑` y `⌥↓` avisan `Solo se ordenan las tareas pendientes`.
 
 Los botones de la vista de tareas muestran su atajo en el tooltip. Una tarea
 pendiente (sin lanzar) tiene su propia pantalla, con los botones `Lanzar` (`l`),
-`Lanzar sin prompt` (`a`) y `Editar` (`e`). En ese estado la barra de tabs
+`Lanzar sin prompt` (`a`), `Editar` (`e`) y `Refinar` (`r`). Con una propuesta
+lista, en cambio, los botones son `Aceptar`, `Ajustar`, `Descartar`, `Refinar` (o
+`Refinador`) y `Terminar` (ver [Refinar](#refinar)). En ese estado la barra de tabs
 oculta el `+`, y `⌘T` avisa `Lanza la tarea para abrir terminales`. Una tarea
 lanzada sin tabs muestra
 `Iniciar agente` (`a`, abre la terminal principal con el agente por defecto y
@@ -414,7 +419,8 @@ abierto) y `Terminar` (`c`), o `Relanzar` (`l`) si falta la carpeta del worktree
 En tareas abiertas con worktree, la ficha muestra también su ruta (con `~`); si
 la tarea tiene tabs abiertas, no ofrece `Iniciar agente` y `l`/`a` no hacen nada
 (`v`, `c` y `o` siguen funcionando, y `Esc` vuelve a la terminal). Si la tarea
-tiene un enlace, su ficha incluye el botón `Abrir enlace`.
+tiene un enlace, su ficha incluye el botón `Abrir enlace`. Si el texto de la ficha
+no cabe, se desplaza con `↑`/`↓` o `k`/`j`, `RePág`/`AvPág` o la rueda del mouse.
 
 ### Todas las tareas
 
@@ -496,6 +502,76 @@ pendientes: en una lanzada avisa `Solo se pueden editar tareas pendientes`, en
 el historial avisa `La tarea ya está terminada` y, si la tarea se lanzó
 mientras se editaba, avisa `La tarea ya no está pendiente` y el modal sigue
 abierto con lo escrito.
+
+### Refinar
+
+Un agente puede aclarar una tarea pendiente antes de lanzarla. `r` en la lista
+(sobre una pendiente), `r` en su ficha o el botón `Refinar` de la ficha (hint
+`f`) abren un refinador en una tab de la tarea. Trabaja en la carpeta del
+proyecto, sin worktree, y la tarea sigue pendiente.
+
+El refinador lee el proyecto y, si le falta una decisión, te la pregunta en la
+conversación. Cuando la tiene clara, entrega una propuesta. La propuesta no
+cambia la descripción: la tarea pasa a `propuesta lista` y la ficha la muestra
+encima de la descripción actual, bajo «Propuesta del refinador» y «Descripción
+actual». Desde ahí decides:
+
+| Tecla | Botón | Acción |
+|---|---|---|
+| `↩` | `Aceptar` | Usa la propuesta como descripción |
+| `e` | `Ajustar` | Abre el modal con la propuesta para cambiarla antes de usarla |
+| `⌫` o `d`, dos veces | `Descartar` | Descarta la propuesta |
+
+Al aceptar o ajustar, la descripción pasa a ser qué hacer, «Cómo:» y «Criterios
+de aceptación:», con casillas `- [ ]` que no bloquean nada. El texto de antes del
+primer refinado se guarda como «Texto original» en la ficha; sin propuesta
+pendiente, el botón `Texto original` (dos clics) lo recupera.
+
+Estados de una pendiente en la lista:
+
+| Etiqueta | Cuándo |
+|---|---|
+| `pendiente` | No hay refinador abierto |
+| `refinando` | El refinador trabaja |
+| `necesita input` | El refinador pregunta o terminó su turno |
+| `refinador en espera` | El refinador está inactivo |
+| `propuesta lista` | Hay una propuesta por revisar; tiene prioridad sobre las demás |
+
+Reglas:
+
+- Con una propuesta sin revisar, la tarea no se lanza y avisa
+  `Revisa la propuesta antes de lanzar`.
+- Una propuesta nueva reemplaza a la anterior. En total, tiene como máximo
+  20 000 caracteres.
+- Hay un refinador por tarea. Con su tab abierta, `r` y el botón `Refinador` te
+  llevan a ella, aunque el agente ya haya terminado. Para empezar otro, cierra esa
+  tab (`⌘W` o la `×` de la pestaña).
+- Las notas del visor de cambios nunca van al refinador.
+- Al borrar una tarea pendiente se cierra también la tab de su refinador.
+- Al lanzar, el agente de la tarea empieza una conversación nueva con la
+  descripción aceptada. La conversación del refinador queda en
+  [Conversaciones](#conversaciones): al retomarla, o al reabrir la app con
+  «Reanudar chats al abrir» activo, sigue en solo lectura.
+
+Solo se ofrece como refinador un agente con un modo de solo lectura comprobado:
+hoy, Claude Code (ver [Agentes para las tareas](#agentes-para-las-tareas)). Arranca
+en modo plan, sin sus herramientas de edición, sin servidores MCP y dentro de su
+sandbox, con la carpeta del proyecto y su `.git` en solo lectura. Si el sandbox no
+puede arrancar, Claude Code no arranca. Los comandos que no son de lectura piden
+permiso, salvo `hw task propose`, que es la forma de entregar la propuesta.
+
+Límite conocido: los comandos que la configuración de Claude Code excluye del
+sandbox (`sandbox.excludedCommands`) y permite sin preguntar corren fuera de él y
+podrían escribir, igual que sus hooks. El sandbox deja una carpeta vacía
+`.claude/.cc-writes` en el proyecto, que Git no ve.
+
+El perfil del refinador se elige en `⌘,` → **Agentes** → «Perfil del refinador»
+(aparece si hay más de un perfil que pueda refinar), o con `[roles] refiner` en
+`config.toml`. Si está vacío, usa el de las tareas si puede; si no, el
+predeterminado; si no, el primero que pueda. Usa el agente, el modelo y el
+esfuerzo del perfil, pero no sus argumentos extra ni los alias o funciones de tu
+shell para `claude`, que podrían quitarle el modo de solo lectura. Si ningún
+perfil puede refinar, avisa `Ningún perfil usa un agente que pueda refinar (sirven: Claude)`.
 
 ### Lanzar
 
@@ -653,6 +729,10 @@ y con el perfil con que se usó. Si ya está abierta (`abierta`), te lleva a su
 tab. Se ven las 5 más recientes y se guardan hasta 50 por tarea; en una tarea
 terminada quedan solo como registro.
 
+Las del refinador (ver [Refinar](#refinar)) se retoman en solo lectura, en la tab
+del refinador de la tarea. Si ya hay una abierta, te lleva a ella: avisa
+`Ya hay un refinador abierto`.
+
 Hacen falta los hooks del agente, que son los que dicen qué conversación tiene
 abierta (`hw integration install claude|agy`). `Iniciar agente` sigue empezando
 una conversación nueva.
@@ -754,7 +834,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 
 | Sección | Opciones |
 |---|---|
-| **Agentes** | Perfil de las tareas (`[roles] task`), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
+| **Agentes** | Perfil de las tareas (`[roles] task`), Perfil del refinador (`[roles] refiner`, si hay más de uno que pueda refinar), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
@@ -874,6 +954,9 @@ task = "rapido"
   «predeterminado», que sale de `[tasks] agent` y `[tasks] agent_args`: un
   `config.toml` anterior sigue lanzando el mismo comando. Definir
   `[profiles.predeterminado]` lo reemplaza.
+- `[roles] refiner` es el perfil que refina las tareas pendientes (ver
+  [Refinar](#refinar)). Si está vacío o no puede refinar, se usa el de
+  `[roles] task` si puede, y si no, el predeterminado o el primero que pueda.
 - Una tarea puede usar otro perfil: se elige en el modal (al crearla o al
   editarla mientras esté pendiente) o con `hw task new --profile NOMBRE`. Si lo
   renombras o lo borras en `⌘,`, la tarea
@@ -895,6 +978,9 @@ task = "rapido"
 | Codex | `codex` | Una versión reciente (probado con 0.178; la 0.44 ignora las instrucciones y los hooks) | La primera vez pide revisar los hooks de Heavyweight («Hooks need review») y confiar en la carpeta. Pide permiso para los comandos `hw task`, porque su sandbox los bloquea |
 | OpenCode | `opencode` | Nada más (probado con 1.19.6) | Un plugin de Heavyweight, solo en esa sesión, le da las instrucciones y avisa su estado. No tiene opción de esfuerzo y los permisos son los de tu configuración |
 | Pi | `pi` | Iniciar sesión con `/login` (probado con 1.10.0) | **No pide permiso** antes de ejecutar comandos ni de editar archivos: la configuración lo avisa al elegirlo |
+
+Solo Claude Code puede refinar una tarea pendiente: es el único con un modo de solo
+lectura comprobado (ver [Refinar](#refinar)).
 
 Heavyweight no cambia los ajustes de ninguno al lanzarlo. La opción de permisos
 de Antigravity (`--settings`) reemplaza los tuyos en esa sesión, así que
@@ -949,6 +1035,13 @@ En `[launch]`, `command` y `prompt` son obligatorios; el resto es opcional:
   la persona. `file` es el JSON con sus ajustes, `allow` las reglas que se suman
   a `permissions.allow` y `args` cómo se pasa el archivo combinado, con
   `{permissions}`.
+- `[launch.refine]`: cómo arranca el agente como refinador, en solo lectura. `args`
+  son sus argumentos, con `{settings}`, que se sustituye por el JSON de `settings`.
+  En `settings`, `{protected}` son las rutas que no se pueden escribir (la carpeta
+  del proyecto y su `.git`) y `{sockets}` el socket de la app. `allow` son los
+  argumentos que autorizan `hw task propose`; se omiten con
+  `allow_task_commands = false`. Sin `[launch.refine]`, el agente no se ofrece como
+  refinador.
 
 Fuera de `[launch]`, `working` y `blocked` reconocen el estado en la pantalla
 cuando no hay hooks. Con hooks, `prompts` reconoce un cuadro que espera una
@@ -976,6 +1069,8 @@ hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
 hw task done --summary "Arreglé el foco y pasaron los tests"                # marca la tarea «para revisar» (deduce la tarea del pane, o --pane N)
+hw task propose --what TEXTO [--how TEXTO] [--criterion TEXTO]… [--pane N]
+                                          # entrega la propuesta del refinador (solo desde su tab, en una tarea pendiente)
 hw task new --title "…" [--type idea|feature|fix] [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]
                                           # crea una tarea en el proyecto del pane (con --launch arranca el agente)
 hw task list [--all] [--pane N] [--json]  # lista tareas abiertas del proyecto (o todas con --all o sin pane)

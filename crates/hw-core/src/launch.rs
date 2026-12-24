@@ -14,6 +14,15 @@ pub struct PermissionsSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RefineSpec {
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub settings: String,
+    #[serde(default)]
+    pub allow: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct LaunchSpec {
     pub command: String,
     #[serde(default)]
@@ -41,6 +50,8 @@ pub struct LaunchSpec {
     pub prompt: Vec<String>,
     #[serde(default)]
     pub resume: Vec<String>,
+    #[serde(default)]
+    pub refine: Option<RefineSpec>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -54,6 +65,17 @@ pub struct LaunchArgs<'a> {
     pub integration: Option<&'a str>,
     pub prompt: Option<&'a str>,
     pub hw: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RefineArgs<'a> {
+    pub protected: &'a [String],
+    pub sockets: &'a [String],
+}
+
+struct ReadOnlyMode<'a> {
+    spec: &'a RefineSpec,
+    settings: String,
 }
 
 pub fn integration_source(name: &str) -> Option<&'static str> {
@@ -157,6 +179,9 @@ impl LaunchSpec {
                 return Err("launch.permissions.args debe incluir {permissions}".into());
             }
         }
+        if let Some(refine) = &self.refine {
+            refine.validate()?;
+        }
         Ok(())
     }
 
@@ -164,20 +189,46 @@ impl LaunchSpec {
         !self.resume.is_empty()
     }
 
+    pub fn can_refine(&self) -> bool {
+        self.refine.as_ref().is_some_and(|r| !r.args.is_empty())
+    }
+
     pub fn start_command(&self, args: &LaunchArgs) -> String {
+        self.build_start(args, None)
+    }
+
+    pub fn resume_command(&self, session: &str, args: &LaunchArgs) -> Option<String> {
+        self.build_resume(session, args, None)
+    }
+
+    pub fn refine_command(&self, args: &LaunchArgs, refine: &RefineArgs) -> Option<String> {
+        let mode = self.read_only_mode(refine)?;
+        Some(self.build_start(args, Some(&mode)))
+    }
+
+    pub fn resume_refine_command(
+        &self,
+        session: &str,
+        args: &LaunchArgs,
+        refine: &RefineArgs,
+    ) -> Option<String> {
+        let mode = self.read_only_mode(refine)?;
+        self.build_resume(session, args, Some(&mode))
+    }
+
+    fn read_only_mode(&self, refine: &RefineArgs) -> Option<ReadOnlyMode<'_>> {
+        let spec = self.refine.as_ref().filter(|_| self.can_refine())?;
+        Some(ReadOnlyMode {
+            spec,
+            settings: spec.expand_settings(refine)?,
+        })
+    }
+
+    fn build_start(&self, args: &LaunchArgs, read_only: Option<&ReadOnlyMode>) -> String {
         let inst = self.effective_instructions(args.instructions);
         let integration = args.integration.filter(|s| !s.trim().is_empty());
-        let mut cmd = self.build_prefix(inst.as_deref(), integration, args.hw);
-        self.push_args(&mut cmd, args.hw, integration);
-        self.push_instructions(
-            &mut cmd,
-            inst.as_deref(),
-            args.allow_task_commands,
-            args.permissions,
-        );
-        self.push_option(&mut cmd, &self.model, "{model}", args.model);
-        self.push_option(&mut cmd, &self.effort, "{effort}", args.effort);
-        push_extra(&mut cmd, args.extra);
+        let mut cmd = self.build_prefix(inst.as_deref(), integration, args.hw, read_only.is_some());
+        self.push_options(&mut cmd, inst.as_deref(), integration, args, read_only);
         if let Some(prompt_text) = args.prompt {
             let combined;
             let text = if !self.has_own_instructions()
@@ -195,27 +246,45 @@ impl LaunchSpec {
         cmd
     }
 
-    pub fn resume_command(&self, session: &str, args: &LaunchArgs) -> Option<String> {
+    fn build_resume(
+        &self,
+        session: &str,
+        args: &LaunchArgs,
+        read_only: Option<&ReadOnlyMode>,
+    ) -> Option<String> {
         if !self.can_resume() || !crate::resume::is_session_id(session) {
             return None;
         }
         let inst = self.effective_instructions(args.instructions);
         let integration = args.integration.filter(|s| !s.trim().is_empty());
-        let mut cmd = self.build_prefix(inst.as_deref(), integration, args.hw);
+        let mut cmd = self.build_prefix(inst.as_deref(), integration, args.hw, read_only.is_some());
         for arg in &self.resume {
             push_arg(&mut cmd, arg, Some(("{session}", session, false)));
         }
-        self.push_args(&mut cmd, args.hw, integration);
-        self.push_instructions(
-            &mut cmd,
-            inst.as_deref(),
-            args.allow_task_commands,
-            args.permissions,
-        );
-        self.push_option(&mut cmd, &self.model, "{model}", args.model);
-        self.push_option(&mut cmd, &self.effort, "{effort}", args.effort);
-        push_extra(&mut cmd, args.extra);
+        self.push_options(&mut cmd, inst.as_deref(), integration, args, read_only);
         Some(cmd)
+    }
+
+    fn push_options(
+        &self,
+        cmd: &mut String,
+        instructions: Option<&str>,
+        integration: Option<&str>,
+        args: &LaunchArgs,
+        read_only: Option<&ReadOnlyMode>,
+    ) {
+        self.push_args(cmd, args.hw, integration);
+        if let Some(mode) = read_only {
+            for arg in &mode.spec.args {
+                push_arg(cmd, arg, Some(("{settings}", &mode.settings, true)));
+            }
+        }
+        self.push_instructions(cmd, instructions, args, read_only);
+        self.push_option(cmd, &self.model, "{model}", args.model);
+        self.push_option(cmd, &self.effort, "{effort}", args.effort);
+        if read_only.is_none() {
+            push_extra(cmd, args.extra);
+        }
     }
 
     pub fn split_args(&self, text: &str) -> SplitArgs {
@@ -282,6 +351,7 @@ impl LaunchSpec {
         instructions: Option<&str>,
         integration: Option<&str>,
         hw: &str,
+        skip_aliases: bool,
     ) -> String {
         let hw = (!hw.trim().is_empty()).then_some(hw);
         let mut cmd = String::new();
@@ -299,6 +369,8 @@ impl LaunchSpec {
         }
         if !cmd.is_empty() {
             cmd.push(' ');
+        } else if skip_aliases {
+            cmd.push_str("command ");
         }
         cmd.push_str(self.command.trim());
         cmd
@@ -337,18 +409,19 @@ impl LaunchSpec {
         &self,
         cmd: &mut String,
         instructions: Option<&str>,
-        allow_task_commands: bool,
-        permissions: Option<&str>,
+        args: &LaunchArgs,
+        read_only: Option<&ReadOnlyMode>,
     ) {
         let Some(inst) = instructions else {
             return;
         };
-        if allow_task_commands {
-            for arg in &self.allow {
+        if args.allow_task_commands {
+            for arg in read_only.map_or(&self.allow, |mode| &mode.spec.allow) {
                 push_arg(cmd, arg, None);
             }
-            if let Some(spec) = &self.permissions
-                && let Some(path) = permissions.filter(|s| !s.trim().is_empty())
+            if read_only.is_none()
+                && let Some(spec) = &self.permissions
+                && let Some(path) = args.permissions.filter(|s| !s.trim().is_empty())
             {
                 for arg in &spec.args {
                     push_arg(cmd, arg, Some(("{permissions}", path, false)));
@@ -368,6 +441,54 @@ impl LaunchSpec {
         for arg in template {
             push_arg(cmd, arg, Some((placeholder, value, false)));
         }
+    }
+}
+
+impl RefineSpec {
+    fn validate(&self) -> Result<(), String> {
+        if self.args.is_empty() {
+            return Err("launch.refine.args no puede estar vacío".into());
+        }
+        let uses_settings = self.args.iter().any(|arg| arg.contains("{settings}"));
+        if self.settings.trim().is_empty() {
+            return if uses_settings {
+                Err("launch.refine.settings no puede estar vacío".into())
+            } else {
+                Ok(())
+            };
+        }
+        if !uses_settings {
+            return Err("launch.refine.args debe incluir {settings}".into());
+        }
+        let settings = self.fill_settings("[]", "[]");
+        serde_json::from_str::<Value>(&settings)
+            .map_err(|e| format!("launch.refine.settings no es JSON válido: {e}"))?;
+        Ok(())
+    }
+
+    fn expand_settings(&self, refine: &RefineArgs) -> Option<String> {
+        if self.settings.trim().is_empty() {
+            return Some(String::new());
+        }
+        if self.settings.contains("{protected}") && refine.protected.is_empty() {
+            return None;
+        }
+        let protected = serde_json::to_string(refine.protected).ok()?;
+        let sockets = serde_json::to_string(refine.sockets).ok()?;
+        let settings = self.fill_settings(&protected, &sockets);
+        serde_json::from_str::<Value>(&settings).ok()?;
+        Some(settings)
+    }
+
+    fn fill_settings(&self, protected: &str, sockets: &str) -> String {
+        expand_placeholders(
+            &self.settings,
+            &[
+                ("{protected}", Some(protected)),
+                ("{sockets}", Some(sockets)),
+            ],
+        )
+        .unwrap_or_default()
     }
 }
 
@@ -495,18 +616,25 @@ fn expand_env_value(
     integration: Option<&str>,
     hw: Option<&str>,
 ) -> Option<String> {
+    expand_placeholders(
+        template,
+        &[
+            ("{instructions}", instructions),
+            ("{integration}", integration),
+            ("{hw}", hw),
+        ],
+    )
+}
+
+fn expand_placeholders(template: &str, values: &[(&str, Option<&str>)]) -> Option<String> {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(pos) = rest.find('{') {
         out.push_str(&rest[..pos]);
         let after = &rest[pos..];
-        let matched = [
-            ("{instructions}", instructions),
-            ("{integration}", integration),
-            ("{hw}", hw),
-        ]
-        .into_iter()
-        .find_map(|(placeholder, value)| after.strip_prefix(placeholder).map(|tail| (value, tail)));
+        let matched = values.iter().find_map(|(placeholder, value)| {
+            after.strip_prefix(placeholder).map(|tail| (*value, tail))
+        });
         match matched {
             Some((Some(val), tail)) => {
                 out.push_str(val);
@@ -579,6 +707,7 @@ mod tests {
             warning: String::new(),
             prompt: vec!["{prompt}".into()],
             resume: vec!["--resume".into(), "{session}".into()],
+            refine: None,
         }
     }
 
@@ -694,6 +823,7 @@ mod tests {
             warning: String::new(),
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
+            refine: None,
         };
         assert_eq!(spec.validate(), Ok(()));
         assert_eq!(
@@ -972,6 +1102,7 @@ mod tests {
             warning: String::new(),
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
+            refine: None,
         };
         assert_eq!(
             sin_opcion.start_command(&args("", Some("Regla"), false, Some("Tarea"))),
@@ -1178,6 +1309,7 @@ command = "codex"
             warning: String::new(),
             prompt: vec!["{prompt}".into()],
             resume: vec!["resume".into(), "{session}".into()],
+            refine: None,
         };
 
         assert_eq!(
@@ -1235,6 +1367,7 @@ command = "codex"
             warning: String::new(),
             prompt: vec!["--prompt".into(), "{prompt}".into()],
             resume: vec!["--session".into(), "{session}".into()],
+            refine: None,
         };
         assert_eq!(spec.validate(), Ok(()));
 
@@ -1298,6 +1431,7 @@ command = "codex"
             warning: String::new(),
             prompt: vec!["{prompt}".into()],
             resume: Vec::new(),
+            refine: None,
         };
         assert_eq!(spec.validate(), Ok(()));
         assert_eq!(
@@ -1392,5 +1526,308 @@ command = "codex"
         assert_eq!(agent_warning(&specs, "claude"), None);
         assert_eq!(agent_warning(&specs, "blanco"), None);
         assert_eq!(agent_warning(&specs, "desconocido"), None);
+    }
+
+    #[derive(Deserialize)]
+    struct ManifestLaunch {
+        launch: Option<LaunchSpec>,
+    }
+
+    fn bundled_launch(file: &std::path::Path) -> Option<LaunchSpec> {
+        let text = std::fs::read_to_string(file).unwrap();
+        toml::from_str::<ManifestLaunch>(&text).unwrap().launch
+    }
+
+    fn manifests_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/manifests")
+    }
+
+    fn bundled_claude() -> LaunchSpec {
+        bundled_launch(&manifests_dir().join("claude.toml")).unwrap()
+    }
+
+    fn refine_launch_args() -> LaunchArgs<'static> {
+        LaunchArgs {
+            model: "opus",
+            effort: "high",
+            extra: "--dangerously-skip-permissions",
+            instructions: Some("Regla"),
+            allow_task_commands: true,
+            permissions: Some("/tmp/permisos.json"),
+            prompt: Some("Refina esto"),
+            ..LaunchArgs::default()
+        }
+    }
+
+    const READ_ONLY_CLAUDE: &str = concat!(
+        "--permission-mode plan --strict-mcp-config",
+        " --disallowedTools Edit Write NotebookEdit ExitPlanMode",
+        r#" --settings '{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":false,"allowUnsandboxedCommands":false,"#,
+        r#""network":{"allowUnixSockets":["/tmp/hw.sock"]},"filesystem":{"denyWrite":["/tmp/repo","/tmp/git"]}}}'"#,
+    );
+
+    #[test]
+    fn solo_el_manifest_de_claude_puede_refinar() {
+        let claude = bundled_claude();
+        assert_eq!(claude.validate(), Ok(()));
+        assert!(claude.can_refine());
+
+        let mut others = 0;
+        for entry in std::fs::read_dir(manifests_dir()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().unwrap() == "claude.toml" {
+                continue;
+            }
+            let Some(spec) = bundled_launch(&path) else {
+                continue;
+            };
+            others += 1;
+            assert_eq!(spec.validate(), Ok(()));
+            assert!(!spec.can_refine(), "{}", path.display());
+            let refine = RefineArgs {
+                protected: &["/tmp/repo".into()],
+                sockets: &[],
+            };
+            assert_eq!(spec.refine_command(&refine_launch_args(), &refine), None);
+            assert_eq!(
+                spec.resume_refine_command(VALID_ID, &refine_launch_args(), &refine),
+                None
+            );
+        }
+        assert!(others > 0);
+    }
+
+    #[test]
+    fn comando_del_refinador_siempre_en_solo_lectura_y_sin_argumentos_extra() {
+        let spec = bundled_claude();
+        let protected = ["/tmp/repo".to_string(), "/tmp/git".to_string()];
+        let sockets = ["/tmp/hw.sock".to_string()];
+        let refine = RefineArgs {
+            protected: &protected,
+            sockets: &sockets,
+        };
+        let args = refine_launch_args();
+        assert_eq!(
+            spec.refine_command(&args, &refine).unwrap(),
+            format!(
+                "command claude {READ_ONLY_CLAUDE} --allowedTools 'Bash(hw task propose:*)' --append-system-prompt 'Regla' --model opus --effort high 'Refina esto'"
+            )
+        );
+
+        let sin_permiso = LaunchArgs {
+            allow_task_commands: false,
+            ..args
+        };
+        assert_eq!(
+            spec.refine_command(&sin_permiso, &refine).unwrap(),
+            format!(
+                "command claude {READ_ONLY_CLAUDE} --append-system-prompt 'Regla' --model opus --effort high 'Refina esto'"
+            )
+        );
+
+        let sin_opciones = LaunchArgs {
+            prompt: Some("Refina esto"),
+            allow_task_commands: true,
+            ..LaunchArgs::default()
+        };
+        assert_eq!(
+            spec.refine_command(&sin_opciones, &refine).unwrap(),
+            format!("command claude {READ_ONLY_CLAUDE} 'Refina esto'")
+        );
+    }
+
+    #[test]
+    fn retomar_al_refinador_conserva_el_modo_de_solo_lectura() {
+        let spec = bundled_claude();
+        let protected = ["/tmp/repo".to_string(), "/tmp/git".to_string()];
+        let sockets = ["/tmp/hw.sock".to_string()];
+        let refine = RefineArgs {
+            protected: &protected,
+            sockets: &sockets,
+        };
+        let args = refine_launch_args();
+        assert_eq!(
+            spec.resume_refine_command(VALID_ID, &args, &refine)
+                .unwrap(),
+            format!(
+                "command claude --resume {VALID_ID} {READ_ONLY_CLAUDE} --allowedTools 'Bash(hw task propose:*)' --append-system-prompt 'Regla' --model opus --effort high"
+            )
+        );
+        assert_eq!(
+            spec.resume_refine_command("abc; rm -rf /", &args, &refine),
+            None
+        );
+        let sin_resume = LaunchSpec {
+            resume: Vec::new(),
+            ..spec
+        };
+        assert_eq!(
+            sin_resume.resume_refine_command(VALID_ID, &args, &refine),
+            None
+        );
+    }
+
+    fn shell_words(command: &str) -> Vec<String> {
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("printf '%s\\0' {command}"))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        text.split_terminator('\0').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn los_ajustes_del_refinador_escapan_cualquier_ruta() {
+        let protected = [
+            r#"/tmp/it's "mi" árbol\x $(id) {sockets}"#.to_string(),
+            "/tmp/{protected}".to_string(),
+        ];
+        let sockets = ["/tmp/señal {protected}/hw.sock".to_string()];
+        let refine = RefineArgs {
+            protected: &protected,
+            sockets: &sockets,
+        };
+        let command = bundled_claude()
+            .refine_command(&refine_launch_args(), &refine)
+            .unwrap();
+        let words = shell_words(&command);
+        let index = words.iter().position(|w| w == "--settings").unwrap();
+        let settings: Value = serde_json::from_str(&words[index + 1]).unwrap();
+        assert_eq!(
+            settings,
+            serde_json::json!({
+                "sandbox": {
+                    "enabled": true,
+                    "failIfUnavailable": true,
+                    "autoAllowBashIfSandboxed": false,
+                    "allowUnsandboxedCommands": false,
+                    "network": { "allowUnixSockets": sockets },
+                    "filesystem": { "denyWrite": protected },
+                }
+            })
+        );
+        assert_eq!(words.last().unwrap(), "Refina esto");
+    }
+
+    #[test]
+    fn solo_el_refinador_evita_los_alias_del_shell() {
+        let protected = ["/tmp/repo".to_string()];
+        let refine = RefineArgs {
+            protected: &protected,
+            sockets: &[],
+        };
+        let args = refine_launch_args();
+        let refiner = |spec: &LaunchSpec| {
+            [
+                spec.refine_command(&args, &refine).unwrap(),
+                spec.resume_refine_command(VALID_ID, &args, &refine)
+                    .unwrap(),
+            ]
+        };
+        let normal = |spec: &LaunchSpec| {
+            [
+                spec.start_command(&args),
+                spec.resume_command(VALID_ID, &args).unwrap(),
+            ]
+        };
+
+        let spec = bundled_claude();
+        for command in refiner(&spec) {
+            assert!(command.starts_with("command claude "), "{command}");
+        }
+        for command in normal(&spec) {
+            assert!(command.starts_with("claude "), "{command}");
+        }
+
+        let with_env = LaunchSpec {
+            env: BTreeMap::from([("MODO".to_string(), "uno".to_string())]),
+            ..spec
+        };
+        for command in refiner(&with_env).into_iter().chain(normal(&with_env)) {
+            assert!(command.starts_with("env MODO='uno' claude "), "{command}");
+        }
+    }
+
+    #[test]
+    fn el_refinador_no_sigue_sin_sandbox_ni_ejecuta_comandos_sin_preguntar() {
+        let refine = bundled_claude().refine.unwrap();
+        let settings: Value =
+            serde_json::from_str(&refine.fill_settings(r#"["/tmp/repo"]"#, "[]")).unwrap();
+        let sandbox = &settings["sandbox"];
+        assert_eq!(sandbox["failIfUnavailable"], Value::Bool(true));
+        assert_eq!(sandbox["autoAllowBashIfSandboxed"], Value::Bool(false));
+    }
+
+    #[test]
+    fn no_arma_el_comando_si_faltan_las_protecciones() {
+        let spec = bundled_claude();
+        let args = refine_launch_args();
+        let vacio = RefineArgs::default();
+        assert_eq!(spec.refine_command(&args, &vacio), None);
+        assert_eq!(spec.resume_refine_command(VALID_ID, &args, &vacio), None);
+
+        let protected = ["/tmp/repo".to_string()];
+        let refine = RefineArgs {
+            protected: &protected,
+            sockets: &[],
+        };
+        assert!(spec.refine_command(&args, &refine).is_some());
+
+        for (refine_args, settings) in [
+            (Vec::new(), ""),
+            (vec!["{settings}".to_string()], r#"{"deny":"{protected}"}"#),
+        ] {
+            let roto = LaunchSpec {
+                refine: Some(RefineSpec {
+                    args: refine_args,
+                    settings: settings.into(),
+                    allow: Vec::new(),
+                }),
+                ..spec.clone()
+            };
+            assert_eq!(roto.refine_command(&args, &refine), None);
+        }
+    }
+
+    #[test]
+    fn valida_errores_del_modo_de_refinado() {
+        let error = |args: &[&str], settings: &str| {
+            LaunchSpec {
+                refine: Some(RefineSpec {
+                    args: args.iter().map(|a| a.to_string()).collect(),
+                    settings: settings.into(),
+                    allow: Vec::new(),
+                }),
+                ..claude_spec()
+            }
+            .validate()
+        };
+        assert_eq!(error(&["--read-only"], ""), Ok(()));
+        assert_eq!(
+            error(
+                &["--settings={settings}"],
+                r#"{"a":{protected},"b":{sockets}}"#
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            error(&[], ""),
+            Err("launch.refine.args no puede estar vacío".into())
+        );
+        assert_eq!(
+            error(&["--read-only"], "{}"),
+            Err("launch.refine.args debe incluir {settings}".into())
+        );
+        assert_eq!(
+            error(&["--settings", "{settings}"], "  "),
+            Err("launch.refine.settings no puede estar vacío".into())
+        );
+        assert!(
+            error(&["--settings", "{settings}"], r#"{"a":{otro}}"#)
+                .unwrap_err()
+                .starts_with("launch.refine.settings no es JSON válido")
+        );
     }
 }

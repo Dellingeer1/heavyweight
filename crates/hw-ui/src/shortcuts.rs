@@ -397,8 +397,14 @@ mod tests {
         );
         assert_eq!(detail.rows[1].keys, "e");
         assert_eq!(detail.rows[1].label, "Editar la tarea pendiente");
-        assert_eq!(detail.rows[2].keys, "a");
-        assert_eq!(detail.rows[2].label, "Iniciar el agente sin prompt");
+        assert_eq!(detail.rows[2].keys, "r");
+        assert_eq!(detail.rows[2].label, "Refinar la tarea pendiente");
+        assert!(
+            detail
+                .rows
+                .iter()
+                .any(|r| r.keys == "a" && r.label == "Iniciar el agente sin prompt")
+        );
         let review = &s[9];
         assert_eq!(review.title, "Visor de cambios");
         assert_eq!(review.rows.len(), REVIEW_KEYS.len());

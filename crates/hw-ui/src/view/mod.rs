@@ -103,6 +103,10 @@ pub enum Hit {
         prompt: bool,
     },
     TaskEdit(TaskId),
+    TaskRefine(TaskId),
+    TaskProposalAccept(TaskId),
+    TaskProposalDiscard(TaskId),
+    TaskRestoreOriginal(TaskId),
     TaskRelaunch(TaskId),
     TaskOpenAgent(TaskId),
     TaskConversation {

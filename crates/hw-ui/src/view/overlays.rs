@@ -7,6 +7,14 @@ use hw_render::{FontStyle, Layer};
 use super::{TITLE_H, c, ca};
 use crate::App;
 
+fn toast_height(line_h: f32, scale: f32) -> f32 {
+    line_h + 16.0 * scale
+}
+
+pub(super) fn toast_reserve(line_h: f32, scale: f32) -> f32 {
+    toast_height(line_h, scale) + 18.0 * scale
+}
+
 impl App {
     pub(super) fn draw_toast(
         &mut self,
@@ -26,9 +34,9 @@ impl App {
         let ts = self.ts();
         let w = ts.measure(msg, FontStyle::Ui) + 28.0 * s + dot_extra;
         let (a, lh) = ts.ui_line(FontStyle::Ui);
-        let h = lh + 16.0 * s;
+        let h = toast_height(lh, s);
         let x = main.x + (main.w - w) / 2.0;
-        let y = main.bottom() - h - 18.0 * s;
+        let y = main.bottom() - toast_reserve(lh, s);
         let border = accent.map_or(c(t.border), |col| ca(col, 0.55));
         l.bordered(
             x,

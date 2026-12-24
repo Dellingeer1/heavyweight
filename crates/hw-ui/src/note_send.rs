@@ -40,7 +40,7 @@ pub(crate) fn agent_pane(
         }
     }
     for tab in &task.tabs {
-        if Some(tab.id) == task.main_tab {
+        if Some(tab.id) == task.main_tab || Some(tab.id) == task.refine_tab {
             continue;
         }
         for pane in tab.tree.leaves() {
@@ -359,6 +359,26 @@ mod tests {
             agent_pane(&task, |p| solo_tercera.get(&p).copied()),
             Some((PaneId(30), AgentState::Idle, true))
         );
+    }
+
+    #[test]
+    fn agent_pane_nunca_elige_al_refinador() {
+        let mut task = Task::new(TaskId(1), "T".into(), String::new(), 0);
+        task.tabs = vec![tab_dividida(1, 10, 11)];
+        task.refine_tab = Some(TabId(1));
+        let idle = |_| Some((AgentState::Idle, true));
+        assert_eq!(agent_pane(&task, idle), None);
+
+        task.tabs.push(tab_simple(2, 20));
+        for main_tab in [None, Some(TabId(2))] {
+            task.main_tab = main_tab;
+            assert_eq!(
+                agent_pane(&task, idle),
+                Some((PaneId(20), AgentState::Idle, true))
+            );
+        }
+        let solo_refinador = |p| (p != PaneId(20)).then_some((AgentState::Idle, true));
+        assert_eq!(agent_pane(&task, solo_refinador), None);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use hw_core::{AgentState, PaneCtx, PaneId, PaneMeta, Rect, Task, TaskId, git, pa
 use hw_term::{ReactorEvent, SpawnOptions};
 
 use crate::conversations::{build_resume_command, conversation_profile};
+use crate::refine::refiner_to_resume;
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
 use crate::task_launch::{StepResult, hw_binary};
 use crate::{AgentUi, App, PaneUi, macos, term_view, view};
@@ -125,7 +126,15 @@ impl App {
         let (cwd, resume_command) = if let Some(r) = pending_resume {
             self.schedule_save();
             let task_id = self.task_of_pane(pane);
-            if r.cwd.is_dir()
+            if let Some(id) = refiner_to_resume(&self.session, pane, &r) {
+                match self.refiner_resume_command(id, &r.agent, &r.session) {
+                    Some((root, cmd)) => {
+                        self.launches.set_resuming(pane, r);
+                        (root, Some(cmd))
+                    }
+                    None => (fallback_cwd, None),
+                }
+            } else if r.cwd.is_dir()
                 && let Some(spec) = self.launch_specs.get(&r.agent)
             {
                 let (instructions, profile) = match task_id {
@@ -429,16 +438,22 @@ impl App {
             meta.resume = Some(info.clone());
             save = true;
         }
+        let refine = self.session.refine_task_of_pane(pane).is_some();
+        let refiner_profile = refine.then(|| self.refiner_profile_name()).flatten();
         if let Some(task_id) = self.task_of_pane(pane)
             && let Some(task) = self.session.task_mut(task_id)
         {
-            let profile_name = self.config.task_profile_name(task.profile.as_deref());
-            let profile = self
-                .config
-                .profile(&profile_name)
-                .filter(|p| p.agent == info.agent)
-                .map(|_| profile_name);
-            task.record_conversation(&info, profile, crate::task_modal::unix_now());
+            let profile_name = if refine {
+                refiner_profile
+            } else {
+                Some(self.config.task_profile_name(task.profile.as_deref()))
+            };
+            let profile = profile_name.filter(|name| {
+                self.config
+                    .profile(name)
+                    .is_some_and(|p| p.agent == info.agent)
+            });
+            task.record_conversation(&info, profile, crate::task_modal::unix_now(), refine);
             save = true;
         }
         if save {

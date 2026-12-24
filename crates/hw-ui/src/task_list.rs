@@ -15,7 +15,7 @@ pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
     ("⌥↑  ⌥↓", "Mover una tarea pendiente"),
     ("↩", "Entrar a la tarea"),
     ("l", "Lanzar la tarea con su descripción como prompt"),
-    ("r", "Crear el PR"),
+    ("r", "Refinar una pendiente o crear el PR"),
     ("v", "Ver los cambios"),
     ("o", "Abrir el PR en GitHub"),
     ("M", "Aprobar y mergear el PR"),
@@ -35,10 +35,14 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
         "Lanzar la tarea pendiente con su descripción como prompt",
     ),
     ("e", "Editar la tarea pendiente"),
+    ("r", "Refinar la tarea pendiente"),
+    ("↩", "Aceptar la propuesta del refinador"),
+    ("⌫  d", "Descartar la propuesta"),
     ("a", "Iniciar el agente sin prompt"),
     ("v", "Ver los cambios"),
     ("c", "Terminar la tarea"),
     ("o", "Abrir el PR"),
+    ("↑  ↓", "Desplazar el texto de la ficha"),
     ("Esc", "Volver a la terminal desde la ficha"),
 ];
 
@@ -114,10 +118,19 @@ pub(crate) fn decide_launch(task: &Task, busy: bool, missing_worktree: bool) -> 
 pub(crate) enum DetailKey {
     Launch { with_prompt: bool },
     Edit,
+    Refine,
+    AcceptProposal,
+    DiscardProposal,
+    ScrollLines(isize),
+    ScrollPages(isize),
     Review,
     Finish,
     OpenPr,
     Close,
+}
+
+fn is_pending(task: &Task) -> bool {
+    task.status == TaskStatus::Pending
 }
 
 pub(crate) fn can_review_in_detail(task: &Task) -> bool {
@@ -132,10 +145,20 @@ pub(crate) fn task_detail_key(
     if mods == 0 && key == Some("escape") {
         return Some(DetailKey::Close);
     }
+    if mods == 0
+        && let Some(k @ ("pageup" | "pagedown")) = key
+    {
+        return Some(DetailKey::ScrollPages(if k == "pageup" { -1 } else { 1 }));
+    }
     match task_list_token(mods, key, text).as_deref() {
         Some("l") => Some(DetailKey::Launch { with_prompt: true }),
         Some("e") => Some(DetailKey::Edit),
+        Some("r") => Some(DetailKey::Refine),
+        Some("enter") => Some(DetailKey::AcceptProposal),
+        Some("backspace" | "d") => Some(DetailKey::DiscardProposal),
         Some("a") => Some(DetailKey::Launch { with_prompt: false }),
+        Some("up" | "k") => Some(DetailKey::ScrollLines(-1)),
+        Some("down" | "j") => Some(DetailKey::ScrollLines(1)),
         Some("v") => Some(DetailKey::Review),
         Some("c") => Some(DetailKey::Finish),
         Some("o") => Some(DetailKey::OpenPr),
@@ -192,6 +215,18 @@ pub(crate) enum ListScope {
     Dashboard,
 }
 
+pub(crate) type ShownText = (TaskId, Option<u64>);
+
+#[derive(Debug, Default, Clone)]
+struct DetailScroll {
+    shown: Option<ShownText>,
+    first: usize,
+    max: usize,
+    page: usize,
+    row_h: f32,
+    wheel_rows: f32,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct TaskListState {
     pub selected: Option<TaskId>,
@@ -208,6 +243,14 @@ pub struct TaskListState {
     max_scroll: usize,
     wheel_rows: f32,
     reveal: bool,
+    detail_scroll: DetailScroll,
+}
+
+fn scrolled(wheel_rows: &mut f32, rows: f32, first: usize, max: usize) -> usize {
+    *wheel_rows += rows;
+    let whole = wheel_rows.trunc();
+    *wheel_rows -= whole;
+    (first as f32 + whole).clamp(0.0, max as f32) as usize
 }
 
 pub(crate) fn first_visible_row(
@@ -280,13 +323,46 @@ impl TaskListState {
     }
 
     pub(crate) fn scroll_by(&mut self, rows: f32) -> bool {
-        self.wheel_rows += rows;
-        let whole = self.wheel_rows.trunc();
-        self.wheel_rows -= whole;
-        let next = (self.scroll as f32 + whole).clamp(0.0, self.max_scroll as f32) as usize;
-        let changed = next != self.scroll;
-        self.scroll = next;
-        changed
+        let next = scrolled(&mut self.wheel_rows, rows, self.scroll, self.max_scroll);
+        std::mem::replace(&mut self.scroll, next) != next
+    }
+
+    pub(crate) fn scroll_detail(&mut self, id: TaskId, rows: f32) -> bool {
+        let detail = &mut self.detail_scroll;
+        if detail.shown.is_none_or(|(shown, _)| shown != id) {
+            return false;
+        }
+        let next = scrolled(&mut detail.wheel_rows, rows, detail.first, detail.max);
+        std::mem::replace(&mut detail.first, next) != next
+    }
+
+    pub(crate) fn detail_page(&self) -> usize {
+        self.detail_scroll.page.max(1)
+    }
+
+    pub(crate) fn detail_row_h(&self) -> f32 {
+        self.detail_scroll.row_h.max(1.0)
+    }
+
+    pub(crate) fn detail_rows(
+        &mut self,
+        shown: ShownText,
+        total: usize,
+        capacity: usize,
+        row_h: f32,
+    ) -> Range<usize> {
+        if self.detail_scroll.shown != Some(shown) {
+            self.detail_scroll = DetailScroll {
+                shown: Some(shown),
+                ..DetailScroll::default()
+            };
+        }
+        let detail = &mut self.detail_scroll;
+        detail.max = total.saturating_sub(capacity);
+        detail.page = capacity;
+        detail.row_h = row_h;
+        detail.first = detail.first.min(detail.max);
+        detail.first..(detail.first + capacity).min(total)
     }
 
     pub(crate) fn visible_rows(
@@ -571,6 +647,29 @@ impl App {
                 self.open_edit_modal(id);
                 return;
             }
+            Some(DetailKey::Refine) => {
+                if self.session.task(id).is_some_and(is_pending) {
+                    self.refine_task(id);
+                }
+                return;
+            }
+            Some(DetailKey::AcceptProposal) => {
+                self.accept_proposal(id);
+                return;
+            }
+            Some(DetailKey::DiscardProposal) => {
+                self.request_discard_proposal(id, "⌫ otra vez");
+                return;
+            }
+            Some(DetailKey::ScrollLines(lines)) => {
+                self.scroll_task_detail(id, lines as f32);
+                return;
+            }
+            Some(DetailKey::ScrollPages(pages)) => {
+                let lines = pages as f32 * self.task_list.detail_page() as f32;
+                self.scroll_task_detail(id, lines);
+                return;
+            }
             Some(DetailKey::Review) => {
                 if self.session.task(id).is_some_and(can_review_in_detail) {
                     self.open_review(id);
@@ -602,6 +701,7 @@ impl App {
             .active_workspace()
             .and_then(Workspace::showing_task_card)
             == Some(id)
+            && !self.session.task(id).is_some_and(is_pending)
         {
             return;
         }
@@ -621,6 +721,12 @@ impl App {
                 self.open_task_agent(id);
             }
             TaskDetailAction::Ignore => {}
+        }
+    }
+
+    pub(crate) fn scroll_task_detail(&mut self, id: TaskId, lines: f32) {
+        if self.task_list.scroll_detail(id, lines) {
+            self.needs_redraw = true;
         }
     }
 
@@ -814,7 +920,11 @@ impl App {
             "l" => self.launch_selected_task(),
             "r" => {
                 if let Some(id) = self.selected_visible_task() {
-                    self.create_pr(id);
+                    if self.session.task(id).is_some_and(is_pending) {
+                        self.refine_task(id);
+                    } else {
+                        self.create_pr(id);
+                    }
                 }
             }
             "v" => {
@@ -968,6 +1078,9 @@ impl App {
                 self.toast(msg);
             }
             DeleteStep::Confirm(id) => {
+                if self.kill_task_panes(id) {
+                    self.update_badge();
+                }
                 if self.session.remove_task(id).is_some() {
                     self.task_list.clear_missing(id);
                     self.task_list.select(neighbor_after_removal(&ids, id));
@@ -1230,6 +1343,44 @@ mod tests {
         st.scroll_by(9.0);
         st.set_show_finished(true);
         assert_eq!(st.visible_rows(10, 4, None), 0..4);
+    }
+
+    #[test]
+    fn el_texto_de_la_ficha_se_desplaza_dentro_de_sus_limites() {
+        let a = TaskId(1);
+        let mut list = TaskListState::default();
+        assert!(!list.scroll_detail(a, 3.0));
+
+        assert_eq!(list.detail_rows((a, None), 30, 10, 20.0), 0..10);
+        assert_eq!((list.detail_page(), list.detail_row_h()), (10, 20.0));
+        assert!(!list.scroll_detail(a, -1.0));
+        assert!(list.scroll_detail(a, 1.0));
+        assert!(!list.scroll_detail(a, 0.6));
+        assert!(list.scroll_detail(a, 0.6));
+        assert_eq!(list.detail_rows((a, None), 30, 10, 20.0), 2..12);
+        assert!(list.scroll_detail(a, 100.0));
+        assert!(!list.scroll_detail(a, 1.0));
+        assert_eq!(list.detail_rows((a, None), 30, 10, 20.0), 20..30);
+
+        assert_eq!(list.detail_rows((a, None), 30, 4, 20.0), 20..24);
+        assert_eq!(list.detail_rows((a, None), 30, 25, 20.0), 5..30);
+        assert_eq!(list.detail_rows((a, None), 30, 30, 20.0), 0..30);
+        assert!(!list.scroll_detail(a, 1.0));
+        assert_eq!(list.detail_rows((a, None), 0, 0, 20.0), 0..0);
+        assert_eq!(list.detail_page(), 1);
+    }
+
+    #[test]
+    fn la_ficha_vuelve_arriba_con_otra_tarea_o_si_cambia_la_propuesta() {
+        let (a, b) = (TaskId(1), TaskId(2));
+        let mut list = TaskListState::default();
+        list.detail_rows((a, None), 30, 10, 20.0);
+        for shown in [(a, Some(5)), (a, Some(6)), (a, None), (b, None), (a, None)] {
+            assert!(!list.scroll_detail(TaskId(9), 3.0));
+            let (current, _) = list.detail_scroll.shown.unwrap();
+            assert!(list.scroll_detail(current, 3.0));
+            assert_eq!(list.detail_rows(shown, 30, 10, 20.0), 0..10);
+        }
     }
 
     #[test]
@@ -1665,6 +1816,20 @@ mod tests {
             task_detail_key(0, Some("e"), Some("e")),
             Some(DetailKey::Edit)
         );
+        assert_eq!(
+            task_detail_key(0, Some("r"), Some("r")),
+            Some(DetailKey::Refine)
+        );
+        assert_eq!(
+            task_detail_key(0, Some("enter"), Some("\r")),
+            Some(DetailKey::AcceptProposal)
+        );
+        for (key, text) in [("backspace", None), ("d", Some("d"))] {
+            assert_eq!(
+                task_detail_key(0, Some(key), text),
+                Some(DetailKey::DiscardProposal)
+            );
+        }
         assert_eq!(task_detail_key(0, Some("a"), Some("a")), launch(false));
         assert_eq!(
             task_detail_key(0, Some("v"), Some("v")),
@@ -1678,23 +1843,57 @@ mod tests {
             task_detail_key(0, Some("o"), Some("o")),
             Some(DetailKey::OpenPr)
         );
+        for (key, text, expected) in [
+            ("up", None, DetailKey::ScrollLines(-1)),
+            ("k", Some("k"), DetailKey::ScrollLines(-1)),
+            ("down", None, DetailKey::ScrollLines(1)),
+            ("j", Some("j"), DetailKey::ScrollLines(1)),
+            ("pageup", None, DetailKey::ScrollPages(-1)),
+            ("pagedown", None, DetailKey::ScrollPages(1)),
+        ] {
+            assert_eq!(task_detail_key(0, Some(key), text), Some(expected));
+        }
         for (mods, key, text) in [
+            (keys::MOD_SHIFT, "pageup", None),
+            (keys::MOD_ALT, "up", None),
+            (keys::MOD_CMD, "down", None),
             (keys::MOD_SHIFT, "l", Some("L")),
             (keys::MOD_SHIFT, "e", Some("E")),
+            (keys::MOD_SHIFT, "r", Some("R")),
+            (keys::MOD_CMD, "r", Some("r")),
             (keys::MOD_SHIFT, "v", Some("V")),
             (keys::MOD_CMD, "l", Some("l")),
             (keys::MOD_CMD, "e", Some("e")),
             (keys::MOD_CMD, "v", Some("v")),
             (keys::MOD_CTRL, "a", Some("a")),
             (0, "x", Some("x")),
-            (0, "enter", None),
+            (keys::MOD_SHIFT, "enter", None),
+            (keys::MOD_CMD, "enter", None),
+            (keys::MOD_ALT, "backspace", None),
+            (keys::MOD_SHIFT, "d", Some("D")),
         ] {
             assert_eq!(task_detail_key(mods, Some(key), text), None);
         }
         assert!(TASK_DETAIL_KEYS.contains(&("e", "Editar la tarea pendiente")));
         assert!(TASK_DETAIL_KEYS.contains(&("v", "Ver los cambios")));
         assert!(TASK_DETAIL_KEYS.contains(&("Esc", "Volver a la terminal desde la ficha")));
-        assert_eq!(TASK_DETAIL_KEYS.len(), 7);
+        assert!(TASK_DETAIL_KEYS.contains(&("r", "Refinar la tarea pendiente")));
+        let refine = TASK_DETAIL_KEYS
+            .iter()
+            .position(|(k, _)| *k == "r")
+            .unwrap();
+        assert_eq!(
+            TASK_DETAIL_KEYS[refine + 1..refine + 3],
+            [
+                ("↩", "Aceptar la propuesta del refinador"),
+                ("⌫  d", "Descartar la propuesta"),
+            ]
+        );
+        assert_eq!(
+            TASK_DETAIL_KEYS[TASK_DETAIL_KEYS.len() - 2],
+            ("↑  ↓", "Desplazar el texto de la ficha")
+        );
+        assert_eq!(TASK_DETAIL_KEYS.len(), 11);
     }
 
     #[test]
@@ -1721,7 +1920,7 @@ mod tests {
 
     #[test]
     fn tabla_de_teclas_incluye_pr_diff_y_abrir_pr() {
-        assert!(TASK_LIST_KEYS.contains(&("r", "Crear el PR")));
+        assert!(TASK_LIST_KEYS.contains(&("r", "Refinar una pendiente o crear el PR")));
         assert!(TASK_LIST_KEYS.contains(&("v", "Ver los cambios")));
         assert!(TASK_LIST_KEYS.contains(&("o", "Abrir el PR en GitHub")));
         assert!(TASK_LIST_KEYS.contains(&("M", "Aprobar y mergear el PR")));

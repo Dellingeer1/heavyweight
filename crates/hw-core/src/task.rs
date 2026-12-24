@@ -94,6 +94,72 @@ pub struct Conversation {
     pub started: u64,
     #[serde(default)]
     pub last_used: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refine: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub what: String,
+    #[serde(default)]
+    pub how: String,
+    #[serde(default)]
+    pub criteria: Vec<String>,
+    #[serde(default)]
+    pub created: u64,
+}
+
+impl Proposal {
+    pub fn new(
+        what: &str,
+        how: &str,
+        criteria: &[String],
+        created: u64,
+    ) -> Result<Self, &'static str> {
+        let what = what.trim();
+        if what.is_empty() {
+            return Err("falta qué hacer");
+        }
+        let proposal = Self {
+            what: what.into(),
+            how: how.trim().into(),
+            criteria: criteria
+                .iter()
+                .map(|c| single_line(c))
+                .filter(|c| !c.is_empty())
+                .collect(),
+            created,
+        };
+        if proposal.text().chars().count() > MAX_DESCRIPTION_CHARS {
+            return Err("la propuesta es demasiado larga (máximo 20000 caracteres)");
+        }
+        Ok(proposal)
+    }
+
+    pub fn text(&self) -> String {
+        let mut text = self.what.clone();
+        if !self.how.is_empty() {
+            text.push_str("\n\nCómo:\n");
+            text.push_str(&self.how);
+        }
+        if !self.criteria.is_empty() {
+            text.push_str("\n\nCriterios de aceptación:");
+            for criterion in &self.criteria {
+                text.push_str("\n- [ ] ");
+                text.push_str(criterion);
+            }
+        }
+        text.truncate(text.trim_end().len());
+        text
+    }
+}
+
+fn single_line(text: &str) -> String {
+    text.split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn default_base() -> String {
@@ -155,6 +221,12 @@ pub struct Task {
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conversations: Vec<Conversation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Proposal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refine_tab: Option<TabId>,
 }
 
 impl Task {
@@ -185,6 +257,9 @@ impl Task {
             link: None,
             profile: None,
             conversations: Vec::new(),
+            proposal: None,
+            original: None,
+            refine_tab: None,
         }
     }
 
@@ -289,7 +364,46 @@ impl Task {
         self.ready.take().is_some()
     }
 
-    pub fn record_conversation(&mut self, info: &ResumeInfo, profile: Option<String>, now: u64) {
+    pub fn refine_description(&mut self, text: String) {
+        if self.original.is_none() && !self.description.is_empty() && self.description != text {
+            self.original = Some(std::mem::take(&mut self.description));
+        }
+        self.description = text;
+    }
+
+    pub fn accept_proposal(&mut self) -> bool {
+        if self.status != TaskStatus::Pending {
+            return false;
+        }
+        let Some(proposal) = self.proposal.take() else {
+            return false;
+        };
+        self.refine_description(proposal.text());
+        true
+    }
+
+    pub fn discard_proposal(&mut self) -> bool {
+        self.proposal.take().is_some()
+    }
+
+    pub fn restore_original(&mut self) -> bool {
+        if self.status != TaskStatus::Pending {
+            return false;
+        }
+        let Some(original) = self.original.take() else {
+            return false;
+        };
+        self.description = original;
+        true
+    }
+
+    pub fn record_conversation(
+        &mut self,
+        info: &ResumeInfo,
+        profile: Option<String>,
+        now: u64,
+        refine: bool,
+    ) {
         if let Some(conv) = self
             .conversations
             .iter_mut()
@@ -297,6 +411,7 @@ impl Task {
         {
             conv.cwd = info.cwd.clone();
             conv.last_used = now;
+            conv.refine |= refine;
             if conv.profile.is_none() {
                 conv.profile = profile;
             }
@@ -309,6 +424,7 @@ impl Task {
             profile,
             started: now,
             last_used: now,
+            refine,
         });
         while self.conversations.len() > MAX_CONVERSATIONS {
             let Some((oldest, _)) = self.conversations[..self.conversations.len() - 1]
@@ -1202,6 +1318,7 @@ mod tests {
             &make_resume("claude", s1, "/tmp/a"),
             Some("rapido".into()),
             100,
+            false,
         );
         assert_eq!(t.conversations.len(), 1);
         assert_eq!(
@@ -1213,10 +1330,11 @@ mod tests {
                 profile: Some("rapido".into()),
                 started: 100,
                 last_used: 100,
+                refine: false,
             }
         );
 
-        t.record_conversation(&make_resume("claude", s1, "/tmp/b"), None, 200);
+        t.record_conversation(&make_resume("claude", s1, "/tmp/b"), None, 200, false);
         assert_eq!(t.conversations.len(), 1);
         assert_eq!(t.conversations[0].cwd, PathBuf::from("/tmp/b"));
         assert_eq!(t.conversations[0].started, 100);
@@ -1227,6 +1345,7 @@ mod tests {
             &make_resume("claude", s1, "/tmp/c"),
             Some("lento".into()),
             300,
+            false,
         );
         assert_eq!(t.conversations.len(), 1);
         assert_eq!(t.conversations[0].cwd, PathBuf::from("/tmp/c"));
@@ -1240,8 +1359,8 @@ mod tests {
         let mut t = make_task(1, TaskStatus::Active, 10);
         let s1 = "550e8400-e29b-41d4-a716-446655440001";
 
-        t.record_conversation(&make_resume("claude", s1, "/tmp/a"), None, 100);
-        t.record_conversation(&make_resume("codex", s1, "/tmp/a"), None, 150);
+        t.record_conversation(&make_resume("claude", s1, "/tmp/a"), None, 100, false);
+        t.record_conversation(&make_resume("codex", s1, "/tmp/a"), None, 150, false);
 
         assert_eq!(t.conversations.len(), 2);
         assert_eq!(t.conversations[0].agent, "claude");
@@ -1254,12 +1373,12 @@ mod tests {
         for i in 0..MAX_CONVERSATIONS {
             let sid = format!("550e8400-e29b-41d4-a716-44665544{:04x}", i);
             let ts = if i == 7 { 5 } else { 100 + i as u64 };
-            t.record_conversation(&make_resume("claude", &sid, "/tmp/a"), None, ts);
+            t.record_conversation(&make_resume("claude", &sid, "/tmp/a"), None, ts, false);
         }
         assert_eq!(t.conversations.len(), MAX_CONVERSATIONS);
 
         let nueva = "550e8400-e29b-41d4-a716-44665544ffff";
-        t.record_conversation(&make_resume("claude", nueva, "/tmp/a"), None, 1);
+        t.record_conversation(&make_resume("claude", nueva, "/tmp/a"), None, 1, false);
 
         assert_eq!(t.conversations.len(), MAX_CONVERSATIONS);
         let eliminada = format!("550e8400-e29b-41d4-a716-44665544{:04x}", 7);
@@ -1275,10 +1394,10 @@ mod tests {
         let s3 = "550e8400-e29b-41d4-a716-446655440003";
         let s4 = "550e8400-e29b-41d4-a716-446655440004";
 
-        t.record_conversation(&make_resume("claude", s1, "/tmp/a"), None, 100);
-        t.record_conversation(&make_resume("claude", s2, "/tmp/a"), None, 200);
-        t.record_conversation(&make_resume("claude", s3, "/tmp/a"), None, 200);
-        t.record_conversation(&make_resume("claude", s4, "/tmp/a"), None, 50);
+        t.record_conversation(&make_resume("claude", s1, "/tmp/a"), None, 100, false);
+        t.record_conversation(&make_resume("claude", s2, "/tmp/a"), None, 200, false);
+        t.record_conversation(&make_resume("claude", s3, "/tmp/a"), None, 200, false);
+        t.record_conversation(&make_resume("claude", s4, "/tmp/a"), None, 50, false);
 
         let orden: Vec<&str> = t
             .recent_conversations()
@@ -1313,12 +1432,191 @@ mod tests {
             &make_resume("claude", s1, "/tmp/a"),
             Some("predeterminado".into()),
             100,
+            false,
         );
-        t.record_conversation(&make_resume("codex", s2, "/tmp/b"), None, 200);
+        t.record_conversation(&make_resume("codex", s2, "/tmp/b"), None, 200, false);
 
         let json = serde_json::to_string(&t).unwrap();
         assert!(json.contains(r#""conversations""#));
         assert!(json.contains(r#""profile":"predeterminado""#));
         assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+    }
+
+    fn propuesta(what: &str) -> Proposal {
+        Proposal::new(what, "", &[], 1).unwrap()
+    }
+
+    #[test]
+    fn tarea_y_conversacion_sin_los_campos_del_refinador_se_leen_y_no_los_escriben() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(
+            (&old.proposal, &old.original, old.refine_tab),
+            (&None, &None, None)
+        );
+        let json = serde_json::to_string(&old).unwrap();
+        for key in ["proposal", "original", "refine_tab"] {
+            assert!(!json.contains(key), "{key}");
+        }
+
+        let conv: Conversation =
+            serde_json::from_str(r#"{"agent":"claude","session":"s1","cwd":"/tmp/a"}"#).unwrap();
+        assert!(!conv.refine);
+        assert!(!serde_json::to_string(&conv).unwrap().contains("refine"));
+    }
+
+    #[test]
+    fn los_campos_del_refinador_van_y_vuelven_en_json() {
+        let mut t = make_task(8, TaskStatus::Pending, 1);
+        t.proposal = Some(Proposal::new("qué", "cómo", &["uno".into(), "dos".into()], 42).unwrap());
+        t.original = Some("lo que escribió la persona".into());
+        t.refine_tab = Some(TabId(9));
+        t.record_conversation(&make_resume("claude", "s1", "/tmp/a"), None, 5, true);
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""refine_tab":9"#));
+        assert!(json.contains(r#""refine":true"#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+
+        let minimal: Proposal = serde_json::from_str(r#"{"what":"solo qué"}"#).unwrap();
+        assert_eq!(
+            minimal,
+            Proposal {
+                what: "solo qué".into(),
+                how: String::new(),
+                criteria: Vec::new(),
+                created: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn el_texto_de_la_propuesta_en_los_cuatro_casos() {
+        let criteria = ["pasa los tests".to_string(), "sin warnings".to_string()];
+        let text = |how: &str, criteria: &[String]| {
+            Proposal::new("  Agregar X \n", how, criteria, 1)
+                .unwrap()
+                .text()
+        };
+        assert_eq!(text(" \n ", &[]), "Agregar X");
+        assert_eq!(
+            text("  en a.rs\n\ny b.rs\n", &[]),
+            "Agregar X\n\nCómo:\nen a.rs\n\ny b.rs"
+        );
+        assert_eq!(
+            text("", &criteria),
+            "Agregar X\n\nCriterios de aceptación:\n- [ ] pasa los tests\n- [ ] sin warnings"
+        );
+        assert_eq!(
+            text("en a.rs", &criteria),
+            "Agregar X\n\nCómo:\nen a.rs\n\nCriterios de aceptación:\n- [ ] pasa los tests\n- [ ] sin warnings"
+        );
+    }
+
+    #[test]
+    fn los_criterios_quedan_en_una_linea_y_sin_vacios() {
+        let criteria = [
+            String::new(),
+            " \n\t ".into(),
+            "  uno\ndos\r\ntres  ".into(),
+            "cuatro".into(),
+        ];
+        let proposal = Proposal::new("qué", "", &criteria, 7).unwrap();
+        assert_eq!(proposal.criteria, ["uno dos tres", "cuatro"]);
+        assert_eq!(proposal.created, 7);
+    }
+
+    #[test]
+    fn propuesta_vacia_o_demasiado_larga_es_un_error() {
+        assert_eq!(
+            Proposal::new(" \n ", "cómo", &["c".into()], 1),
+            Err("falta qué hacer")
+        );
+        let exacta = "á".repeat(MAX_DESCRIPTION_CHARS);
+        assert!(Proposal::new(&exacta, "", &[], 1).is_ok());
+        let error = Err("la propuesta es demasiado larga (máximo 20000 caracteres)");
+        assert_eq!(Proposal::new(&format!("{exacta}á"), "", &[], 1), error);
+        assert_eq!(Proposal::new(&exacta, "x", &[], 1), error);
+    }
+
+    #[test]
+    fn aceptar_dos_propuestas_conserva_el_texto_de_la_persona() {
+        let mut t = make_task(1, TaskStatus::Pending, 1);
+        t.description = "idea".into();
+        assert!(!t.accept_proposal());
+
+        t.proposal = Some(propuesta("primera"));
+        assert!(t.accept_proposal());
+        assert_eq!(t.description, "primera");
+        assert_eq!(t.original.as_deref(), Some("idea"));
+        assert_eq!(t.proposal, None);
+
+        t.proposal = Some(propuesta("segunda"));
+        assert!(t.accept_proposal());
+        assert_eq!(t.description, "segunda");
+        assert_eq!(t.original.as_deref(), Some("idea"));
+    }
+
+    #[test]
+    fn aceptar_sin_descripcion_o_con_la_misma_no_guarda_original() {
+        for description in ["", "igual"] {
+            let mut t = make_task(1, TaskStatus::Pending, 1);
+            t.description = description.into();
+            t.proposal = Some(propuesta("igual"));
+            assert!(t.accept_proposal());
+            assert_eq!(t.description, "igual");
+            assert_eq!(t.original, None);
+        }
+    }
+
+    #[test]
+    fn una_tarea_lanzada_no_acepta_la_propuesta_ni_vuelve_al_original() {
+        for status in [TaskStatus::Active, TaskStatus::WithPr, TaskStatus::Closed] {
+            let mut t = make_task(1, status, 1);
+            t.description = "actual".into();
+            t.original = Some("antes".into());
+            t.proposal = Some(propuesta("nueva"));
+            let before = t.clone();
+            assert!(!t.accept_proposal());
+            assert!(!t.restore_original());
+            assert_eq!(t, before);
+        }
+    }
+
+    #[test]
+    fn descartar_la_propuesta_no_cambia_la_descripcion() {
+        let mut t = make_task(1, TaskStatus::Pending, 1);
+        t.description = "idea".into();
+        assert!(!t.discard_proposal());
+        t.proposal = Some(propuesta("nueva"));
+        assert!(t.discard_proposal());
+        assert_eq!(t.proposal, None);
+        assert_eq!(t.description, "idea");
+        assert_eq!(t.original, None);
+    }
+
+    #[test]
+    fn restaurar_vuelve_al_original_una_vez() {
+        let mut t = make_task(1, TaskStatus::Pending, 1);
+        t.description = "idea".into();
+        assert!(!t.restore_original());
+        t.refine_description("refinada".into());
+        assert!(t.restore_original());
+        assert_eq!(t.description, "idea");
+        assert_eq!(t.original, None);
+        assert!(!t.restore_original());
+    }
+
+    #[test]
+    fn record_conversation_solo_puede_pasar_a_ser_de_refinador() {
+        let mut t = make_task(1, TaskStatus::Pending, 1);
+        let normal = make_resume("claude", "s1", "/tmp/a");
+        t.record_conversation(&normal, None, 1, false);
+        assert!(!t.conversations[0].refine);
+        t.record_conversation(&normal, None, 2, true);
+        assert!(t.conversations[0].refine);
+        t.record_conversation(&normal, None, 3, false);
+        assert!(t.conversations[0].refine);
+
+        t.record_conversation(&make_resume("claude", "s2", "/tmp/a"), None, 4, true);
+        assert!(t.conversations[1].refine);
     }
 }

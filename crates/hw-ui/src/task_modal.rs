@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hw_core::config::Config;
 use hw_core::{
-    DEFAULT_PROFILE, LaunchSpecs, MAX_DESCRIPTION_CHARS, Session, Task, TaskId, TaskKind,
+    DEFAULT_PROFILE, LaunchSpecs, MAX_DESCRIPTION_CHARS, Proposal, Session, Task, TaskId, TaskKind,
     TaskStatus, WorkspaceId,
 };
 use hw_render::FontStyle;
@@ -117,6 +117,7 @@ pub struct TaskModal {
     pub projects: Vec<ProjectOption>,
     pub capture: bool,
     pub edit: Option<TaskId>,
+    pub adjusting: Option<u64>,
     pub kind: Option<TaskKind>,
     pub allows_no_kind: bool,
     pub title: LineEdit,
@@ -146,6 +147,7 @@ impl TaskModal {
             projects: Vec::new(),
             capture: false,
             edit: None,
+            adjusting: None,
             kind: Some(TaskKind::Idea),
             allows_no_kind: false,
             title: LineEdit::new("", MAX_TASK_TITLE_CHARS),
@@ -171,8 +173,20 @@ impl TaskModal {
     ) -> Self {
         let mut title = LineEdit::new(&task.title, MAX_TASK_TITLE_CHARS);
         title.deselect();
-        let mut description = TextArea::new(&task.description, MAX_DESCRIPTION_CHARS);
+        let text = task
+            .proposal
+            .as_ref()
+            .map_or_else(|| task.description.clone(), Proposal::text);
+        let mut description = TextArea::new(&text, MAX_DESCRIPTION_CHARS);
         description.deselect();
+        let focus = if task.proposal.is_some() {
+            while description.cursor() > 0 {
+                description.apply(&AreaKey::Up, f32::INFINITY, |_| 0.0);
+            }
+            ModalFocus::Description
+        } else {
+            ModalFocus::Title
+        };
         let profile = task
             .profile
             .as_deref()
@@ -183,6 +197,7 @@ impl TaskModal {
             projects: Vec::new(),
             capture: false,
             edit: Some(task.id),
+            adjusting: task.proposal.as_ref().map(|p| p.created),
             kind: task.kind,
             allows_no_kind: task.kind.is_none(),
             title,
@@ -194,7 +209,7 @@ impl TaskModal {
             role_profile,
             initial_profile: profile,
             stored_profile: task.profile.clone(),
-            focus: ModalFocus::Title,
+            focus,
             description_width: DEFAULT_DESCRIPTION_WIDTH,
             description_scroll: 0,
         }
@@ -577,12 +592,20 @@ pub(crate) fn apply_edit(
     task: &mut Task,
     title: String,
     description: String,
+    adjusting: Option<u64>,
     use_worktree: bool,
     profile: Option<String>,
     kind: Option<TaskKind>,
 ) {
     task.title = title;
-    task.description = description;
+    if adjusting.is_some() {
+        task.refine_description(description);
+        if task.proposal.as_ref().map(|p| p.created) == adjusting {
+            task.discard_proposal();
+        }
+    } else {
+        task.description = description;
+    }
     task.use_worktree = use_worktree;
     task.profile = profile;
     task.kind = kind;
@@ -746,9 +769,17 @@ impl App {
                         self.toast("La tarea ya no está pendiente");
                         return;
                     }
-                    self.task_modal = None;
+                    let adjusting = self.task_modal.take().and_then(|m| m.adjusting);
                     if let Some(task) = self.session.task_mut(id) {
-                        apply_edit(task, title, description, use_worktree, profile, kind);
+                        apply_edit(
+                            task,
+                            title,
+                            description,
+                            adjusting,
+                            use_worktree,
+                            profile,
+                            kind,
+                        );
                     }
                     self.task_list.select(Some(id));
                     if self.in_task_list() {
@@ -1543,6 +1574,7 @@ task = "rapido"
             &mut task,
             "Nuevo".into(),
             "Desc nueva".into(),
+            None,
             false,
             Some("rapido".into()),
             Some(TaskKind::Fix),
@@ -1558,6 +1590,83 @@ task = "rapido"
         assert_eq!(task.link.as_deref(), Some("https://example.com/1"));
         assert!(task.by_agent);
         assert_eq!(task.status, TaskStatus::Pending);
+        assert_eq!(task.original, None);
+    }
+
+    fn propuesta(what: &str, created: u64) -> Option<Proposal> {
+        Some(Proposal::new(what, "en a.rs", &[], created).unwrap())
+    }
+
+    fn guardar(m: &mut TaskModal, task: &mut Task) {
+        let ModalOutcome::Submit {
+            title,
+            description,
+            use_worktree,
+            profile,
+            kind,
+            ..
+        } = m.try_submit()
+        else {
+            panic!("el modal debe guardar");
+        };
+        apply_edit(
+            task,
+            title,
+            description,
+            m.adjusting,
+            use_worktree,
+            profile,
+            kind,
+        );
+    }
+
+    #[test]
+    fn ajustar_la_propuesta_conserva_el_original_y_la_quita() {
+        let mut task = Task::new(TaskId(1), "t".into(), "lo de antes".into(), 1);
+        task.proposal = propuesta("Agregar X", 7);
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        assert_eq!(m.adjusting, Some(7));
+        assert_eq!(m.description.text(), "Agregar X\n\nCómo:\nen a.rs");
+        guardar(&mut m, &mut task);
+        assert_eq!(task.description, "Agregar X\n\nCómo:\nen a.rs");
+        assert_eq!(task.original.as_deref(), Some("lo de antes"));
+        assert_eq!(task.proposal, None);
+    }
+
+    #[test]
+    fn ajustar_empieza_al_inicio_de_la_descripcion_y_editar_en_el_titulo() {
+        let mut task = Task::new(TaskId(1), "t".into(), "uno\ndos".into(), 1);
+        let m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        assert_eq!(m.focus, ModalFocus::Title);
+        assert_eq!(m.description.cursor(), "uno\ndos".len());
+
+        task.proposal = propuesta("Agregar X", 7);
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        assert_eq!(m.focus, ModalFocus::Description);
+        assert_eq!(m.description.cursor(), 0);
+        assert!(!m.description.is_all_selected());
+        m.description.insert("Ya: ");
+        assert_eq!(m.description.text(), "Ya: Agregar X\n\nCómo:\nen a.rs");
+    }
+
+    #[test]
+    fn ajustar_no_quita_una_propuesta_mas_nueva_y_editar_no_la_toca() {
+        let mut task = Task::new(TaskId(1), "t".into(), "lo de antes".into(), 1);
+        task.proposal = propuesta("Agregar X", 7);
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        task.proposal = propuesta("Agregar Y", 8);
+        guardar(&mut m, &mut task);
+        assert_eq!(task.description, "Agregar X\n\nCómo:\nen a.rs");
+        assert_eq!(task.proposal, propuesta("Agregar Y", 8));
+
+        let mut task = Task::new(TaskId(2), "t".into(), "lo de antes".into(), 1);
+        let mut m = TaskModal::for_edit(&task, WorkspaceId(1), Vec::new(), 0);
+        assert_eq!(m.adjusting, None);
+        assert_eq!(m.description.text(), "lo de antes");
+        task.proposal = propuesta("Agregar X", 7);
+        guardar(&mut m, &mut task);
+        assert_eq!(task.proposal, propuesta("Agregar X", 7));
+        assert_eq!(task.original, None);
     }
 
     fn sample_projects(n: usize) -> Vec<ProjectOption> {

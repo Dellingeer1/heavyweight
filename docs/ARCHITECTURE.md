@@ -94,6 +94,11 @@ un tema:
   agente sin prompt en tareas lanzadas sin tabs (`open_task_agent`, comprobando
   `task_active_workdir` y `Task::workdir`), apoyados en comandos en segundo
   plano del reactor (ver **Lanzar una tarea**).
+- `refine` (`refine.rs`): el refinador de una tarea pendiente (`refine_task`,
+  `resume_refiner` y `refiner_to_resume`), la decisión sobre la propuesta
+  (`accept_proposal`, `request_discard_proposal`, `request_restore_original`) y el
+  comando de solo lectura (`build_refiner_command`, `protection`); ver **Refinar
+  una tarea**.
 - `task_close` (`task_close.rs`): creación asíncrona de PRs (`PrOps`,
   `create_pr`, `pr_command_done`), apertura del PR en el navegador
   (`open_task_pr`), confirmación del botón `Terminar` (`request_finish_task` con
@@ -432,6 +437,49 @@ trayendo la ventana al frente (`raise_window`).
   abre la tab principal con `add_task_tab` y `App::task_agent_command` sin
   prompt.
 
+### Refinar una tarea
+
+`App::refine_task` (`hw-ui/src/refine.rs`) abre el refinador de una tarea
+`Pending` sin worktree: `Session::add_refine_tab` crea una tab en la raíz del
+proyecto (`workspace.root`) y apunta `Task.refine_tab` a ella, y
+`Launches::set_first_command` guarda el comando. Si esa tab ya existe,
+`show_open_refiner` solo la enfoca. No crea worktree ni rama.
+
+- **Prompt e instrucciones**: `refine_prompt` (`hw-core/src/refine.rs`) arma
+  `Refina esta tarea:` con `git::task_prompt`. `REFINE_INSTRUCTIONS` va como
+  `instructions` del manifest y pide una sola entrega con `hw task propose`.
+- **Comando de solo lectura**: `build_refiner_command` toma el agente, el modelo
+  y el esfuerzo del perfil, pero no sus `args`. `protection` calcula `protected`
+  (`protected_paths`: la carpeta del proyecto y su directorio `.git` compartido,
+  también en worktrees y submódulos, con rutas canónicas) y `sockets`
+  (`socket_paths`: el socket de la app y su ruta real). `LaunchSpec::refine_command`
+  (`hw-core/src/launch.rs`) exige `[launch.refine]` (`can_refine`), expande
+  `{protected}` y `{sockets}` en `settings` (sin rutas protegidas no hay comando)
+  y arma `command` con el prefijo `command` si no hay `env` (así no entran alias
+  ni funciones del shell), `args` con `{settings}`, `allow` de `[launch.refine]`
+  solo si `allow_task_commands` y, al final, `model` y `effort`. No agrega los
+  argumentos extra del perfil. `resume_refine_command` arma lo mismo con `resume`.
+- **Entrega**: `hw task propose` (`crates/heavyweight/src/task_cli.rs`) envía
+  `Request::TaskPropose`. `App::task_propose` (`hw-ui/src/ipc.rs`) llama a
+  `proposal_for`, que exige que el pane sea del refinador (`refine_task_of_pane`),
+  que la tarea esté `Pending` y que no se esté lanzando. `Proposal::new`
+  (`hw-core/src/task.rs`) guarda `what`, `how`, `criteria` y `created`, y rechaza
+  más de `MAX_DESCRIPTION_CHARS` (20 000) en total. Una propuesta nueva reemplaza
+  a `Task.proposal`; la descripción no cambia.
+- **Decisión**: `Task::accept_proposal` pasa `Proposal::text()` a `description`
+  con `refine_description`, que guarda la anterior en `original` solo si aún no
+  hay uno. `apply_edit` (modal, con `adjusting`) hace lo mismo al ajustar y quita
+  la propuesta si es la que se abrió (mismo `created`). `discard_proposal` quita
+  `proposal` y `restore_original` devuelve `original` a `description`. Las dos
+  últimas se confirman en `hw-ui/src/refine.rs` con `CloseGuard`
+  (`PendingClose::DiscardProposal` y `RestoreOriginal`, de dos pulsaciones).
+  `launch_task` rechaza una tarea con `proposal`.
+- **Conversaciones y borrado**: `record_resume` marca `Conversation.refine` si el
+  pane es el refinador, con el perfil del refinador. `refiner_to_resume` reconoce
+  al pane restaurado como refinador (por su tab o por su conversación), y
+  `refiner_resume_command` lo arma en la raíz del proyecto. Al borrar la tarea,
+  `kill_task_panes` cierra también su tab de refinador.
+
 ### Crear el PR
 
 `App::create_pr` (persona) y `App::request_pr` (agente vía IPC `Request::TaskPr`,
@@ -595,7 +643,7 @@ carpeta del proyecto, compara contra `HEAD`.
   ocultando los ya enviados cuando la línea cambia). Borrar un pendiente con `d`
   o `⌫` pide confirmación en dos pulsaciones (`step_note_delete`).
 - **Envío al agente (`hw-ui/src/note_send.rs`)**: `agent_pane` busca el pane
-  del agente priorizando `main_tab`. `decide_send` decide entre `NoNotes`,
+  del agente priorizando `main_tab` y nunca usa `refine_tab`. `decide_send` decide entre `NoNotes`,
   `NoAgent` (no escribe nada en un shell), `Now(pane)` (`Idle` con
   `reported == true`), `Confirm(pane)` (`Idle` sin hooks: pide pulsar `s` otra
   vez vía `notes_confirm`) y `Wait` (`Working` o `Blocked`: encola la tarea en
@@ -832,6 +880,12 @@ un manifest pide reiniciar la app). De los incluidos, tienen `[launch]`
 demás abren un shell con `Agente no soportado: <valor>`), y un manifest propio
 con `[launch]` permite usar un agente no incluido.
 
+`[launch.refine]` (`RefineSpec`, dentro de `LaunchSpec::refine`) describe el modo
+de solo lectura del refinador: `args` (con `{settings}`), `settings` (JSON con
+`{protected}` y `{sockets}`) y `allow` (argumentos que autorizan
+`hw task propose`). `LaunchSpec::can_refine` decide qué agentes se ofrecen como refinador;
+hoy solo `claude.toml` lo trae. Se valida junto con `[launch]`.
+
 `Task.profile` guarda el perfil elegido al crear la tarea; `None` significa «el
 del rol en el momento de lanzar», y `missing_profile_notice` avisa si el elegido
 ya no existe. El agente, el modelo, el esfuerzo y los argumentos salen de ese perfil
@@ -915,6 +969,11 @@ ni comandos), el nombre del agente o la carpeta del pane.
     `App::request_pr` y devuelve `None` para responder de forma diferida por
     `Reactor::ipc_reply` al terminar el flujo (el CLI espera hasta 300 s en
     `task_pr`, frente a 5 s en `task_done`).
+  - `task_propose` (`Request::TaskPropose { pane, what, how, criteria }`, con
+    `how` y `criteria` opcionales): `App::ipc` lo responde en el acto con
+    `App::task_propose` (`hw-ui/src/ipc.rs`), que guarda `Task.proposal` solo si
+    el pane es el refinador de una tarea pendiente que no se está lanzando (ver
+    **Refinar una tarea**).
   - `task_new`, `task_list` y `task_show` (`hw-ui/src/task_ipc.rs`): `App::task_new`
     valida título (primera línea, ≤ `MAX_TASK_TITLE_CHARS` = 200), descripción
     (≤ `MAX_DESCRIPTION_CHARS` = 20 000), enlace opcional con `valid_link`
@@ -1002,9 +1061,12 @@ persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `#[serde(default, skip_serializing_if = "Vec::is_empty")]`), `ready` (`Option<u64>`),
 `summary` (`Option<String>`), `by_agent` (`bool`, con
 `#[serde(default, skip_serializing_if = "std::ops::Not::not")]`),
-`conversations` (abajo) y `link`
-(`Option<String>`, todos opcionales con `#[serde(default)]`, de modo que una
-versión anterior sigue leyendo `tasks.json`). Mientras `dashboard`,
+`conversations` (abajo), `link` (`Option<String>`), `proposal`
+(`Option<Proposal>`: `what`, `how`, `criteria` y `created`), `original`
+(`Option<String>`) y `refine_tab` (`Option<TabId>`, la tab del refinador; si ya no
+existe, `Session::sanitize` la quita). Todos son opcionales con
+`#[serde(default)]`, de modo que una versión anterior sigue leyendo
+`tasks.json`. Mientras `dashboard`,
 `review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve
 `None`, así que ningún pane se lanza ni recibe teclas. Al arrancar (`Session::attach_tasks`), cada
 entrada se asocia por `WorkspaceId` o,
@@ -1050,8 +1112,8 @@ comando de `LaunchSpec::resume_command` (en Claude Code, `claude --resume
 <uuid>`) en `first_command`.
 
 Las conversaciones de una tarea se guardan además en ella
-(`Task.conversations`: agente, sesión, carpeta, perfil, `started` y
-`last_used`), porque `resume` se pierde al cerrar el pane. `record_resume` llama
+(`Task.conversations`: agente, sesión, carpeta, perfil, `started`,
+`last_used` y `refine`, este último solo si es del refinador), porque `resume` se pierde al cerrar el pane. `record_resume` llama
 a `Task::record_conversation` cuando llega una sesión de un pane de la tarea, y
 `forget_resume` solo actualiza su fecha: nunca la quita. Una conversación se
 reconoce por agente y sesión, y hay un tope de 50 (`MAX_CONVERSATIONS`): al

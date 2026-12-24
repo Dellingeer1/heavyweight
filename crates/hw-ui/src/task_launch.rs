@@ -6,7 +6,7 @@ use std::time::Duration;
 use hw_core::config::Config;
 use hw_core::resume::ResumeInfo;
 use hw_core::{
-    LaunchArgs, LaunchSpec, LaunchSpecs, PaneId, Profile, TaskId, TaskKind, TaskStatus,
+    LaunchArgs, LaunchSpec, LaunchSpecs, PaneId, Profile, Task, TaskId, TaskKind, TaskStatus,
     WorkspaceId, WorkspaceView, git, paths,
 };
 use hw_term::CommandSpec;
@@ -324,6 +324,10 @@ pub(crate) fn should_open_task_view(
     })
 }
 
+pub(crate) fn has_agent_tabs(task: &Task) -> bool {
+    task.tabs.iter().any(|tab| Some(tab.id) != task.refine_tab)
+}
+
 struct TaskLaunchState {
     kind: LaunchKind,
     with_prompt: bool,
@@ -442,6 +446,10 @@ impl App {
             return false;
         };
         if task.status != TaskStatus::Pending || task.worktree.is_some() || self.is_launching(id) {
+            return false;
+        }
+        if task.proposal.is_some() {
+            self.toast("Revisa la propuesta antes de lanzar");
             return false;
         }
         if !task.use_worktree {
@@ -787,6 +795,13 @@ impl App {
         }
     }
 
+    pub(crate) fn can_open_task_view(&self, workspace: WorkspaceId, id: TaskId) -> bool {
+        let active = (!self.session.dashboard && self.session.review.is_none())
+            .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
+            .flatten();
+        should_open_task_view(active, workspace, id)
+    }
+
     fn finish_create_launch(
         &mut self,
         task_id: TaskId,
@@ -842,10 +857,7 @@ impl App {
         let content = self.content_rect(self.main_rect());
         self.ensure_spawned(pane, content);
 
-        let active = (!self.session.dashboard && self.session.review.is_none())
-            .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
-            .flatten();
-        if !by_agent && should_open_task_view(active, info.workspace_id, task_id) {
+        if !by_agent && self.can_open_task_view(info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
         } else if !noticed {
             self.toast(format!("Tarea lista: {}", info.title));
@@ -865,7 +877,7 @@ impl App {
             self.needs_redraw = true;
             return;
         };
-        let Some(has_tabs) = self.session.task(task_id).map(|t| !t.tabs.is_empty()) else {
+        let Some(has_tabs) = self.session.task(task_id).map(has_agent_tabs) else {
             self.task_list.clear_missing(task_id);
             self.needs_redraw = true;
             return;
@@ -899,10 +911,7 @@ impl App {
             false
         };
 
-        let active = (!self.session.dashboard && self.session.review.is_none())
-            .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
-            .flatten();
-        if should_open_task_view(active, info.workspace_id, task_id) {
+        if self.can_open_task_view(info.workspace_id, task_id) {
             self.session.set_view(WorkspaceView::Task(task_id));
         } else if !noticed {
             self.toast(format!("Worktree recreado: {}", info.title));
@@ -1624,6 +1633,7 @@ task = "rapido"
             warning: String::new(),
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
+            refine: None,
         }
     }
 
@@ -1789,5 +1799,17 @@ task = "rapido"
         assert_eq!(prepare_integration(&desconocida, &out_dir), None);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn la_tab_del_refinador_no_cuenta_como_agente_al_relanzar() {
+        let mut session = hw_core::Session::new();
+        session.add_workspace("/tmp/repo".into());
+        let id = session.add_task("t".into(), String::new(), 1).unwrap();
+        assert!(!has_agent_tabs(session.task(id).unwrap()));
+        session.add_refine_tab(id, "/tmp/repo".into()).unwrap();
+        assert!(!has_agent_tabs(session.task(id).unwrap()));
+        session.add_task_tab(id, "/tmp/wt".into()).unwrap();
+        assert!(has_agent_tabs(session.task(id).unwrap()));
     }
 }

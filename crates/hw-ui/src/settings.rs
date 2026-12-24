@@ -8,7 +8,7 @@ use std::path::Path;
 use hw_core::config::{self, Config, ConfigValue, NewTabCwd, OptionAsAlt};
 use hw_core::profile::profile_name_error;
 use hw_core::theme::{Color, Theme};
-use hw_core::{DEFAULT_PROFILE, LaunchSpecs, Profile, Rect, Session, paths};
+use hw_core::{DEFAULT_PROFILE, LaunchSpec, LaunchSpecs, Profile, Rect, Session, paths};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
@@ -67,6 +67,8 @@ pub(crate) struct SettingsView {
     pub profile_name: String,
     pub profile: Profile,
     pub efforts: Vec<String>,
+    pub refiner_profiles: Vec<String>,
+    refiner_profile: String,
     warning: String,
 }
 
@@ -86,6 +88,13 @@ impl SettingsView {
             .get(&profile.agent)
             .map(|spec| spec.efforts.clone())
             .unwrap_or_default();
+        let can_refine = |agent: &str| specs.get(agent).is_some_and(LaunchSpec::can_refine);
+        let refiner_profiles = config
+            .profile_names()
+            .into_iter()
+            .filter(|name| config.profile(name).is_some_and(|p| can_refine(&p.agent)))
+            .collect();
+        let refiner_profile = config.refiner_profile_name(can_refine).unwrap_or_default();
         let warning = hw_core::agent_warning(specs, &profile.agent)
             .unwrap_or_default()
             .to_string();
@@ -94,6 +103,8 @@ impl SettingsView {
             profile_name,
             profile,
             efforts,
+            refiner_profiles,
+            refiner_profile,
             warning,
         }
     }
@@ -132,6 +143,7 @@ pub(crate) struct TextSpec {
 pub(crate) enum ChoiceOptions {
     Fixed(&'static [(&'static str, &'static str)]),
     Profiles,
+    RefinerProfiles,
     Agents,
     Efforts,
     Fonts,
@@ -240,7 +252,7 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 34] = [
+pub(crate) const SETTINGS: [Setting; 35] = [
     Setting {
         section: Section::Agents,
         table: Some("roles"),
@@ -250,6 +262,17 @@ pub(crate) const SETTINGS: [Setting; 34] = [
         control: Control::Choice(ChoiceSpec {
             get: |c| c.task_profile_name(None),
             options: ChoiceOptions::Profiles,
+        }),
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some("roles"),
+        key: "refiner",
+        label: "Perfil del refinador",
+        help: "Con cuál se refina una tarea pendiente; solo lee el proyecto",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| c.refiner_profile.clone(),
+            options: ChoiceOptions::RefinerProfiles,
         }),
     },
     Setting {
@@ -756,7 +779,7 @@ pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str) -> String {
             .find_map(|&(v, label)| (v == value).then_some(label))
             .unwrap_or(value)
             .to_string(),
-        ChoiceOptions::Profiles => profile_label(value),
+        ChoiceOptions::Profiles | ChoiceOptions::RefinerProfiles => profile_label(value),
         ChoiceOptions::Agents => hw_core::agent::display_name(value),
         ChoiceOptions::Efforts => effort_label(value),
         ChoiceOptions::Fonts => value.to_string(),
@@ -764,7 +787,11 @@ pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str) -> String {
 }
 
 fn profile_choice_options(view: &SettingsView) -> Vec<(String, String)> {
-    view.profile_names()
+    labeled_profiles(view.profile_names())
+}
+
+fn labeled_profiles(names: Vec<String>) -> Vec<(String, String)> {
+    names
         .into_iter()
         .map(|name| {
             let label = profile_label(&name);
@@ -886,9 +913,19 @@ fn step_choice(options: &[(String, String)], current: &str, delta: i8) -> Option
     Some(options[next].0.clone())
 }
 
+fn value_to_save(setting: &Setting, value: Option<ConfigValue>) -> Option<ConfigValue> {
+    value.filter(|value| {
+        let default_task_profile = setting.table == Some("roles")
+            && setting.key == "task"
+            && matches!(value, ConfigValue::Text(name) if name == DEFAULT_PROFILE);
+        !default_task_profile
+    })
+}
+
 fn setting_visible(setting: &Setting, view: &SettingsView) -> bool {
     match (setting.table, setting.key) {
         (Some("roles"), "task") => view.profile_names().len() > 1,
+        (Some("roles"), "refiner") => view.refiner_profiles.len() > 1,
         (Some(PROFILE_TABLE), "name" | "delete") => view.profile_name != DEFAULT_PROFILE,
         (Some(PROFILE_TABLE), "effort") => {
             !view.efforts.is_empty() || !view.profile.effort.is_empty()
@@ -1434,16 +1471,7 @@ impl App {
             };
             self.save_profile_setting(setting.key, &text)
         } else {
-            let value = match value {
-                Some(ConfigValue::Text(s))
-                    if setting.table == Some("roles")
-                        && setting.key == "task"
-                        && s == DEFAULT_PROFILE =>
-                {
-                    None
-                }
-                other => other,
-            };
+            let value = value_to_save(setting, value);
             self.update_config_file(|texto| match value.as_ref() {
                 Some(v) => config::set_value_in(texto, setting.table, setting.key, v),
                 None => config::remove_key_in(texto, setting.table, setting.key),
@@ -1559,6 +1587,7 @@ impl App {
                 .map(|&(v, label)| (v.to_string(), label.to_string()))
                 .collect(),
             ChoiceOptions::Profiles => profile_choice_options(&view),
+            ChoiceOptions::RefinerProfiles => labeled_profiles(view.refiner_profiles.clone()),
             ChoiceOptions::Agents => {
                 agent_choice_options(self.launch_specs.keys().map(String::as_str))
             }
@@ -3249,6 +3278,7 @@ mod tests {
             keys,
             vec![
                 "task",
+                "refiner",
                 "edit",
                 "name",
                 "agent",
@@ -3404,6 +3434,7 @@ mod tests {
             keys_dos_pred,
             vec![
                 "task",
+                "refiner",
                 "edit",
                 "agent",
                 "model",
@@ -3424,6 +3455,7 @@ mod tests {
             keys_dos_otro,
             vec![
                 "task",
+                "refiner",
                 "edit",
                 "name",
                 "agent",
@@ -3532,6 +3564,7 @@ mod tests {
             profile: Some(profile.into()),
             started: 1,
             last_used: 1,
+            refine: false,
         };
 
         let mut session = Session::new();
@@ -3625,5 +3658,59 @@ mod tests {
             step_choice(&step_opts, "rapido", -1),
             Some(DEFAULT_PROFILE.to_string())
         );
+    }
+
+    fn refiner_setting() -> &'static Setting {
+        SETTINGS
+            .iter()
+            .find(|s| s.table == Some("roles") && s.key == "refiner")
+            .unwrap()
+    }
+
+    #[test]
+    fn el_perfil_del_refinador_solo_ofrece_los_que_pueden_refinar() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let view = |text: &str| SettingsView::new(Config::parse(text).unwrap(), &specs, None);
+        let setting = refiner_setting();
+        let Control::Choice(spec) = setting.control else {
+            panic!("el refinador se elige de una lista");
+        };
+
+        let uno = view("[profiles.codex]\nagent = \"codex\"\n");
+        assert_eq!(uno.refiner_profiles, [DEFAULT_PROFILE]);
+        assert!(!setting_visible(setting, &uno));
+
+        let dos = view(
+            "[profiles.rapido]\nagent = \"claude\"\n\n[profiles.codex]\nagent = \"codex\"\n\n[roles]\ntask = \"codex\"\nrefiner = \"rapido\"\n",
+        );
+        assert_eq!(dos.refiner_profiles, [DEFAULT_PROFILE, "rapido"]);
+        assert!(setting_visible(setting, &dos));
+        assert_eq!((spec.get)(&dos), "rapido");
+        assert_eq!(
+            labeled_profiles(dos.refiner_profiles.clone()),
+            [
+                (DEFAULT_PROFILE.to_string(), "Predeterminado".to_string()),
+                ("rapido".to_string(), "rapido".to_string()),
+            ]
+        );
+        assert_eq!(choice_label(&spec, DEFAULT_PROFILE), "Predeterminado");
+
+        let ninguno = view("[tasks]\nagent = \"codex\"\n");
+        assert!(ninguno.refiner_profiles.is_empty());
+        assert!(!setting_visible(setting, &ninguno));
+    }
+
+    #[test]
+    fn el_predeterminado_se_guarda_en_refiner_y_se_borra_en_task() {
+        let task = SETTINGS
+            .iter()
+            .find(|s| s.table == Some("roles") && s.key == "task")
+            .unwrap();
+        let text = |name: &str| Some(ConfigValue::Text(name.to_string()));
+        assert_eq!(value_to_save(task, text(DEFAULT_PROFILE)), None);
+        assert_eq!(value_to_save(task, text("rapido")), text("rapido"));
+        for name in [DEFAULT_PROFILE, "rapido"] {
+            assert_eq!(value_to_save(refiner_setting(), text(name)), text(name));
+        }
     }
 }

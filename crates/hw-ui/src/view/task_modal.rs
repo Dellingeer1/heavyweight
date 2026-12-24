@@ -51,6 +51,7 @@ const BACKDROP_BG: Color = Color::hex(0x000000);
 
 const MODAL_TITLE: &str = "Nueva tarea";
 const EDIT_MODAL_TITLE: &str = "Editar tarea";
+const ADJUST_MODAL_TITLE: &str = "Ajustar la propuesta";
 const TITLE_LABEL: &str = "Título";
 const TITLE_PLACEHOLDER: &str = "Título de la tarea";
 const DESC_LABEL: &str = "Descripción";
@@ -576,7 +577,9 @@ impl App {
             value: kind_label(modal.kind).to_string(),
             hit: Hit::TaskModalKind,
         };
-        let modal_title = if modal.edit.is_some() {
+        let modal_title = if modal.adjusting.is_some() {
+            ADJUST_MODAL_TITLE
+        } else if modal.edit.is_some() {
             EDIT_MODAL_TITLE
         } else {
             MODAL_TITLE

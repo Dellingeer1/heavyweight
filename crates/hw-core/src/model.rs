@@ -605,14 +605,14 @@ impl Session {
             return false;
         };
         let ws = &mut self.workspaces[loc.workspace];
-        let (tabs, active_tab, main_tab) = match loc.ctx {
+        let (tabs, active_tab, task_tabs) = match loc.ctx {
             PaneCtx::Principal => (&mut ws.tabs, &mut ws.active_tab, None),
             PaneCtx::Task(ki) => {
                 let task = &mut ws.tasks[ki];
                 (
                     &mut task.tabs,
                     &mut task.active_tab,
-                    Some(&mut task.main_tab),
+                    Some([&mut task.main_tab, &mut task.refine_tab]),
                 )
             }
         };
@@ -634,10 +634,10 @@ impl Session {
                 } else if *active_tab > loc.tab {
                     *active_tab -= 1;
                 }
-                if let Some(main) = main_tab
-                    && *main == Some(removed_id)
-                {
-                    *main = None;
+                for task_tab in task_tabs.into_iter().flatten() {
+                    if *task_tab == Some(removed_id) {
+                        *task_tab = None;
+                    }
                 }
             }
         }
@@ -664,6 +664,23 @@ impl Session {
     }
 
     pub fn add_task_tab(&mut self, task: TaskId, cwd: PathBuf) -> Option<PaneId> {
+        let (t, tab_id, pane) = self.push_task_tab(task, cwd)?;
+        let has_valid_main = t
+            .main_tab
+            .is_some_and(|main| t.tabs.iter().any(|existing| existing.id == main));
+        if !has_valid_main {
+            t.main_tab = Some(tab_id);
+        }
+        Some(pane)
+    }
+
+    pub fn add_refine_tab(&mut self, task: TaskId, cwd: PathBuf) -> Option<PaneId> {
+        let (t, tab_id, pane) = self.push_task_tab(task, cwd)?;
+        t.refine_tab = Some(tab_id);
+        Some(pane)
+    }
+
+    fn push_task_tab(&mut self, task: TaskId, cwd: PathBuf) -> Option<(&mut Task, TabId, PaneId)> {
         let target = self
             .workspaces
             .iter()
@@ -674,15 +691,21 @@ impl Session {
         let ws = &mut self.workspaces[target.0];
         ws.task_card = false;
         let t = &mut ws.tasks[target.1];
-        let has_valid_main = t
-            .main_tab
-            .is_some_and(|main| t.tabs.iter().any(|existing| existing.id == main));
         t.tabs.push(tab);
         t.active_tab = t.tabs.len() - 1;
-        if !has_valid_main {
-            t.main_tab = Some(tab_id);
-        }
-        Some(pane)
+        Some((t, tab_id, pane))
+    }
+
+    pub fn refine_task_of_pane(&self, pane: PaneId) -> Option<TaskId> {
+        self.workspaces
+            .iter()
+            .flat_map(|w| &w.tasks)
+            .find(|task| {
+                task.tabs
+                    .iter()
+                    .any(|tab| Some(tab.id) == task.refine_tab && tab.tree.contains(pane))
+            })
+            .map(|task| task.id)
     }
 
     pub fn remove_task(&mut self, id: TaskId) -> Option<Task> {
@@ -828,6 +851,12 @@ impl Session {
         self.dashboard = false;
         self.review = None;
         self.clear_task_cards();
+        if self
+            .task(id)
+            .is_some_and(|t| t.status == TaskStatus::Pending && t.proposal.is_some())
+        {
+            self.workspaces[wi].open_task_card();
+        }
         true
     }
 
@@ -1057,10 +1086,12 @@ impl Session {
                         t.focused = t.tree.first_leaf();
                     }
                 }
-                if let Some(mid) = task.main_tab
-                    && !task.tabs.iter().any(|t| t.id == mid)
-                {
-                    task.main_tab = None;
+                for task_tab in [&mut task.main_tab, &mut task.refine_tab] {
+                    if let Some(id) = *task_tab
+                        && !task.tabs.iter().any(|t| t.id == id)
+                    {
+                        *task_tab = None;
+                    }
                 }
             }
             if let WorkspaceView::Task(id) = w.view
@@ -2885,5 +2916,104 @@ mod tests {
 
         let loaded: Workspace = serde_json::from_str(&json).unwrap();
         assert!(!loaded.task_card);
+    }
+
+    #[test]
+    fn la_tab_del_refinador_no_es_la_principal_y_se_limpia_al_cerrarla() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/repo".into());
+        let tid = s.add_task("t".into(), String::new(), 1).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+        s.workspaces[0].task_card = true;
+        assert_eq!(s.add_refine_tab(TaskId(9999), "/tmp/repo".into()), None);
+
+        let refiner = s.add_refine_tab(tid, "/tmp/repo".into()).unwrap();
+        assert!(!s.workspaces[0].task_card);
+        let task = s.task(tid).unwrap();
+        let refine_tab = task.tabs[0].id;
+        assert_eq!(task.active_tab, 0);
+        assert_eq!(task.main_tab, None);
+        assert_eq!(task.refine_tab, Some(refine_tab));
+        assert_eq!(
+            s.pane_meta(refiner).unwrap().cwd,
+            PathBuf::from("/tmp/repo")
+        );
+
+        let agent = s.add_task_tab(tid, "/tmp/wt".into()).unwrap();
+        let task = s.task(tid).unwrap();
+        assert_eq!(task.active_tab, 1);
+        assert_eq!(task.main_tab, Some(task.tabs[1].id));
+        assert_eq!(task.refine_tab, Some(refine_tab));
+
+        assert_eq!(s.refine_task_of_pane(refiner), Some(tid));
+        assert_eq!(s.refine_task_of_pane(agent), None);
+        assert_eq!(s.refine_task_of_pane(PaneId(9999)), None);
+
+        assert!(s.remove_pane(refiner));
+        let task = s.task(tid).unwrap();
+        assert_eq!(task.refine_tab, None);
+        assert_eq!(task.main_tab, Some(task.tabs[0].id));
+        assert_eq!(s.refine_task_of_pane(refiner), None);
+    }
+
+    #[test]
+    fn abrir_una_pendiente_con_propuesta_y_tabs_muestra_primero_su_ficha() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/repo".into());
+        let tid = s.add_task("t".into(), String::new(), 1).unwrap();
+        let proposal = crate::task::Proposal::new("qué", "", &[], 1).unwrap();
+        let card = |s: &mut Session| {
+            s.set_view(WorkspaceView::List);
+            assert!(s.open_task_view(tid));
+            assert_eq!(s.workspaces[0].view, WorkspaceView::Task(tid));
+            s.workspaces[0].showing_task_card()
+        };
+
+        assert_eq!(card(&mut s), None);
+        s.task_mut(tid).unwrap().proposal = Some(proposal.clone());
+        assert_eq!(card(&mut s), None);
+
+        s.add_refine_tab(tid, "/tmp/repo".into()).unwrap();
+        assert_eq!(card(&mut s), Some(tid));
+        s.task_mut(tid).unwrap().proposal = None;
+        assert_eq!(card(&mut s), None);
+
+        let task = s.task_mut(tid).unwrap();
+        task.proposal = Some(proposal);
+        task.status = TaskStatus::Active;
+        assert_eq!(card(&mut s), None);
+    }
+
+    #[test]
+    fn dividir_la_tab_del_refinador_la_conserva_hasta_cerrar_el_ultimo_pane() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/repo".into());
+        let tid = s.add_task("t".into(), String::new(), 1).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+        let first = s.add_refine_tab(tid, "/tmp/repo".into()).unwrap();
+        let second = s
+            .split_focused(SplitDir::Horizontal, "/tmp/repo".into())
+            .unwrap();
+        assert_eq!(s.refine_task_of_pane(second), Some(tid));
+
+        assert!(s.remove_pane(first));
+        assert_eq!(s.refine_task_of_pane(second), Some(tid));
+        assert!(s.remove_pane(second));
+        assert_eq!(s.task(tid).unwrap().refine_tab, None);
+    }
+
+    #[test]
+    fn sanitize_quita_una_tab_de_refinador_inexistente_y_conserva_la_valida() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/repo".into());
+        let tid = s.add_task("t".into(), String::new(), 1).unwrap();
+        s.add_refine_tab(tid, "/tmp/repo".into()).unwrap();
+        let refine_tab = s.task(tid).unwrap().refine_tab;
+        s.sanitize();
+        assert_eq!(s.task(tid).unwrap().refine_tab, refine_tab);
+
+        s.task_mut(tid).unwrap().refine_tab = Some(TabId(9999));
+        s.sanitize();
+        assert_eq!(s.task(tid).unwrap().refine_tab, None);
     }
 }

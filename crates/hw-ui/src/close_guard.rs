@@ -15,6 +15,8 @@ pub(crate) enum PendingClose {
     Project(WorkspaceId),
     Task(TaskId),
     Merge(TaskId),
+    DiscardProposal(TaskId),
+    RestoreOriginal(TaskId),
 }
 
 #[derive(Debug, PartialEq)]
@@ -136,6 +138,28 @@ mod tests {
 
         g.check(PANE, 1, "x", t0);
         assert_eq!(g.task_deadline(), None);
+    }
+
+    #[test]
+    fn cada_accion_de_una_tarea_se_confirma_por_separado() {
+        let id = TaskId(3);
+        let actions = [
+            PendingClose::DiscardProposal(id),
+            PendingClose::RestoreOriginal(id),
+            PendingClose::Task(id),
+            PendingClose::Merge(id),
+            PendingClose::DiscardProposal(TaskId(4)),
+        ];
+        let t0 = Instant::now();
+        for armed in actions {
+            for other in actions.into_iter().filter(|a| *a != armed) {
+                let mut g = CloseGuard::default();
+                assert!(!g.confirm(armed, t0));
+                assert!(!g.confirm(other, t0));
+                assert!(!g.confirm(armed, t0));
+                assert!(g.confirm(armed, t0));
+            }
+        }
     }
 
     #[test]

@@ -438,7 +438,7 @@ impl App {
             || self.merge_ops.is_merging(id)
     }
 
-    fn task_project_root(&self, id: TaskId) -> Option<PathBuf> {
+    pub(crate) fn task_project_root(&self, id: TaskId) -> Option<PathBuf> {
         self.session
             .workspaces
             .iter()
@@ -453,7 +453,7 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn kill_task_panes(&mut self, id: TaskId) -> bool {
+    pub(crate) fn kill_task_panes(&mut self, id: TaskId) -> bool {
         let panes = self.task_panes(id);
         for &pane in &panes {
             self.kill_pane(pane);
@@ -687,6 +687,7 @@ impl App {
             task.tabs.clear();
             task.active_tab = 0;
             task.main_tab = None;
+            task.refine_tab = None;
         }
         self.places.forget_task(id);
         self.pr_states.forget(id);
