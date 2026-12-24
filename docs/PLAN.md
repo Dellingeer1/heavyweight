@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.5** (Backlog).
+Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.6** (Backlog).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -224,7 +224,7 @@ seguir.
 - [x] **E5.2** Captura rápida: `⌘⇧N` abre el modal desde cualquier lugar de la app, con el proyecto elegible; se escribe el título, `↩`, y se sigue donde se estaba
 - [x] **E5.3** Tipo de tarea: idea, feature o fix. Se ve en la fila, filtra las pendientes, nombra la rama y le indica al agente el tipo de commit. Lo capturado empieza como idea
 - [x] **E5.4** Orden manual: `⌥↑` y `⌥↓` mueven las pendientes, que van en una sección aparte de las que están en curso. Las nuevas entran al final; las que están en curso siguen ordenadas por urgencia
-- [ ] **E5.5** Prueba del refinador: comprobar con agentes reales, en un proyecto temporal, que pueden leer el proyecto, preguntar y entregar el resultado sin modificar nada
+- [x] **E5.5** Prueba del refinador: comprobar con agentes reales, en un proyecto temporal, que pueden leer el proyecto, preguntar y entregar el resultado sin modificar nada
 - [ ] **E5.6** Refinar: desde una pendiente, un agente trabaja en una tab de la tarea, en la carpeta del proyecto y sin worktree, y entrega qué hacer, cómo y los criterios de aceptación. Su perfil se elige en `⌘,` como rol «refinador»
 - [ ] **E5.7** Bloque de pruebas nuevo (R) en `docs/TEST_PLAN.md`, bloques de regresión que correspondan e instalación
 
@@ -768,6 +768,26 @@ después en su tema:
 - **Conversación nueva al lanzar:** la del refinador queda guardada en la tarea
   para retomarla, y el agente de la tarea empieza una nueva con la descripción
   aceptada.
+- **Refinador: solo Claude Code, por ahora.** Resultado de la prueba del
+  2026-12-23, en un proyecto temporal:
+  - *Claude Code 2.1.357:* apto. Con el modo plan, sus herramientas de edición
+    desactivadas, ningún servidor MCP y su sandbox del sistema (la carpeta del
+    proyecto y su `.git` en solo lectura), lee, pregunta y entrega su propuesta
+    sin pedir permiso. Forzado, no pudo escribir archivos ni crear ramas o tags.
+    Funciona también si el proyecto es un worktree de Git. El modo plan solo no
+    basta. Deja una carpeta vacía `.claude/.cc-writes` que Git no ve.
+  - *Antigravity CLI 1.6.3:* no apto. Su sandbox deja escribir en la carpeta del
+    proyecto; `--mode plan` solo hace que el modelo no lo intente.
+  - *Codex y OpenCode:* sin comprobar, porque la sesión instalada había vencido.
+    *Pi:* sin comprobar, no tiene una sesión configurada.
+
+  Otro agente se agrega cuando pase la misma prueba; basta con describir su
+  modo de solo lectura en su manifest.
+  *Por qué:* el refinador trabaja en la carpeta real del proyecto, sin worktree,
+  así que la barrera confiable es el sistema, no lo que obedezca el modelo.
+- **El refinador usa el agente, el modelo y el esfuerzo de su perfil, pero no
+  sus argumentos extra.**
+  *Por qué:* podrían quitarle el modo de solo lectura.
 - **Todo en un solo PR,** con un commit por pieza.
 - **Fuera de E5:** planes para ideas grandes y convertir una idea en plan (E9),
   prioridades, etiquetas, fechas, kanban, sincronizar con GitHub Issues y un
@@ -792,6 +812,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
 - Mostrar el título de cada conversación en la ficha de la tarea: hoy se distinguen por agente, perfil y antigüedad (E4.7).
 - Uso de tokens o costo por tarea, si los agentes lo exponen (capa 8).
 - Modelos locales como agente de una tarea (vía OpenCode o Pi).
+- Ofrecer más agentes como refinador envolviéndolos con el sandbox de macOS (`sandbox-exec`), sin depender del modo de solo lectura de cada uno (E5.5).
 - Varias ventanas.
 
 ## 8. Bitácora
