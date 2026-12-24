@@ -542,6 +542,14 @@ impl App {
                             self.needs_redraw = true;
                         }
                     }
+                    Some(Hit::TaskModalProject(delta)) => {
+                        if let Some(m) = &mut self.task_modal
+                            && m.step_project(delta as isize)
+                        {
+                            self.preedit = None;
+                            self.needs_redraw = true;
+                        }
+                    }
                     Some(Hit::TaskModalProfile(delta)) => {
                         if let Some(m) = &mut self.task_modal
                             && m.step_profile(delta as isize)
@@ -864,6 +872,7 @@ impl App {
                 | Hit::TaskModalCard
                 | Hit::TaskModalField(_)
                 | Hit::TaskModalToggle(_)
+                | Hit::TaskModalProject(_)
                 | Hit::TaskModalProfile(_)
                 | Hit::TaskModalCreate
                 | Hit::TaskModalCancel

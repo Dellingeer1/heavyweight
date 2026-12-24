@@ -87,6 +87,7 @@ pub enum Hit {
     TaskModalCard,
     TaskModalField(ModalFocus),
     TaskModalToggle(ModalFocus),
+    TaskModalProject(i8),
     TaskModalProfile(i8),
     TaskModalCreate,
     TaskModalCancel,
@@ -167,6 +168,7 @@ impl Hit {
             | Hit::SettingsOpenConfig
             | Hit::TaskModalField(_)
             | Hit::TaskModalToggle(_)
+            | Hit::TaskModalProject(_)
             | Hit::TaskModalProfile(_)
             | Hit::TaskModalCreate
             | Hit::TaskModalCancel => 12,
@@ -1094,6 +1096,7 @@ mod tests {
             hb(0.0, 0.0, 200.0, 140.0, Hit::Pane(PaneId(1))),
             hb(0.0, 0.0, 200.0, 140.0, Hit::TaskModalBackdrop),
             hb(20.0, 10.0, 160.0, 120.0, Hit::TaskModalCard),
+            hb(30.0, 18.0, 80.0, 10.0, Hit::TaskModalProject(1)),
             hb(
                 30.0,
                 30.0,
@@ -1120,6 +1123,7 @@ mod tests {
         ];
         assert_eq!(hit_test(&hits, 5.0, 5.0), Some(Hit::TaskModalBackdrop));
         assert_eq!(hit_test(&hits, 25.0, 15.0), Some(Hit::TaskModalCard));
+        assert_eq!(hit_test(&hits, 50.0, 22.0), Some(Hit::TaskModalProject(1)));
         assert_eq!(
             hit_test(&hits, 50.0, 40.0),
             Some(Hit::TaskModalField(ModalFocus::Title))
@@ -1139,6 +1143,7 @@ mod tests {
         assert!(!Hit::TaskModalField(ModalFocus::Title).is_button());
         assert!(!Hit::TaskModalField(ModalFocus::Description).is_button());
         assert!(Hit::TaskModalToggle(ModalFocus::Launch).is_button());
+        assert!(Hit::TaskModalProject(1).is_button());
         assert!(Hit::TaskModalCancel.is_button());
         assert!(Hit::TaskModalCreate.is_button());
     }

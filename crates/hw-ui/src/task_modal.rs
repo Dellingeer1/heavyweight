@@ -28,13 +28,19 @@ pub(crate) const TASK_MODAL_KEYS: &[(&str, &str)] = &[
     ("⇧↩", "Salto de línea en la descripción"),
     ("⌘↩", "Crear o guardar la tarea desde cualquier campo"),
     ("↩  Espacio", "Alternar el interruptor con foco"),
-    ("←  →", "Cambiar el perfil con foco"),
+    ("←  →", "Cambiar el proyecto o el perfil con foco"),
     (
         "↩  Espacio",
         "Activar Crear o Cancelar (con foco en el botón)",
     ),
     ("Esc", "Cancelar"),
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectOption {
+    pub id: WorkspaceId,
+    pub name: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileOption {
@@ -45,6 +51,7 @@ pub struct ProfileOption {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalFocus {
+    Project,
     Title,
     Description,
     Worktree,
@@ -57,19 +64,21 @@ pub enum ModalFocus {
 impl ModalFocus {
     pub fn next(self) -> Self {
         match self {
+            Self::Project => Self::Title,
             Self::Title => Self::Description,
             Self::Description => Self::Worktree,
             Self::Worktree => Self::Profile,
             Self::Profile => Self::Launch,
             Self::Launch => Self::Create,
             Self::Create => Self::Cancel,
-            Self::Cancel => Self::Title,
+            Self::Cancel => Self::Project,
         }
     }
 
     pub fn prev(self) -> Self {
         match self {
-            Self::Title => Self::Cancel,
+            Self::Project => Self::Cancel,
+            Self::Title => Self::Project,
             Self::Description => Self::Title,
             Self::Worktree => Self::Description,
             Self::Profile => Self::Worktree,
@@ -100,6 +109,9 @@ pub enum ModalOutcome {
 #[derive(Debug, Clone)]
 pub struct TaskModal {
     pub workspace: Option<WorkspaceId>,
+    pub projects: Vec<ProjectOption>,
+    #[allow(dead_code)]
+    pub capture: bool,
     pub edit: Option<TaskId>,
     pub title: LineEdit,
     pub description: TextArea,
@@ -125,6 +137,8 @@ impl TaskModal {
     pub fn new() -> Self {
         Self {
             workspace: None,
+            projects: Vec::new(),
+            capture: false,
             edit: None,
             title: LineEdit::new("", MAX_TASK_TITLE_CHARS),
             description: TextArea::new("", MAX_DESCRIPTION_CHARS),
@@ -158,6 +172,8 @@ impl TaskModal {
             .unwrap_or(role_profile);
         Self {
             workspace: Some(workspace),
+            projects: Vec::new(),
+            capture: false,
             edit: Some(task.id),
             title,
             description,
@@ -178,6 +194,10 @@ impl TaskModal {
         matches!(self.focus, ModalFocus::Title | ModalFocus::Description)
     }
 
+    pub fn shows_projects(&self) -> bool {
+        self.edit.is_none() && self.projects.len() >= 2
+    }
+
     pub fn shows_profile(&self) -> bool {
         self.profiles.len() >= 2
     }
@@ -188,10 +208,27 @@ impl TaskModal {
         } else {
             self.focus.next()
         };
-        if next == ModalFocus::Profile && !self.shows_profile() {
+        while (next == ModalFocus::Project && !self.shows_projects())
+            || (next == ModalFocus::Profile && !self.shows_profile())
+        {
             next = if back { next.prev() } else { next.next() };
         }
         self.focus = next;
+    }
+
+    pub fn step_project(&mut self, delta: isize) -> bool {
+        if !self.shows_projects() || delta == 0 {
+            return false;
+        }
+        let len = self.projects.len() as isize;
+        let cur = self
+            .workspace
+            .and_then(|id| self.projects.iter().position(|p| p.id == id))
+            .unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(len) as usize;
+        self.workspace = Some(self.projects[next].id);
+        self.focus = ModalFocus::Project;
+        true
     }
 
     pub fn step_profile(&mut self, delta: isize) -> bool {
@@ -209,7 +246,8 @@ impl TaskModal {
         match self.focus {
             ModalFocus::Title => self.title.insert(text),
             ModalFocus::Description => self.description.insert(text),
-            ModalFocus::Worktree
+            ModalFocus::Project
+            | ModalFocus::Worktree
             | ModalFocus::Profile
             | ModalFocus::Launch
             | ModalFocus::Create
@@ -233,7 +271,8 @@ impl TaskModal {
                 self.description.select_all();
                 true
             }
-            ModalFocus::Worktree
+            ModalFocus::Project
+            | ModalFocus::Worktree
             | ModalFocus::Profile
             | ModalFocus::Launch
             | ModalFocus::Create
@@ -248,7 +287,8 @@ impl TaskModal {
             ModalFocus::Description => (self.description.is_all_selected()
                 && !self.description.text().is_empty())
             .then_some(self.description.text()),
-            ModalFocus::Worktree
+            ModalFocus::Project
+            | ModalFocus::Worktree
             | ModalFocus::Profile
             | ModalFocus::Launch
             | ModalFocus::Create
@@ -322,6 +362,20 @@ impl TaskModal {
         });
 
         match self.focus {
+            ModalFocus::Project => {
+                let delta = if is_right || is_space || is_plain_enter {
+                    1
+                } else if is_left {
+                    -1
+                } else {
+                    0
+                };
+                if delta != 0 && self.step_project(delta) {
+                    ModalOutcome::Changed
+                } else {
+                    ModalOutcome::Unchanged
+                }
+            }
             ModalFocus::Title => {
                 if is_plain_enter {
                     return self.try_submit();
@@ -484,6 +538,15 @@ pub(crate) fn apply_edit(
     task.profile = profile;
 }
 
+pub(crate) fn created_toast(project: &str, title: &str) -> String {
+    if title.chars().count() > 60 {
+        let short: String = title.chars().take(59).collect();
+        format!("Tarea creada en {project}: {short}…")
+    } else {
+        format!("Tarea creada en {project}: {title}")
+    }
+}
+
 impl App {
     fn show_task_modal(&mut self, modal: TaskModal) {
         self.task_list.cancel_delete();
@@ -496,21 +559,46 @@ impl App {
         self.needs_redraw = true;
     }
 
-    pub(crate) fn open_task_modal(&mut self) {
+    fn open_new_task(&mut self, capture: bool) {
         let Some(workspace) =
             target_workspace_for_new_task(&self.session, self.selected_visible_task())
         else {
+            if capture {
+                self.toast("Abre un proyecto para crear tareas");
+            }
             return;
         };
+        let projects = self
+            .session
+            .workspaces
+            .iter()
+            .map(|w| ProjectOption {
+                id: w.id,
+                name: w.name.clone(),
+            })
+            .collect();
         let (profiles, role_profile) = profile_options(&self.config, &self.launch_specs);
         self.show_task_modal(TaskModal {
             workspace: Some(workspace),
+            projects,
+            capture,
             use_worktree: self.config.tasks.worktree,
             profiles,
             profile: role_profile,
             role_profile,
             ..TaskModal::new()
         });
+    }
+
+    pub(crate) fn open_task_modal(&mut self) {
+        self.open_new_task(false);
+    }
+
+    pub(crate) fn capture_task(&mut self) {
+        if self.task_modal.is_some() {
+            return;
+        }
+        self.open_new_task(true);
     }
 
     pub(crate) fn open_edit_modal(&mut self, id: TaskId) {
@@ -619,7 +707,9 @@ impl App {
                     self.needs_redraw = true;
                     return;
                 }
-                let workspace = self.task_modal.take().and_then(|m| m.workspace);
+                let modal = self.task_modal.take();
+                let capture = modal.as_ref().is_some_and(|m| m.capture);
+                let workspace = modal.and_then(|m| m.workspace);
                 let created = match workspace {
                     Some(ws_id) => self
                         .session
@@ -631,8 +721,22 @@ impl App {
                         task.use_worktree = use_worktree;
                         task.profile = profile;
                     }
-                    self.task_list.set_show_finished(false);
-                    self.task_list.select(Some(id));
+                    if !capture {
+                        self.task_list.set_show_finished(false);
+                    }
+                    if self.in_task_list() && self.visible_tasks().iter().any(|(t, _)| t.id == id) {
+                        self.task_list.select(Some(id));
+                    } else if let Some((project, title)) =
+                        self.session.workspaces.iter().find_map(|w| {
+                            w.tasks
+                                .iter()
+                                .find(|t| t.id == id)
+                                .map(|t| (w.name.as_str(), t.title.as_str()))
+                        })
+                    {
+                        let msg = created_toast(project, title);
+                        self.toast(msg);
+                    }
                     self.schedule_save();
                     if launch_now {
                         self.launch_task(id, true);
@@ -1367,5 +1471,210 @@ task = "rapido"
         assert_eq!(task.link.as_deref(), Some("https://example.com/1"));
         assert!(task.by_agent);
         assert_eq!(task.status, TaskStatus::Pending);
+    }
+
+    fn sample_projects(n: usize) -> Vec<ProjectOption> {
+        let all = [
+            ProjectOption {
+                id: WorkspaceId(1),
+                name: "alfa".into(),
+            },
+            ProjectOption {
+                id: WorkspaceId(2),
+                name: "beta".into(),
+            },
+            ProjectOption {
+                id: WorkspaceId(3),
+                name: "gamma".into(),
+            },
+        ];
+        all.into_iter().take(n).collect()
+    }
+
+    #[test]
+    fn ciclo_de_foco_con_y_sin_proyectos_y_perfiles() {
+        let cases: &[(usize, usize, &[ModalFocus])] = &[
+            (
+                0,
+                0,
+                &[
+                    ModalFocus::Description,
+                    ModalFocus::Worktree,
+                    ModalFocus::Launch,
+                    ModalFocus::Create,
+                    ModalFocus::Cancel,
+                    ModalFocus::Title,
+                ],
+            ),
+            (
+                2,
+                0,
+                &[
+                    ModalFocus::Description,
+                    ModalFocus::Worktree,
+                    ModalFocus::Launch,
+                    ModalFocus::Create,
+                    ModalFocus::Cancel,
+                    ModalFocus::Project,
+                    ModalFocus::Title,
+                ],
+            ),
+            (
+                1,
+                2,
+                &[
+                    ModalFocus::Description,
+                    ModalFocus::Worktree,
+                    ModalFocus::Profile,
+                    ModalFocus::Launch,
+                    ModalFocus::Create,
+                    ModalFocus::Cancel,
+                    ModalFocus::Title,
+                ],
+            ),
+            (
+                2,
+                2,
+                &[
+                    ModalFocus::Description,
+                    ModalFocus::Worktree,
+                    ModalFocus::Profile,
+                    ModalFocus::Launch,
+                    ModalFocus::Create,
+                    ModalFocus::Cancel,
+                    ModalFocus::Project,
+                    ModalFocus::Title,
+                ],
+            ),
+        ];
+
+        for &(project_count, profile_count, forward) in cases {
+            let mut m = TaskModal::new();
+            m.projects = sample_projects(project_count);
+            m.profiles = sample_profiles(profile_count);
+            assert_eq!(m.shows_projects(), project_count >= 2);
+            assert_eq!(m.shows_profile(), profile_count >= 2);
+            assert_eq!(m.focus, ModalFocus::Title);
+
+            for &expected in forward {
+                assert_eq!(key(&mut m, 0, "tab", None), ModalOutcome::Moved);
+                assert_eq!(m.focus, expected);
+            }
+
+            let mut backward: Vec<ModalFocus> =
+                forward[..forward.len() - 1].iter().copied().rev().collect();
+            backward.push(ModalFocus::Title);
+            for expected in backward {
+                assert_eq!(key(&mut m, MOD_SHIFT, "tab", None), ModalOutcome::Moved);
+                assert_eq!(m.focus, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn step_project_avanza_retrocede_da_la_vuelta_y_respeta_limites() {
+        let mut m = TaskModal::new();
+        m.projects = sample_projects(3);
+        m.workspace = Some(WorkspaceId(1));
+
+        assert!(!m.step_project(0));
+        assert_eq!(m.workspace, Some(WorkspaceId(1)));
+        assert_eq!(m.focus, ModalFocus::Title);
+
+        assert!(m.step_project(1));
+        assert_eq!(m.workspace, Some(WorkspaceId(2)));
+        assert_eq!(m.focus, ModalFocus::Project);
+
+        assert!(m.step_project(1));
+        assert_eq!(m.workspace, Some(WorkspaceId(3)));
+
+        assert!(m.step_project(1));
+        assert_eq!(m.workspace, Some(WorkspaceId(1)));
+
+        assert!(m.step_project(-1));
+        assert_eq!(m.workspace, Some(WorkspaceId(3)));
+
+        assert_eq!(key(&mut m, 0, "right", None), ModalOutcome::Changed);
+        assert_eq!(m.workspace, Some(WorkspaceId(1)));
+        assert_eq!(key(&mut m, 0, "space", Some(" ")), ModalOutcome::Changed);
+        assert_eq!(m.workspace, Some(WorkspaceId(2)));
+        assert_eq!(key(&mut m, 0, "enter", None), ModalOutcome::Changed);
+        assert_eq!(m.workspace, Some(WorkspaceId(3)));
+        assert_eq!(key(&mut m, 0, "left", None), ModalOutcome::Changed);
+        assert_eq!(m.workspace, Some(WorkspaceId(2)));
+
+        let mut uno = TaskModal::new();
+        uno.projects = sample_projects(1);
+        uno.workspace = Some(WorkspaceId(1));
+        assert!(!uno.shows_projects());
+        assert!(!uno.step_project(1));
+        assert_eq!(uno.workspace, Some(WorkspaceId(1)));
+        assert_eq!(uno.focus, ModalFocus::Title);
+
+        let task = Task::new(TaskId(1), "Editar".into(), String::new(), 10);
+        let mut edit = TaskModal::for_edit(&task, WorkspaceId(1), sample_profiles(2), 0);
+        edit.projects = sample_projects(3);
+        assert!(!edit.shows_projects());
+        assert!(!edit.step_project(1));
+        assert_eq!(edit.workspace, Some(WorkspaceId(1)));
+        assert_eq!(edit.focus, ModalFocus::Title);
+
+        let mut fuera = TaskModal::new();
+        fuera.projects = sample_projects(3);
+        fuera.workspace = Some(WorkspaceId(99));
+        assert!(fuera.step_project(1));
+        assert_eq!(fuera.workspace, Some(WorkspaceId(2)));
+
+        fuera.workspace = Some(WorkspaceId(99));
+        assert!(fuera.step_project(-1));
+        assert_eq!(fuera.workspace, Some(WorkspaceId(3)));
+    }
+
+    #[test]
+    fn escribir_con_foco_en_proyecto_no_cambia_ningun_texto() {
+        let mut m = TaskModal::new();
+        m.projects = sample_projects(2);
+        m.workspace = Some(WorkspaceId(1));
+        assert!(m.insert("Titulo"));
+        m.focus = ModalFocus::Description;
+        assert!(m.insert("Descripcion"));
+
+        m.focus = ModalFocus::Project;
+        assert!(!m.insert("ignorado"));
+        assert_eq!(key(&mut m, 0, "a", Some("a")), ModalOutcome::Unchanged);
+        assert!(!m.select_all());
+        assert_eq!(m.copy_text(), None);
+        assert_eq!(key(&mut m, MOD_CMD, "x", None), ModalOutcome::Unchanged);
+        assert_eq!(m.title.text(), "Titulo");
+        assert_eq!(m.description.text(), "Descripcion");
+        assert_eq!(m.workspace, Some(WorkspaceId(1)));
+    }
+
+    #[test]
+    fn created_toast_corta_por_caracteres_y_maneja_utf8() {
+        assert_eq!(
+            created_toast("alfa", "Arreglar bug"),
+            "Tarea creada en alfa: Arreglar bug"
+        );
+
+        let sesenta = "a".repeat(60);
+        assert_eq!(
+            created_toast("alfa", &sesenta),
+            format!("Tarea creada en alfa: {sesenta}")
+        );
+
+        let sesenta_y_uno = "a".repeat(61);
+        assert_eq!(
+            created_toast("alfa", &sesenta_y_uno),
+            format!("Tarea creada en alfa: {}…", "a".repeat(59))
+        );
+
+        let utf8 = "ñ🚀".repeat(35);
+        let esperado = format!("{}ñ…", "ñ🚀".repeat(29));
+        assert_eq!(esperado.chars().count(), 60);
+        assert_eq!(
+            created_toast("beta", &utf8),
+            format!("Tarea creada en beta: {esperado}")
+        );
     }
 }

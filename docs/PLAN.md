@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.2** (Backlog).
+Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.3** (Backlog).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -221,7 +221,7 @@ agente es seguro como refinador, se termina hasta E5.4 y se conversa antes de
 seguir.
 
 - [x] **E5.1** Editar una tarea pendiente: `e` abre el mismo modal de nueva tarea con sus datos
-- [ ] **E5.2** Captura rápida: `⌘⇧N` abre el modal desde cualquier lugar de la app, con el proyecto elegible; se escribe el título, `↩`, y se sigue donde se estaba
+- [x] **E5.2** Captura rápida: `⌘⇧N` abre el modal desde cualquier lugar de la app, con el proyecto elegible; se escribe el título, `↩`, y se sigue donde se estaba
 - [ ] **E5.3** Tipo de tarea: idea, feature o fix. Se ve en la fila, filtra las pendientes, nombra la rama y le indica al agente el tipo de commit. Lo capturado empieza como idea
 - [ ] **E5.4** Orden manual: `⌥↑` y `⌥↓` mueven las pendientes, que van en una sección aparte de las que están en curso. Las nuevas entran al final; las que están en curso siguen ordenadas por urgencia
 - [ ] **E5.5** Prueba del refinador: comprobar con agentes reales, en un proyecto temporal, que pueden leer el proyecto, preguntar y entregar el resultado sin modificar nada

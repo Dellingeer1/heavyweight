@@ -168,6 +168,7 @@ más de una vez por hora.
 | `⌘L` | Abrir o cerrar la lista de tareas del proyecto |
 | `⌘I` | Abrir o cerrar la ficha de la tarea |
 | `⌘⇧L` | Abrir o cerrar «Todas las tareas» |
+| `⌘⇧N` | Nueva tarea (desde cualquier lugar) |
 | `⌘⇧V` | Ver los cambios de la tarea |
 | `⌘←` / `⌘→` | Ir atrás / adelante entre vistas visitadas (en campos de texto mueven el cursor) |
 | `⌘J` | Entrar o salir del modo navegación |
@@ -176,11 +177,11 @@ más de una vez por hora.
 
 Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
 `task_list` para `⌘L`, `task_card` para `⌘I`, `dashboard` para `⌘⇧L`,
-`review_task` para `⌘⇧V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode`
-para `⌘J`, `shortcuts` para `⌘?`, y `finish_task` sin atajo por defecto); las
-teclas dentro del modo navegación, de la lista de tareas y del visor de cambios
-son fijas. El menú nativo y el panel de atajos se generan desde ese keymap;
-también se ven en `⌘,` → **Atajos**.
+`new_task` para `⌘⇧N`, `review_task` para `⌘⇧V`, `go_back` y `go_forward`
+para `⌘←`/`⌘→`, `nav_mode` para `⌘J`, `shortcuts` para `⌘?`, y `finish_task`
+sin atajo por defecto); las teclas dentro del modo navegación, de la lista de
+tareas y del visor de cambios son fijas. El menú nativo y el panel de atajos
+se generan desde ese keymap; también se ven en `⌘,` → **Atajos**.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -273,8 +274,8 @@ sin modificadores Heavyweight ofrece un modo aparte.
   enfocado y en el proyecto activo del panel lateral.
 - **Salir**: `Esc`, `i`, `↩`, volver a pulsar `⌘J` o hacer clic en cualquier
   parte de la ventana. También devuelven a la terminal las acciones que abren
-  o piden texto (`t`, `s`, `v`, `/` dentro del modo, o `⌘T`, `⌘N`, `⌘D`, `⌘⇧D`,
-  `⌘⇧E`, `⌘F`, `⌘G`, `⌘⇧G`, `⌘V`, `⌘,` y abrir `config.toml`).
+  o piden texto (`t`, `s`, `v`, `/` dentro del modo, o `⌘T`, `⌘N`, `⌘⇧N`, `⌘D`,
+  `⌘⇧D`, `⌘⇧E`, `⌘F`, `⌘G`, `⌘⇧G`, `⌘V`, `⌘,` y abrir `config.toml`).
 - **Teclas**: cualquier tecla sin función se descarta (nunca llega al pane), y
   los atajos del keymap con `⌘` o `⌃` siguen funcionando. La primera `g` de `gg`
   queda pendiente sin tiempo límite (otra tecla la cancela y se ejecuta). Con
@@ -383,8 +384,9 @@ fila muestra `cerrando…`, y durante el merge, `mergeando…`.
 
 Los botones de la vista de tareas muestran su atajo en el tooltip. Una tarea
 pendiente (sin lanzar) tiene su propia pantalla, con los botones `Lanzar` (`l`),
-`Lanzar sin prompt` (`a`) y `Editar` (`e`; la barra de tabs oculta el `+`, y `⌘T` avisa
-`Lanza la tarea para abrir terminales`). Una tarea lanzada sin tabs muestra
+`Lanzar sin prompt` (`a`) y `Editar` (`e`). En ese estado la barra de tabs
+oculta el `+`, y `⌘T` avisa `Lanza la tarea para abrir terminales`. Una tarea
+lanzada sin tabs muestra
 `Iniciar agente` (`a`, abre la terminal principal con el agente por defecto y
 sin prompt; `l` no hace nada ahí), `Nueva terminal` (`⌘T`, con el atajo
 configurado), `Ver cambios` (`v`), `Aprobar y mergear` (`M`, si tiene un PR
@@ -404,7 +406,7 @@ cuenta también `para revisar`, `PR con problemas` y `mergeadas`: p. ej.
 `⌘⇧L` otra vez vuelves al proyecto.
 
 Las teclas de la lista actúan sobre la tarea seleccionada, sea del proyecto que
-sea (`n` crea en ese proyecto y el modal muestra cuál; `p` va a sus terminales),
+sea (`n` abre el modal empezando en ese proyecto; `p` va a sus terminales),
 y hacer clic en el nombre de un proyecto abre su lista. Lanzar una tarea desde
 aquí no cambia de vista: avisa `Tarea lista: …`. La vista global no se guarda
 en disco.
@@ -423,8 +425,16 @@ terminada`. No se guarda en disco en qué modo estaba la lista.
 
 ### Nueva tarea
 
-`n` abre el modal sobre el proyecto activo:
+`⌘⇧N` (`new_task` en `[keys]`, o **Archivo → Nueva tarea** en el menú) abre el
+modal desde cualquier lugar de la app: una terminal, una lista, la vista global
+o el historial; en una lista de tareas también lo abre `n`. Sin proyectos
+abiertos avisa `Abre un proyecto para crear tareas`.
 
+- **Proyecto**: aparece en el encabezado cuando hay dos o más proyectos
+  abiertos (tanto con `⌘⇧N` como con `n`; al editar una tarea, no). Empieza en
+  el proyecto activo (en la vista global, en el de la tarea seleccionada). Se
+  cambia con `‹` y `›`, con un clic en el nombre o, con el foco en él, con
+  `←`/`→`, `Espacio` y `↩`.
 - **Título**: una línea, hasta 200 caracteres. Sin título no crea nada y avisa.
 - **Descripción**: varias líneas, hasta 20 000 caracteres. `⇧↩` salta de línea.
 - **Crear worktree**: empieza según `[tasks] worktree` (encendido por defecto;
@@ -438,11 +448,17 @@ terminada`. No se guarda en disco en qué modo estaba la lista.
   reanudar, y la ficha lo muestra.
 - **Lanzar ahora**: apagado por defecto. Encendido, la tarea se lanza al crearla.
 
-`Tab` y `⇧Tab` cambian de campo (título, descripción, Crear worktree, Perfil,
-Lanzar ahora, Crear y Cancelar). En los interruptores, `Espacio` o `↩` los alternan;
-en el título o la descripción, `↩` crea la tarea; en Crear o Cancelar, `↩` o
-`Espacio` activan el botón. `⌘↩` crea desde cualquier campo y `Esc` cancela.
-Una tarea sin lanzar queda pendiente: no crea worktree ni procesos.
+`Tab` y `⇧Tab` cambian de campo (Proyecto, título, descripción, Crear worktree,
+Perfil, Lanzar ahora, Crear y Cancelar). El foco empieza en el título, así que
+`⇧Tab` pasa al selector de proyecto. En los interruptores, `Espacio` o `↩` los
+alternan; en el título o la descripción, `↩` crea la tarea; en Crear o
+Cancelar, `↩` o `Espacio` activan el botón. `⌘↩` crea desde cualquier campo y
+`Esc` cancela.
+
+Al crear, sigues donde estabas sin cambiar de vista ni de proyecto. Si la tarea
+nueva está a la vista en la lista, queda seleccionada; si no, avisa
+`Tarea creada en <proyecto>: <título>`. Una tarea sin lanzar queda pendiente:
+no crea worktree ni procesos.
 
 Con `e` en la lista de tareas o en la ficha (o con el botón `Editar` en la
 ficha de una pendiente, que tiene su hint `f`), se abre el mismo modal con los

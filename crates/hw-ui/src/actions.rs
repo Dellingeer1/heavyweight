@@ -84,6 +84,7 @@ fn exits_nav(a: Action) -> bool {
             | Action::OpenConfig
             | Action::Dashboard
             | Action::TaskList
+            | Action::NewTask
     )
 }
 
@@ -454,6 +455,7 @@ impl App {
                 }
             }
             Action::TaskList => self.toggle_task_list(),
+            Action::NewTask => self.capture_task(),
             Action::TaskCard => {
                 if !self.session.dashboard
                     && self.session.review.is_none()
@@ -814,6 +816,7 @@ mod tests {
         assert!(session.toggle_dashboard());
         assert_eq!(viewed_task_tab_block(&session), None);
         assert!(exits_nav(Action::Dashboard));
+        assert!(exits_nav(Action::NewTask));
         assert!(!exits_nav(Action::GoBack));
         assert!(!exits_nav(Action::GoForward));
     }
