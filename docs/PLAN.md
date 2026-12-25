@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.10** (Verificación y revisión, PR 2 de 3).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.11** (Verificación y revisión, PR 3 de 3).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -248,7 +248,7 @@ Heavyweight, creada al mergear el anterior.
 - [x] **E6.7** Prueba con agentes reales: entregan su resultado desde la copia desechable sin escribir fuera de ella
 - [x] **E6.8** Rol «revisor»: perfil en `⌘,`, copia desechable, ejecución en segundo plano y lectura del resultado
 - [x] **E6.9** Sus comentarios en el visor, los criterios en la ficha, la vuelta automática y «Revisar otra vez»
-- [ ] **E6.10** Pruebas del revisor, regresión e instalación
+- [x] **E6.10** Bloque de pruebas T en `docs/TEST_PLAN.md`, regresión e instalación. Resultado (2026-12-25): PASS en T0 a T25, con los dos revisores reales y el límite de 15 minutos incluidos, y en los bloques A, C, D, E, F, K, L, N, P y S, más Q0, Q1 y Q3. No se corrieron E7.9, la mitad de E1.3 con la ventana tapada ni las partes que usan el portapapeles (E3.5 y E6.7). Los corrió el agente de la tarea. La fila nueva «Perfil del revisor» corrió un lugar las filas de `⌘,` → Agentes, así que se corrigieron las teclas de E4.9, P3, P7, P8 y Q3
 
 **PR 3 · CI y cierre**
 
@@ -1039,3 +1039,11 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   la persona aprobó para el proyecto y, si fallan, el agente recibe el error y
   corrige, con tres intentos. El resultado se ve en la ficha y en la fila de la
   tarea. Faltan el revisor (PR 2) y el CI (PR 3).
+- 2026-12-25: segunda parte de E6, el revisor. Cuando la verificación pasa, otro
+  agente con otro modelo revisa el commit en una copia desechable. Lo importante
+  vuelve solo al agente, lo menor espera a la persona en el visor y la ficha dice
+  qué criterios se cumplen. Sirven Claude Code y Antigravity CLI. Los dos revisaron
+  esta misma rama y encontraron cinco fallos que las pruebas no vieron; por ejemplo,
+  al salir desde el Dock quedaban procesos y copias. También se corrigió que la
+  verificación pudiera correr sin el `PATH` de la shell tras abrir la app desde
+  Finder. Falta el CI (PR 3).
