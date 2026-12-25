@@ -356,12 +356,13 @@ vista vuelven a la terminal (estado transitorio, fuera de `tasks.json` y del
 historial `⌘←`/`⌘→`).
 
 Cada fila muestra el punto de estado, el tipo (en su propia columna, antes del
-título), el título, la etiqueta (`necesita input`,
-`verificando`, `para revisar`, `para revisar · sin verificar`,
-`verificación fallida`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
-`mergeado`, `listo`, `trabajando`, `en reposo`, `con PR`, `PR cerrado`,
-`falta el worktree` o `pendiente`; con `de un agente` junto al estado si la creó
-un agente, y `creada por un agente` en la ficha), la rama (`en el proyecto` si
+título), el título, la etiqueta (`necesita input`, `verificando`, `en revisión`,
+`para revisar`, `para revisar · sin verificar`,
+`para revisar · sin revisión automática`, `verificación fallida`,
+`fallan los checks`, `cambios pedidos`, `con conflictos`, `mergeado`, `listo`,
+`trabajando`, `en reposo`, `con PR`, `PR cerrado`, `falta el worktree` o
+`pendiente`; con `de un agente` junto al estado si la creó un agente, y
+`creada por un agente` en la ficha), la rama (`en el proyecto` si
 no usa worktree, o `sin lanzar`), el PR (`#12`, `borrador` y `✓`/`✗`/`…` según
 los checks mientras esté abierto) y la antigüedad. Una pendiente con refinador
 muestra `refinando`, `necesita input`, `refinador en espera` o `propuesta lista`
@@ -423,10 +424,15 @@ la tarea tiene tabs abiertas, no ofrece `Iniciar agente` y `l`/`a` no hacen nada
 tiene un enlace, su ficha incluye el botón `Abrir enlace`. En tareas con
 carpeta, la ficha también muestra los botones de verificación: `Verificar` (o
 `Verificar otra vez`) con `t`, `Omitir verificación` con `s`, `Ver registro`
-con `g` y `Configurar verificación`. Ver [Verificación por
-proyecto](#verificación-por-proyecto). En la ficha, `t` verifica; en la lista,
-`t` filtra por tipo. Si el texto de la ficha no cabe, se desplaza con `↑`/`↓` o
-`k`/`j`, `RePág`/`AvPág` o la rueda del mouse.
+con `g` y `Configurar verificación` (ver [Verificación por
+proyecto](#verificación-por-proyecto)), y los de revisión: `Revisar` (o
+`Revisar otra vez`) con `r`, `Cancelar revisión`, `Omitir revisor` y
+`Usar revisor` con `u` (ver
+[Revisión por otro agente](#revisión-por-otro-agente)).
+En la ficha de una tarea lanzada, `r` pide la revisión (en una pendiente
+refina, y en la lista refina o crea el PR) y `t` verifica (en la lista filtra
+por tipo). Si el texto de la ficha no cabe, se desplaza con `↑`/`↓` o `k`/`j`,
+`RePág`/`AvPág` o la rueda del mouse.
 
 ### Todas las tareas
 
@@ -436,7 +442,7 @@ tareas de todos los proyectos agrupadas por proyecto y un resumen arriba (que
 cuenta también `para revisar`, `con verificación fallida`, `PR con problemas` y
 `mergeadas`: p. ej.
 `1 necesita input · 1 PR con problemas · 2 listas · 3 trabajando`; una
-verificación en curso cuenta como `trabajando`). Dentro de
+verificación o revisión en curso cuenta como `trabajando`). Dentro de
 cada proyecto, la sección «Pendientes» aparece solo si el proyecto también tiene
 tareas en curso. Pulsando `⌘⇧L` otra vez vuelves al proyecto.
 
@@ -637,7 +643,7 @@ la app está abierta y vuelven a quedar sin ver si el archivo cambia después.
 | `Espacio`/`⇧Espacio`, `AvPág`/`RePág` | Página siguiente o anterior |
 | `g`/`G`, `Inicio`/`Fin` | Ir al inicio o al final |
 | `↩` o `c` | Comentar la línea actual (`↩` o `⌘↩` guarda, `⇧↩` agrega línea, `Esc` cancela) |
-| `⌫` o `d` | Borrar el comentario pendiente de la línea (pide repetir) |
+| `⌫` o `d` | Borrar el comentario pendiente de la línea o fuera del diff (pide repetir) |
 | `s` | Enviar los comentarios pendientes al agente |
 | `M` | Aprobar y mergear el PR (pide repetir) |
 | `r` | Actualizar los cambios |
@@ -652,6 +658,17 @@ ejemplo, un Claude recién abierto), pide pulsar `s` otra vez; y sin agente
 activo no se escribe nada. Si el agente se cierra sin recibirlos, vuelven a
 pendientes. Los comentarios enviados se ven atenuados y desaparecen cuando esa
 línea cambia.
+
+Los del revisor llevan su etiqueta (`Revisor · importante` o `Revisor · menor`,
+con `· la línea cambió` si esa línea cambió), se envían con `s` y se borran
+como los tuyos. Si la línea de un comentario pendiente (tuyo o del revisor) ya
+no está en el diff, aparece arriba del archivo (como
+`Comentario en la línea N · ya no está en el diff`,
+`Revisor · importante · línea N` o `Revisor · menor · línea N`) y también se
+puede borrar con `⌫` o `d` dos veces cuando la línea actual no tiene ningún
+comentario pendiente. Al enviarse pasan a `Revisor · importante · enviado al
+agente` o `Revisor · menor · enviado al agente` y desaparecen si esa línea
+cambia.
 
 ### Pedir el PR
 
@@ -935,9 +952,11 @@ guardan en la tarea y se ven en el visor de cambios.
   `[launch.review]` (Claude Code y Antigravity CLI). Conviene elegir otro
   modelo u otro agente: si usa el mismo agente y modelo que programó, no corre
   y lo dice.
-- **Cuándo corre**: solo si la verificación pasó con comandos aprobados, en
-  tareas con worktree propio. Sin comandos aprobados, con la verificación
-  omitida o fallida, no entra sola.
+- **Cuándo corre**: de forma automática, solo si la verificación pasó con
+  comandos aprobados, en tareas con worktree propio. Sin comandos aprobados,
+  con la verificación omitida o fallida, no entra sola. Pedirla a mano desde la
+  ficha sirve también sin una verificación que pasara (siempre que no haya
+  cambios sin commitear) y vuelve a revisar un commit ya revisado.
 - **Qué recibe**: el cambio desde la rama base, el título, la descripción y los
   criterios de aceptación si la descripción incluye una lista bajo el título
   «Criterios de aceptación».
@@ -947,10 +966,67 @@ guardan en la tarea y se ven en el visor de cambios.
 - **Estado y espera**: `hw task done` responde enseguida que la verificación
   pasó y otro agente está revisando el cambio, y el estado es `en revisión`
   hasta que termina; `hw task wait` espera a que acabe.
+- **Vuelta automática**: los comentarios importantes llegan solos a la terminal
+  del agente cuando queda en reposo, una vez por entrega; el agente corrige o
+  explica por qué no, vuelve a entregar con `hw task done` y la tarea llega
+  `para revisar` sin otra revisión automática. Los menores se quedan en el visor
+  hasta que tú los envíes o los borres. Si el agente repite `hw task done` con
+  comentarios importantes esperando, los recibe como respuesta del comando. Si
+  tienes un mensaje sin enviar en su terminal, no se escribe nada y la app avisa
+  (`El revisor dejó comentarios importantes y el agente no los recibió: hay un
+  mensaje sin enviar en su terminal`; si lo borras con `Ctrl+C` o `Ctrl+U`, se
+  escriben al instante). Sin un agente abierto que pueda recibirlos, la app
+  avisa y la tarea llega igual a `para revisar`, con los comentarios pendientes
+  en el visor. La vuelta vuelve a empezar cuando le escribes al agente.
 - **Cuándo se cancela**: con un commit nuevo entregado, con un mensaje tuyo al
-  agente o al cerrar la tarea.
-- **Si falla o tarda**: si el revisor falla o pasa de 15 minutos, la tarea
-  llega igual a `para revisar`, y el motivo queda guardado.
+  agente, al omitir la verificación, con `Cancelar revisión` o al cerrar la
+  tarea.
+- **Si falla, tarda o usa el mismo modelo**: si el revisor falla, pasa de
+  15 minutos o coincide con el agente y modelo que programó, la tarea llega
+  igual a `para revisar` (la fila dice `para revisar · sin revisión automática`
+  cuando la verificación pasó) y el motivo queda guardado.
+
+En la ficha de la tarea (`⌘I`), las secciones **Revisión** y **Criterios de
+aceptación** muestran el estado o resultado (en tareas lanzadas, o terminadas
+con resultado):
+
+- **Revisión**: mientras corre dice `Revisando · <perfil>` (o `Revisando`); si
+  hay comentarios importantes esperando turno dice `1 comentario importante
+  espera a que el agente termine su turno` o `N comentarios importantes esperan a
+  que el agente termine su turno`. Con resultado, muestra `Sin comentarios` o el
+  conteo (`1 importante`, `N importantes`, `1 menor`, `N menores`, o ambos
+  separados por coma) junto con ` · <revisor>` y ` · commit <7 caracteres>`, y
+  añade ` · desactualizada: hay cambios posteriores` si hubo cambios después. Si
+  falló dice `Sin revisión automática: <motivo>` (o `Sin revisión automática`),
+  si coincide con quien programó dice `Sin revisión automática: el revisor usa el
+  mismo agente y modelo que programó`, si se canceló dice `Revisión cancelada`
+  (con ` · commit <7 caracteres>` si lo había), y si la omitiste en la tarea
+  agrega `Omitida en esta tarea`.
+- **Criterios de aceptación**: aparece cuando termina una revisión válida, no
+  hay otra en curso y la descripción tenía criterios bajo «Criterios de
+  aceptación». Cada criterio lleva `✓ <criterio>` si se cumplió, `✗ <criterio>`
+  (o `✗ <criterio> — <motivo>`) si no se cumplió, y `? <criterio>` (o
+  `? <criterio> — <motivo>`) si no se pudo comprobar.
+
+Los botones de revisión de la ficha dependen del estado:
+
+- `Revisar` (`r`) aparece con un perfil de revisor configurado, worktree propio
+  y sin revisión en curso ni comentarios importantes esperando. Si ya hay un
+  resultado de revisión, dice `Revisar otra vez`. Si falla tras pedirla a mano,
+  conserva un resultado válido anterior; si deja comentarios importantes con un
+  agente que pueda recibirlos, también se los envía.
+- `Cancelar revisión` (`u`) aparece mientras el revisor está en curso o hay
+  comentarios importantes esperando a que el agente termine su turno. Detiene la
+  revisión (o cancela la entrega pendiente, dejando los comentarios en el visor)
+  y, si era automática, deja la tarea `para revisar`.
+- `Omitir revisor` (`u`) aparece con un perfil de revisor configurado, worktree
+  propio, sin revisión en curso ni comentarios esperando y antes de que la
+  tarea esté `para revisar`. Si el revisor estaba omitido en la tarea, en su
+  lugar aparece `Usar revisor` (`u`), también cuando la tarea ya está
+  `para revisar`.
+
+Ninguno aparece mientras la tarea se lanza, se cierra, crea su PR o se mergea,
+ni en tareas pendientes, terminadas o si falta el worktree.
 
 ### Notas
 

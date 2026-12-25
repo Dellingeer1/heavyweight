@@ -644,6 +644,14 @@ fn held_delivery(
     }
 }
 
+fn draft_notice(review: bool) -> &'static str {
+    if review {
+        "El revisor dejó comentarios importantes y el agente no los recibió: hay un mensaje sin enviar en su terminal"
+    } else {
+        "La verificación falló y el agente no lo sabe: hay un mensaje sin enviar en su terminal"
+    }
+}
+
 fn should_hold_failure(
     ready: bool,
     has_waiters: bool,
@@ -712,7 +720,7 @@ fn verification_log_to_open(
 }
 
 impl App {
-    fn task_agent_pane(&self, id: TaskId) -> Option<(PaneId, AgentState, bool)> {
+    pub(crate) fn task_agent_pane(&self, id: TaskId) -> Option<(PaneId, AgentState, bool)> {
         let task = self.session.task(id).filter(|t| !t.is_closed())?;
         agent_pane(task, |p| {
             self.panes
@@ -746,23 +754,27 @@ impl App {
             Delivery::Later | Delivery::Lost => (false, false, false),
         };
         match held_delivery(step, has_foreground, bracketed, draft) {
-            HeldDelivery::Write(pane) => {
-                if let Some(HeldKind::Failure(message)) = self.verify_gate.take_held(task) {
+            HeldDelivery::Write(pane) => match self.verify_gate.take_held(task) {
+                Some(HeldKind::Failure(message)) => {
                     self.scroll_to_bottom(pane);
                     self.reactor.write(pane, paste_and_submit(&message));
                     self.verify_gate.mark_written(task);
                 }
-            }
+                Some(HeldKind::Review) => {
+                    self.write_review_comments(task, pane);
+                }
+                None => {}
+            },
             HeldDelivery::Draft => {
                 if self.verify_gate.notify_draft(task) {
-                    self.toast(
-                        "La verificación falló y el agente no lo sabe: hay un mensaje sin enviar en su terminal",
-                    );
+                    self.toast(draft_notice(self.verify_gate.holds_review(task)));
                 }
             }
             HeldDelivery::Keep => {}
             HeldDelivery::Drop => {
-                self.verify_gate.take_held(task);
+                if matches!(self.verify_gate.take_held(task), Some(HeldKind::Review)) {
+                    self.release_review(task);
+                }
             }
         }
     }
@@ -781,15 +793,18 @@ impl App {
         self.verify.trees.get(&id)
     }
 
+    pub(crate) fn remember_tree(&mut self, id: TaskId, state: TreeState) {
+        self.verify.trees.insert(id, state);
+    }
+
     pub(crate) fn refresh_task_tree(&mut self, id: TaskId) {
         if self.verify.is_checking_tree(id) {
             return;
         }
-        let has_verification = self
-            .session
-            .task(id)
-            .is_some_and(|task| !task.is_closed() && task.verification.is_some());
-        if !has_verification {
+        let has_result = self.session.task(id).is_some_and(|task| {
+            !task.is_closed() && (task.verification.is_some() || task.review.is_some())
+        });
+        if !has_result {
             return;
         }
         let Ok(cwd) = self.task_active_workdir(id) else {
@@ -1133,7 +1148,7 @@ impl App {
         }
 
         if resolution.ready && resolution.message.is_none() {
-            match self.review_after_verified(id) {
+            match self.review_after_verified(id, taken.waiting) {
                 AfterVerified::Ready => {
                     if let Some(task) = self.session.task_mut(id) {
                         task.mark_ready(None, unix_now());
@@ -1147,6 +1162,12 @@ impl App {
                     for client in taken.clients {
                         self.reactor
                             .ipc_reply(client, Response::ok_with(REVIEWING_MESSAGE));
+                    }
+                }
+                AfterVerified::Comments(message) => {
+                    for client in taken.clients {
+                        self.reactor
+                            .ipc_reply(client, Response::error(message.clone()));
                     }
                 }
             }
@@ -2377,6 +2398,18 @@ mod tests {
         assert_eq!(
             held_delivery(Delivery::Lost, false, false, true),
             HeldDelivery::Drop
+        );
+    }
+
+    #[test]
+    fn draft_notice_distingue_fallo_de_revision() {
+        assert_eq!(
+            draft_notice(false),
+            "La verificación falló y el agente no lo sabe: hay un mensaje sin enviar en su terminal"
+        );
+        assert_eq!(
+            draft_notice(true),
+            "El revisor dejó comentarios importantes y el agente no los recibió: hay un mensaje sin enviar en su terminal"
         );
     }
 

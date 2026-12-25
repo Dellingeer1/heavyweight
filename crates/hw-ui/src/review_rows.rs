@@ -15,6 +15,7 @@ pub(crate) enum RowKind {
     Removed,
     Note,
     Comment,
+    CommentMinor,
     CommentSent,
 }
 
@@ -24,6 +25,7 @@ pub(crate) struct RowNote {
     pub label: String,
     pub text: String,
     pub sent: bool,
+    pub minor: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +248,8 @@ fn push_line_rows(
 fn push_note_rows(rows: &mut Vec<VisualRow>, hunk_idx: usize, note: &RowNote, limit: usize) {
     let kind = if note.sent {
         RowKind::CommentSent
+    } else if note.minor {
+        RowKind::CommentMinor
     } else {
         RowKind::Comment
     };
@@ -869,18 +873,21 @@ mod tests {
                 label: "Comentario en la línea 99 · ya no está en el diff".to_string(),
                 text: "Sin ancla".to_string(),
                 sent: false,
+                minor: false,
             },
             RowNote {
                 at: Some((0, 0)),
                 label: "Comentario".to_string(),
                 text: "uno dos tres\nsegunda".to_string(),
                 sent: false,
+                minor: false,
             },
             RowNote {
                 at: Some((0, 0)),
                 label: "Enviado al agente".to_string(),
                 text: "ok".to_string(),
                 sent: true,
+                minor: false,
             },
         ];
 
@@ -1020,12 +1027,14 @@ mod tests {
                 label: "Comentario".to_string(),
                 text: "primera\nsegunda".to_string(),
                 sent: false,
+                minor: false,
             },
             RowNote {
                 at: Some((0, 0)),
                 label: "Enviado al agente".to_string(),
                 text: "listo".to_string(),
                 sent: true,
+                minor: false,
             },
         ];
 
@@ -1035,5 +1044,51 @@ mod tests {
             headers,
             vec![false, false, true, false, false, true, false, false]
         );
+    }
+
+    #[test]
+    fn tipo_de_fila_de_comentario_menor_pendiente_y_enviado() {
+        let diff = single_hunk_diff(
+            "",
+            vec![diff_line(LineKind::Added, None, Some(1), "codigo", false)],
+            false,
+        );
+        let notes = vec![
+            RowNote {
+                at: Some((0, 0)),
+                label: "Revisor · menor".to_string(),
+                text: "detalle".to_string(),
+                sent: false,
+                minor: true,
+            },
+            RowNote {
+                at: Some((0, 0)),
+                label: "Revisor · menor · enviado al agente".to_string(),
+                text: "ya enviado".to_string(),
+                sent: true,
+                minor: true,
+            },
+            RowNote {
+                at: Some((0, 0)),
+                label: "Revisor · importante".to_string(),
+                text: "corregir".to_string(),
+                sent: false,
+                minor: false,
+            },
+        ];
+
+        let rows = visual_rows(&diff, 40, &notes);
+        assert_eq!(rows[2].kind, RowKind::CommentMinor);
+        assert!(rows[2].header);
+        assert_eq!(rows[3].kind, RowKind::CommentMinor);
+        assert!(!rows[3].header);
+        assert_eq!(rows[4].kind, RowKind::CommentSent);
+        assert!(rows[4].header);
+        assert_eq!(rows[5].kind, RowKind::CommentSent);
+        assert!(!rows[5].header);
+        assert_eq!(rows[6].kind, RowKind::Comment);
+        assert!(rows[6].header);
+        assert_eq!(rows[7].kind, RowKind::Comment);
+        assert!(!rows[7].header);
     }
 }

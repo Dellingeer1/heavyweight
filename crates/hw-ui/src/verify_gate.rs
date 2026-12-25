@@ -15,7 +15,6 @@ struct Waiter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HeldKind {
     Failure(String),
-    #[allow(dead_code)]
     Review,
 }
 
@@ -115,7 +114,6 @@ impl Gate {
         );
     }
 
-    #[allow(dead_code)]
     pub(crate) fn hold_review(&mut self, task: TaskId) {
         self.held.insert(
             task,
@@ -134,7 +132,6 @@ impl Gate {
         self.held.contains_key(&task)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn holds_review(&self, task: TaskId) -> bool {
         matches!(
             self.held.get(&task).map(|h| &h.kind),
@@ -161,7 +158,6 @@ impl Gate {
         self.written.remove(&task)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn is_written(&self, task: TaskId) -> bool {
         self.written.contains(&task)
     }

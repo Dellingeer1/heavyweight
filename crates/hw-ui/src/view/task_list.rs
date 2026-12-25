@@ -13,11 +13,16 @@ use super::{Hit, HitBox, RADIUS, c, ca, subagents_label};
 use crate::App;
 use crate::keys::{Action, Keymap};
 use crate::pr_merge::{MERGE_LABEL, MERGE_TIP, offers_merge};
+use crate::reviewer_view::{
+    ReviewerActions, ReviewerInput, criteria_lines, merge_badge, reviewer_actions, reviewer_badge,
+    reviewer_lines,
+};
 use crate::task_launch::has_agent_tabs;
 use crate::task_list::can_relaunch;
 use crate::task_modal::unix_now;
 use crate::verify_view::{
-    VerifyActions, VerifyBadge, VerifyInput, VerifyTone, verify_actions, verify_badge, verify_lines,
+    VerifyActions, VerifyBadge, VerifyInput, VerifyLine, VerifyTone, verify_actions, verify_badge,
+    verify_lines,
 };
 
 const HEADER_TITLE: &str = "Tareas";
@@ -46,7 +51,9 @@ const BY_AGENT_DETAIL_LABEL: &str = "creada por un agente";
 const DISCARDED_LABEL: &str = "descartada";
 const READY_LABEL: &str = "para revisar";
 const READY_UNVERIFIED_LABEL: &str = "para revisar · sin verificar";
+const READY_UNREVIEWED_LABEL: &str = "para revisar · sin revisión automática";
 const VERIFYING_LABEL: &str = "verificando";
+const REVIEWING_LABEL: &str = "en revisión";
 const VERIFY_FAILED_LABEL: &str = "verificación fallida";
 const NEEDS_INPUT_LABEL: &str = "necesita input";
 const PROPOSAL_READY_LABEL: &str = "propuesta lista";
@@ -54,6 +61,8 @@ const REFINING_LABEL: &str = "refinando";
 const REFINER_IDLE_LABEL: &str = "refinador en espera";
 const SUMMARY_LABEL: &str = "Resumen del agente";
 const VERIFICATION_LABEL: &str = "Verificación";
+const REVIEW_SECTION_LABEL: &str = "Revisión";
+const CRITERIA_SECTION_LABEL: &str = "Criterios de aceptación";
 const PROPOSAL_LABEL: &str = "Propuesta del refinador";
 const DESCRIPTION_LABEL: &str = "Descripción actual";
 const ORIGINAL_LABEL: &str = "Texto original";
@@ -109,6 +118,15 @@ const VERIFY_LOG_LABEL: &str = "Ver registro";
 const VERIFY_LOG_TIP: &str = "Abrir el registro de la verificación (g)";
 const VERIFY_CONFIGURE_LABEL: &str = "Configurar verificación";
 const VERIFY_CONFIGURE_TIP: &str = "Configurar los comandos de verificación del proyecto";
+const REVIEWER_RUN_LABEL: &str = "Revisar";
+const REVIEWER_RUN_AGAIN_LABEL: &str = "Revisar otra vez";
+const REVIEWER_RUN_TIP: &str = "Pedir la revisión a otro agente (r)";
+const REVIEWER_STOP_LABEL: &str = "Cancelar revisión";
+const REVIEWER_STOP_TIP: &str = "Detener la revisión y dejar la tarea para revisar (u)";
+const REVIEWER_SKIP_LABEL: &str = "Omitir revisor";
+const REVIEWER_SKIP_TIP: &str = "No usar el revisor en esta tarea (u)";
+const REVIEWER_USE_LABEL: &str = "Usar revisor";
+const REVIEWER_USE_TIP: &str = "Volver a usar el revisor en esta tarea (u)";
 const LAUNCHING_DETAIL_TEXT: &str = "Preparando el worktree…";
 
 pub(crate) fn task_new_tab_tooltip(keymap: &Keymap) -> String {
@@ -151,6 +169,9 @@ pub(crate) fn task_status_badge(
     if verify == Some(VerifyBadge::Running) {
         return (VERIFYING_LABEL, theme.working);
     }
+    if verify == Some(VerifyBadge::Reviewing) {
+        return (REVIEWING_LABEL, theme.working);
+    }
     if live == Some(AgentStatus::Working) {
         return ("trabajando", theme.working);
     }
@@ -158,6 +179,7 @@ pub(crate) fn task_status_badge(
         return match verify {
             Some(VerifyBadge::Failed) => (VERIFY_FAILED_LABEL, theme.blocked),
             Some(VerifyBadge::Unverified) => (READY_UNVERIFIED_LABEL, theme.done),
+            Some(VerifyBadge::Unreviewed) => (READY_UNREVIEWED_LABEL, theme.done),
             _ => (READY_LABEL, theme.done),
         };
     }
@@ -435,13 +457,19 @@ impl DetailButton {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DetailActions {
+    pub verify: VerifyActions,
+    pub reviewer: ReviewerActions,
+}
+
 pub(crate) fn task_detail_buttons(
     task: &Task,
     missing_worktree: bool,
     busy: bool,
     finish_armed: bool,
     offers_merge: bool,
-    verify: VerifyActions,
+    actions: DetailActions,
     keymap: &Keymap,
 ) -> Vec<DetailButton> {
     if busy {
@@ -497,7 +525,7 @@ pub(crate) fn task_detail_buttons(
             REVIEW_TIP,
             Hit::TaskReview(id),
         ));
-        if verify.run {
+        if actions.verify.run {
             let label = if task.verification.is_some() {
                 VERIFY_AGAIN_LABEL
             } else {
@@ -505,26 +533,53 @@ pub(crate) fn task_detail_buttons(
             };
             buttons.push(DetailButton::new(label, VERIFY_TIP, Hit::TaskVerify(id)));
         }
-        if verify.skip {
+        if actions.verify.skip {
             buttons.push(DetailButton::new(
                 VERIFY_SKIP_LABEL,
                 VERIFY_SKIP_TIP,
                 Hit::TaskVerifySkip(id),
             ));
         }
-        if verify.log {
+        if actions.verify.log {
             buttons.push(DetailButton::new(
                 VERIFY_LOG_LABEL,
                 VERIFY_LOG_TIP,
                 Hit::TaskVerifyLog(id),
             ));
         }
-        if verify.configure {
+        if actions.verify.configure {
             buttons.push(DetailButton::new(
                 VERIFY_CONFIGURE_LABEL,
                 VERIFY_CONFIGURE_TIP,
                 Hit::TaskVerifyConfigure(id),
             ));
+        }
+        if actions.reviewer.run {
+            let label = if task.review.is_some() {
+                REVIEWER_RUN_AGAIN_LABEL
+            } else {
+                REVIEWER_RUN_LABEL
+            };
+            buttons.push(DetailButton::new(
+                label,
+                REVIEWER_RUN_TIP,
+                Hit::TaskReviewerRun(id),
+            ));
+        }
+        if actions.reviewer.stop {
+            buttons.push(DetailButton::new(
+                REVIEWER_STOP_LABEL,
+                REVIEWER_STOP_TIP,
+                Hit::TaskReviewerStop(id),
+            ));
+        }
+        if let Some(skip) = actions.reviewer.skip {
+            let (label, tip) = if skip {
+                (REVIEWER_SKIP_LABEL, REVIEWER_SKIP_TIP)
+            } else {
+                (REVIEWER_USE_LABEL, REVIEWER_USE_TIP)
+            };
+            buttons.push(DetailButton::new(label, tip, Hit::TaskReviewerSkip(id)));
         }
         if offers_merge {
             buttons.push(DetailButton::new(
@@ -771,7 +826,11 @@ fn verify_tone_kind(tone: VerifyTone) -> DetailLineKind {
     }
 }
 
-fn detail_sections(task: &Task, verify: Option<&VerifyInput<'_>>) -> Vec<DetailSection> {
+fn detail_sections(
+    task: &Task,
+    verify: Option<&VerifyInput<'_>>,
+    reviewer: Option<&ReviewerInput<'_>>,
+) -> Vec<DetailSection> {
     let section = |label, text: &str, kind| {
         (!text.trim().is_empty()).then(|| DetailSection {
             label,
@@ -779,6 +838,18 @@ fn detail_sections(task: &Task, verify: Option<&VerifyInput<'_>>) -> Vec<DetailS
                 text: text.to_string(),
                 kind,
             }],
+        })
+    };
+    let tone_section = |label, lines: Vec<VerifyLine>| {
+        (!lines.is_empty()).then(|| DetailSection {
+            label: Some(label),
+            lines: lines
+                .into_iter()
+                .map(|line| DetailLine {
+                    text: line.text,
+                    kind: verify_tone_kind(line.tone),
+                })
+                .collect(),
         })
     };
     let proposal = task.proposal.as_ref().map(|p| p.text());
@@ -790,18 +861,16 @@ fn detail_sections(task: &Task, verify: Option<&VerifyInput<'_>>) -> Vec<DetailS
     let verify_section = (task.is_launched() || (task.is_closed() && task.verification.is_some()))
         .then_some(verify)
         .flatten()
-        .map(verify_lines)
-        .filter(|lines| !lines.is_empty())
-        .map(|lines| DetailSection {
-            label: Some(VERIFICATION_LABEL),
-            lines: lines
-                .into_iter()
-                .map(|line| DetailLine {
-                    text: line.text,
-                    kind: verify_tone_kind(line.tone),
-                })
-                .collect(),
-        });
+        .and_then(|input| tone_section(VERIFICATION_LABEL, verify_lines(input)));
+    let show_reviewer = task.is_launched() || (task.is_closed() && task.review.is_some());
+    let reviewer_section = show_reviewer
+        .then_some(reviewer)
+        .flatten()
+        .and_then(|input| tone_section(REVIEW_SECTION_LABEL, reviewer_lines(input)));
+    let criteria_section = show_reviewer
+        .then_some(reviewer)
+        .flatten()
+        .and_then(|input| tone_section(CRITERIA_SECTION_LABEL, criteria_lines(input)));
     [
         section(
             Some(PROPOSAL_LABEL),
@@ -820,6 +889,8 @@ fn detail_sections(task: &Task, verify: Option<&VerifyInput<'_>>) -> Vec<DetailS
             DetailLineKind::Body,
         ),
         verify_section,
+        reviewer_section,
+        criteria_section,
     ]
     .into_iter()
     .flatten()
@@ -973,7 +1044,9 @@ fn dashboard_summary(
         match live {
             Some(AgentStatus::Blocked) => blocked += 1,
             Some(AgentStatus::DoneUnseen) if refining => blocked += 1,
-            _ if verify == Some(VerifyBadge::Running) => working += 1,
+            _ if matches!(verify, Some(VerifyBadge::Running | VerifyBadge::Reviewing)) => {
+                working += 1
+            }
             Some(AgentStatus::Working) => working += 1,
             _ if ready && verify == Some(VerifyBadge::Failed) => verify_failed += 1,
             _ if ready => ready_count += 1,
@@ -1203,15 +1276,18 @@ impl App {
                         let verify_phase = (!task.is_closed())
                             .then(|| self.verify.runs.phase(task.id))
                             .flatten();
-                        let verify = verify_badge(&VerifyInput {
-                            phase: verify_phase.as_ref(),
-                            verification: task.verification.as_ref(),
-                            tree: None,
-                            commands: None,
-                            ready: task.ready.is_some(),
-                            failures: 0,
-                            attempts: 0,
-                        });
+                        let verify = merge_badge(
+                            verify_badge(&VerifyInput {
+                                phase: verify_phase.as_ref(),
+                                verification: task.verification.as_ref(),
+                                tree: None,
+                                commands: None,
+                                ready: task.ready.is_some(),
+                                failures: 0,
+                                attempts: 0,
+                            }),
+                            reviewer_badge(&self.reviewer_input(task)),
+                        );
                         TaskRowView {
                             id: task.id,
                             title: task.title.clone(),
@@ -1725,6 +1801,7 @@ impl App {
                     failures: task.verify_failures,
                     attempts: verify_attempts,
                 };
+                let reviewer_input = self.reviewer_input(task);
                 let conversations = task
                     .recent_conversations()
                     .into_iter()
@@ -1745,14 +1822,14 @@ impl App {
                     .collect::<Vec<_>>();
                 (
                     task.title.clone(),
-                    detail_sections(task, Some(&verify_input)),
+                    detail_sections(task, Some(&verify_input), Some(&reviewer_input)),
                     task.status,
                     self.task_live_status(task),
                     is_discarded(task),
                     task.ready.is_some(),
                     self.task_subagents(task),
                     task.proposal.as_ref().map(|p| p.created),
-                    verify_badge(&verify_input),
+                    merge_badge(verify_badge(&verify_input), reviewer_badge(&reviewer_input)),
                     detail_meta(task, pr_status, now, &t),
                     conversations,
                     task_detail_buttons(
@@ -1761,7 +1838,10 @@ impl App {
                         busy,
                         finish_armed,
                         offers_merge(task, pr_status, merging),
-                        verify_actions(&verify_input),
+                        DetailActions {
+                            verify: verify_actions(&verify_input),
+                            reviewer: reviewer_actions(&reviewer_input),
+                        },
                         &self.keymap,
                     ),
                 )
@@ -2206,26 +2286,48 @@ mod tests {
     };
 
     use super::{
-        CLOSING_LABEL, CREATING_PR_LABEL, DetailButton, DetailLineKind, Hit, LAUNCHING_LABEL,
-        ListRow, MERGING_LABEL, MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL, READY_LABEL,
-        RowStatusFlags, build_list_rows, conversation_label, conversation_rows, dashboard_summary,
-        detail_area, detail_capacity, detail_footer_top, detail_meta, detail_sections, detail_text,
-        detail_thumb, flow_buttons, format_age, is_discarded, kind_color, list_header_buttons,
-        main_tab_subagents, older_label, pending_section_label, pr_column, reveal_range, row_place,
-        task_age, task_detail_buttons, task_new_tab_tooltip, task_place, task_row_status,
-        task_status_badge, wrap_words,
+        CLOSING_LABEL, CREATING_PR_LABEL, DetailActions, DetailButton, DetailLineKind, Hit,
+        LAUNCHING_LABEL, ListRow, MERGING_LABEL, MISSING_WORKTREE_LABEL, PENDING_DELETE_LABEL,
+        READY_LABEL, RowStatusFlags, build_list_rows, conversation_label, conversation_rows,
+        dashboard_summary, detail_area, detail_capacity, detail_footer_top, detail_meta,
+        detail_sections, detail_text, detail_thumb, flow_buttons, format_age, is_discarded,
+        kind_color, list_header_buttons, main_tab_subagents, older_label, pending_section_label,
+        pr_column, reveal_range, row_place, task_age, task_detail_buttons, task_new_tab_tooltip,
+        task_place, task_row_status, task_status_badge, wrap_words,
     };
     use crate::keys::Keymap;
+    use crate::reviewer_view::{ReviewerActions, ReviewerInput, reviewer_actions};
     use crate::verify::VerifyPhase;
     use crate::verify_view::{VerifyActions, VerifyBadge, VerifyInput, verify_badge};
     use crate::view::overlays::toast_reserve;
 
-    const NO_VERIFY: VerifyActions = VerifyActions {
-        run: false,
-        skip: false,
-        log: false,
-        configure: false,
+    const NO_VERIFY: DetailActions = DetailActions {
+        verify: VerifyActions {
+            run: false,
+            skip: false,
+            log: false,
+            configure: false,
+        },
+        reviewer: ReviewerActions {
+            run: false,
+            stop: false,
+            skip: None,
+        },
     };
+
+    fn only_verify(verify: VerifyActions) -> DetailActions {
+        DetailActions {
+            verify,
+            reviewer: NO_VERIFY.reviewer,
+        }
+    }
+
+    fn only_reviewer(reviewer: ReviewerActions) -> DetailActions {
+        DetailActions {
+            verify: NO_VERIFY.verify,
+            reviewer,
+        }
+    }
 
     #[test]
     fn antiguedad_cubre_todos_los_cortes_y_futuro() {
@@ -3210,7 +3312,7 @@ mod tests {
     }
 
     fn detail_lines(task: &Task) -> Vec<(String, DetailLineKind)> {
-        detail_text(&detail_sections(task, None), 12.0, |text| {
+        detail_text(&detail_sections(task, None, None), 12.0, |text| {
             text.chars().count() as f32
         })
         .into_iter()
@@ -3402,12 +3504,24 @@ mod tests {
         let km = Keymap::new(&BTreeMap::new());
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         let active = launched_task(2, TaskStatus::Active);
-        let all_verify = VerifyActions {
-            run: true,
-            skip: true,
-            log: true,
-            configure: true,
+        let all_verify = DetailActions {
+            verify: VerifyActions {
+                run: true,
+                skip: true,
+                log: true,
+                configure: true,
+            },
+            reviewer: ReviewerActions {
+                run: true,
+                stop: true,
+                skip: Some(true),
+            },
         };
+        let use_reviewer = only_reviewer(ReviewerActions {
+            run: false,
+            stop: false,
+            skip: Some(false),
+        });
         let mut buttons = Vec::new();
         for group in [
             list_header_buttons(false, false, 1, 1, 1, None, 0),
@@ -3418,6 +3532,7 @@ mod tests {
             list_header_buttons(true, true, 1, 1, 1, None, 0),
             task_detail_buttons(&pending, false, false, false, false, NO_VERIFY, &km),
             task_detail_buttons(&active, false, false, false, false, all_verify, &km),
+            task_detail_buttons(&active, false, false, false, false, use_reviewer, &km),
             task_detail_buttons(&active, false, false, false, true, NO_VERIFY, &km),
             task_detail_buttons(&active, true, false, false, false, NO_VERIFY, &km),
         ] {
@@ -3502,6 +3617,9 @@ mod tests {
         assert!(Hit::TaskVerifySkip(TaskId(1)).is_button());
         assert!(Hit::TaskVerifyLog(TaskId(1)).is_button());
         assert!(Hit::TaskVerifyConfigure(TaskId(1)).is_button());
+        assert!(Hit::TaskReviewerRun(TaskId(1)).is_button());
+        assert!(Hit::TaskReviewerStop(TaskId(1)).is_button());
+        assert!(Hit::TaskReviewerSkip(TaskId(1)).is_button());
         assert!(Hit::BackToList.is_button());
     }
 
@@ -4690,7 +4808,7 @@ mod tests {
             false,
             false,
             false,
-            verify_actions(&unverified),
+            only_verify(verify_actions(&unverified)),
             &km,
         );
         assert_eq!(
@@ -4726,7 +4844,7 @@ mod tests {
             false,
             false,
             false,
-            verify_actions(&running_input),
+            only_verify(verify_actions(&running_input)),
             &km,
         );
         assert_eq!(
@@ -4768,7 +4886,7 @@ mod tests {
             false,
             false,
             true,
-            verify_actions(&failed_input),
+            only_verify(verify_actions(&failed_input)),
             &km,
         );
         assert_eq!(
@@ -4804,7 +4922,7 @@ mod tests {
             false,
             false,
             false,
-            verify_actions(&no_commands),
+            only_verify(verify_actions(&no_commands)),
             &km,
         );
         assert_eq!(
@@ -4820,12 +4938,12 @@ mod tests {
         assert!(!buttons[3].tooltip.is_empty());
         assert!(!buttons[3].tooltip.ends_with(')'));
 
-        let all = VerifyActions {
+        let all = only_verify(VerifyActions {
             run: true,
             skip: true,
             log: true,
             configure: true,
-        };
+        });
         let pending = Task::new(TaskId(8), "Pendiente".into(), String::new(), 10);
         assert!(
             task_detail_buttons(&pending, false, false, false, false, all, &km)
@@ -4848,7 +4966,7 @@ mod tests {
         use hw_core::verify::{StepEnd, Verification, VerifyOutcome, VerifyStep};
 
         let render = |task: &Task, input: &VerifyInput<'_>| -> Vec<(String, DetailLineKind)> {
-            detail_text(&detail_sections(task, Some(input)), 120.0, |text| {
+            detail_text(&detail_sections(task, Some(input), None), 120.0, |text| {
                 text.chars().count() as f32
             })
             .into_iter()
@@ -5091,6 +5209,79 @@ mod tests {
                 None,
                 false,
                 Some(VerifyBadge::Unverified),
+                &theme
+            ),
+            ("en reposo", theme.idle)
+        );
+
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                false,
+                None,
+                false,
+                Some(VerifyBadge::Reviewing),
+                &theme
+            ),
+            ("en revisión", theme.working)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                None,
+                true,
+                None,
+                false,
+                Some(VerifyBadge::Reviewing),
+                &theme
+            ),
+            ("en revisión", theme.working)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                Some(AgentStatus::Blocked),
+                false,
+                None,
+                false,
+                Some(VerifyBadge::Reviewing),
+                &theme
+            ),
+            ("necesita input", theme.blocked)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Closed,
+                None,
+                true,
+                None,
+                false,
+                Some(VerifyBadge::Reviewing),
+                &theme
+            ),
+            ("terminada", theme.done)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                None,
+                true,
+                None,
+                false,
+                Some(VerifyBadge::Unreviewed),
+                &theme
+            ),
+            ("para revisar · sin revisión automática", theme.done)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                None,
+                false,
+                None,
+                false,
+                Some(VerifyBadge::Unreviewed),
                 &theme
             ),
             ("en reposo", theme.idle)
@@ -5345,10 +5536,58 @@ mod tests {
                     false,
                     Some(VerifyBadge::Running)
                 ),
+                (
+                    TaskStatus::Active,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Reviewing)
+                ),
+                (
+                    TaskStatus::Active,
+                    Some(AgentStatus::Idle),
+                    false,
+                    None,
+                    false,
+                    Some(VerifyBadge::Reviewing)
+                ),
+                (
+                    TaskStatus::Active,
+                    Some(AgentStatus::Blocked),
+                    false,
+                    None,
+                    false,
+                    Some(VerifyBadge::Reviewing)
+                ),
+                (
+                    TaskStatus::Closed,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Reviewing)
+                ),
+                (
+                    TaskStatus::Active,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Unreviewed)
+                ),
+                (
+                    TaskStatus::Active,
+                    Some(AgentStatus::Idle),
+                    false,
+                    None,
+                    false,
+                    Some(VerifyBadge::Unreviewed)
+                ),
             ])
             .as_deref(),
             Some(
-                "1 necesita input · 1 con verificación fallida · 1 propuesta lista · 1 para revisar · 2 trabajando"
+                "2 necesitan input · 1 con verificación fallida · 1 propuesta lista · 2 para revisar · 4 trabajando"
             )
         );
     }
@@ -5401,5 +5640,497 @@ mod tests {
 
         assert_eq!(ordered_failed, ordered_plain);
         assert_eq!(ordered_failed, vec![TaskId(3), TaskId(2), TaskId(1)]);
+    }
+
+    #[test]
+    fn botones_del_revisor_en_la_ficha_segun_estado() {
+        use hw_core::{AgentReview, ReviewOutcome};
+
+        let km = Keymap::new(&BTreeMap::new());
+        let id = TaskId(11);
+        let mut active = launched_task(11, TaskStatus::Active);
+
+        let base = ReviewerInput {
+            on: true,
+            own_worktree: true,
+            running: None,
+            holding: false,
+            review: None,
+            tree: None,
+            ready: false,
+            skip: false,
+        };
+
+        let off = ReviewerInput { on: false, ..base };
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(
+                &active,
+                false,
+                false,
+                false,
+                false,
+                only_reviewer(reviewer_actions(&off)),
+                &km,
+            )),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            false,
+            only_reviewer(reviewer_actions(&base)),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons.clone()),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Revisar", Hit::TaskReviewerRun(id)),
+                ("Omitir revisor", Hit::TaskReviewerSkip(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+        assert_eq!(buttons[3].tooltip, "Pedir la revisión a otro agente (r)");
+        assert_eq!(buttons[4].tooltip, "No usar el revisor en esta tarea (u)");
+
+        let running = ReviewerInput {
+            running: Some("codex"),
+            ..base
+        };
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            false,
+            only_reviewer(reviewer_actions(&running)),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons.clone()),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Cancelar revisión", Hit::TaskReviewerStop(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+        assert_eq!(
+            buttons[3].tooltip,
+            "Detener la revisión y dejar la tarea para revisar (u)"
+        );
+
+        let holding = ReviewerInput {
+            holding: true,
+            ..base
+        };
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            false,
+            only_reviewer(reviewer_actions(&holding)),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Cancelar revisión", Hit::TaskReviewerStop(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+
+        let reviewed = AgentReview {
+            outcome: ReviewOutcome::Reviewed,
+            head: Some("abc1234".into()),
+            finished: 100,
+            reviewer: "codex".into(),
+            reason: String::new(),
+            important: 0,
+            minor: 0,
+            criteria: Vec::new(),
+        };
+        active.review = Some(reviewed.clone());
+        let reviewed_input = ReviewerInput {
+            review: Some(&reviewed),
+            ready: true,
+            ..base
+        };
+        let with_verify_and_merge = DetailActions {
+            verify: VerifyActions {
+                run: false,
+                skip: false,
+                log: true,
+                configure: false,
+            },
+            reviewer: reviewer_actions(&reviewed_input),
+        };
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(
+                &active,
+                false,
+                false,
+                false,
+                true,
+                with_verify_and_merge,
+                &km,
+            )),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Ver registro", Hit::TaskVerifyLog(id)),
+                ("Revisar otra vez", Hit::TaskReviewerRun(id)),
+                ("Aprobar y mergear", Hit::TaskMerge(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+
+        let failed = AgentReview {
+            outcome: ReviewOutcome::Failed,
+            head: None,
+            finished: 100,
+            reviewer: "codex".into(),
+            reason: "tiempo agotado".into(),
+            important: 0,
+            minor: 0,
+            criteria: Vec::new(),
+        };
+        active.review = Some(failed.clone());
+        let failed_input = ReviewerInput {
+            review: Some(&failed),
+            ready: true,
+            ..base
+        };
+        assert_eq!(
+            labels_and_hits(task_detail_buttons(
+                &active,
+                false,
+                false,
+                false,
+                false,
+                only_reviewer(reviewer_actions(&failed_input)),
+                &km,
+            )),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Revisar otra vez", Hit::TaskReviewerRun(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+
+        active.review = None;
+        let skipped = ReviewerInput { skip: true, ..base };
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            false,
+            only_reviewer(reviewer_actions(&skipped)),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons.clone()),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Revisar", Hit::TaskReviewerRun(id)),
+                ("Usar revisor", Hit::TaskReviewerSkip(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+        assert_eq!(
+            buttons[4].tooltip,
+            "Volver a usar el revisor en esta tarea (u)"
+        );
+
+        let all = only_reviewer(ReviewerActions {
+            run: true,
+            stop: true,
+            skip: Some(true),
+        });
+        let pending = Task::new(TaskId(12), "Pendiente".into(), String::new(), 10);
+        assert!(
+            task_detail_buttons(&pending, false, false, false, false, all, &km)
+                .iter()
+                .all(|b| !matches!(
+                    b.hit,
+                    Hit::TaskReviewerRun(_) | Hit::TaskReviewerStop(_) | Hit::TaskReviewerSkip(_)
+                ))
+        );
+        let closed = launched_task(13, TaskStatus::Closed);
+        assert!(task_detail_buttons(&closed, false, false, false, false, all, &km).is_empty());
+        assert!(task_detail_buttons(&active, false, true, false, false, all, &km).is_empty());
+        assert!(
+            task_detail_buttons(&active, true, false, false, false, all, &km)
+                .iter()
+                .all(|b| !matches!(
+                    b.hit,
+                    Hit::TaskReviewerRun(_) | Hit::TaskReviewerStop(_) | Hit::TaskReviewerSkip(_)
+                ))
+        );
+    }
+
+    #[test]
+    fn secciones_del_revisor_en_la_ficha_segun_estado() {
+        use DetailLineKind::{Bad, Body, Dim, Good, Label};
+        use hw_core::verify::{StepEnd, Verification, VerifyOutcome, VerifyStep};
+        use hw_core::{AgentReview, CriterionReport, CriterionResult, ReviewOutcome};
+
+        let render = |task: &Task,
+                      verify: Option<&VerifyInput<'_>>,
+                      reviewer: &ReviewerInput<'_>|
+         -> Vec<(String, DetailLineKind)> {
+            detail_text(
+                &detail_sections(task, verify, Some(reviewer)),
+                120.0,
+                |text| text.chars().count() as f32,
+            )
+            .into_iter()
+            .map(|line| (line.text, line.kind))
+            .collect()
+        };
+
+        let base = ReviewerInput {
+            on: true,
+            own_worktree: true,
+            running: None,
+            holding: false,
+            review: None,
+            tree: None,
+            ready: false,
+            skip: false,
+        };
+
+        let mut active = launched_task(20, TaskStatus::Active);
+        active.summary = Some("hecho".into());
+
+        let off = ReviewerInput { on: false, ..base };
+        assert_eq!(
+            render(&active, None, &off),
+            lines([("Resumen del agente", Label), ("hecho", Body)])
+        );
+
+        let reviewed_with_criteria = AgentReview {
+            outcome: ReviewOutcome::Reviewed,
+            head: Some("abc123456".into()),
+            finished: 100,
+            reviewer: "codex".into(),
+            reason: String::new(),
+            important: 2,
+            minor: 0,
+            criteria: vec![
+                CriterionReport {
+                    text: "Cubre vacíos".into(),
+                    result: CriterionResult::Met,
+                    reason: String::new(),
+                },
+                CriterionReport {
+                    text: "Valida errores".into(),
+                    result: CriterionResult::Unmet,
+                    reason: "falta nulo".into(),
+                },
+                CriterionReport {
+                    text: "Sin regresiones".into(),
+                    result: CriterionResult::Unknown,
+                    reason: String::new(),
+                },
+            ],
+        };
+
+        let running = ReviewerInput {
+            running: Some("codex"),
+            review: Some(&reviewed_with_criteria),
+            ..base
+        };
+        assert_eq!(
+            render(&active, None, &running),
+            lines([
+                ("Resumen del agente", Label),
+                ("hecho", Body),
+                ("", Dim),
+                ("Revisión", Label),
+                ("Revisando · codex", Body),
+            ])
+        );
+
+        let holding = ReviewerInput {
+            holding: true,
+            review: Some(&reviewed_with_criteria),
+            ..base
+        };
+        assert_eq!(
+            render(&active, None, &holding),
+            lines([
+                ("Resumen del agente", Label),
+                ("hecho", Body),
+                ("", Dim),
+                ("Revisión", Label),
+                (
+                    "2 comentarios importantes esperan a que el agente termine su turno",
+                    Body
+                ),
+                ("", Dim),
+                ("Criterios de aceptación", Label),
+                ("✓ Cubre vacíos", Good),
+                ("✗ Valida errores — falta nulo", Bad),
+                ("? Sin regresiones", Dim),
+            ])
+        );
+
+        let reviewed_no_criteria = AgentReview {
+            outcome: ReviewOutcome::Reviewed,
+            head: Some("abc123456".into()),
+            finished: 100,
+            reviewer: "codex".into(),
+            reason: String::new(),
+            important: 0,
+            minor: 0,
+            criteria: Vec::new(),
+        };
+        let no_criteria_input = ReviewerInput {
+            review: Some(&reviewed_no_criteria),
+            ready: true,
+            ..base
+        };
+        assert_eq!(
+            render(&active, None, &no_criteria_input),
+            lines([
+                ("Resumen del agente", Label),
+                ("hecho", Body),
+                ("", Dim),
+                ("Revisión", Label),
+                ("Sin comentarios · codex · commit abc1234", Good),
+            ])
+        );
+
+        let passed = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: Some("abc123456".into()),
+            finished: 90,
+            steps: vec![VerifyStep {
+                name: "Tests".into(),
+                end: StepEnd::Passed,
+                code: Some(0),
+                secs: 5,
+            }],
+        };
+        active.verification = Some(passed.clone());
+        let verify_input = VerifyInput {
+            phase: None,
+            verification: Some(&passed),
+            tree: None,
+            commands: Some(1),
+            ready: true,
+            failures: 0,
+            attempts: 3,
+        };
+        let with_criteria_input = ReviewerInput {
+            review: Some(&reviewed_with_criteria),
+            ready: true,
+            ..base
+        };
+        assert_eq!(
+            render(&active, Some(&verify_input), &with_criteria_input),
+            lines([
+                ("Resumen del agente", Label),
+                ("hecho", Body),
+                ("", Dim),
+                ("Verificación", Label),
+                ("Pasó · commit abc1234", Good),
+                ("✓ Tests · 5 s", Good),
+                ("", Dim),
+                ("Revisión", Label),
+                ("2 importantes · codex · commit abc1234", Body),
+                ("", Dim),
+                ("Criterios de aceptación", Label),
+                ("✓ Cubre vacíos", Good),
+                ("✗ Valida errores — falta nulo", Bad),
+                ("? Sin regresiones", Dim),
+            ])
+        );
+
+        active.verification = None;
+        let failed = AgentReview {
+            outcome: ReviewOutcome::Failed,
+            head: None,
+            finished: 100,
+            reviewer: "codex".into(),
+            reason: "tiempo agotado".into(),
+            important: 0,
+            minor: 0,
+            criteria: Vec::new(),
+        };
+        let failed_input = ReviewerInput {
+            review: Some(&failed),
+            ready: true,
+            ..base
+        };
+        assert_eq!(
+            render(&active, None, &failed_input),
+            lines([
+                ("Resumen del agente", Label),
+                ("hecho", Body),
+                ("", Dim),
+                ("Revisión", Label),
+                ("Sin revisión automática: tiempo agotado", Bad),
+            ])
+        );
+
+        let skipped = ReviewerInput { skip: true, ..base };
+        assert_eq!(
+            render(&active, None, &skipped),
+            lines([
+                ("Resumen del agente", Label),
+                ("hecho", Body),
+                ("", Dim),
+                ("Revisión", Label),
+                ("Omitida en esta tarea", Dim),
+            ])
+        );
+
+        let pending = Task::new(TaskId(21), "Pendiente".into(), "desc".into(), 10);
+        assert_eq!(render(&pending, None, &skipped), lines([("desc", Dim)]));
+
+        let mut closed = launched_task(22, TaskStatus::Closed);
+        assert!(render(&closed, None, &skipped).is_empty());
+
+        closed.review = Some(reviewed_with_criteria.clone());
+        let closed_reviewed = ReviewerInput {
+            review: closed.review.as_ref(),
+            ready: false,
+            ..base
+        };
+        assert_eq!(
+            render(&closed, None, &closed_reviewed),
+            lines([
+                ("Revisión", Label),
+                ("2 importantes · codex · commit abc1234", Body),
+                ("", Dim),
+                ("Criterios de aceptación", Label),
+                ("✓ Cubre vacíos", Good),
+                ("✗ Valida errores — falta nulo", Bad),
+                ("? Sin regresiones", Dim),
+            ])
+        );
     }
 }

@@ -882,6 +882,7 @@ impl App {
                 RowKind::Removed => Some(ca(t.ansi[1], 0.12)),
                 RowKind::Hunk => Some(ca(t.accent, 0.08)),
                 RowKind::Comment => Some(ca(t.blocked, 0.10)),
+                RowKind::CommentMinor => Some(ca(t.accent, 0.10)),
                 RowKind::CommentSent => Some(ca(t.text_dim, 0.10)),
                 RowKind::Context | RowKind::Note => None,
             };
@@ -890,6 +891,7 @@ impl App {
             }
             let bar = match row.kind {
                 RowKind::Comment => Some(c(t.blocked)),
+                RowKind::CommentMinor => Some(c(t.accent)),
                 RowKind::CommentSent => Some(c(t.text_dim)),
                 _ => None,
             };
@@ -950,6 +952,7 @@ impl App {
                     | RowKind::Context
                     | RowKind::Note
                     | RowKind::Comment
+                    | RowKind::CommentMinor
                     | RowKind::CommentSent => None,
                 };
                 if let Some((sym, color)) = sign {
@@ -969,6 +972,7 @@ impl App {
                 let (style, text_base, text_color) = if row.header {
                     let color = match row.kind {
                         RowKind::Comment => c(t.blocked),
+                        RowKind::CommentMinor => c(t.accent),
                         _ => c(t.text_dim),
                     };
                     (
@@ -978,7 +982,7 @@ impl App {
                     )
                 } else {
                     let color = match row.kind {
-                        RowKind::Comment => c(t.text_bright),
+                        RowKind::Comment | RowKind::CommentMinor => c(t.text_bright),
                         RowKind::Hunk | RowKind::Note | RowKind::CommentSent => c(t.text_dim),
                         RowKind::Context | RowKind::Added | RowKind::Removed => c(t.term_fg),
                     };

@@ -8,7 +8,7 @@ use hw_core::git::{
     ChangeKind, ChangedFile, DiffTarget, changed_files_args, file_diff_args, parse_changed_files,
     parse_untracked_files, untracked_files_args,
 };
-use hw_core::{NoteSide, PaneId, ReviewNote, Task, TaskId};
+use hw_core::{Importance, NoteSide, PaneId, ReviewNote, Task, TaskId};
 use hw_term::CommandSpec;
 
 use crate::note_editor::note_anchor;
@@ -92,34 +92,65 @@ pub(crate) enum ReviewKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeleteTarget {
+    pub id: u64,
+    pub off_diff_line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoteDeleteStep {
     None,
-    Confirm(u64),
+    Confirm { id: u64, off_diff_line: Option<u32> },
     Delete(u64),
+}
+
+pub(crate) fn delete_note_target(
+    notes: &[&ReviewNote],
+    path: &str,
+    diff: Option<&FileDiff>,
+    cursor: Option<(NoteSide, u32)>,
+) -> Option<DeleteTarget> {
+    if let Some((side, line)) = cursor
+        && let Some(note) = notes
+            .iter()
+            .filter(|n| n.sent.is_none() && n.path == path && n.side == side && n.line == line)
+            .max_by_key(|n| n.id)
+    {
+        return Some(DeleteTarget {
+            id: note.id,
+            off_diff_line: None,
+        });
+    }
+    let anchors = diff.map(diff_anchors).unwrap_or_default();
+    notes
+        .iter()
+        .filter(|n| {
+            n.sent.is_none() && n.path == path && !anchors.contains_key(&anchor_key(n.side, n.line))
+        })
+        .max_by_key(|n| (n.line, n.id))
+        .map(|n| DeleteTarget {
+            id: n.id,
+            off_diff_line: Some(n.line),
+        })
 }
 
 pub(crate) fn step_note_delete(
     pending_delete: &mut Option<u64>,
-    notes: &[&ReviewNote],
-    path: &str,
-    side: NoteSide,
-    line: u32,
+    target: Option<DeleteTarget>,
 ) -> NoteDeleteStep {
-    let target = notes
-        .iter()
-        .rev()
-        .find(|n| n.path == path && n.side == side && n.line == line)
-        .map(|n| n.id);
-    let Some(id) = target else {
+    let Some(target) = target else {
         *pending_delete = None;
         return NoteDeleteStep::None;
     };
-    if *pending_delete == Some(id) {
+    if *pending_delete == Some(target.id) {
         *pending_delete = None;
-        NoteDeleteStep::Delete(id)
+        NoteDeleteStep::Delete(target.id)
     } else {
-        *pending_delete = Some(id);
-        NoteDeleteStep::Confirm(id)
+        *pending_delete = Some(target.id);
+        NoteDeleteStep::Confirm {
+            id: target.id,
+            off_diff_line: target.off_diff_line,
+        }
     }
 }
 
@@ -520,7 +551,10 @@ impl ReviewState {
                 .take_while(|row| {
                     matches!(
                         row.kind,
-                        RowKind::Comment | RowKind::CommentSent | RowKind::Note
+                        RowKind::Comment
+                            | RowKind::CommentMinor
+                            | RowKind::CommentSent
+                            | RowKind::Note
                     )
                 })
                 .count();
@@ -687,6 +721,33 @@ impl ReviewState {
     }
 }
 
+type DiffAnchors<'a> = HashMap<(bool, u32), ((usize, usize), &'a str)>;
+
+fn anchor_key(side: NoteSide, line: u32) -> (bool, u32) {
+    (matches!(side, NoteSide::New), line)
+}
+
+fn diff_anchors(diff: &FileDiff) -> DiffAnchors<'_> {
+    let mut anchors = HashMap::new();
+    for (h, hunk) in diff.hunks.iter().enumerate() {
+        for (l, line) in hunk.lines.iter().enumerate() {
+            if let Some((side, num)) = note_anchor(line) {
+                anchors
+                    .entry(anchor_key(side, num))
+                    .or_insert(((h, l), line.text.as_str()));
+            }
+        }
+    }
+    anchors
+}
+
+fn importance_label(importance: Importance) -> &'static str {
+    match importance {
+        Importance::Important => "importante",
+        Importance::Minor => "menor",
+    }
+}
+
 pub(crate) fn place_notes(diff: &FileDiff, path: &str, notes: &[ReviewNote]) -> Vec<RowNote> {
     let mut matching: Vec<&ReviewNote> = notes.iter().filter(|note| note.path == path).collect();
     if matching.is_empty() {
@@ -694,54 +755,63 @@ pub(crate) fn place_notes(diff: &FileDiff, path: &str, notes: &[ReviewNote]) -> 
     }
     matching.sort_by_key(|note| (note.line, note.id));
 
-    let mut anchors = HashMap::new();
-    for (h, hunk) in diff.hunks.iter().enumerate() {
-        for (l, line) in hunk.lines.iter().enumerate() {
-            if let Some((side, num)) = note_anchor(line) {
-                anchors
-                    .entry((matches!(side, NoteSide::New), num))
-                    .or_insert(((h, l), line.text.as_str()));
-            }
-        }
-    }
+    let anchors = diff_anchors(diff);
 
     let mut placed = Vec::with_capacity(matching.len());
     for note in matching {
-        let found = anchors
-            .get(&(matches!(note.side, NoteSide::New), note.line))
-            .copied();
+        let found = anchors.get(&anchor_key(note.side, note.line)).copied();
         let sent = note.sent.is_some();
+        let minor = !sent && note.reviewer == Some(Importance::Minor);
         match (sent, found) {
             (false, Some((pos, line_text))) => {
-                let label = if quote_matches(line_text, &note.quote) {
-                    "Comentario".to_string()
-                } else {
-                    "Comentario · la línea cambió".to_string()
+                let changed = !quote_matches(line_text, &note.quote);
+                let label = match (note.reviewer, changed) {
+                    (None, false) => "Comentario".to_string(),
+                    (None, true) => "Comentario · la línea cambió".to_string(),
+                    (Some(imp), false) => format!("Revisor · {}", importance_label(imp)),
+                    (Some(imp), true) => {
+                        format!("Revisor · {} · la línea cambió", importance_label(imp))
+                    }
                 };
                 placed.push(RowNote {
                     at: Some(pos),
                     label,
                     text: note.text.clone(),
                     sent: false,
+                    minor,
                 });
             }
             (false, None) => {
-                placed.push(RowNote {
-                    at: None,
-                    label: format!(
+                let label = match note.reviewer {
+                    None => format!(
                         "Comentario en la línea {} · ya no está en el diff",
                         note.line
                     ),
+                    Some(imp) => {
+                        format!("Revisor · {} · línea {}", importance_label(imp), note.line)
+                    }
+                };
+                placed.push(RowNote {
+                    at: None,
+                    label,
                     text: note.text.clone(),
                     sent: false,
+                    minor,
                 });
             }
             (true, Some((pos, line_text))) if quote_matches(line_text, &note.quote) => {
+                let label = match note.reviewer {
+                    None => "Enviado al agente".to_string(),
+                    Some(imp) => {
+                        format!("Revisor · {} · enviado al agente", importance_label(imp))
+                    }
+                };
                 placed.push(RowNote {
                     at: Some(pos),
-                    label: "Enviado al agente".to_string(),
+                    label,
                     text: note.text.clone(),
                     sent: true,
+                    minor: false,
                 });
             }
             (true, _) => {}
@@ -762,7 +832,11 @@ pub(crate) fn row_line(row: &VisualRow) -> Option<(usize, usize)> {
         RowKind::Context | RowKind::Added | RowKind::Removed => {
             row.line.map(|line| (row.hunk, line))
         }
-        RowKind::Hunk | RowKind::Note | RowKind::Comment | RowKind::CommentSent => None,
+        RowKind::Hunk
+        | RowKind::Note
+        | RowKind::Comment
+        | RowKind::CommentMinor
+        | RowKind::CommentSent => None,
     }
 }
 
@@ -1144,11 +1218,10 @@ impl App {
     }
 
     fn review_delete_note(&mut self) {
-        let Some((task_id, path, side, line)) = self.review.as_ref().and_then(|review| {
+        let Some((task_id, path, cursor)) = self.review.as_ref().and_then(|review| {
             let file = review.current()?;
-            let diff_line = review.cursor_line()?;
-            let (side, line) = note_anchor(diff_line)?;
-            Some((review.task, file.path.clone(), side, line))
+            let cursor = review.cursor_line().and_then(note_anchor);
+            Some((review.task, file.path.clone(), cursor))
         }) else {
             if let Some(review) = self.review.as_mut() {
                 review.pending_delete = None;
@@ -1163,11 +1236,23 @@ impl App {
             let Some(review) = self.review.as_mut() else {
                 return;
             };
-            step_note_delete(&mut review.pending_delete, &pending, &path, side, line)
+            let target = delete_note_target(&pending, &path, review.current_diff(), cursor);
+            step_note_delete(&mut review.pending_delete, target)
         };
         match step {
             NoteDeleteStep::None => {}
-            NoteDeleteStep::Confirm(_) => {
+            NoteDeleteStep::Confirm {
+                off_diff_line: Some(line),
+                ..
+            } => {
+                self.toast(format!(
+                    "Pulsa otra vez para borrar el comentario de la línea {line}"
+                ));
+            }
+            NoteDeleteStep::Confirm {
+                off_diff_line: None,
+                ..
+            } => {
                 self.toast("Pulsa otra vez para borrar el comentario");
             }
             NoteDeleteStep::Delete(id) => {
@@ -2251,24 +2336,186 @@ mod tests {
                     label: "Enviado al agente".to_string(),
                     text: "enviado igual".to_string(),
                     sent: true,
+                    minor: false,
                 },
                 RowNote {
                     at: Some((0, 1)),
                     label: "Comentario".to_string(),
                     text: "pendiente igual".to_string(),
                     sent: false,
+                    minor: false,
                 },
                 RowNote {
                     at: Some((0, 2)),
                     label: "Comentario · la línea cambió".to_string(),
                     text: "pendiente modificada".to_string(),
                     sent: false,
+                    minor: false,
                 },
                 RowNote {
                     at: None,
                     label: "Comentario en la línea 99 · ya no está en el diff".to_string(),
                     text: "pendiente sin linea".to_string(),
                     sent: false,
+                    minor: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn place_notes_etiquetas_y_minor_del_revisor() {
+        let diff = parse_file_diff("@@ -1,3 +1,3 @@\n-vieja\n+uno\n+dos\n tres\n", false);
+        let mut imp_en_linea = make_note(1, "src/a.rs", NoteSide::New, 1, "uno", "imp ok", None);
+        imp_en_linea.reviewer = Some(Importance::Important);
+
+        let mut men_en_linea = make_note(2, "src/a.rs", NoteSide::New, 1, "uno", "men ok", None);
+        men_en_linea.reviewer = Some(Importance::Minor);
+
+        let mut imp_cambio = make_note(3, "src/a.rs", NoteSide::New, 2, "otra", "imp cambio", None);
+        imp_cambio.reviewer = Some(Importance::Important);
+
+        let mut men_cambio = make_note(4, "src/a.rs", NoteSide::New, 2, "otra", "men cambio", None);
+        men_cambio.reviewer = Some(Importance::Minor);
+
+        let mut imp_fuera = make_note(
+            5,
+            "src/a.rs",
+            NoteSide::New,
+            42,
+            "ausente",
+            "imp fuera",
+            None,
+        );
+        imp_fuera.reviewer = Some(Importance::Important);
+
+        let mut men_fuera = make_note(
+            6,
+            "src/a.rs",
+            NoteSide::New,
+            43,
+            "ausente",
+            "men fuera",
+            None,
+        );
+        men_fuera.reviewer = Some(Importance::Minor);
+
+        let mut imp_enviado = make_note(
+            7,
+            "src/a.rs",
+            NoteSide::New,
+            3,
+            "tres",
+            "imp enviado",
+            Some(10),
+        );
+        imp_enviado.reviewer = Some(Importance::Important);
+
+        let mut men_enviado = make_note(
+            8,
+            "src/a.rs",
+            NoteSide::New,
+            3,
+            "tres",
+            "men enviado",
+            Some(11),
+        );
+        men_enviado.reviewer = Some(Importance::Minor);
+
+        let mut enviado_cambio = make_note(
+            9,
+            "src/a.rs",
+            NoteSide::New,
+            2,
+            "distinta",
+            "oculto 1",
+            Some(12),
+        );
+        enviado_cambio.reviewer = Some(Importance::Important);
+
+        let mut enviado_fuera = make_note(
+            10,
+            "src/a.rs",
+            NoteSide::New,
+            99,
+            "ausente",
+            "oculto 2",
+            Some(13),
+        );
+        enviado_fuera.reviewer = Some(Importance::Minor);
+
+        let notes = vec![
+            imp_en_linea,
+            men_en_linea,
+            imp_cambio,
+            men_cambio,
+            imp_fuera,
+            men_fuera,
+            imp_enviado,
+            men_enviado,
+            enviado_cambio,
+            enviado_fuera,
+        ];
+
+        let placed = place_notes(&diff, "src/a.rs", &notes);
+        assert_eq!(
+            placed,
+            vec![
+                RowNote {
+                    at: Some((0, 1)),
+                    label: "Revisor · importante".to_string(),
+                    text: "imp ok".to_string(),
+                    sent: false,
+                    minor: false,
+                },
+                RowNote {
+                    at: Some((0, 1)),
+                    label: "Revisor · menor".to_string(),
+                    text: "men ok".to_string(),
+                    sent: false,
+                    minor: true,
+                },
+                RowNote {
+                    at: Some((0, 2)),
+                    label: "Revisor · importante · la línea cambió".to_string(),
+                    text: "imp cambio".to_string(),
+                    sent: false,
+                    minor: false,
+                },
+                RowNote {
+                    at: Some((0, 2)),
+                    label: "Revisor · menor · la línea cambió".to_string(),
+                    text: "men cambio".to_string(),
+                    sent: false,
+                    minor: true,
+                },
+                RowNote {
+                    at: Some((0, 3)),
+                    label: "Revisor · importante · enviado al agente".to_string(),
+                    text: "imp enviado".to_string(),
+                    sent: true,
+                    minor: false,
+                },
+                RowNote {
+                    at: Some((0, 3)),
+                    label: "Revisor · menor · enviado al agente".to_string(),
+                    text: "men enviado".to_string(),
+                    sent: true,
+                    minor: false,
+                },
+                RowNote {
+                    at: None,
+                    label: "Revisor · importante · línea 42".to_string(),
+                    text: "imp fuera".to_string(),
+                    sent: false,
+                    minor: false,
+                },
+                RowNote {
+                    at: None,
+                    label: "Revisor · menor · línea 43".to_string(),
+                    text: "men fuera".to_string(),
+                    sent: false,
+                    minor: true,
                 },
             ]
         );
@@ -2307,6 +2554,7 @@ mod tests {
 
     #[test]
     fn borrado_de_comentario_en_dos_pasos() {
+        let diff = parse_file_diff("@@ -10,1 +10,1 @@\n-vieja\n+nueva\n", false);
         let mut task = Task::new(TaskId(1), "t".into(), String::new(), 0);
         let id1 = task
             .add_note(
@@ -2342,49 +2590,194 @@ mod tests {
         let mut pending_delete = None;
 
         assert_eq!(
-            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 99),
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&pending, "src/a.rs", Some(&diff), Some((NoteSide::New, 99))),
+            ),
             NoteDeleteStep::None
         );
         assert_eq!(pending_delete, None);
 
         assert_eq!(
-            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 10),
-            NoteDeleteStep::Confirm(id2)
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&pending, "src/a.rs", Some(&diff), Some((NoteSide::New, 10))),
+            ),
+            NoteDeleteStep::Confirm {
+                id: id2,
+                off_diff_line: None,
+            }
         );
         assert_eq!(pending_delete, Some(id2));
 
         assert_eq!(
-            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::Old, 10),
-            NoteDeleteStep::Confirm(id_old)
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&pending, "src/a.rs", Some(&diff), Some((NoteSide::Old, 10))),
+            ),
+            NoteDeleteStep::Confirm {
+                id: id_old,
+                off_diff_line: None,
+            }
         );
         assert_eq!(pending_delete, Some(id_old));
 
         assert_eq!(
-            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::Old, 10),
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&pending, "src/a.rs", Some(&diff), Some((NoteSide::Old, 10))),
+            ),
             NoteDeleteStep::Delete(id_old)
         );
         assert_eq!(pending_delete, None);
 
         assert_eq!(
-            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 10),
-            NoteDeleteStep::Confirm(id2)
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&pending, "src/a.rs", Some(&diff), Some((NoteSide::New, 10))),
+            ),
+            NoteDeleteStep::Confirm {
+                id: id2,
+                off_diff_line: None,
+            }
         );
         assert_eq!(
-            step_note_delete(&mut pending_delete, &pending, "src/b.rs", NoteSide::New, 10),
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&pending, "src/b.rs", Some(&diff), Some((NoteSide::New, 10))),
+            ),
             NoteDeleteStep::None
         );
         assert_eq!(pending_delete, None);
 
         assert_eq!(
-            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 10),
-            NoteDeleteStep::Confirm(id2)
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&pending, "src/a.rs", Some(&diff), Some((NoteSide::New, 10))),
+            ),
+            NoteDeleteStep::Confirm {
+                id: id2,
+                off_diff_line: None,
+            }
         );
         assert_eq!(
-            step_note_delete(&mut pending_delete, &pending, "src/a.rs", NoteSide::New, 10),
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&pending, "src/a.rs", Some(&diff), Some((NoteSide::New, 10))),
+            ),
             NoteDeleteStep::Delete(id2)
         );
         assert_eq!(pending_delete, None);
         assert_ne!(id1, id2);
+    }
+
+    #[test]
+    fn borrado_fuera_del_diff_del_ultimo_al_primero_sin_cursor_y_sin_tocar_enviados() {
+        let diff = parse_file_diff("@@ -1,2 +1,2 @@\n uno\n+dos\n", false);
+        let en_linea = make_note(1, "src/a.rs", NoteSide::New, 2, "dos", "en linea", None);
+        let fuera_10 = make_note(2, "src/a.rs", NoteSide::New, 10, "a", "fuera 10", None);
+        let fuera_20_a = make_note(3, "src/a.rs", NoteSide::New, 20, "b", "fuera 20 a", None);
+        let fuera_20_b = make_note(4, "src/a.rs", NoteSide::New, 20, "b", "fuera 20 b", None);
+        let enviado_cursor = make_note(5, "src/a.rs", NoteSide::New, 1, "uno", "enviado", Some(9));
+        let enviado_fuera = make_note(6, "src/a.rs", NoteSide::New, 99, "z", "enviado", Some(9));
+        let otro_archivo = make_note(7, "src/b.rs", NoteSide::New, 50, "x", "otro", None);
+
+        let mut notes = vec![
+            &en_linea,
+            &fuera_10,
+            &fuera_20_a,
+            &fuera_20_b,
+            &enviado_cursor,
+            &enviado_fuera,
+            &otro_archivo,
+        ];
+        let mut pending_delete = None;
+
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", Some(&diff), Some((NoteSide::New, 2))),
+            ),
+            NoteDeleteStep::Confirm {
+                id: 1,
+                off_diff_line: None,
+            }
+        );
+
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", Some(&diff), Some((NoteSide::New, 1))),
+            ),
+            NoteDeleteStep::Confirm {
+                id: 4,
+                off_diff_line: Some(20),
+            }
+        );
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", Some(&diff), Some((NoteSide::New, 1))),
+            ),
+            NoteDeleteStep::Delete(4)
+        );
+        notes.retain(|n| n.id != 4);
+
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", Some(&diff), Some((NoteSide::New, 1))),
+            ),
+            NoteDeleteStep::Confirm {
+                id: 3,
+                off_diff_line: Some(20),
+            }
+        );
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", Some(&diff), Some((NoteSide::New, 1))),
+            ),
+            NoteDeleteStep::Delete(3)
+        );
+        notes.retain(|n| n.id != 3);
+
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", None, None),
+            ),
+            NoteDeleteStep::Confirm {
+                id: 2,
+                off_diff_line: Some(10),
+            }
+        );
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", None, None),
+            ),
+            NoteDeleteStep::Delete(2)
+        );
+        notes.retain(|n| n.id != 2);
+
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", Some(&diff), Some((NoteSide::New, 1))),
+            ),
+            NoteDeleteStep::None
+        );
+        assert_eq!(pending_delete, None);
+
+        notes.retain(|n| n.id != 1);
+        assert_eq!(
+            step_note_delete(
+                &mut pending_delete,
+                delete_note_target(&notes, "src/a.rs", None, None),
+            ),
+            NoteDeleteStep::None
+        );
     }
 
     fn make_file_counts(

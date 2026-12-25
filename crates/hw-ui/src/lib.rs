@@ -30,6 +30,7 @@ mod refine;
 mod review;
 mod review_rows;
 mod reviewer;
+mod reviewer_view;
 mod session_io;
 mod settings;
 mod shortcuts;

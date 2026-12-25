@@ -237,23 +237,38 @@ un tema:
   `DONE_WAIT` de 90 s, `Delivery` y `delivery`), que guarda los clientes en
   espera diferida por el socket, retiene mensajes por tarea en `Held { kind:
   HeldKind, notified }` (`HeldKind::Failure(String)` para fallos no
-  respondidos que `deliver_held` escribe en la terminal del agente;
-  `HeldKind::Review` con `hold_review` y `holds_review` queda sin uso aún),
-  devuelve `Option<HeldKind>` en `take_held` y distingue si un turno nuevo lo
-  empezó el fallo escrito o la persona (`apply_new_work` en `panes.rs`, que
-  también limpia `review_used` y `review_pending` y pide `cancel_review` cuando
-  empieza la persona).
+  respondidos y `HeldKind::Review` con `hold_review` y `holds_review` para
+  comentarios importantes del revisor, que `deliver_held` escribe en la terminal
+  del agente), devuelve `Option<HeldKind>` en `take_held`, distingue con
+  `mark_written` / `take_written` si un turno nuevo lo empezó un mensaje escrito
+  por la puerta o la persona (`apply_new_work` en `panes.rs`, que también
+  limpia `review_used` y `review_pending` y pide `cancel_review` cuando empieza
+  la persona) y expone `is_written` para `hw task wait`.
 - `verify_view` (`verify_view.rs`): lo que la fila y la ficha muestran de una
   verificación. Son funciones puras sin estado: `verify_badge` (`VerifyBadge`:
-  `Running`, `Failed`, `Unverified`; un `Passed` no añade etiqueta),
-  `verify_lines` (`VerifyLine` con `VerifyTone`) y `verify_actions`
-  (`VerifyActions`: `run`, `skip`, `log`, `configure`). `view/task_list.rs` las
-  usa para la fila y la ficha; `App::task_verify_actions` (`task_list.rs`) las
+  `Running`, `Reviewing`, `Failed`, `Unverified`, `Unreviewed`; un `Passed` no
+  añade etiqueta), `verify_lines` (`VerifyLine` con `VerifyTone`),
+  `verify_actions` (`VerifyActions`: `run`, `skip`, `log`, `configure`) e
+  `is_outdated` (compartida con `reviewer_view`). `view/task_list.rs` las usa
+  para la fila y la ficha; `App::task_verify_actions` (`task_list.rs`) las
   alimenta con la fase, el resultado, el `TreeState` y los comandos del
   proyecto, y las teclas `t`, `s` y `g` solo actúan si su botón está disponible.
+- `reviewer_view` (`reviewer_view.rs`): lo que la fila y la ficha muestran de la
+  revisión por otro agente. Son funciones puras sin estado sobre
+  `ReviewerInput`: `reviewer_badge` (`VerifyBadge::Reviewing | Unreviewed`),
+  `merge_badge` (prioridad `Running` > `Reviewing` > `verify.or(reviewer)`),
+  `reviewer_lines` (sección «Revisión»), `criteria_lines` (sección «Criterios
+  de aceptación») y `reviewer_actions` (`ReviewerActions`: `run`, `stop`,
+  `skip: Option<bool>`). `view/task_list.rs` las usa para la fila, el resumen
+  del panel global (`dashboard_summary`, donde `Reviewing` cuenta como
+  trabajando) y la ficha; `App::reviewer_input` y `App::task_reviewer_actions`
+  (`detail_reviewer_actions` en `task_list.rs`) deciden qué botones y teclas
+  (`r` y `u`) están disponibles.
 - `reviewer` (`reviewer.rs`): revisión en segundo plano por otro agente
   (`ReviewerOps`, `ReviewJob`, `Stage`, `review_after_verified`,
-  `start_review`, `reviewer_command_done`, `finish_review`, `cancel_review`,
+  `start_review`, `reviewer_command_done`, `finish_review`,
+  `take_review_comments`, `write_review_comments`, `release_review`,
+  `request_review`, `stop_review`, `toggle_skip_review`, `cancel_review`,
   `forget_review`, `sweep_review_copies` y `remove_review_copies_on_exit`),
   apoyado en `hw_core::reviewer` (ver **Revisión por otro agente**).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
@@ -741,13 +756,32 @@ carpeta del proyecto, compara contra `HEAD`.
   archivo.
 - **Comentarios (`Task::notes`)**: `hw-core/src/note.rs` define `ReviewNote`
   (`id`, `path`, `side: NoteSide::{Old, New}`, `line`, `quote`, `text`,
-  `created`, `sent`) y `notes_message`. Se guardan en `Task::notes` dentro de
-  `tasks.json`. `NoteEditor` (`hw-ui/src/note_editor.rs`) ancla el comentario
-  con `note_anchor` (`Old` en quitadas, `New` en agregadas o contexto) y usa
-  `TextArea`; `place_notes` los intercala en el diff (marcando `"Comentario · la
-  línea cambió"` o `"Comentario en la línea N · ya no está en el diff"`, y
-  ocultando los ya enviados cuando la línea cambia). Borrar un pendiente con `d`
-  o `⌫` pide confirmación en dos pulsaciones (`step_note_delete`).
+  `created`, `sent`, `reviewer: Option<Importance>`), `notes_message` y
+  `reviewer_message`. Se guardan en `Task::notes` dentro de `tasks.json`.
+  `NoteEditor` (`hw-ui/src/note_editor.rs`) ancla el comentario con
+  `note_anchor` (`Old` en quitadas, `New` en agregadas o contexto) y usa
+  `TextArea`; `place_notes` (`review.rs`) los intercala en el diff y oculta
+  los ya enviados cuando la línea cambia:
+  - Comentarios de la persona (`reviewer: None`): `"Comentario"`, `"Comentario ·
+    la línea cambió"`, `"Comentario en la línea N · ya no está en el diff"` (al
+    inicio del diff) y `"Enviado al agente"`.
+  - Comentarios del revisor (`Importance::Important | Minor`): `"Revisor ·
+    importante"` / `"Revisor · menor"` (añadiendo `" · la línea cambió"` si la
+    cita difiere), `"Revisor · <importante|menor> · línea N"` cuando ya no están
+    en el diff (`at: None`, mostrados arriba) y `"Revisor · <importante|menor> ·
+    enviado al agente"` tras enviarlos.
+  - Colores (`RowKind` en `review_rows.rs` y dibujo en `view/review.rs`):
+    `RowKind::Comment` (pendientes de la persona y `Important` del revisor) usa
+    `theme.blocked` (barra lateral, fondo `0.10` y cabecera; texto en
+    `theme.text_bright`), `RowKind::CommentMinor` (pendientes `Minor` del
+    revisor) usa `theme.accent` (barra, fondo `0.10` y cabecera; texto en
+    `theme.text_bright`) y `RowKind::CommentSent` (enviados) usa
+    `theme.text_dim`.
+  - Borrado (`delete_note_target` y `step_note_delete` en `review.rs`): `d` o
+    `⌫` borra en dos pulsaciones el pendiente más reciente en la línea actual
+    (`off_diff_line: None`) o, si no hay ninguno en ella, el pendiente del
+    archivo fuera de `diff_anchors(diff)` con mayor `(line, id)`
+    (`off_diff_line: Some(line)`), avisando con su número de línea.
 - **Envío al agente (`hw-ui/src/note_send.rs`)**: `agent_pane` busca el pane
   del agente priorizando `main_tab` y nunca usa `refine_tab`. `decide_send` decide entre `NoNotes`,
   `NoAgent` (no escribe nada en un shell), `Now(pane)` (`Idle` con
@@ -1173,8 +1207,9 @@ git y `command.timeout` en segundos para cada comando aprobado).
 - **Resultado desactualizado**: `verify_view::is_outdated` compara
   `Verification.head` con el `TreeState` guardado en `VerifyOps.trees`. Esa
   lectura es `git status` en segundo plano (`refresh_task_tree`, con
-  `VerifyCommandKind::CheckTree`) y solo se pide para tareas con un resultado
-  previo: al cambiar la tarea que muestra la ficha o una pantalla sin tabs
+  `VerifyCommandKind::CheckTree`) y solo se pide para tareas con una verificación
+  o una revisión previas (la revisión guarda además, con `remember_tree`, el
+  estado que ya lee al terminar): al cambiar la tarea que muestra la ficha o una pantalla sin tabs
   (`sync_card`, desde `prune_task_list` en `after_layout_change`) y al ganar el
   foco la ventana (`refresh_open_task_tree`, en `app.rs`). Nunca se pide al
   dibujar ni con un timer. Si la lectura falla, se quita el estado y no se marca.
@@ -1304,11 +1339,16 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
 - **Qué decide si corre sola (`review_after_verified` y `decide_auto`)**:
   - En `verification_ended` (`hw-ui/src/verify.rs`), solo cuando la
     verificación pasa con comandos aprobados (`resolution.ready &&
-    resolution.message.is_none()`), se llama a `App::review_after_verified`. Si
-    ya había una revisión activa para el mismo `head`, la marca
-    `automatic = true` y `task.review_pending = true`
-    (`AfterVerified::Reviewing`); si era de otro `head`, la cancela con
-    `cancel_review`.
+    resolution.message.is_none()`), se llama a `App::review_after_verified`.
+    Primero ejecuta `resolve_held_review`: si la puerta ya retenía
+    `HeldKind::Review`, con `waiting == true` consume los comentarios
+    (`take_task_review_comments`) y devuelve `AfterVerified::Comments(message)`
+    para responder error por el socket, y con `!waiting` mantiene
+    `task.review_pending = true`, llama a `deliver_held(id)` y devuelve
+    `AfterVerified::Reviewing`. Si no había comentarios retenidos y ya había
+    una revisión activa para el mismo `head`, la marca `automatic = true` y
+    `task.review_pending = true` (`AfterVerified::Reviewing`); si era de otro
+    `head`, la cancela con `cancel_review`.
   - Luego evalúa `decide_auto(task, &reviewer_profile, same_model, head)`:
     devuelve `AutoReview::Ready` si `task.worktree.is_none()`,
     `ReviewerProfile::Off`, `task.skip_review`, `task.review_used` o si
@@ -1389,11 +1429,94 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
   - `ReviewEnd::Outdated` guarda `ReviewOutcome::Failed` (`"hubo commits nuevos
     mientras se revisaba"`) si es automática y no verifica (`!busy`);
     `ReviewEnd::Nothing` no guarda `AgentReview`.
-  - Si `automatic` es cierto, `finish_review` apaga `task.review_pending`, y si
-    `resolution.ready` es cierto (`!busy`, salvo `Outdated` con verificación en
-    curso), llama a `task.mark_ready(None, finished)` para dejar la tarea
-    `para revisar` incluso tras un fallo o timeout; luego guarda y llama a
+  - Si `automatic` es cierto, `finish_review` apaga `task.review_pending` salvo
+    cuando `resolution.hold` es cierto, y si `resolution.ready` es cierto (`!busy`,
+    salvo `Outdated` con verificación en curso), llama a `task.mark_ready(None,
+    finished)` para dejar la tarea `para revisar` incluso tras un fallo o
+    timeout; luego guarda y llama a `check_task_waiters()`.
+- **Retención y entrega de comentarios (`hold_review`, `deliver_held`,
+  `take_review_comments`, `write_review_comments`, `release_review`)**:
+  - En `resolve_review_end`, cuando `ReviewEnd::Reviewed` trae comentarios
+    `Importance::Important` (`has_important`) y la verificación sigue ocupada
+    (`busy`) o hay un agente con hooks confirmados (`agent_reports`), devuelve
+    `hold = true`, `ready = false` y `deliver = !busy`: `finish_review` llama a
+    `verify_gate.hold_review(id)` (conservando `review_pending = true` en
+    automática) y a `deliver_held(id)` si `!busy`. Si no hay agente reportado (y
+    `!busy`), muestra un toast, no retiene nada y marca `ready` si es
+    automática; si solo hay comentarios `Minor` o ninguno, quedan en el visor
+    para la persona y la revisión automática pasa directo a `ready`.
+  - `deliver_held(id)` (`hw-ui/src/verify.rs`) evalúa `delivery` y
+    `held_delivery`: en `HeldDelivery::Write(pane)` (agente en `Idle`
+    reportado, proceso en primer plano, `BRACKETED_PASTE` y `!pu.draft`)
+    consume `HeldKind::Review` con `take_held` y llama a
+    `write_review_comments(id, pane)`. En `HeldDelivery::Draft` (`pu.draft`),
+    conserva el `HeldKind::Review` y avisa una vez con `draft_notice(true)` (si
+    la persona borra el borrador con `Ctrl+C` o `Ctrl+U`, `finish_pane_input`
+    reintenta `deliver_held`; si lo envía, `apply_new_work` limpia la entrega).
+    En `HeldDelivery::Keep` espera a que cambie el estado del agente o salga un
+    pane (`panes.rs`); en `HeldDelivery::Drop` (sin pane de agente) consume el
+    mensaje y llama a `release_review(id)`.
+  - `write_review_comments(id, pane)` (`reviewer.rs`) llama a
+    `take_review_comments(id)`: si devuelve `None`, llama a
+    `release_review(id)`; si devuelve `Some((ids, message))`, baja el scroll,
+    escribe con `paste_and_submit`, llama a `verify_gate.mark_written(id)`,
+    anota `(id, pane, ids)` en `notes_unconfirmed` (para reabrirlos con
+    `reopen_notes` si el pane se cierra antes de pasar a `Working`) y avisa con
+    un toast.
+  - `take_review_comments(id)` delega en `take_task_review_comments`: toma
+    `task.pending_important_notes()`, construye `reviewer_message(&notes,
+    head)`, marca esos IDs como enviados (`mark_notes_sent`), apaga
+    `review_pending`, fija `review_used = true`, llama a `sync_review_notes()`
+    y programa guardado.
+  - `release_review(id)` apaga `task.review_pending` y, si la tarea sigue
+    abierta, llama a `task.mark_ready(None, unix_now())`, guarda y llama a
     `check_task_waiters()`.
+  - Si el agente repite `hw task done` con `HeldKind::Review` en la puerta,
+    `App::task_done` (`ipc.rs`) y `held_done_response` consumen los comentarios
+    con `take_review_comments(task_id)` y responden `Response::error(message)`
+    sin relanzar la verificación.
+- **Vuelta única (`review_used`) y reinicio**:
+  - `task.review_used` pasa a `true` en `take_task_review_comments` cuando los
+    comentarios importantes se entregan al agente (por terminal o por IPC). En
+    la siguiente entrega, `decide_auto` ve `task.review_used == true` y devuelve
+    `AutoReview::Ready`, de modo que la tarea pasa a `para revisar` sin lanzar
+    otra revisión automática.
+  - `apply_new_work` (`panes.rs`) devuelve la vuelta (`task.review_used =
+    false`, `task.review_pending = false`, `gate.take_held(task.id)` y
+    `cancel_review = true`) cuando el agente de la tab principal pasa de `Idle`
+    a `Working` (`starts_new_work && clears_ready`) y `!gate.take_written(task.id)`,
+    es decir, cuando el turno nuevo lo inicia la persona.
+- **Acciones (`request_review`, `stop_review`, `toggle_skip_review`)**:
+  - La ficha expone los botones según `detail_reviewer_actions` (`task_list.rs`)
+    y `reviewer_actions` (`reviewer_view.rs`), ocultándolos cuando `busy`,
+    `task.is_closed()`, `missing_worktree` o `!task.has_workdir()`.
+  - `request_review(id)` (`Revisar` / `Revisar otra vez`, `r`): no actúa si
+    `is_reviewing(id)`, está cerrada o no tiene worktree propio; valida con
+    `decide_manual` (si falta el perfil, no puede revisar o usa el mismo modelo,
+    muestra un toast) y llama a `start_review(id, false, None)` (`head = None`,
+    por lo que `PREPARE_SCRIPT` exige árbol limpio y compara `HEAD`, incluso sin
+    verificación aprobada o sobre un commit ya revisado). En modo manual,
+    `resolve_review_end` deja `ready` intacto sin comentarios importantes y usa
+    `FailedUnlessReviewed` para no pisar una revisión `Reviewed` previa; si deja
+    comentarios importantes con agente reportado, también los retiene y entrega.
+  - `stop_review(id)` (`Cancelar revisión`, `u`): si hay un `ReviewJob` activo
+    (`drop_job`), cancela el comando y borra la copia; en automática guarda
+    `ReviewOutcome::Cancelled` y llama a `release_review(id)`, y en manual
+    muestra `"Revisión cancelada"`. Si no hay trabajo activo pero
+    `verify_gate.holds_review(id)` es cierto, consume la retención con
+    `take_held` (dejando los comentarios en el visor) y llama a
+    `release_review(id)`.
+  - `toggle_skip_review(id)` (`Omitir revisor` / `Usar revisor`, `u`): alterna
+    `task.skip_review` y programa guardado.
+- **Por qué `hw task wait` mira `is_written`**:
+  - `App::wait_verifying` (`task_ipc.rs`) evalúa `is_wait_verifying`, que
+    incluye `verify_gate.is_written(id) && live.is_some()`. Entre que
+    `deliver_held` escribe un fallo o los comentarios del revisor en la terminal
+    (`mark_written`, vaciando `holds`) y los hooks reportan `AgentState::Working`
+    (donde `apply_new_work` consume `take_written`), ni `verify.runs`, ni
+    `verify_gate.holds` ni `reviewer` están activos, y el agente sigue en
+    `Idle` o `DoneUnseen`; sin comprobar `is_written`, `wait_settled` resolvería
+    `hw task wait` antes de que el agente empiece el turno nuevo.
 - **Vías que cancelan**:
   - `cancel_review(id)` (cancela el comando con `drop_job`, borra la copia y
     limpia `review_pending`): cuando la persona empieza un turno nuevo en el
@@ -1451,8 +1574,10 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
   - `task_wait` (`Request::TaskWait { id }`, `hw-ui/src/task_ipc.rs`): `App::task_wait`
     evalúa `wait_settled(task, live, busy, verifying, worked, seen_agent)` (`seen_agent`
     arranca en `live.is_some()`, `busy` cubre lanzamiento, cierre o merge y
-    `verifying` es `verify.runs.is_active(id) || verify_gate.holds(id) ||
-    reviewer.is_active(id)`): responde de inmediato con `Response::Task` si
+    `verifying` es `is_wait_verifying` —`verify.runs.is_active(id) ||
+    verify_gate.holds(id) || reviewer.is_active(id) ||
+    (verify_gate.is_written(id) && live.is_some())`—): responde de inmediato
+    con `Response::Task` si
     `task.is_closed()`, o si `!busy` y (`live == Blocked`, o `!verifying` y
     `task.ready.is_some()` sin `Working`, `Idle | DoneUnseen` con
     `main_agent_worked`, o `live == None` cuando

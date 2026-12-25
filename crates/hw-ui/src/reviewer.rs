@@ -5,21 +5,24 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use hw_core::config::ReviewerProfile;
+use hw_core::note::reviewer_message;
 use hw_core::reviewer::{
     PlacedComment, REVIEW_INSTRUCTIONS, REVIEW_SCHEMA, acceptance_criteria, parse_review,
     place_comments, review_prompt,
 };
 use hw_core::verify::parse_tree_state;
 use hw_core::{
-    AgentReview, CriterionReport, Importance, Profile, ReviewArgs, ReviewOutcome, Task, TaskId,
-    paths,
+    AgentReview, AgentState, CriterionReport, Importance, PaneId, Profile, ReviewArgs,
+    ReviewOutcome, Task, TaskId, paths,
 };
 use hw_term::CommandSpec;
 
 use crate::App;
+use crate::note_send::paste_and_submit;
 use crate::review::review_base;
 use crate::task_launch::{StepResult, git_env, split_profile};
 use crate::task_modal::unix_now;
+use crate::verify_gate::Gate;
 
 pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const REVIEW_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -313,10 +316,84 @@ pub(crate) fn decide_auto(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AfterVerified {
     Ready,
     Reviewing,
+    Comments(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HeldReviewAction {
+    Continue,
+    Comments(String),
+    Reviewing,
+}
+
+fn take_task_review_comments(task: &mut Task, now: u64) -> Option<(Vec<u64>, String)> {
+    let notes = task.pending_important_notes();
+    let head = task
+        .review
+        .as_ref()
+        .and_then(|r| r.head.as_deref())
+        .unwrap_or("");
+    let message = reviewer_message(&notes, head)?;
+    let ids: Vec<u64> = notes.iter().map(|n| n.id).collect();
+    task.mark_notes_sent(&ids, now);
+    task.review_pending = false;
+    task.review_used = true;
+    Some((ids, message))
+}
+
+fn delivered_review_label(count: usize) -> String {
+    if count == 1 {
+        "El agente recibió 1 comentario importante del revisor".to_string()
+    } else {
+        format!("El agente recibió {count} comentarios importantes del revisor")
+    }
+}
+
+fn resolve_held_review(
+    gate: &mut Gate,
+    task: &mut Task,
+    waiting: bool,
+    now: u64,
+) -> HeldReviewAction {
+    if !gate.holds_review(task.id) {
+        return HeldReviewAction::Continue;
+    }
+    if waiting {
+        gate.take_held(task.id);
+        match take_task_review_comments(task, now) {
+            Some((_, message)) => HeldReviewAction::Comments(message),
+            None => HeldReviewAction::Continue,
+        }
+    } else {
+        task.review_pending = true;
+        HeldReviewAction::Reviewing
+    }
+}
+
+fn decide_manual(reviewer: &ReviewerProfile, same_model: bool) -> Result<(), String> {
+    match reviewer {
+        ReviewerProfile::Off => Err("Elige el perfil del revisor en ⌘,".to_string()),
+        ReviewerProfile::Missing(name) => {
+            Err(format!("No se pudo revisar: el perfil «{name}» no existe"))
+        }
+        ReviewerProfile::Unable(name) => Err(format!(
+            "No se pudo revisar: el agente del perfil «{name}» no puede revisar"
+        )),
+        ReviewerProfile::Ready(_) => {
+            if same_model {
+                Err(
+                    "El revisor usa el mismo agente y modelo que programó: elige otro perfil en ⌘,"
+                        .to_string(),
+                )
+            } else {
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,27 +417,67 @@ pub(crate) struct ReviewResolution {
     pub(crate) save: ReviewSave,
     pub(crate) toast: Option<String>,
     pub(crate) ready: bool,
+    pub(crate) hold: bool,
+    pub(crate) deliver: bool,
 }
 
-pub(crate) fn resolve_review_end(end: ReviewEnd, automatic: bool, busy: bool) -> ReviewResolution {
+pub(crate) fn resolve_review_end(
+    end: ReviewEnd,
+    automatic: bool,
+    busy: bool,
+    important: bool,
+    agent: Option<(PaneId, AgentState, bool)>,
+) -> ReviewResolution {
     match end {
-        ReviewEnd::Reviewed => ReviewResolution {
-            save: ReviewSave::Reviewed,
-            toast: None,
-            ready: automatic && !busy,
-        },
+        ReviewEnd::Reviewed => {
+            if important {
+                let agent_reports = agent.is_some_and(|(_, _, reported)| reported);
+                if busy || agent_reports {
+                    ReviewResolution {
+                        save: ReviewSave::Reviewed,
+                        toast: None,
+                        ready: false,
+                        hold: true,
+                        deliver: !busy,
+                    }
+                } else {
+                    ReviewResolution {
+                        save: ReviewSave::Reviewed,
+                        toast: Some(
+                            "El revisor dejó comentarios importantes, pero el agente no está abierto para recibirlos"
+                                .to_string(),
+                        ),
+                        ready: automatic && !busy,
+                        hold: false,
+                        deliver: false,
+                    }
+                }
+            } else {
+                ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: automatic && !busy,
+                    hold: false,
+                    deliver: false,
+                }
+            }
+        }
         ReviewEnd::Failed(reason) => {
             if automatic {
                 ReviewResolution {
                     save: ReviewSave::Failed(reason),
                     toast: None,
                     ready: !busy,
+                    hold: false,
+                    deliver: false,
                 }
             } else {
                 ReviewResolution {
                     toast: Some(format!("La revisión falló: {reason}")),
                     save: ReviewSave::FailedUnlessReviewed(reason),
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 }
             }
         }
@@ -372,12 +489,16 @@ pub(crate) fn resolve_review_end(end: ReviewEnd, automatic: bool, busy: bool) ->
                     ),
                     toast: None,
                     ready: true,
+                    hold: false,
+                    deliver: false,
                 }
             } else if automatic {
                 ReviewResolution {
                     save: ReviewSave::None,
                     toast: None,
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 }
             } else {
                 ReviewResolution {
@@ -387,6 +508,8 @@ pub(crate) fn resolve_review_end(end: ReviewEnd, automatic: bool, busy: bool) ->
                             .to_string(),
                     ),
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 }
             }
         }
@@ -394,6 +517,8 @@ pub(crate) fn resolve_review_end(end: ReviewEnd, automatic: bool, busy: bool) ->
             save: ReviewSave::None,
             toast: (!automatic).then(|| "No hay commits que revisar".to_string()),
             ready: automatic && !busy,
+            hold: false,
+            deliver: false,
         },
     }
 }
@@ -457,6 +582,10 @@ impl ReviewerOps {
         self.jobs.get(&task).and_then(|job| job.head.as_deref())
     }
 
+    pub(crate) fn label(&self, task: TaskId) -> Option<&str> {
+        self.jobs.get(&task).map(|job| job.reviewer.as_str())
+    }
+
     fn find_by_command(&self, id: u64) -> Option<TaskId> {
         self.jobs
             .iter()
@@ -465,7 +594,7 @@ impl ReviewerOps {
 }
 
 impl App {
-    pub(crate) fn review_after_verified(&mut self, id: TaskId) -> AfterVerified {
+    pub(crate) fn review_after_verified(&mut self, id: TaskId, waiting: bool) -> AfterVerified {
         let Some(head) = self
             .session
             .task(id)
@@ -474,6 +603,23 @@ impl App {
         else {
             return AfterVerified::Ready;
         };
+
+        if let Some(task) = self.session.task_mut(id) {
+            match resolve_held_review(&mut self.verify_gate, task, waiting, unix_now()) {
+                HeldReviewAction::Continue => {}
+                HeldReviewAction::Comments(message) => {
+                    self.sync_review_notes();
+                    self.schedule_save();
+                    return AfterVerified::Comments(message);
+                }
+                HeldReviewAction::Reviewing => {
+                    self.schedule_save();
+                    self.needs_redraw = true;
+                    self.deliver_held(id);
+                    return AfterVerified::Reviewing;
+                }
+            }
+        }
 
         if self.reviewer.is_active(id) {
             if head.is_some() && self.reviewer.head(id) == head.as_deref() {
@@ -797,11 +943,14 @@ impl App {
             }
             2 => {
                 let job_head = self.reviewer.jobs.get(&id).and_then(|job| job.head.clone());
-                let outdated = result
+                let state = result
                     .ok()
                     .then(|| parse_tree_state(&result.stdout))
-                    .flatten()
-                    .is_some_and(|state| state.head != job_head);
+                    .flatten();
+                let outdated = state.as_ref().is_some_and(|state| state.head != job_head);
+                if let Some(state) = state {
+                    self.remember_tree(id, state);
+                }
                 let end = if outdated {
                     ReviewEnd::Outdated
                 } else {
@@ -942,9 +1091,16 @@ impl App {
             log::warn!("revisión de tarea {} falló: {reason}", id.0);
         }
         let busy = self.verify.runs.is_active(id) && !self.verify.is_manual(id);
-        let resolution = resolve_review_end(end, job.automatic, busy);
+        let has_important = matches!(end, ReviewEnd::Reviewed)
+            && job
+                .comments
+                .iter()
+                .any(|c| c.importance == Importance::Important);
+        let agent = has_important.then(|| self.task_agent_pane(id)).flatten();
+        let resolution = resolve_review_end(end, job.automatic, busy, has_important, agent);
         let finished = unix_now();
         let mut sync_notes = false;
+        let mut task_open = false;
 
         if let Some(task) = self.session.task_mut(id) {
             if task.is_closed() {
@@ -952,6 +1108,7 @@ impl App {
                     task.review_pending = false;
                 }
             } else {
+                task_open = true;
                 match resolution.save {
                     ReviewSave::None => {}
                     ReviewSave::Reviewed => {
@@ -1009,7 +1166,7 @@ impl App {
                         }
                     }
                 }
-                if job.automatic {
+                if job.automatic && !resolution.hold {
                     task.review_pending = false;
                 }
                 if resolution.ready {
@@ -1021,11 +1178,129 @@ impl App {
         if sync_notes {
             self.sync_review_notes();
         }
+        if task_open && resolution.hold {
+            self.verify_gate.hold_review(id);
+            if resolution.deliver {
+                self.deliver_held(id);
+            }
+        }
         if let Some(msg) = resolution.toast {
             self.toast(msg);
         }
         self.schedule_save();
         self.check_task_waiters();
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn take_review_comments(&mut self, id: TaskId) -> Option<(Vec<u64>, String)> {
+        let task = self.session.task_mut(id).filter(|t| !t.is_closed())?;
+        let taken = take_task_review_comments(task, unix_now())?;
+        self.sync_review_notes();
+        self.schedule_save();
+        Some(taken)
+    }
+
+    pub(crate) fn write_review_comments(&mut self, id: TaskId, pane: PaneId) {
+        let Some((ids, message)) = self.take_review_comments(id) else {
+            self.release_review(id);
+            return;
+        };
+        let count = ids.len();
+        self.scroll_to_bottom(pane);
+        self.reactor.write(pane, paste_and_submit(&message));
+        self.verify_gate.mark_written(id);
+        self.notes_unconfirmed.retain(|(_, p, _)| *p != pane);
+        self.notes_unconfirmed.push((id, pane, ids));
+        self.toast(delivered_review_label(count));
+    }
+
+    pub(crate) fn release_review(&mut self, id: TaskId) {
+        if let Some(task) = self.session.task_mut(id)
+            && task.review_pending
+        {
+            task.review_pending = false;
+            if !task.is_closed() {
+                task.mark_ready(None, unix_now());
+            }
+        }
+        self.schedule_save();
+        self.check_task_waiters();
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn is_reviewing(&self, id: TaskId) -> bool {
+        self.reviewer.is_active(id) || self.verify_gate.holds_review(id)
+    }
+
+    pub(crate) fn request_review(&mut self, id: TaskId) {
+        if self.is_reviewing(id) {
+            return;
+        }
+        if self
+            .session
+            .task(id)
+            .is_none_or(|task| task.is_closed() || task.worktree.is_none())
+        {
+            return;
+        }
+        let reviewer_profile = self
+            .config
+            .reviewer_profile(|agent| self.launch_specs.get(agent).is_some_and(|s| s.can_review()));
+        let same_model = match &reviewer_profile {
+            ReviewerProfile::Ready(name) => {
+                let profile = split_profile(
+                    self.config.profile(name).unwrap_or_default(),
+                    &self.launch_specs,
+                );
+                profile.same_model(&self.task_profile(id))
+            }
+            _ => false,
+        };
+        if let Err(msg) = decide_manual(&reviewer_profile, same_model) {
+            self.toast(msg);
+            return;
+        }
+        if let Err(err) = self.start_review(id, false, None) {
+            self.toast(format!("No se pudo revisar: {err}"));
+        }
+    }
+
+    pub(crate) fn stop_review(&mut self, id: TaskId) {
+        if let Some(job) = self.drop_job(id) {
+            if job.automatic {
+                if let Some(task) = self.session.task_mut(id)
+                    && !task.is_closed()
+                {
+                    task.review = Some(AgentReview {
+                        outcome: ReviewOutcome::Cancelled,
+                        head: job.head,
+                        finished: unix_now(),
+                        reviewer: job.reviewer,
+                        reason: String::new(),
+                        important: 0,
+                        minor: 0,
+                        criteria: Vec::new(),
+                    });
+                }
+                self.release_review(id);
+            } else {
+                self.toast("Revisión cancelada");
+                self.needs_redraw = true;
+            }
+            return;
+        }
+        if self.verify_gate.holds_review(id) {
+            self.verify_gate.take_held(id);
+            self.release_review(id);
+        }
+    }
+
+    pub(crate) fn toggle_skip_review(&mut self, id: TaskId) {
+        let Some(task) = self.session.task_mut(id) else {
+            return;
+        };
+        task.skip_review = !task.skip_review;
+        self.schedule_save();
         self.needs_redraw = true;
     }
 
@@ -1944,6 +2219,8 @@ mod tests {
                     save: ReviewSave::Reviewed,
                     toast: None,
                     ready: true,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -1955,6 +2232,8 @@ mod tests {
                     save: ReviewSave::Reviewed,
                     toast: None,
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -1966,6 +2245,8 @@ mod tests {
                     save: ReviewSave::Reviewed,
                     toast: None,
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -1977,6 +2258,8 @@ mod tests {
                     save: ReviewSave::Reviewed,
                     toast: None,
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -1988,6 +2271,8 @@ mod tests {
                     save: ReviewSave::Failed("boom".into()),
                     toast: None,
                     ready: true,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -1999,6 +2284,8 @@ mod tests {
                     save: ReviewSave::Failed("boom".into()),
                     toast: None,
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2010,6 +2297,8 @@ mod tests {
                     save: ReviewSave::FailedUnlessReviewed("boom".into()),
                     toast: Some("La revisión falló: boom".into()),
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2021,6 +2310,8 @@ mod tests {
                     save: ReviewSave::FailedUnlessReviewed("boom".into()),
                     toast: Some("La revisión falló: boom".into()),
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2032,6 +2323,8 @@ mod tests {
                     save: ReviewSave::Failed("hubo commits nuevos mientras se revisaba".into()),
                     toast: None,
                     ready: true,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2043,6 +2336,8 @@ mod tests {
                     save: ReviewSave::None,
                     toast: None,
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2056,6 +2351,8 @@ mod tests {
                         "La revisión se descartó: hubo commits nuevos mientras se hacía".into(),
                     ),
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2069,6 +2366,8 @@ mod tests {
                         "La revisión se descartó: hubo commits nuevos mientras se hacía".into(),
                     ),
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2080,6 +2379,8 @@ mod tests {
                     save: ReviewSave::None,
                     toast: None,
                     ready: true,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2091,6 +2392,8 @@ mod tests {
                     save: ReviewSave::None,
                     toast: None,
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2102,6 +2405,8 @@ mod tests {
                     save: ReviewSave::None,
                     toast: Some("No hay commits que revisar".into()),
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
             Case {
@@ -2113,18 +2418,405 @@ mod tests {
                     save: ReviewSave::None,
                     toast: Some("No hay commits que revisar".into()),
                     ready: false,
+                    hold: false,
+                    deliver: false,
                 },
             },
         ];
 
         for case in cases {
             assert_eq!(
-                resolve_review_end(case.end, case.automatic, case.busy),
+                resolve_review_end(case.end, case.automatic, case.busy, false, None),
                 case.expected,
                 "caso: {}",
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn resolve_review_end_con_importantes_tabla_completa() {
+        let pane = PaneId(4);
+        let no_agent_toast = "El revisor dejó comentarios importantes, pero el agente no está abierto para recibirlos";
+
+        struct Case {
+            name: &'static str,
+            automatic: bool,
+            busy: bool,
+            agent: Option<(PaneId, AgentState, bool)>,
+            expected: ReviewResolution,
+        }
+
+        let cases = [
+            Case {
+                name: "auto libre agente reporta idle",
+                automatic: true,
+                busy: false,
+                agent: Some((pane, AgentState::Idle, true)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: true,
+                },
+            },
+            Case {
+                name: "auto libre agente reporta working",
+                automatic: true,
+                busy: false,
+                agent: Some((pane, AgentState::Working, true)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: true,
+                },
+            },
+            Case {
+                name: "manual libre agente reporta",
+                automatic: false,
+                busy: false,
+                agent: Some((pane, AgentState::Idle, true)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: true,
+                },
+            },
+            Case {
+                name: "auto libre agente no reporta",
+                automatic: true,
+                busy: false,
+                agent: Some((pane, AgentState::Idle, false)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: Some(no_agent_toast.into()),
+                    ready: true,
+                    hold: false,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "manual libre agente no reporta",
+                automatic: false,
+                busy: false,
+                agent: Some((pane, AgentState::Idle, false)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: Some(no_agent_toast.into()),
+                    ready: false,
+                    hold: false,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "auto libre sin agente",
+                automatic: true,
+                busy: false,
+                agent: None,
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: Some(no_agent_toast.into()),
+                    ready: true,
+                    hold: false,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "manual libre sin agente",
+                automatic: false,
+                busy: false,
+                agent: None,
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: Some(no_agent_toast.into()),
+                    ready: false,
+                    hold: false,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "auto busy agente reporta",
+                automatic: true,
+                busy: true,
+                agent: Some((pane, AgentState::Idle, true)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "manual busy agente reporta",
+                automatic: false,
+                busy: true,
+                agent: Some((pane, AgentState::Idle, true)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "auto busy agente no reporta",
+                automatic: true,
+                busy: true,
+                agent: Some((pane, AgentState::Idle, false)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "manual busy agente no reporta",
+                automatic: false,
+                busy: true,
+                agent: Some((pane, AgentState::Idle, false)),
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "auto busy sin agente",
+                automatic: true,
+                busy: true,
+                agent: None,
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: false,
+                },
+            },
+            Case {
+                name: "manual busy sin agente",
+                automatic: false,
+                busy: true,
+                agent: None,
+                expected: ReviewResolution {
+                    save: ReviewSave::Reviewed,
+                    toast: None,
+                    ready: false,
+                    hold: true,
+                    deliver: false,
+                },
+            },
+        ];
+
+        for case in cases {
+            assert_eq!(
+                resolve_review_end(
+                    ReviewEnd::Reviewed,
+                    case.automatic,
+                    case.busy,
+                    true,
+                    case.agent,
+                ),
+                case.expected,
+                "caso: {}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn take_task_review_comments_marca_importantes_y_conserva_menores() {
+        let mut task = Task::new(TaskId(1), "Tarea".into(), String::new(), 0);
+        task.review_pending = true;
+        task.review = Some(AgentReview {
+            outcome: ReviewOutcome::Reviewed,
+            head: Some("abcdef1234567890".into()),
+            finished: 10,
+            reviewer: "Claude".into(),
+            reason: String::new(),
+            important: 1,
+            minor: 1,
+            criteria: Vec::new(),
+        });
+        task.set_reviewer_notes(
+            &[
+                PlacedComment {
+                    path: "src/a.rs".into(),
+                    line: 12,
+                    quote: "let x = 1;".into(),
+                    importance: Importance::Important,
+                    text: "Falta validar nulo".into(),
+                },
+                PlacedComment {
+                    path: "src/b.rs".into(),
+                    line: 3,
+                    quote: "let y = 2;".into(),
+                    importance: Importance::Minor,
+                    text: "Renombrar variable".into(),
+                },
+            ],
+            10,
+        );
+
+        let (ids, msg) = take_task_review_comments(&mut task, 50).unwrap();
+        assert_eq!(ids.len(), 1);
+        assert!(msg.contains("el commit abcdef1"));
+        assert!(msg.contains("Falta validar nulo"));
+        assert!(!msg.contains("Renombrar variable"));
+        assert!(!task.review_pending);
+        assert!(task.review_used);
+        assert!(task.pending_important_notes().is_empty());
+        assert_eq!(task.pending_notes().len(), 1);
+        assert_eq!(task.pending_notes()[0].text, "Renombrar variable");
+        assert_eq!(
+            task.notes.iter().find(|n| n.id == ids[0]).unwrap().sent,
+            Some(50)
+        );
+
+        assert_eq!(take_task_review_comments(&mut task, 60), None);
+    }
+
+    #[test]
+    fn take_task_review_comments_sin_importantes_no_modifica_estado() {
+        let mut task = Task::new(TaskId(1), "Tarea".into(), String::new(), 0);
+        task.review_pending = true;
+        task.set_reviewer_notes(
+            &[PlacedComment {
+                path: "src/b.rs".into(),
+                line: 3,
+                quote: String::new(),
+                importance: Importance::Minor,
+                text: "Solo menor".into(),
+            }],
+            10,
+        );
+
+        assert_eq!(take_task_review_comments(&mut task, 50), None);
+        assert!(task.review_pending);
+        assert!(!task.review_used);
+        assert_eq!(task.pending_notes().len(), 1);
+    }
+
+    #[test]
+    fn resolve_held_review_cubre_espera_sin_espera_y_comentarios_borrados() {
+        let mut gate = Gate::default();
+        let mut task = Task::new(TaskId(1), "Tarea".into(), String::new(), 0);
+        task.review = Some(AgentReview {
+            outcome: ReviewOutcome::Reviewed,
+            head: Some("1234567890abcdef".into()),
+            finished: 10,
+            reviewer: "Claude".into(),
+            reason: String::new(),
+            important: 1,
+            minor: 0,
+            criteria: Vec::new(),
+        });
+        task.set_reviewer_notes(
+            &[PlacedComment {
+                path: "src/a.rs".into(),
+                line: 5,
+                quote: "foo()".into(),
+                importance: Importance::Important,
+                text: "Corregir borde".into(),
+            }],
+            10,
+        );
+
+        assert_eq!(
+            resolve_held_review(&mut gate, &mut task, true, 20),
+            HeldReviewAction::Continue
+        );
+        assert!(!task.review_pending);
+        assert!(!task.review_used);
+
+        gate.hold(task.id, "fallo".into());
+        assert_eq!(
+            resolve_held_review(&mut gate, &mut task, true, 20),
+            HeldReviewAction::Continue
+        );
+        assert!(gate.holds(task.id));
+
+        gate.hold_review(task.id);
+        assert_eq!(
+            resolve_held_review(&mut gate, &mut task, false, 20),
+            HeldReviewAction::Reviewing
+        );
+        assert!(gate.holds_review(task.id));
+        assert!(task.review_pending);
+        assert!(!task.review_used);
+        assert_eq!(task.pending_important_notes().len(), 1);
+
+        let action = resolve_held_review(&mut gate, &mut task, true, 30);
+        match action {
+            HeldReviewAction::Comments(msg) => {
+                assert!(msg.contains("el commit 1234567"));
+                assert!(msg.contains("Corregir borde"));
+            }
+            other => panic!("se esperaba Comments, llegó {other:?}"),
+        }
+        assert!(!gate.holds_review(task.id));
+        assert!(!task.review_pending);
+        assert!(task.review_used);
+        assert!(task.pending_important_notes().is_empty());
+
+        let mut empty_task = Task::new(TaskId(2), "Tarea".into(), String::new(), 0);
+        gate.hold_review(empty_task.id);
+        assert_eq!(
+            resolve_held_review(&mut gate, &mut empty_task, true, 40),
+            HeldReviewAction::Continue
+        );
+        assert!(!gate.holds_review(empty_task.id));
+        assert!(!empty_task.review_used);
+    }
+
+    #[test]
+    fn delivered_review_label_singular_y_plural() {
+        assert_eq!(
+            delivered_review_label(1),
+            "El agente recibió 1 comentario importante del revisor"
+        );
+        assert_eq!(
+            delivered_review_label(3),
+            "El agente recibió 3 comentarios importantes del revisor"
+        );
+    }
+
+    #[test]
+    fn decide_manual_cubre_perfiles_y_mismo_modelo() {
+        assert_eq!(
+            decide_manual(&ReviewerProfile::Off, false),
+            Err("Elige el perfil del revisor en ⌘,".into())
+        );
+        assert_eq!(
+            decide_manual(&ReviewerProfile::Missing("rev".into()), false),
+            Err("No se pudo revisar: el perfil «rev» no existe".into())
+        );
+        assert_eq!(
+            decide_manual(&ReviewerProfile::Unable("rev".into()), false),
+            Err("No se pudo revisar: el agente del perfil «rev» no puede revisar".into())
+        );
+        assert_eq!(
+            decide_manual(&ReviewerProfile::Ready("rev".into()), true),
+            Err(
+                "El revisor usa el mismo agente y modelo que programó: elige otro perfil en ⌘,"
+                    .into()
+            )
+        );
+        assert_eq!(
+            decide_manual(&ReviewerProfile::Ready("rev".into()), false),
+            Ok(())
+        );
     }
 
     #[test]
