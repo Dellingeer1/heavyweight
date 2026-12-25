@@ -262,6 +262,7 @@ pub enum Command {
     RunCommand {
         id: u64,
         spec: Box<CommandSpec>,
+        tail: bool,
     },
     CancelCommand {
         id: u64,
@@ -425,6 +426,15 @@ impl Reactor {
         self.send(Command::RunCommand {
             id,
             spec: Box::new(spec),
+            tail: false,
+        });
+    }
+
+    pub fn run_command_tail(&self, id: u64, spec: CommandSpec) {
+        self.send(Command::RunCommand {
+            id,
+            spec: Box::new(spec),
+            tail: true,
         });
     }
 
@@ -758,6 +768,7 @@ struct BgCommand {
     id: u64,
     child: Child,
     pid: i32,
+    tail: bool,
     stdout_pipe: Option<ChildStdout>,
     stderr_pipe: Option<ChildStderr>,
     stdout: Vec<u8>,
@@ -1038,7 +1049,7 @@ impl Inner {
                 self.reply(client, &response);
                 self.resume_client(client);
             }
-            Command::RunCommand { id, spec } => self.spawn_bg_command(id, *spec),
+            Command::RunCommand { id, spec, tail } => self.spawn_bg_command(id, *spec, tail),
             Command::CancelCommand { id } => self.cancel_bg_command(id),
             Command::SetPalette(p) => self.palette = *p,
             Command::Shutdown => {}
@@ -1715,7 +1726,7 @@ impl Inner {
         }
     }
 
-    fn spawn_bg_command(&mut self, id: u64, spec: CommandSpec) {
+    fn spawn_bg_command(&mut self, id: u64, spec: CommandSpec, tail: bool) {
         let mut proc_cmd = std::process::Command::new(&spec.program);
         proc_cmd
             .args(&spec.args)
@@ -1809,6 +1820,7 @@ impl Inner {
                 id,
                 child,
                 pid,
+                tail,
                 stdout_pipe,
                 stderr_pipe,
                 stdout: Vec::new(),
@@ -1887,13 +1899,22 @@ impl Inner {
                         CmdStream::Stdout => &mut cmd.stdout,
                         CmdStream::Stderr => &mut cmd.stderr,
                     };
-                    let remaining = MAX_COMMAND_OUTPUT.saturating_sub(out.len());
-                    if remaining > 0 {
-                        let take = n.min(remaining);
-                        out.extend_from_slice(&self.buf[..take]);
-                    }
-                    if n > remaining {
-                        cmd.truncated = true;
+                    if cmd.tail {
+                        out.extend_from_slice(&self.buf[..n]);
+                        if out.len() >= MAX_COMMAND_OUTPUT * 2 {
+                            let drop_len = out.len() - MAX_COMMAND_OUTPUT;
+                            out.drain(..drop_len);
+                            cmd.truncated = true;
+                        }
+                    } else {
+                        let remaining = MAX_COMMAND_OUTPUT.saturating_sub(out.len());
+                        if remaining > 0 {
+                            let take = n.min(remaining);
+                            out.extend_from_slice(&self.buf[..take]);
+                        }
+                        if n > remaining {
+                            cmd.truncated = true;
+                        }
                     }
                     if total >= MAX_READ_PER_TURN {
                         break;
@@ -1974,6 +1995,22 @@ impl Inner {
     }
 
     fn maybe_finish_command(&mut self, slot: u64) {
+        let should_close_tail = self.bg_cmds.get(&slot).is_some_and(|c| c.tail && c.exited);
+        if should_close_tail {
+            self.drain_cmd_pipe(slot, CmdStream::Stdout);
+            self.drain_cmd_pipe(slot, CmdStream::Stderr);
+            if let Some(cmd) = self.bg_cmds.get_mut(&slot) {
+                if let Some(p) = cmd.stdout_pipe.take() {
+                    let _ = self.poller.delete(&p);
+                }
+                if let Some(p) = cmd.stderr_pipe.take() {
+                    let _ = self.poller.delete(&p);
+                }
+                if cmd.pid > 0 && !cmd.timed_out && !cmd.cancelled {
+                    unsafe { libc::kill(-cmd.pid, libc::SIGTERM) };
+                }
+            }
+        }
         let ready = self
             .bg_cmds
             .get(&slot)
@@ -1981,9 +2018,21 @@ impl Inner {
         if !ready {
             return;
         }
-        if let Some(cmd) = self.bg_cmds.remove(&slot) {
-            let stdout = String::from_utf8_lossy(&cmd.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&cmd.stderr).into_owned();
+        if let Some(mut cmd) = self.bg_cmds.remove(&slot) {
+            let stdout_bytes = if cmd.tail && cmd.stdout.len() > MAX_COMMAND_OUTPUT {
+                cmd.truncated = true;
+                &cmd.stdout[cmd.stdout.len() - MAX_COMMAND_OUTPUT..]
+            } else {
+                &cmd.stdout[..]
+            };
+            let stderr_bytes = if cmd.tail && cmd.stderr.len() > MAX_COMMAND_OUTPUT {
+                cmd.truncated = true;
+                &cmd.stderr[cmd.stderr.len() - MAX_COMMAND_OUTPUT..]
+            } else {
+                &cmd.stderr[..]
+            };
+            let stdout = String::from_utf8_lossy(stdout_bytes).into_owned();
+            let stderr = String::from_utf8_lossy(stderr_bytes).into_owned();
             self.shared.emit(|ob| {
                 ob.events.push(ReactorEvent::CommandDone {
                     id: cmd.id,
@@ -3163,6 +3212,146 @@ mod tests {
             wakeups_after - wakeups_before < 5,
             "wakeups inesperados en reposo: {wakeups_before} -> {wakeups_after}"
         );
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_tail_keeps_end_of_large_output() {
+        let (dir, reactor, _) = start_test_reactor("cmd-tail-large");
+        reactor.run_command_tail(
+            11,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "printf 'INICIO\\n'; dd if=/dev/zero bs=65536 count=36 2>/dev/null; printf 'FINAL\\n'".into(),
+                ],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(5)),
+            },
+        );
+        let res = wait_command_done(&reactor, 11, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert!(res.truncated);
+        assert_eq!(res.stdout.len(), MAX_COMMAND_OUTPUT);
+        assert!(res.stdout.ends_with("FINAL\n"));
+        assert!(!res.stdout.contains("INICIO"));
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_tail_finishes_with_background_descendant_holding_pipes() {
+        let (dir, reactor, _) = start_test_reactor("cmd-tail-bg");
+        let pid_file = dir.join("sleep.pid");
+        let script = format!("sleep 30 & echo $! > '{}'; echo listo", pid_file.display());
+        let start = Instant::now();
+        reactor.run_command_tail(
+            12,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(15)),
+            },
+        );
+        let res = wait_command_done(&reactor, 12, Duration::from_secs(5));
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(5), "tardó {elapsed:?}");
+        assert_eq!(res.code, Some(0));
+        assert_eq!(res.stdout, "listo\n");
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        let gpid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && unsafe { libc::kill(gpid, 0) } == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(unsafe { libc::kill(gpid, 0) }, 0);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_tail_preserves_nonzero_exit_code() {
+        let (dir, reactor, _) = start_test_reactor("cmd-tail-nonzero");
+        reactor.run_command_tail(
+            13,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo fallo >&2; exit 42".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: None,
+            },
+        );
+        let res = wait_command_done(&reactor, 13, Duration::from_secs(5));
+        assert_eq!(res.code, Some(42));
+        assert_eq!(res.stderr, "fallo\n");
+        assert!(!res.truncated);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_tail_timeout_marks_timed_out() {
+        let (dir, reactor, _) = start_test_reactor("cmd-tail-timeout");
+        let start = Instant::now();
+        reactor.run_command_tail(
+            14,
+            CommandSpec {
+                program: "/bin/sleep".into(),
+                args: vec!["5".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_millis(150)),
+            },
+        );
+        let res = wait_command_done(&reactor, 14, Duration::from_secs(3));
+        let elapsed = start.elapsed();
+        assert!(res.timed_out);
+        assert!(!res.cancelled);
+        assert_eq!(res.code, None);
+        assert!(elapsed < Duration::from_secs(2), "tardó {elapsed:?}");
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_keeps_start_of_large_output() {
+        let (dir, reactor, _) = start_test_reactor("cmd-head-large");
+        reactor.run_command(
+            15,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "printf 'INICIO\\n'; dd if=/dev/zero bs=65536 count=36 2>/dev/null; printf 'FINAL\\n'".into(),
+                ],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(5)),
+            },
+        );
+        let res = wait_command_done(&reactor, 15, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert!(res.truncated);
+        assert_eq!(res.stdout.len(), MAX_COMMAND_OUTPUT);
+        assert!(res.stdout.starts_with("INICIO\n"));
+        assert!(!res.stdout.contains("FINAL"));
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

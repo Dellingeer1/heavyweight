@@ -25,6 +25,7 @@ pub(crate) enum CommandOwner {
     Review,
     PrStatus,
     Merge,
+    Verify,
     None,
 }
 
@@ -35,6 +36,7 @@ pub(crate) fn command_owner(
     in_review: bool,
     in_pr_status: bool,
     in_merge: bool,
+    in_verify: bool,
 ) -> CommandOwner {
     if in_launch {
         CommandOwner::Launch
@@ -48,6 +50,8 @@ pub(crate) fn command_owner(
         CommandOwner::PrStatus
     } else if in_merge {
         CommandOwner::Merge
+    } else if in_verify {
+        CommandOwner::Verify
     } else {
         CommandOwner::None
     }
@@ -349,6 +353,7 @@ impl App {
                         self.review.as_ref().is_some_and(|r| r.has_command(id)),
                         self.pr_states.has_command(id),
                         self.merge_ops.has_command(id),
+                        self.verify.has_command(id),
                     ) {
                         CommandOwner::Launch => {
                             let _ = self.launch_command_done(
@@ -390,6 +395,18 @@ impl App {
                         }
                         CommandOwner::Merge => {
                             let _ = self.merge_command_done(
+                                id,
+                                StepResult {
+                                    code,
+                                    stdout,
+                                    stderr,
+                                    timed_out,
+                                    cancelled,
+                                },
+                            );
+                        }
+                        CommandOwner::Verify => {
+                            self.verify_command_done(
                                 id,
                                 StepResult {
                                     code,
@@ -665,51 +682,59 @@ mod tests {
     #[test]
     fn command_owner_prioriza_launch_luego_pr_cierre_revision_estado_y_merge() {
         assert_eq!(
-            command_owner(true, false, false, false, false, false),
+            command_owner(true, false, false, false, false, false, false),
             CommandOwner::Launch
         );
         assert_eq!(
-            command_owner(true, true, true, true, true, true),
+            command_owner(true, true, true, true, true, true, true),
             CommandOwner::Launch
         );
         assert_eq!(
-            command_owner(false, true, false, false, false, false),
+            command_owner(false, true, false, false, false, false, false),
             CommandOwner::Pr
         );
         assert_eq!(
-            command_owner(false, true, true, true, true, true),
+            command_owner(false, true, true, true, true, true, true),
             CommandOwner::Pr
         );
         assert_eq!(
-            command_owner(false, false, true, false, false, false),
+            command_owner(false, false, true, false, false, false, false),
             CommandOwner::Close
         );
         assert_eq!(
-            command_owner(false, false, true, true, true, true),
+            command_owner(false, false, true, true, true, true, true),
             CommandOwner::Close
         );
         assert_eq!(
-            command_owner(false, false, false, true, false, false),
+            command_owner(false, false, false, true, false, false, false),
             CommandOwner::Review
         );
         assert_eq!(
-            command_owner(false, false, false, true, true, true),
+            command_owner(false, false, false, true, true, true, true),
             CommandOwner::Review
         );
         assert_eq!(
-            command_owner(false, false, false, false, true, false),
+            command_owner(false, false, false, false, true, false, false),
             CommandOwner::PrStatus
         );
         assert_eq!(
-            command_owner(false, false, false, false, true, true),
+            command_owner(false, false, false, false, true, true, true),
             CommandOwner::PrStatus
         );
         assert_eq!(
-            command_owner(false, false, false, false, false, true),
+            command_owner(false, false, false, false, false, true, false),
             CommandOwner::Merge
         );
         assert_eq!(
-            command_owner(false, false, false, false, false, false),
+            command_owner(false, false, false, false, false, true, true),
+            CommandOwner::Merge
+        );
+        assert_eq!(
+            command_owner(false, false, false, false, false, false, true),
+            CommandOwner::Verify
+        );
+        assert_eq!(
+            command_owner(false, false, false, false, false, false, false),
             CommandOwner::None
         );
     }

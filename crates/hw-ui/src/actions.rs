@@ -10,7 +10,8 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use hw_core::config::{Config, NewTabCwd};
 use hw_core::{
-    AgentState, AgentStatus, Direction, PaneId, Rect, Session, SplitDir, WorkspaceView, paths,
+    AgentState, AgentStatus, Direction, PaneId, Rect, Session, SplitDir, TaskId, WorkspaceView,
+    paths,
 };
 use winit::event_loop::ActiveEventLoop;
 
@@ -314,8 +315,12 @@ impl App {
                 {
                     let ws_id = ws.id;
                     let panes: Vec<PaneId> = ws.all_tabs().flat_map(|t| t.tree.leaves()).collect();
+                    let task_ids: Vec<TaskId> = ws.tasks.iter().map(|t| t.id).collect();
                     if self.close_panes(PendingClose::Project(ws_id), &panes, "⌘⇧W otra vez") {
                         self.session.remove_workspace(ws_id);
+                        for task_id in task_ids {
+                            self.forget_verification(task_id);
+                        }
                         self.after_layout_change();
                     }
                 }

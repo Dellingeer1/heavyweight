@@ -1,0 +1,1567 @@
+use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use hw_core::TaskId;
+use hw_core::paths::verify_dir;
+use hw_core::project::VerifyCommand;
+use hw_core::verify::{
+    StepEnd, TreeState, Verification, VerifyOutcome, VerifyStep, clean_output, log_file_name,
+    parse_tree_state, tree_state_args,
+};
+use hw_term::CommandSpec;
+
+use crate::App;
+use crate::task_close::error_detail;
+use crate::task_launch::{StepResult, git_env};
+use crate::task_modal::unix_now;
+
+const TREE_STATE_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerifyCommandKind {
+    Tree(TaskId),
+    Step(TaskId),
+}
+
+impl VerifyCommandKind {
+    fn task(self) -> TaskId {
+        match self {
+            Self::Tree(task) | Self::Step(task) => task,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct VerifyOps {
+    pub runs: Verifications,
+    commands: HashMap<u64, VerifyCommandKind>,
+}
+
+impl VerifyOps {
+    pub(crate) fn has_command(&self, id: u64) -> bool {
+        self.commands.contains_key(&id)
+    }
+
+    fn take_commands(&mut self, task: TaskId) -> Vec<u64> {
+        let mut ids = Vec::new();
+        self.commands.retain(|&cmd_id, kind| {
+            if kind.task() == task {
+                ids.push(cmd_id);
+                false
+            } else {
+                true
+            }
+        });
+        ids
+    }
+}
+
+fn clean_step_output(result: &StepResult) -> String {
+    let raw = if result.stdout.is_empty() && !result.stderr.is_empty() {
+        &result.stderr
+    } else {
+        &result.stdout
+    };
+    clean_output(raw)
+}
+
+fn task_verify_dir(task: TaskId) -> PathBuf {
+    verify_dir().join(task.0.to_string())
+}
+
+pub(crate) fn verify_log_path(task: TaskId, index: usize, name: &str) -> PathBuf {
+    task_verify_dir(task).join(log_file_name(index, name))
+}
+
+fn write_verify_log(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(content.as_bytes())?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+fn remove_verify_dir(dir: &Path) {
+    if let Err(err) = std::fs::remove_dir_all(dir)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!(
+            "no se pudo limpiar la carpeta de verificación {}: {err}",
+            dir.display()
+        );
+    }
+}
+
+pub(crate) fn step_spec(
+    command: &VerifyCommand,
+    cwd: PathBuf,
+    mut env: Vec<(String, String)>,
+) -> CommandSpec {
+    env.push(("CI".to_string(), "true".to_string()));
+    env.push(("NO_COLOR".to_string(), "1".to_string()));
+    CommandSpec {
+        program: "/bin/sh".to_string(),
+        args: vec!["-c".to_string(), format!("exec 2>&1\n{}", command.run)],
+        cwd: Some(cwd),
+        env,
+        timeout: Some(Duration::from_secs(command.timeout)),
+    }
+}
+
+fn approved_commands(commands: Option<&[VerifyCommand]>) -> Result<Vec<VerifyCommand>, String> {
+    match commands {
+        Some(commands) if !commands.is_empty() => Ok(commands.to_vec()),
+        _ => Err("El proyecto no tiene comandos de verificación aprobados".to_string()),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VerifyAction {
+    ReadTree(TaskId),
+    RunStep {
+        task: TaskId,
+        index: usize,
+        command: VerifyCommand,
+    },
+    Finished {
+        task: TaskId,
+        end: VerifyEnd,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VerifyEnd {
+    AlreadyPassed,
+    Dirty,
+    Changed,
+    Unreadable(String),
+    Done {
+        verification: Verification,
+        outputs: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VerifyPhase {
+    Checking,
+    Queued {
+        ahead: usize,
+    },
+    Running {
+        index: usize,
+        total: usize,
+        name: String,
+        started: Instant,
+    },
+}
+
+pub(crate) struct VerifyRequest {
+    pub task: TaskId,
+    pub commands: Vec<VerifyCommand>,
+    pub own_worktree: bool,
+    pub previous: Option<Verification>,
+}
+
+enum Stage {
+    Checking,
+    Queued,
+    Running { index: usize, started: Instant },
+    Confirming { index: usize, started: Instant },
+}
+
+struct Job {
+    request: VerifyRequest,
+    head: Option<String>,
+    stage: Stage,
+    steps: Vec<VerifyStep>,
+    outputs: Vec<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Verifications {
+    jobs: Vec<Job>,
+}
+
+impl Verifications {
+    pub(crate) fn request(&mut self, request: VerifyRequest) -> Vec<VerifyAction> {
+        if request.commands.is_empty() || self.is_active(request.task) {
+            return Vec::new();
+        }
+        let task = request.task;
+        self.jobs.push(Job {
+            request,
+            head: None,
+            stage: Stage::Checking,
+            steps: Vec::new(),
+            outputs: Vec::new(),
+        });
+        vec![VerifyAction::ReadTree(task)]
+    }
+
+    pub(crate) fn tree_read(
+        &mut self,
+        task: TaskId,
+        tree: Result<TreeState, String>,
+        now: Instant,
+        finished: u64,
+        max: usize,
+    ) -> Vec<VerifyAction> {
+        let Some(pos) = self.jobs.iter().position(|job| {
+            job.request.task == task
+                && matches!(job.stage, Stage::Checking | Stage::Confirming { .. })
+        }) else {
+            return Vec::new();
+        };
+
+        let mut job = self.jobs.remove(pos);
+        if matches!(job.stage, Stage::Confirming { .. }) {
+            let changed = match tree {
+                Ok(state) => state.dirty || state.head != job.head,
+                Err(_) => false,
+            };
+            let end = if changed {
+                VerifyEnd::Changed
+            } else {
+                finish_done(job, finished)
+            };
+            let mut actions = vec![VerifyAction::Finished { task, end }];
+            actions.extend(self.start_queued(now, max));
+            return actions;
+        }
+
+        let head = match tree {
+            Err(err) => {
+                if job.request.own_worktree {
+                    return vec![VerifyAction::Finished {
+                        task,
+                        end: VerifyEnd::Unreadable(err),
+                    }];
+                }
+                None
+            }
+            Ok(state) => {
+                if job.request.own_worktree && state.dirty {
+                    return vec![VerifyAction::Finished {
+                        task,
+                        end: VerifyEnd::Dirty,
+                    }];
+                }
+                if job
+                    .request
+                    .previous
+                    .as_ref()
+                    .is_some_and(|prev| prev.covers(&state))
+                {
+                    return vec![VerifyAction::Finished {
+                        task,
+                        end: VerifyEnd::AlreadyPassed,
+                    }];
+                }
+                if state.dirty { None } else { state.head }
+            }
+        };
+
+        job.head = head;
+        job.stage = Stage::Queued;
+        self.jobs.push(job);
+        self.start_queued(now, max)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step_done(
+        &mut self,
+        task: TaskId,
+        result: StepResult,
+        now: Instant,
+        finished: u64,
+        max: usize,
+    ) -> Vec<VerifyAction> {
+        let output = clean_step_output(&result);
+        self.step_done_with_output(task, &result, output, now, finished, max)
+    }
+
+    pub(crate) fn step_done_with_output(
+        &mut self,
+        task: TaskId,
+        result: &StepResult,
+        output: String,
+        now: Instant,
+        finished: u64,
+        max: usize,
+    ) -> Vec<VerifyAction> {
+        let Some(pos) = self
+            .jobs
+            .iter()
+            .position(|job| job.request.task == task && matches!(job.stage, Stage::Running { .. }))
+        else {
+            return Vec::new();
+        };
+
+        let Stage::Running { index, started } = self.jobs[pos].stage else {
+            return Vec::new();
+        };
+
+        let end = if result.timed_out {
+            StepEnd::TimedOut
+        } else if result.code == Some(0) {
+            StepEnd::Passed
+        } else {
+            StepEnd::Failed
+        };
+        let step = VerifyStep {
+            name: self.jobs[pos].request.commands[index].name.clone(),
+            end,
+            code: result.code,
+            secs: now.saturating_duration_since(started).as_secs(),
+        };
+        self.jobs[pos].steps.push(step);
+        self.jobs[pos].outputs.push(output);
+
+        let next = index + 1;
+        if next < self.jobs[pos].request.commands.len() {
+            self.jobs[pos].stage = Stage::Running {
+                index: next,
+                started: now,
+            };
+            return vec![VerifyAction::RunStep {
+                task,
+                index: next,
+                command: self.jobs[pos].request.commands[next].clone(),
+            }];
+        }
+
+        if self.jobs[pos].request.own_worktree {
+            self.jobs[pos].stage = Stage::Confirming { index, started };
+            return vec![VerifyAction::ReadTree(task)];
+        }
+
+        let job = self.jobs.remove(pos);
+        let mut actions = vec![VerifyAction::Finished {
+            task,
+            end: finish_done(job, finished),
+        }];
+        actions.extend(self.start_queued(now, max));
+        actions
+    }
+
+    pub(crate) fn abort(
+        &mut self,
+        task: TaskId,
+        reason: String,
+        now: Instant,
+        max: usize,
+    ) -> Vec<VerifyAction> {
+        let Some(pos) = self.jobs.iter().position(|job| job.request.task == task) else {
+            return Vec::new();
+        };
+        self.jobs.remove(pos);
+        let mut actions = vec![VerifyAction::Finished {
+            task,
+            end: VerifyEnd::Unreadable(reason),
+        }];
+        actions.extend(self.start_queued(now, max));
+        actions
+    }
+
+    pub(crate) fn cancel(&mut self, task: TaskId, now: Instant, max: usize) -> Vec<VerifyAction> {
+        let Some(pos) = self.jobs.iter().position(|job| job.request.task == task) else {
+            return Vec::new();
+        };
+        self.jobs.remove(pos);
+        self.start_queued(now, max)
+    }
+
+    fn start_queued(&mut self, now: Instant, max: usize) -> Vec<VerifyAction> {
+        let limit = max.max(1);
+        let mut running = self
+            .jobs
+            .iter()
+            .filter(|job| matches!(job.stage, Stage::Running { .. } | Stage::Confirming { .. }))
+            .count();
+        let mut actions = Vec::new();
+
+        for job in &mut self.jobs {
+            if running >= limit {
+                break;
+            }
+            if !matches!(job.stage, Stage::Queued) {
+                continue;
+            }
+            job.stage = Stage::Running {
+                index: 0,
+                started: now,
+            };
+            running += 1;
+            actions.push(VerifyAction::RunStep {
+                task: job.request.task,
+                index: 0,
+                command: job.request.commands[0].clone(),
+            });
+        }
+
+        actions
+    }
+
+    pub(crate) fn phase(&self, task: TaskId) -> Option<VerifyPhase> {
+        let mut ahead = 0;
+        for job in &self.jobs {
+            if job.request.task == task {
+                return Some(match job.stage {
+                    Stage::Checking => VerifyPhase::Checking,
+                    Stage::Queued => VerifyPhase::Queued { ahead },
+                    Stage::Running { index, started } | Stage::Confirming { index, started } => {
+                        VerifyPhase::Running {
+                            index,
+                            total: job.request.commands.len(),
+                            name: job.request.commands[index].name.clone(),
+                            started,
+                        }
+                    }
+                });
+            }
+            if matches!(job.stage, Stage::Queued) {
+                ahead += 1;
+            }
+        }
+        None
+    }
+
+    pub(crate) fn is_active(&self, task: TaskId) -> bool {
+        self.jobs.iter().any(|job| job.request.task == task)
+    }
+}
+
+fn finish_done(job: Job, finished: u64) -> VerifyEnd {
+    let outcome = if job.steps.iter().all(|step| step.end == StepEnd::Passed) {
+        VerifyOutcome::Passed
+    } else {
+        VerifyOutcome::Failed
+    };
+    VerifyEnd::Done {
+        verification: Verification {
+            outcome,
+            head: job.head,
+            finished,
+            steps: job.steps,
+        },
+        outputs: job.outputs,
+    }
+}
+
+impl App {
+    #[allow(dead_code)]
+    pub(crate) fn start_verification(&mut self, id: TaskId) -> Result<(), String> {
+        if self.verify.runs.is_active(id) {
+            return Ok(());
+        }
+        let Some(root) = self.task_project_root(id) else {
+            return Err("La tarea ya no existe".to_string());
+        };
+        let commands = approved_commands(self.projects.commands(&root))?;
+        let _workdir = self.task_active_workdir(id).map_err(str::to_string)?;
+        let Some(task) = self.session.task(id) else {
+            return Err("La tarea ya no existe".to_string());
+        };
+        let request = VerifyRequest {
+            task: id,
+            commands,
+            own_worktree: task.worktree.is_some(),
+            previous: task.verification.clone(),
+        };
+        let actions = self.verify.runs.request(request);
+        if !actions.is_empty() {
+            self.needs_redraw = true;
+        }
+        self.run_verify_actions(actions);
+        Ok(())
+    }
+
+    pub(crate) fn run_verify_actions(&mut self, actions: Vec<VerifyAction>) {
+        for action in actions {
+            match action {
+                VerifyAction::ReadTree(task) => match self.task_active_workdir(task) {
+                    Ok(cwd) => {
+                        let cmd_id = self.next_command_id();
+                        self.verify
+                            .commands
+                            .insert(cmd_id, VerifyCommandKind::Tree(task));
+                        self.reactor.run_command(
+                            cmd_id,
+                            CommandSpec {
+                                program: "git".to_string(),
+                                args: tree_state_args(),
+                                cwd: Some(cwd),
+                                env: git_env(&self.launches.effective_path()),
+                                timeout: Some(TREE_STATE_TIMEOUT),
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        let next = self.verify.runs.tree_read(
+                            task,
+                            Err(err.to_string()),
+                            Instant::now(),
+                            unix_now(),
+                            self.config.tasks.verify_parallel,
+                        );
+                        self.needs_redraw = true;
+                        self.run_verify_actions(next);
+                    }
+                },
+                VerifyAction::RunStep {
+                    task,
+                    index,
+                    command,
+                } => match self.task_active_workdir(task) {
+                    Ok(cwd) => {
+                        if index == 0 {
+                            remove_verify_dir(&task_verify_dir(task));
+                        }
+                        let cmd_id = self.next_command_id();
+                        self.verify
+                            .commands
+                            .insert(cmd_id, VerifyCommandKind::Step(task));
+                        let spec =
+                            step_spec(&command, cwd, git_env(&self.launches.effective_path()));
+                        self.reactor.run_command_tail(cmd_id, spec);
+                    }
+                    Err(err) => {
+                        let next = self.verify.runs.abort(
+                            task,
+                            err.to_string(),
+                            Instant::now(),
+                            self.config.tasks.verify_parallel,
+                        );
+                        self.needs_redraw = true;
+                        self.run_verify_actions(next);
+                    }
+                },
+                VerifyAction::Finished { task, end } => self.verification_ended(task, end),
+            }
+        }
+    }
+
+    pub(crate) fn verify_command_done(&mut self, command_id: u64, result: StepResult) {
+        let Some(kind) = self.verify.commands.remove(&command_id) else {
+            return;
+        };
+        if result.cancelled {
+            return;
+        }
+        let now = Instant::now();
+        let finished = unix_now();
+        let max = self.config.tasks.verify_parallel;
+        let actions = match kind {
+            VerifyCommandKind::Tree(task) => {
+                let prev_phase = self.verify.runs.phase(task);
+                let tree = if result.ok() {
+                    parse_tree_state(&result.stdout)
+                        .ok_or_else(|| "No se pudo leer el estado de git".to_string())
+                } else {
+                    Err(error_detail(&result).to_string())
+                };
+                let actions = self.verify.runs.tree_read(task, tree, now, finished, max);
+                if !actions.is_empty() || self.verify.runs.phase(task) != prev_phase {
+                    self.needs_redraw = true;
+                }
+                actions
+            }
+            VerifyCommandKind::Step(task) => {
+                let prev_phase = self.verify.runs.phase(task);
+                let clean = clean_step_output(&result);
+                if let Some(VerifyPhase::Running { index, name, .. }) = &prev_phase {
+                    let path = verify_log_path(task, *index, name);
+                    if let Err(err) = write_verify_log(&path, &clean) {
+                        log::warn!(
+                            "no se pudo guardar el registro de verificación en {}: {err}",
+                            path.display()
+                        );
+                    }
+                }
+                let actions = self
+                    .verify
+                    .runs
+                    .step_done_with_output(task, &result, clean, now, finished, max);
+                if !actions.is_empty() || self.verify.runs.phase(task) != prev_phase {
+                    self.needs_redraw = true;
+                }
+                actions
+            }
+        };
+        self.run_verify_actions(actions);
+    }
+
+    pub(crate) fn cancel_verification(&mut self, id: TaskId) {
+        let was_active = self.verify.runs.is_active(id);
+        for cmd_id in self.verify.take_commands(id) {
+            self.reactor.cancel_command(cmd_id);
+        }
+        let actions =
+            self.verify
+                .runs
+                .cancel(id, Instant::now(), self.config.tasks.verify_parallel);
+        if was_active || !actions.is_empty() {
+            self.needs_redraw = true;
+        }
+        self.run_verify_actions(actions);
+    }
+
+    pub(crate) fn forget_verification(&mut self, id: TaskId) {
+        self.cancel_verification(id);
+        remove_verify_dir(&task_verify_dir(id));
+    }
+
+    pub(crate) fn verification_ended(&mut self, id: TaskId, end: VerifyEnd) {
+        if let VerifyEnd::Done {
+            verification,
+            outputs: _,
+        } = end
+            && let Some(task) = self.session.task_mut(id)
+        {
+            task.verification = Some(verification);
+            self.schedule_save();
+        }
+        self.needs_redraw = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn step_result(code: Option<i32>, stdout: &str, timed_out: bool) -> StepResult {
+        StepResult {
+            code,
+            stdout: stdout.into(),
+            stderr: String::new(),
+            timed_out,
+            cancelled: false,
+        }
+    }
+
+    fn cmd(name: &str, run: &str) -> VerifyCommand {
+        VerifyCommand::new(name, run, 60).unwrap()
+    }
+
+    fn req(task: u64, own_worktree: bool, previous: Option<Verification>) -> VerifyRequest {
+        VerifyRequest {
+            task: TaskId(task),
+            commands: vec![cmd("Tests", "cargo test"), cmd("Lint", "cargo clippy")],
+            own_worktree,
+            previous,
+        }
+    }
+
+    fn clean_tree(head: &str) -> TreeState {
+        TreeState {
+            head: Some(head.into()),
+            dirty: false,
+        }
+    }
+
+    fn dirty_tree(head: &str) -> TreeState {
+        TreeState {
+            head: Some(head.into()),
+            dirty: true,
+        }
+    }
+
+    #[test]
+    fn request_sin_comandos_no_hace_nada() {
+        let mut v = Verifications::default();
+        let actions = v.request(VerifyRequest {
+            task: TaskId(1),
+            commands: Vec::new(),
+            own_worktree: true,
+            previous: None,
+        });
+        assert!(actions.is_empty());
+        assert!(!v.is_active(TaskId(1)));
+        assert_eq!(v.phase(TaskId(1)), None);
+    }
+
+    #[test]
+    fn request_duplicado_no_hace_nada() {
+        let mut v = Verifications::default();
+        assert_eq!(
+            v.request(req(1, true, None)),
+            vec![VerifyAction::ReadTree(TaskId(1))]
+        );
+        assert!(v.request(req(1, true, None)).is_empty());
+        assert!(v.is_active(TaskId(1)));
+        assert_eq!(v.phase(TaskId(1)), Some(VerifyPhase::Checking));
+        assert_eq!(v.jobs.len(), 1);
+    }
+
+    #[test]
+    fn tree_read_err_con_own_worktree_termina_unreadable() {
+        let mut v = Verifications::default();
+        v.request(req(1, true, None));
+        let now = Instant::now();
+
+        let actions = v.tree_read(TaskId(1), Err("sin git".into()), now, 0, 1);
+        assert_eq!(
+            actions,
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Unreadable("sin git".into()),
+            }]
+        );
+        assert!(!v.is_active(TaskId(1)));
+        assert_eq!(v.phase(TaskId(1)), None);
+    }
+
+    #[test]
+    fn tree_read_err_sin_own_worktree_sigue_con_head_none() {
+        let mut v = Verifications::default();
+        v.request(req(1, false, None));
+        let now = Instant::now();
+
+        let actions = v.tree_read(TaskId(1), Err("no es repo".into()), now, 0, 1);
+        assert_eq!(
+            actions,
+            vec![VerifyAction::RunStep {
+                task: TaskId(1),
+                index: 0,
+                command: cmd("Tests", "cargo test"),
+            }]
+        );
+        assert!(v.is_active(TaskId(1)));
+        assert_eq!(v.jobs[0].head, None);
+        assert_eq!(
+            v.phase(TaskId(1)),
+            Some(VerifyPhase::Running {
+                index: 0,
+                total: 2,
+                name: "Tests".into(),
+                started: now,
+            })
+        );
+    }
+
+    #[test]
+    fn tree_read_dirty_con_own_worktree_termina_dirty() {
+        let mut v = Verifications::default();
+        v.request(req(1, true, None));
+        let now = Instant::now();
+
+        let actions = v.tree_read(TaskId(1), Ok(dirty_tree("abc")), now, 0, 1);
+        assert_eq!(
+            actions,
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Dirty,
+            }]
+        );
+        assert!(!v.is_active(TaskId(1)));
+        assert_eq!(v.phase(TaskId(1)), None);
+    }
+
+    #[test]
+    fn tree_read_dirty_sin_own_worktree_guarda_head_none_y_arranca() {
+        let mut v = Verifications::default();
+        v.request(req(1, false, None));
+        let now = Instant::now();
+
+        let actions = v.tree_read(TaskId(1), Ok(dirty_tree("abc")), now, 0, 1);
+        assert_eq!(
+            actions,
+            vec![VerifyAction::RunStep {
+                task: TaskId(1),
+                index: 0,
+                command: cmd("Tests", "cargo test"),
+            }]
+        );
+        assert_eq!(v.jobs[0].head, None);
+    }
+
+    #[test]
+    fn tree_read_cubierto_por_previous_termina_already_passed() {
+        let prev = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: Some("abc".into()),
+            finished: 42,
+            steps: Vec::new(),
+        };
+        let mut v = Verifications::default();
+        v.request(req(1, true, Some(prev)));
+        let now = Instant::now();
+
+        let actions = v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 0, 1);
+        assert_eq!(
+            actions,
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::AlreadyPassed,
+            }]
+        );
+        assert!(!v.is_active(TaskId(1)));
+        assert_eq!(v.phase(TaskId(1)), None);
+    }
+
+    #[test]
+    fn tree_read_limpio_guarda_head_y_arranca() {
+        let prev = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: Some("old".into()),
+            finished: 42,
+            steps: Vec::new(),
+        };
+        let mut v = Verifications::default();
+        v.request(req(1, true, Some(prev)));
+        let now = Instant::now();
+
+        let actions = v.tree_read(TaskId(1), Ok(clean_tree("new")), now, 0, 1);
+        assert_eq!(
+            actions,
+            vec![VerifyAction::RunStep {
+                task: TaskId(1),
+                index: 0,
+                command: cmd("Tests", "cargo test"),
+            }]
+        );
+        assert_eq!(v.jobs[0].head.as_deref(), Some("new"));
+        assert_eq!(
+            v.phase(TaskId(1)),
+            Some(VerifyPhase::Running {
+                index: 0,
+                total: 2,
+                name: "Tests".into(),
+                started: now,
+            })
+        );
+    }
+
+    #[test]
+    fn tree_read_ignora_tarea_inexistente_o_fuera_de_checking() {
+        let mut v = Verifications::default();
+        let now = Instant::now();
+        assert!(
+            v.tree_read(TaskId(99), Ok(clean_tree("a")), now, 0, 1)
+                .is_empty()
+        );
+
+        v.request(req(1, true, None));
+        v.request(req(2, true, None));
+        v.tree_read(TaskId(1), Ok(clean_tree("a")), now, 0, 1);
+        v.tree_read(TaskId(2), Ok(clean_tree("b")), now, 0, 1);
+
+        assert!(
+            v.tree_read(TaskId(1), Ok(clean_tree("a")), now, 0, 1)
+                .is_empty()
+        );
+        assert!(
+            v.tree_read(TaskId(2), Ok(clean_tree("b")), now, 0, 1)
+                .is_empty()
+        );
+        assert!(v.is_active(TaskId(1)));
+        assert!(v.is_active(TaskId(2)));
+    }
+
+    #[test]
+    fn cola_con_tres_tareas_y_max_uno_respeta_orden_de_llegada() {
+        let mut v = Verifications::default();
+        let now = Instant::now();
+
+        v.request(req(1, true, None));
+        v.request(req(2, true, None));
+        v.request(req(3, true, None));
+
+        let a1 = v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 0, 1);
+        assert_eq!(
+            a1,
+            vec![VerifyAction::RunStep {
+                task: TaskId(1),
+                index: 0,
+                command: cmd("Tests", "cargo test"),
+            }]
+        );
+        assert_eq!(v.phase(TaskId(2)), Some(VerifyPhase::Checking));
+        assert_eq!(v.phase(TaskId(3)), Some(VerifyPhase::Checking));
+
+        assert!(
+            v.tree_read(TaskId(3), Ok(clean_tree("h3")), now, 0, 1)
+                .is_empty()
+        );
+        assert_eq!(v.phase(TaskId(3)), Some(VerifyPhase::Queued { ahead: 0 }));
+        assert_eq!(v.phase(TaskId(2)), Some(VerifyPhase::Checking));
+
+        assert!(
+            v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 1)
+                .is_empty()
+        );
+        assert_eq!(v.phase(TaskId(3)), Some(VerifyPhase::Queued { ahead: 0 }));
+        assert_eq!(v.phase(TaskId(2)), Some(VerifyPhase::Queued { ahead: 1 }));
+    }
+
+    #[test]
+    fn cola_con_dos_y_tres_tareas_y_max_dos() {
+        let mut v = Verifications::default();
+        let now = Instant::now();
+
+        v.request(req(1, true, None));
+        v.request(req(2, true, None));
+        v.request(req(3, true, None));
+
+        let a1 = v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 0, 2);
+        let a2 = v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 2);
+        let a3 = v.tree_read(TaskId(3), Ok(clean_tree("h3")), now, 0, 2);
+
+        assert_eq!(a1.len(), 1);
+        assert_eq!(a2.len(), 1);
+        assert!(a3.is_empty());
+
+        assert_eq!(
+            v.phase(TaskId(1)),
+            Some(VerifyPhase::Running {
+                index: 0,
+                total: 2,
+                name: "Tests".into(),
+                started: now,
+            })
+        );
+        assert_eq!(
+            v.phase(TaskId(2)),
+            Some(VerifyPhase::Running {
+                index: 0,
+                total: 2,
+                name: "Tests".into(),
+                started: now,
+            })
+        );
+        assert_eq!(v.phase(TaskId(3)), Some(VerifyPhase::Queued { ahead: 0 }));
+    }
+
+    #[test]
+    fn max_cero_permite_al_menos_uno() {
+        let mut v = Verifications::default();
+        let now = Instant::now();
+
+        v.request(req(1, true, None));
+        v.request(req(2, true, None));
+
+        assert_eq!(
+            v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 0, 0)
+                .len(),
+            1
+        );
+        assert!(
+            v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 0)
+                .is_empty()
+        );
+        assert_eq!(v.phase(TaskId(2)), Some(VerifyPhase::Queued { ahead: 0 }));
+    }
+
+    #[test]
+    fn confirming_ocupa_lugar_y_se_muestra_como_running() {
+        let mut v = Verifications::default();
+        let now = Instant::now();
+
+        v.request(req(1, true, None));
+        v.request(req(2, true, None));
+
+        v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 0, 1);
+        v.jobs
+            .iter_mut()
+            .find(|job| job.request.task == TaskId(1))
+            .unwrap()
+            .stage = Stage::Confirming {
+            index: 1,
+            started: now,
+        };
+
+        assert!(
+            v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 1)
+                .is_empty()
+        );
+        assert_eq!(
+            v.phase(TaskId(1)),
+            Some(VerifyPhase::Running {
+                index: 1,
+                total: 2,
+                name: "Lint".into(),
+                started: now,
+            })
+        );
+        assert_eq!(v.phase(TaskId(2)), Some(VerifyPhase::Queued { ahead: 0 }));
+    }
+
+    #[test]
+    fn paso_fallido_sigue_con_los_demas_y_termina_failed_en_orden() {
+        let mut v = Verifications::default();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(2);
+        let t2 = t1 + Duration::from_secs(3);
+
+        v.request(req(1, false, None));
+        v.tree_read(TaskId(1), Ok(clean_tree("abc")), t0, 0, 1);
+
+        let a1 = v.step_done(TaskId(1), step_result(Some(1), "fallo", false), t1, 50, 1);
+        assert_eq!(
+            a1,
+            vec![VerifyAction::RunStep {
+                task: TaskId(1),
+                index: 1,
+                command: cmd("Lint", "cargo clippy"),
+            }]
+        );
+        assert_eq!(
+            v.phase(TaskId(1)),
+            Some(VerifyPhase::Running {
+                index: 1,
+                total: 2,
+                name: "Lint".into(),
+                started: t1,
+            })
+        );
+
+        let a2 = v.step_done(TaskId(1), step_result(Some(0), "ok", false), t2, 100, 1);
+        assert_eq!(
+            a2,
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Done {
+                    verification: Verification {
+                        outcome: VerifyOutcome::Failed,
+                        head: Some("abc".into()),
+                        finished: 100,
+                        steps: vec![
+                            VerifyStep {
+                                name: "Tests".into(),
+                                end: StepEnd::Failed,
+                                code: Some(1),
+                                secs: 2,
+                            },
+                            VerifyStep {
+                                name: "Lint".into(),
+                                end: StepEnd::Passed,
+                                code: Some(0),
+                                secs: 3,
+                            },
+                        ],
+                    },
+                    outputs: vec!["fallo".into(), "ok".into()],
+                },
+            }]
+        );
+        assert!(!v.is_active(TaskId(1)));
+        assert_eq!(v.phase(TaskId(1)), None);
+    }
+
+    #[test]
+    fn step_done_clasifica_resultado_y_calcula_secs_desde_el_reloj() {
+        let mut v = Verifications::default();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(5);
+        let t2 = t1 + Duration::from_secs(2);
+        let t3 = t2 + Duration::from_secs(7);
+        let t4 = t3 + Duration::from_secs(3);
+
+        v.request(VerifyRequest {
+            task: TaskId(1),
+            commands: vec![cmd("T", "t"), cmd("P", "p"), cmd("N", "n"), cmd("F", "f")],
+            own_worktree: false,
+            previous: None,
+        });
+        v.tree_read(TaskId(1), Ok(clean_tree("abc")), t0, 0, 1);
+
+        v.step_done(TaskId(1), step_result(Some(0), "a", true), t1, 0, 1);
+        v.step_done(TaskId(1), step_result(Some(0), "b", false), t2, 0, 1);
+        v.step_done(TaskId(1), step_result(None, "c", false), t3, 0, 1);
+        let actions = v.step_done(TaskId(1), step_result(Some(2), "d", false), t4, 99, 1);
+
+        assert_eq!(
+            actions,
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Done {
+                    verification: Verification {
+                        outcome: VerifyOutcome::Failed,
+                        head: Some("abc".into()),
+                        finished: 99,
+                        steps: vec![
+                            VerifyStep {
+                                name: "T".into(),
+                                end: StepEnd::TimedOut,
+                                code: Some(0),
+                                secs: 5,
+                            },
+                            VerifyStep {
+                                name: "P".into(),
+                                end: StepEnd::Passed,
+                                code: Some(0),
+                                secs: 2,
+                            },
+                            VerifyStep {
+                                name: "N".into(),
+                                end: StepEnd::Failed,
+                                code: None,
+                                secs: 7,
+                            },
+                            VerifyStep {
+                                name: "F".into(),
+                                end: StepEnd::Failed,
+                                code: Some(2),
+                                secs: 3,
+                            },
+                        ],
+                    },
+                    outputs: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn worktree_propio_pide_read_tree_y_confirma_estado_final() {
+        let now = Instant::now();
+        let expected_done = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Passed,
+                head: Some("abc".into()),
+                finished: 77,
+                steps: vec![
+                    VerifyStep {
+                        name: "Tests".into(),
+                        end: StepEnd::Passed,
+                        code: Some(0),
+                        secs: 0,
+                    },
+                    VerifyStep {
+                        name: "Lint".into(),
+                        end: StepEnd::Passed,
+                        code: Some(0),
+                        secs: 0,
+                    },
+                ],
+            },
+            outputs: vec!["ok1".into(), "ok2".into()],
+        };
+
+        let cases = [
+            (Ok(clean_tree("abc")), expected_done.clone()),
+            (Ok(clean_tree("def")), VerifyEnd::Changed),
+            (Ok(dirty_tree("abc")), VerifyEnd::Changed),
+            (Err("sin git".into()), expected_done),
+        ];
+
+        for (confirm_tree, expected_end) in cases {
+            let mut v = Verifications::default();
+            v.request(req(1, true, None));
+            v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 0, 1);
+            v.step_done(TaskId(1), step_result(Some(0), "ok1", false), now, 0, 1);
+
+            let confirm = v.step_done(TaskId(1), step_result(Some(0), "ok2", false), now, 0, 1);
+            assert_eq!(confirm, vec![VerifyAction::ReadTree(TaskId(1))]);
+            assert!(v.is_active(TaskId(1)));
+
+            let finish = v.tree_read(TaskId(1), confirm_tree, now, 77, 1);
+            assert_eq!(
+                finish,
+                vec![VerifyAction::Finished {
+                    task: TaskId(1),
+                    end: expected_end,
+                }]
+            );
+            assert!(!v.is_active(TaskId(1)));
+        }
+    }
+
+    #[test]
+    fn sin_worktree_propio_termina_en_done_sin_otra_lectura() {
+        let mut v = Verifications::default();
+        let now = Instant::now();
+
+        v.request(req(1, false, None));
+        v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 0, 1);
+        v.step_done(TaskId(1), step_result(Some(0), "ok1", false), now, 0, 1);
+
+        let actions = v.step_done(TaskId(1), step_result(Some(0), "ok2", false), now, 55, 1);
+        assert_eq!(
+            actions,
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Done {
+                    verification: Verification {
+                        outcome: VerifyOutcome::Passed,
+                        head: Some("abc".into()),
+                        finished: 55,
+                        steps: vec![
+                            VerifyStep {
+                                name: "Tests".into(),
+                                end: StepEnd::Passed,
+                                code: Some(0),
+                                secs: 0,
+                            },
+                            VerifyStep {
+                                name: "Lint".into(),
+                                end: StepEnd::Passed,
+                                code: Some(0),
+                                secs: 0,
+                            },
+                        ],
+                    },
+                    outputs: vec!["ok1".into(), "ok2".into()],
+                },
+            }]
+        );
+        assert!(!v.is_active(TaskId(1)));
+    }
+
+    #[test]
+    fn al_terminar_arranca_el_encolado_despues_de_finished() {
+        let now = Instant::now();
+
+        let mut v = Verifications::default();
+        v.request(req(1, false, None));
+        v.request(req(2, false, None));
+        v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 0, 1);
+        v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 1);
+        v.step_done(TaskId(1), step_result(Some(0), "", false), now, 0, 1);
+
+        let actions = v.step_done(TaskId(1), step_result(Some(0), "", false), now, 10, 1);
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(
+            actions[0],
+            VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Done { .. }
+            }
+        ));
+        assert_eq!(
+            actions[1],
+            VerifyAction::RunStep {
+                task: TaskId(2),
+                index: 0,
+                command: cmd("Tests", "cargo test"),
+            }
+        );
+
+        let mut v = Verifications::default();
+        v.request(req(1, true, None));
+        v.request(req(2, true, None));
+        v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 0, 1);
+        v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 1);
+        v.step_done(TaskId(1), step_result(Some(0), "", false), now, 0, 1);
+        v.step_done(TaskId(1), step_result(Some(0), "", false), now, 0, 1);
+
+        let actions = v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 20, 1);
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(
+            actions[0],
+            VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Done { .. }
+            }
+        ));
+        assert_eq!(
+            actions[1],
+            VerifyAction::RunStep {
+                task: TaskId(2),
+                index: 0,
+                command: cmd("Tests", "cargo test"),
+            }
+        );
+    }
+
+    #[test]
+    fn cancel_en_cada_etapa_y_deja_arrancar_al_siguiente() {
+        let now = Instant::now();
+        let mut v = Verifications::default();
+
+        v.request(req(1, true, None));
+        assert!(v.cancel(TaskId(1), now, 1).is_empty());
+        assert!(!v.is_active(TaskId(1)));
+
+        v.request(req(2, true, None));
+        v.request(req(3, true, None));
+        v.request(req(4, true, None));
+        v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 1);
+        v.tree_read(TaskId(3), Ok(clean_tree("h3")), now, 0, 1);
+        v.tree_read(TaskId(4), Ok(clean_tree("h4")), now, 0, 1);
+
+        assert!(v.cancel(TaskId(3), now, 1).is_empty());
+        assert!(!v.is_active(TaskId(3)));
+        assert_eq!(v.phase(TaskId(4)), Some(VerifyPhase::Queued { ahead: 0 }));
+
+        let actions = v.cancel(TaskId(2), now, 1);
+        assert!(!v.is_active(TaskId(2)));
+        assert_eq!(
+            actions,
+            vec![VerifyAction::RunStep {
+                task: TaskId(4),
+                index: 0,
+                command: cmd("Tests", "cargo test"),
+            }]
+        );
+
+        v.request(req(5, true, None));
+        v.tree_read(TaskId(5), Ok(clean_tree("h5")), now, 0, 1);
+        v.step_done(TaskId(4), step_result(Some(0), "", false), now, 0, 1);
+        v.step_done(TaskId(4), step_result(Some(0), "", false), now, 0, 1);
+
+        let actions = v.cancel(TaskId(4), now, 1);
+        assert!(!v.is_active(TaskId(4)));
+        assert_eq!(
+            actions,
+            vec![VerifyAction::RunStep {
+                task: TaskId(5),
+                index: 0,
+                command: cmd("Tests", "cargo test"),
+            }]
+        );
+
+        assert!(v.cancel(TaskId(99), now, 1).is_empty());
+    }
+
+    #[test]
+    fn resultado_de_tarea_inactiva_no_devuelve_nada() {
+        let now = Instant::now();
+        let mut v = Verifications::default();
+
+        assert!(
+            v.step_done(TaskId(99), step_result(Some(0), "", false), now, 0, 1)
+                .is_empty()
+        );
+        assert!(
+            v.tree_read(TaskId(99), Ok(clean_tree("h")), now, 0, 1)
+                .is_empty()
+        );
+
+        v.request(req(1, true, None));
+        v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 0, 1);
+        v.cancel(TaskId(1), now, 1);
+
+        assert!(
+            v.step_done(TaskId(1), step_result(Some(0), "", false), now, 0, 1)
+                .is_empty()
+        );
+        assert!(
+            v.tree_read(TaskId(1), Ok(clean_tree("h1")), now, 0, 1)
+                .is_empty()
+        );
+
+        v.request(req(2, false, None));
+        v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 1);
+        v.step_done(TaskId(2), step_result(Some(0), "", false), now, 0, 1);
+        v.step_done(TaskId(2), step_result(Some(0), "", false), now, 1, 1);
+
+        assert!(
+            v.step_done(TaskId(2), step_result(Some(0), "", false), now, 2, 1)
+                .is_empty()
+        );
+        assert!(
+            v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 2, 1)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn step_spec_arma_sh_con_comillas_y_tiempo_maximo() {
+        let command =
+            VerifyCommand::new("Tests", "printf 'hola mundo' && echo \"todo ok\"", 180).unwrap();
+        let spec = step_spec(
+            &command,
+            PathBuf::from("/tmp/proyecto"),
+            vec![("PATH".to_string(), "/usr/bin:/bin".to_string())],
+        );
+        assert_eq!(spec.program, "/bin/sh");
+        assert_eq!(
+            spec.args,
+            vec![
+                "-c".to_string(),
+                "exec 2>&1\nprintf 'hola mundo' && echo \"todo ok\"".to_string(),
+            ]
+        );
+        assert_eq!(spec.cwd, Some(PathBuf::from("/tmp/proyecto")));
+        assert_eq!(
+            spec.env,
+            vec![
+                ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+                ("CI".to_string(), "true".to_string()),
+                ("NO_COLOR".to_string(), "1".to_string()),
+            ]
+        );
+        assert_eq!(spec.timeout, Some(Duration::from_secs(180)));
+    }
+
+    #[test]
+    fn verify_ops_has_command_reconoce_tree_y_step() {
+        let mut ops = VerifyOps::default();
+        assert!(!ops.has_command(1));
+        assert!(!ops.has_command(2));
+
+        ops.commands.insert(1, VerifyCommandKind::Tree(TaskId(10)));
+        ops.commands.insert(2, VerifyCommandKind::Step(TaskId(10)));
+
+        assert!(ops.has_command(1));
+        assert!(ops.has_command(2));
+        assert!(!ops.has_command(3));
+    }
+
+    #[test]
+    fn approved_commands_rechaza_sin_comandos_aprobados() {
+        assert!(approved_commands(None).is_err());
+        assert!(approved_commands(Some(&[])).is_err());
+
+        let cmds = vec![cmd("Tests", "cargo test")];
+        assert_eq!(approved_commands(Some(&cmds)), Ok(cmds));
+    }
+
+    #[test]
+    fn verify_log_path_arma_carpeta_de_tarea_y_archivo() {
+        assert_eq!(
+            verify_log_path(TaskId(42), 0, "Tests (Rust)"),
+            verify_dir().join("42").join("1-tests-rust.log")
+        );
+        assert_eq!(
+            verify_log_path(TaskId(7), 2, "!!!"),
+            verify_dir().join("7").join("3.log")
+        );
+    }
+
+    #[test]
+    fn write_verify_log_crea_carpeta_0700_y_archivo_0600() {
+        let base = std::env::temp_dir().join(format!("hw-verify-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("42");
+        let path = dir.join("1-tests.log");
+
+        write_verify_log(&path, "todo ok\n").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "todo ok\n");
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        remove_verify_dir(&dir);
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn step_done_guarda_outputs_limpios() {
+        let mut v = Verifications::default();
+        let now = Instant::now();
+
+        v.request(VerifyRequest {
+            task: TaskId(1),
+            commands: vec![cmd("Tests", "cargo test")],
+            own_worktree: false,
+            previous: None,
+        });
+        v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 0, 1);
+
+        let actions = v.step_done(
+            TaskId(1),
+            step_result(Some(0), "10%\r\x1b[32mok\x1b[0m\r\n", false),
+            now,
+            10,
+            1,
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Done { outputs, .. },
+            }] if outputs == &vec!["ok\n".to_string()]
+        ));
+    }
+
+    #[test]
+    fn verify_ops_take_commands_solo_saca_los_de_la_tarea() {
+        let mut ops = VerifyOps::default();
+        ops.commands.insert(1, VerifyCommandKind::Tree(TaskId(10)));
+        ops.commands.insert(2, VerifyCommandKind::Step(TaskId(10)));
+        ops.commands.insert(3, VerifyCommandKind::Step(TaskId(20)));
+
+        let mut taken = ops.take_commands(TaskId(10));
+        taken.sort_unstable();
+        assert_eq!(taken, vec![1, 2]);
+        assert!(!ops.has_command(1));
+        assert!(!ops.has_command(2));
+        assert!(ops.has_command(3));
+    }
+
+    #[test]
+    fn abort_termina_unreadable_en_cualquier_etapa_y_arranca_siguiente() {
+        let now = Instant::now();
+        let mut v = Verifications::default();
+
+        assert!(v.abort(TaskId(99), "falta".into(), now, 1).is_empty());
+
+        v.request(req(1, true, None));
+        assert_eq!(
+            v.abort(TaskId(1), "sin carpeta".into(), now, 1),
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::Unreadable("sin carpeta".into()),
+            }]
+        );
+        assert!(!v.is_active(TaskId(1)));
+
+        v.request(req(2, true, None));
+        v.request(req(3, true, None));
+        v.tree_read(TaskId(2), Ok(clean_tree("h2")), now, 0, 1);
+        v.tree_read(TaskId(3), Ok(clean_tree("h3")), now, 0, 1);
+
+        assert_eq!(
+            v.abort(TaskId(2), "worktree borrado".into(), now, 1),
+            vec![
+                VerifyAction::Finished {
+                    task: TaskId(2),
+                    end: VerifyEnd::Unreadable("worktree borrado".into()),
+                },
+                VerifyAction::RunStep {
+                    task: TaskId(3),
+                    index: 0,
+                    command: cmd("Tests", "cargo test"),
+                },
+            ]
+        );
+        assert!(!v.is_active(TaskId(2)));
+        assert!(v.is_active(TaskId(3)));
+    }
+
+    #[test]
+    fn clean_step_output_usa_stderr_si_stdout_esta_vacio() {
+        let failed_spawn = StepResult {
+            code: None,
+            stdout: String::new(),
+            stderr: "\x1b[31mno se encontró /bin/sh\x1b[0m\r\n".into(),
+            timed_out: false,
+            cancelled: false,
+        };
+        assert_eq!(clean_step_output(&failed_spawn), "no se encontró /bin/sh\n");
+
+        let with_stdout = StepResult {
+            code: Some(1),
+            stdout: "salida\n".into(),
+            stderr: "otro error\n".into(),
+            timed_out: false,
+            cancelled: false,
+        };
+        assert_eq!(clean_step_output(&with_stdout), "salida\n");
+    }
+}

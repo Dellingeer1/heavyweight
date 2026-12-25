@@ -23,6 +23,7 @@ pub mod resume;
 pub mod task;
 pub mod theme;
 pub mod update;
+pub mod verify;
 
 pub use agent::{AgentState, AgentStatus};
 pub use launch::{

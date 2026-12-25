@@ -882,7 +882,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 | Sección | Opciones |
 |---|---|
 | **Agentes** | Perfil de las tareas (`[roles] task`), Perfil del refinador (`[roles] refiner`, si hay más de uno que pueda refinar), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
-| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
+| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`), Verificaciones a la vez (`[tasks] verify_parallel`), Intentos del agente (`[tasks] verify_attempts`) |
 | **Proyectos** | Proyecto, Verificación, Aprobar estos comandos, No verificar este proyecto, Volver a detectar, Comando, Nombre, Qué ejecuta, Tiempo máximo y Quitar comando (se guarda en `projects.toml`; ver [Verificación por proyecto](#verificación-por-proyecto)) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
@@ -980,6 +980,12 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
   - `allow_task_commands = true`: preautoriza `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
     reanudar una tarea (`hw task new` sigue pidiendo permiso; también editable
     desde `⌘,` como «Comandos hw task sin permiso»).
+  - `verify_parallel = 1`: verificaciones que corren a la vez, de `1` a `8`;
+    las demás esperan su turno (también editable desde `⌘,` como
+    «Verificaciones a la vez»).
+  - `verify_attempts = 3`: cuántas veces se devuelve un fallo al agente antes
+    de avisarte, de `1` a `10` (también editable desde `⌘,` como «Intentos del
+    agente»).
 
 ### Perfiles de agentes
 

@@ -279,7 +279,7 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 45] = [
+pub(crate) const SETTINGS: [Setting; 47] = [
     Setting {
         section: Section::Agents,
         table: Some("roles"),
@@ -469,6 +469,34 @@ pub(crate) const SETTINGS: [Setting; 45] = [
             initial: 5,
             min: 0,
             max: 99,
+        }),
+    },
+    Setting {
+        section: Section::Tasks,
+        table: Some("tasks"),
+        key: "verify_parallel",
+        label: "Verificaciones a la vez",
+        help: "Las demás esperan su turno",
+        control: Control::Number(NumberSpec {
+            get: |c| c.tasks.verify_parallel as f32,
+            min: 1.0,
+            max: 8.0,
+            step: 1.0,
+            integer: true,
+        }),
+    },
+    Setting {
+        section: Section::Tasks,
+        table: Some("tasks"),
+        key: "verify_attempts",
+        label: "Intentos del agente",
+        help: "Cuántas veces se le devuelve un fallo antes de avisarte",
+        control: Control::Number(NumberSpec {
+            get: |c| c.tasks.verify_attempts as f32,
+            min: 1.0,
+            max: 10.0,
+            step: 1.0,
+            integer: true,
         }),
     },
     Setting {
@@ -3489,9 +3517,11 @@ mod tests {
     fn limit_setting() -> (&'static Setting, LimitSpec) {
         let view = SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
         let items = section_items(Section::Tasks, &view);
-        let &last = items.last().expect("Tasks sin opciones");
-        let setting = &SETTINGS[last];
-        assert_eq!(setting.key, "max_agent_tasks");
+        let idx = items
+            .into_iter()
+            .find(|&i| SETTINGS[i].key == "max_agent_tasks")
+            .expect("max_agent_tasks en Tasks");
+        let setting = &SETTINGS[idx];
         assert_eq!(setting.table, Some("tasks"));
         let Control::Limit(spec) = setting.control else {
             panic!("max_agent_tasks no es Control::Limit");

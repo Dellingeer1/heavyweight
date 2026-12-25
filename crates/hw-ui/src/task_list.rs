@@ -1086,6 +1086,7 @@ impl App {
                     self.task_list.select(neighbor_after_removal(&ids, id));
                     self.toast = None;
                     self.places.forget_task(id);
+                    self.forget_verification(id);
                     self.after_layout_change();
                 }
             }

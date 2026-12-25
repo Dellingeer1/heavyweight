@@ -153,7 +153,7 @@ un tema:
   `App::settings_section` para conservar la última sección), secciones
   `Section` (`Agentes`, `Tareas`, `Proyectos`, `Apariencia`, `Avisos`, `Atajos`,
   `General`),
-  tabla `SETTINGS` de las 45 opciones —10 interruptores, 6 números, 9 textos, 10
+  tabla `SETTINGS` de las 47 opciones —10 interruptores, 8 números, 9 textos, 10
   listas, 1 límite, 3 colores, 5 botones y 1 bloque informativo— (`Setting`,
   `Control::Toggle`, `Control::Number`
   con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
@@ -225,6 +225,11 @@ un tema:
   `select_settings_section`, `save_project_setting` `"edit"` y
   `press_project_button` `"detect"`); nunca se lee el disco ni se diagnostica
   al dibujar.
+- `verify` (`verify.rs`): estado y ejecución asíncrona de las verificaciones de
+  una tarea (`VerifyOps` en `App`, `Verifications`, `start_verification`,
+  `cancel_verification` y `forget_verification`), apoyado en `hw_core::verify`,
+  `Reactor::run_command` / `run_command_tail` y registros en `verify/<id>/`
+  (ver **Verificación de una tarea**).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -298,8 +303,10 @@ un tema:
   `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`,
   `agent_key_sections`), `view/settings` (`layout_rows`, `menu_rect`,
   `section_row_height`, `swatch_color` y `ui_factor`, funciones puras del
-  dibujo) y `view/shortcuts`
-  (`columns_for`, `distribute`).
+  dibujo), `view/shortcuts`
+  (`columns_for`, `distribute`) y `verify` (`Verifications`, `VerifyRequest`,
+  `VerifyAction`, `VerifyPhase`, `VerifyEnd`, `step_spec`, `approved_commands`
+  y `verify_log_path`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
 `App::open_folders` actualiza antes los directorios reales de los panes vivos
@@ -410,6 +417,21 @@ trayendo la ventana al frente (`raise_window`).
   cancelled }` por el outbox con el mismo waker coalescido (UTF-8 con pérdida;
   `code: None` si lo mató una señal o si falló el lanzamiento, con el error en
   `stderr`).
+- `Reactor::run_command_tail(id, CommandSpec)` (`Command::RunCommand` con
+  `tail: true`, usado por las verificaciones) se diferencia de `run_command` en
+  dos puntos:
+  - **Guarda el final**: en `drain_cmd_pipe`, en lugar de conservar el primer
+    1 MiB y descartar el resto, acumula la salida; al alcanzar `2 *
+    MAX_COMMAND_OUTPUT` suelta el prefijo excedente, y al concluir en
+    `maybe_finish_command` recorta a los últimos `MAX_COMMAND_OUTPUT` (1 MiB)
+    marcando `truncated = true`. Así, en tests o compilaciones largas no se
+    pierden los errores ni el resumen final.
+  - **Termina con el proceso principal y avisa al grupo**: en
+    `maybe_finish_command`, apenas sale el hijo principal (`exited`), drena una
+    vez `stdout` y `stderr`, quita ambos pipes del poller sin esperar `EOF` y,
+    si no había vencido ni se canceló, envía `SIGTERM` al grupo de procesos
+    (`-pid`). Evita quedar colgado hasta el timeout si un comando dejó un
+    subproceso en segundo plano con los pipes abiertos.
 
 ### Lanzar una tarea
 
@@ -1032,6 +1054,60 @@ orden fijo (Rust, Node, Go, Python, Make y CI) y después las de
 `~/.config/heavyweight/recipes/*.toml` en orden alfabético: un `name` igual
 reemplaza a la anterior, y una receta inválida registra un `WARN`.
 
+## Verificación de una tarea
+
+El motor (`Verifications` en `crates/hw-ui/src/verify.rs`) es una máquina de
+estados pura sin hilos ni timers propios, apoyada en los tipos y utilidades de
+`hw_core::verify` (`crates/hw-core/src/verify.rs`). `VerifyOps` en `App`
+traduce sus acciones (`VerifyAction`) a comandos en segundo plano del reactor,
+y es el reactor quien vigila el tiempo máximo (`15 s` para leer el estado de
+git y `command.timeout` en segundos para cada comando aprobado).
+
+- **Recorrido**:
+  1. **Leer el árbol** (`Checking`): ejecuta `git status --porcelain=v2 --branch
+     --untracked-files=normal` (`tree_state_args`, parseado a `TreeState { head,
+     dirty }`). Con worktree propio (`own_worktree`, es decir,
+     `task.worktree.is_some()`), si la lectura falla termina en `Unreadable`, y
+     si hay cambios sin commitear termina en `Dirty`; sin worktree propio, avanza
+     igualmente con `head = None` si falló o está sucio (y conserva `head` si
+     está limpio). Si la verificación previa de la tarea (`Task.verification`)
+     ya cubre ese `TreeState`, termina sin correr comandos (`AlreadyPassed`).
+  2. **Cola** (`Queued`): si ya hay `config.tasks.verify_parallel` tareas en
+     ejecución o confirmando (configurable en `[tasks]` entre `1` y `8`, `1`
+     por defecto; la máquina de estados exige al menos `1`), la tarea espera en
+     orden de llegada hasta que otra termine o se cancele.
+  3. **Comandos en orden** (`Running`): antes del primer paso (`index == 0`)
+     vacía la carpeta de registros de la tarea (`verify/<id>/`), y luego corre
+     cada `VerifyCommand` aprobado en secuencia con `/bin/sh -c "exec 2>&1\n<run>"`
+     (`CI=true`, `NO_COLOR=1`) mediante `Reactor::run_command_tail`. Aunque un
+     paso falle (`StepEnd::Failed`) o supere su tiempo máximo
+     (`StepEnd::TimedOut`), ejecuta los siguientes hasta completar la lista y
+     guarda cada salida limpia en su archivo `.log`.
+  4. **Confirmación del árbol** (`Confirming`): solo con worktree propio, al
+     terminar el último paso vuelve a leer el árbol (manteniendo ocupado su
+     lugar en `verify_parallel`). Si ahora está sucio o cambió de `HEAD`,
+     termina en `Changed`; si esa segunda lectura falla, conserva el resultado
+     obtenido. Sin worktree propio termina al acabar el último paso.
+  5. **Resultado** (`Finished`): al completarse sin cambios externos, guarda en
+     `Task.verification` (`Verification { outcome, head, finished, steps }`) con
+     `VerifyOutcome::Passed` si todos los pasos terminaron en `StepEnd::Passed`,
+     o `VerifyOutcome::Failed` si alguno falló o venció (`VerifyOutcome::Skipped`
+     queda reservado en `hw_core::verify`).
+- **Finales posibles (`VerifyEnd`)**: `AlreadyPassed` (la verificación previa ya
+  cubría el commit limpio actual, no reescribe nada), `Dirty` (cambios sin
+  commitear antes de empezar, solo con worktree propio), `Unreadable` (fallo al
+  leer git con worktree propio, o la carpeta de la tarea dejó de existir), `Changed` (el árbol cambió o quedó sucio
+  durante los comandos, solo con worktree propio) y `Done` (corrieron todos los
+  comandos y se guarda `Task.verification`).
+- **Ligado a un commit**: `Verification::covers(&tree)` solo devuelve `true` si
+  `outcome == VerifyOutcome::Passed`, `!tree.dirty`, `head.is_some()` y
+  `self.head == tree.head`. Si cambia `HEAD`, hay cambios sin commitear o no hay
+  `head` (como en un repo sin commit inicial o en carpeta compartida sucia), la
+  verificación previa no cubre el estado actual.
+
+Todavía nada inicia una verificación (`App::start_verification` tiene
+`#[allow(dead_code)]`): `hw task done` la usará en la pieza siguiente.
+
 ## IPC
 
 - JSON por líneas sobre un socket Unix (`hw_core::ipc`). El reactor responde
@@ -1143,8 +1219,10 @@ persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `#[serde(default, skip_serializing_if = "std::ops::Not::not")]`),
 `conversations` (abajo), `link` (`Option<String>`), `proposal`
 (`Option<Proposal>`: `what`, `how`, `criteria` y `created`), `original`
-(`Option<String>`) y `refine_tab` (`Option<TabId>`, la tab del refinador; si ya no
-existe, `Session::sanitize` la quita). Todos son opcionales con
+(`Option<String>`), `refine_tab` (`Option<TabId>`, la tab del refinador; si ya no
+existe, `Session::sanitize` la quita), `verification` (`Option<Verification>`:
+`outcome`, `head`, `finished` y `steps` con `name`, `end`, `code` y `secs`) y
+`verify_failures` (`u32`, omitido si es `0`). Todos son opcionales con
 `#[serde(default)]`, de modo que una versión anterior sigue leyendo
 `tasks.json`. Mientras `dashboard`,
 `review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve
@@ -1228,6 +1306,17 @@ name = "Tests"
 run = "cargo test --workspace"
 timeout = 600
 ```
+
+Los registros de verificación se guardan aparte en
+`~/.config/heavyweight/verify/<id de la tarea>/` (`paths::verify_dir()`).
+`write_verify_log` (`hw-ui/src/verify.rs`) crea y mantiene la carpeta de cada
+tarea con permisos `0700` y cada archivo `<índice + 1>-<slug>.log` (o
+`<índice + 1>.log` si el nombre no tiene caracteres ASCII alfanuméricos, vía
+`log_file_name`) con permisos `0600` y la salida limpia (`clean_output`). La
+carpeta de la tarea se vacía al empezar el primer comando (`index == 0`) de una
+nueva verificación y se borra completa (`forget_verification`) al terminar o
+descartar la tarea (`finish_close`), al borrarla (`task_list`) o al cerrar el
+proyecto (`Action::CloseProject`).
 
 Migración desde Vord (y GerTerm): en el primer arranque, antes de abrir el
 log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o

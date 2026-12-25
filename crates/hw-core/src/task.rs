@@ -7,6 +7,7 @@ use crate::model::{Tab, TabId, WorkspaceId};
 use crate::note::{MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NoteSide, ReviewNote};
 use crate::pr::PrNeed;
 use crate::resume::ResumeInfo;
+use crate::verify::Verification;
 
 pub const DEFAULT_BASE: &str = "origin/main";
 pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
@@ -170,6 +171,10 @@ fn default_use_worktree() -> bool {
     true
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,
@@ -227,6 +232,10 @@ pub struct Task {
     pub original: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refine_tab: Option<TabId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub verify_failures: u32,
 }
 
 impl Task {
@@ -260,6 +269,8 @@ impl Task {
             proposal: None,
             original: None,
             refine_tab: None,
+            verification: None,
+            verify_failures: 0,
         }
     }
 
@@ -362,6 +373,10 @@ impl Task {
 
     pub fn clear_ready(&mut self) -> bool {
         self.ready.take().is_some()
+    }
+
+    pub fn clear_verify_failures(&mut self) -> bool {
+        std::mem::take(&mut self.verify_failures) != 0
     }
 
     pub fn refine_description(&mut self, text: String) {
@@ -1618,5 +1633,43 @@ mod tests {
 
         t.record_conversation(&make_resume("claude", "s2", "/tmp/a"), None, 4, true);
         assert!(t.conversations[1].refine);
+    }
+
+    #[test]
+    fn verificacion_y_fallos_son_opcionales_y_se_limpian() {
+        use crate::verify::{StepEnd, VerifyOutcome, VerifyStep};
+
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.verification, None);
+        assert_eq!(old.verify_failures, 0);
+        let old_json = serde_json::to_string(&old).unwrap();
+        assert!(!old_json.contains("verification"));
+        assert!(!old_json.contains("verify_failures"));
+
+        let mut t = old;
+        assert!(!t.clear_verify_failures());
+        t.verify_failures = 2;
+        t.verification = Some(Verification {
+            outcome: VerifyOutcome::Failed,
+            head: Some("abc123".into()),
+            finished: 500,
+            steps: vec![VerifyStep {
+                name: "Tests".into(),
+                end: StepEnd::Failed,
+                code: Some(101),
+                secs: 12,
+            }],
+        });
+
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""verification""#));
+        assert!(json.contains(r#""verify_failures":2"#));
+        assert!(json.contains(r#""outcome":"failed""#));
+        assert!(json.contains(r#""end":"failed""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+
+        assert!(t.clear_verify_failures());
+        assert_eq!(t.verify_failures, 0);
+        assert!(!t.clear_verify_failures());
     }
 }

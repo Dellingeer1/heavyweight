@@ -43,6 +43,7 @@ mod term_view;
 #[allow(dead_code)]
 mod text_area;
 mod update;
+mod verify;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -88,6 +89,7 @@ use crate::task_ipc::TaskWaiter;
 use crate::task_launch::Launches;
 use crate::task_list::TaskListState;
 use crate::task_modal::TaskModal;
+use crate::verify::VerifyOps;
 use crate::view::{Hit, HitBox};
 
 #[derive(Debug)]
@@ -215,6 +217,7 @@ pub struct App {
     pub(crate) projects: Projects,
     pub(crate) merge_ops: MergeOps,
     pub(crate) close_ops: CloseOps,
+    pub(crate) verify: VerifyOps,
     pub(crate) task_waiters: Vec<TaskWaiter>,
     pub(crate) review: Option<ReviewState>,
     pub(crate) review_seen: HashMap<TaskId, SeenFiles>,
@@ -350,6 +353,7 @@ pub fn run(
         projects: Projects::load(paths::projects_file(), paths::recipes_dir()),
         merge_ops: MergeOps::default(),
         close_ops: CloseOps::default(),
+        verify: VerifyOps::default(),
         task_waiters: Vec::new(),
         review: None,
         review_seen: HashMap::new(),

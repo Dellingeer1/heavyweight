@@ -141,6 +141,10 @@ pub fn integrations_dir() -> PathBuf {
     config_dir().join("integrations")
 }
 
+pub fn verify_dir() -> PathBuf {
+    config_dir().join("verify")
+}
+
 /// Socket IPC. Se puede forzar con `HEAVYWEIGHT_SOCKET` (o `VORD_SOCKET`).
 pub fn socket_path() -> PathBuf {
     if let Some(p) = crate::env::var_os("SOCKET") {
@@ -310,6 +314,11 @@ mod tests {
     #[test]
     fn recipes_dir_vive_dentro_de_config_dir() {
         assert_eq!(recipes_dir(), config_dir().join("recipes"));
+    }
+
+    #[test]
+    fn verify_dir_vive_dentro_de_config_dir() {
+        assert_eq!(verify_dir(), config_dir().join("verify"));
     }
 
     #[test]
