@@ -829,3 +829,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
 - 2026-12-23: se cierra E4. Una tarea puede trabajar con Claude Code, Antigravity
   CLI, Codex, OpenCode o Pi, elegidos con perfiles que se editan en `⌘,`, y
   guarda sus conversaciones para retomarlas desde la ficha.
+- 2026-12-25: se cierra E5. El backlog vive en la app: se captura con `⌘⇧N` desde
+  cualquier lugar, cada tarea tiene un tipo que define su rama, las pendientes se
+  editan y se ordenan a mano, y un agente de solo lectura propone cómo refinarlas.
+  Solo Claude Code sirve de refinador por ahora.
