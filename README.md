@@ -694,8 +694,10 @@ eso: van al inicio del prompt, así que no las recibe si lanzas sin prompt.
    tiene PR, solo sube los commits nuevos). Si el PR no se puede abrir, igual
    marca la tarea `para revisar` y el motivo va en el resumen; no se abre el
    navegador.
-3. Ejecute `hw task done --summary "…"`, que marca la tarea como `para revisar`
-   (justo después de `necesita input` en la lista, y contada en «Todas las
+3. Ejecute `hw task done --summary "…"`, que corre las verificaciones aprobadas
+   del proyecto (ver [Verificación por proyecto](#verificación-por-proyecto)),
+   marca la tarea como `para revisar` cuando pasa (o al agotar los intentos;
+   justo después de `necesita input` en la lista, y contada en «Todas las
    tareas») y guarda un resumen de hasta 2000 caracteres visible al pie de la
    columna de archivos del visor y en la ficha de la tarea (también en el
    historial).
@@ -752,9 +754,10 @@ pane (`--pane` es opcional dentro de Heavyweight):
   opción, es `idea`.
 - `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
   `wait` espera sin polling hasta que la tarea queda para revisar, necesita
-  input, pasa a reposo tras haber trabajado o termina (código `3` si vence el
-  plazo, 24 h por defecto). Todos aceptan `--json`. `list` y `show` muestran el
-  tipo; en `--json` es el campo `kind`.
+  input, pasa a reposo tras haber trabajado (salvo que siga verificándose o
+  tenga un fallo pendiente de entregar al agente) o termina (código `3` si
+  vence el plazo, 24 h por defecto). Todos aceptan `--json`. `list` y `show`
+  muestran el tipo; en `--json` es el campo `kind`.
 
 Las tareas creadas por un agente aparecen en la lista como las demás y nunca
 cambian tu vista actual. Por defecto no hay límite para las tareas que lanzan;
@@ -821,6 +824,25 @@ abre `⌘,` en la sección **Proyectos**.
 Nada corre hasta que lo apruebes una vez por proyecto con **Aprobar**. Los
 comandos aprobados correrán con tu usuario y sin sandbox (igual que en tu
 terminal), dentro de la carpeta de la tarea con `sh`.
+
+Cuando un agente entrega con `hw task done`, corren todos los comandos aprobados
+en orden (una tarea a la vez por defecto; las demás esperan en cola,
+configurable con `[tasks] verify_parallel`). Si pasan, la tarea queda
+`para revisar`; si alguno falla o supera su tiempo máximo, el agente recibe el
+final de su salida y la ruta del registro en `~/.config/heavyweight/verify/<id>/`
+para corregirlo y repetir la entrega. Al tercer fallo (`[tasks] verify_attempts`,
+`3` por defecto), la tarea te llega igual como `para revisar` con la verificación
+fallida, y eso no impide mergear. Los intentos vuelven a empezar cuando le
+escribes al agente o cuando la verificación pasa. Si hay cambios sin commit, la
+entrega se rechaza sin gastar un intento; si el commit actual ya pasó con los
+mismos comandos, no se repite.
+
+`hw task done` espera hasta 90 s antes de pedir al agente que lo repita para
+seguir esperando. Si termina su turno sin esperar el resultado y la verificación
+falla (antes del último intento), el fallo se escribe en su terminal cuando quede
+en reposo; si tienes un mensaje sin enviar ahí, no se escribe y la app te avisa
+(si lo envías, ese fallo se descarta, los intentos vuelven a cero y la próxima
+entrega verifica de nuevo).
 
 En `⌘,` → **Proyectos** puedes elegir el proyecto y:
 
@@ -1122,7 +1144,7 @@ hw new-tab --cwd ~/Proyectos/x --command claude
 hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
-hw task done --summary "Arreglé el foco y pasaron los tests"                # marca la tarea «para revisar» (deduce la tarea del pane, o --pane N)
+hw task done --summary "Arreglé el foco y pasaron los tests"                # corre las verificaciones aprobadas (espera hasta 90 s; si siguen en marcha, repetir) y marca la tarea «para revisar» si pasan (deduce la tarea del pane, o --pane N)
 hw task propose --what TEXTO [--how TEXTO] [--criterion TEXTO]… [--pane N]
                                           # entrega la propuesta del refinador (solo desde su tab, en una tarea pendiente)
 hw task new --title "…" [--type idea|feature|fix] [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]

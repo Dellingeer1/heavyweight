@@ -15,6 +15,7 @@ use crate::conversations::{build_resume_command, conversation_profile};
 use crate::refine::refiner_to_resume;
 use crate::stats::{INPUT_PROBE_TTL, InputProbe};
 use crate::task_launch::{StepResult, hw_binary};
+use crate::verify_gate::Gate;
 use crate::{AgentUi, App, PaneUi, macos, term_view, view};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,58 @@ pub(crate) fn command_owner(
     }
 }
 
+fn is_printable(byte: u8) -> bool {
+    byte >= 0x20 && byte != 0x7f
+}
+
+fn escape_sequence_len(bytes: &[u8]) -> usize {
+    match bytes.get(1) {
+        None => 1,
+        Some(b'[') => {
+            let mut i = 2;
+            while i < bytes.len() && (0x20..=0x3f).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() { i + 1 } else { i }
+        }
+        Some(b'O') => bytes.len().min(3),
+        Some(_) => 2,
+    }
+}
+
+pub(crate) fn draft_after_input(draft: bool, bytes: &[u8]) -> bool {
+    let mut state = draft;
+    let mut in_paste = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if in_paste {
+            if bytes[i..].starts_with(b"\x1b[201~") {
+                in_paste = false;
+                i += 6;
+            } else {
+                if is_printable(bytes[i]) {
+                    state = true;
+                }
+                i += 1;
+            }
+        } else if bytes[i..].starts_with(b"\x1b[200~") {
+            in_paste = true;
+            i += 6;
+        } else if bytes[i] == 0x1b {
+            i += escape_sequence_len(&bytes[i..]);
+        } else if matches!(bytes[i], b'\r' | 0x03 | 0x15) {
+            state = false;
+            i += 1;
+        } else {
+            if is_printable(bytes[i]) {
+                state = true;
+            }
+            i += 1;
+        }
+    }
+    state
+}
+
 pub(crate) fn starts_new_work(prev: Option<AgentState>, next: AgentState) -> bool {
     prev == Some(AgentState::Idle) && next == AgentState::Working
 }
@@ -66,6 +119,26 @@ pub(crate) fn clears_ready(task: &Task, tab: usize) -> bool {
         return false;
     };
     task.main_tab.is_none() || task.main_tab == Some(t.id)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NewWorkEffect {
+    pub save: bool,
+    pub cancel_verify: bool,
+}
+
+pub(crate) fn apply_new_work(task: &mut Task, gate: &mut Gate) -> NewWorkEffect {
+    let mut save = task.clear_ready();
+    let mut cancel_verify = false;
+    if !gate.take_written(task.id) {
+        save |= task.clear_verify_failures();
+        gate.take_held(task.id);
+        cancel_verify = !gate.has_waiters(task.id);
+    }
+    NewWorkEffect {
+        save,
+        cancel_verify,
+    }
 }
 
 pub(crate) fn take_spawn_resume(
@@ -221,6 +294,7 @@ impl App {
                         size,
                         cache: term_view::PaneCache::default(),
                         dirty: true,
+                        draft: false,
                         scroll_acc: 0.0,
                         scrollback: opts.scrollback,
                     },
@@ -230,6 +304,24 @@ impl App {
                 log::error!("no se pudo lanzar el shell: {e}");
                 self.toast(format!("No se pudo lanzar el shell: {e}"));
             }
+        }
+    }
+
+    pub(crate) fn update_pane_draft(&mut self, p: PaneId, bytes: &[u8]) -> bool {
+        let Some(pu) = self.panes.get_mut(&p) else {
+            return false;
+        };
+        let was = pu.draft;
+        pu.draft = draft_after_input(was, bytes);
+        was && !pu.draft && matches!(bytes, b"\x03" | b"\x15")
+    }
+
+    pub(crate) fn finish_pane_input(&mut self, p: PaneId, cleared_by_cancel: bool) {
+        if cleared_by_cancel
+            && let Some(task_id) = self.task_of_pane(p)
+            && self.verify_gate.holds(task_id)
+        {
+            self.deliver_held(task_id);
         }
     }
 
@@ -249,7 +341,9 @@ impl App {
                 output_seen: false,
             });
         }
+        let cleared_by_cancel = self.update_pane_draft(p, &bytes);
         self.reactor.write(p, bytes);
+        self.finish_pane_input(p, cleared_by_cancel);
     }
 
     pub(crate) fn drain_reactor(&mut self) {
@@ -334,6 +428,7 @@ impl App {
                         self.reactor.ipc_reply(client, resp);
                     }
                 }
+                ReactorEvent::ClientGone { client } => self.verify_gate.leave(client),
                 ReactorEvent::CommandDone {
                     id,
                     code,
@@ -519,6 +614,7 @@ impl App {
         let mut settled = false;
         match snap {
             None => {
+                pu.draft = false;
                 if let Some(prev) = pu.agent.take() {
                     settled = prev.state == AgentState::Working;
                     if let Some(t) = pu.title.as_deref()
@@ -577,7 +673,7 @@ impl App {
                 }
             }
         }
-        let mut cleared_ready = false;
+        let mut new_work = None;
         if let Some(next) = next_state
             && starts_new_work(prev_state, next)
             && let Some(l) = loc
@@ -585,10 +681,15 @@ impl App {
             && let Some(task) = self.session.workspaces[l.workspace].tasks.get_mut(i)
             && clears_ready(task, l.tab)
         {
-            cleared_ready = task.clear_ready();
+            new_work = Some((task.id, apply_new_work(task, &mut self.verify_gate)));
         }
-        if cleared_ready {
-            self.schedule_save();
+        if let Some((task_id, effect)) = new_work {
+            if effect.save {
+                self.schedule_save();
+            }
+            if effect.cancel_verify {
+                self.cancel_verification(task_id);
+            }
         }
         if attention {
             if notify_sound {
@@ -605,6 +706,16 @@ impl App {
         }
         if self.has_notes_tracking() {
             self.notes_agent_changed(pane);
+        }
+        if let Some(l) = loc
+            && let PaneCtx::Task(i) = l.ctx
+            && let Some(task_id) = self.session.workspaces[l.workspace]
+                .tasks
+                .get(i)
+                .map(|t| t.id)
+            && self.verify_gate.holds(task_id)
+        {
+            self.deliver_held(task_id);
         }
     }
 
@@ -651,6 +762,11 @@ impl App {
         self.launches.forget_resuming(pane);
         if self.has_notes_tracking() {
             self.notes_agent_changed(pane);
+        }
+        if let Some(task_id) = self.task_of_pane(pane)
+            && self.verify_gate.holds(task_id)
+        {
+            self.deliver_held(task_id);
         }
         if self.session.remove_pane(pane) {
             self.after_layout_change();
@@ -807,5 +923,127 @@ mod tests {
         assert_eq!(cwd, PathBuf::from("/tmp/panel"));
         assert_eq!(resume, Some(info));
         assert_eq!(meta.resume, None);
+    }
+
+    #[test]
+    fn apply_new_work_de_la_app_no_reinicia_intentos() {
+        let mut task = Task::new(TaskId(1), "t".into(), String::new(), 0);
+        task.verify_failures = 2;
+        let mut gate = Gate::default();
+        gate.mark_written(task.id);
+
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate),
+            NewWorkEffect {
+                save: false,
+                cancel_verify: false,
+            }
+        );
+        assert_eq!(task.verify_failures, 2);
+
+        task.mark_ready(None, 10);
+        gate.mark_written(task.id);
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate),
+            NewWorkEffect {
+                save: true,
+                cancel_verify: false,
+            }
+        );
+        assert_eq!(task.ready, None);
+        assert_eq!(task.verify_failures, 2);
+    }
+
+    #[test]
+    fn apply_new_work_de_la_persona_reinicia_intentos_y_cancela_sin_esperadores() {
+        let mut task = Task::new(TaskId(2), "t".into(), String::new(), 0);
+        task.verify_failures = 2;
+        let mut gate = Gate::default();
+        gate.hold(task.id, "fallo pendiente".into());
+        gate.wait(99, TaskId(3), Instant::now());
+
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate),
+            NewWorkEffect {
+                save: true,
+                cancel_verify: true,
+            }
+        );
+        assert_eq!(task.verify_failures, 0);
+        assert!(!gate.holds(task.id));
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate),
+            NewWorkEffect {
+                save: false,
+                cancel_verify: true,
+            }
+        );
+
+        task.mark_ready(None, 20);
+        task.verify_failures = 1;
+        gate.hold(task.id, "otro fallo".into());
+        gate.wait(10, task.id, Instant::now());
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate),
+            NewWorkEffect {
+                save: true,
+                cancel_verify: false,
+            }
+        );
+        assert_eq!(task.ready, None);
+        assert_eq!(task.verify_failures, 0);
+        assert!(!gate.holds(task.id));
+
+        gate.leave(10);
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate),
+            NewWorkEffect {
+                save: false,
+                cancel_verify: true,
+            }
+        );
+    }
+
+    #[test]
+    fn draft_after_input_cubre_todos_los_casos() {
+        assert!(!draft_after_input(true, b"\r"));
+        assert!(!draft_after_input(true, b"\x03"));
+        assert!(!draft_after_input(true, b"\x15"));
+        assert!(!draft_after_input(false, b"\r"));
+
+        assert!(draft_after_input(false, b"a"));
+        assert!(draft_after_input(false, b" "));
+        assert!(draft_after_input(false, "ñ".as_bytes()));
+        assert!(draft_after_input(false, b"\x1b[200~hola\x1b[201~"));
+        assert!(draft_after_input(false, "\x1b[200~áéí\x1b[201~".as_bytes()));
+        assert!(!draft_after_input(false, b"\x1b[200~\x1b[201~"));
+        assert!(draft_after_input(true, b"\x1b[200~\x1b[201~"));
+
+        assert!(!draft_after_input(false, b"hola\r"));
+        assert!(!draft_after_input(true, b"hola\r"));
+        assert!(draft_after_input(false, b"hola\rmundo"));
+        assert!(!draft_after_input(true, b"hola\x03"));
+        assert!(!draft_after_input(true, b"hola\x15"));
+        assert!(draft_after_input(false, b"hola\x15nuevo"));
+        assert!(!draft_after_input(false, b"\x1b[200~hola\x1b[201~\r"));
+        assert!(!draft_after_input(true, b"\x1b[200~hola\x1b[201~\x03"));
+        assert!(draft_after_input(false, b"\x1b[200~hola\rmundo\x1b[201~"));
+        assert!(draft_after_input(false, b"hola\x1b\r"));
+        assert!(draft_after_input(false, b"\x1b\rhola"));
+        assert!(!draft_after_input(true, b"hola\r\x1b[A"));
+
+        for seq in [
+            &b"\x1b\r"[..],
+            b"\x1b[A",
+            b"\x1b[<0;10;20M",
+            b"\x1b[I",
+            b"\x1b[O",
+            b"\x7f",
+            b"\x08",
+            b"",
+        ] {
+            assert!(!draft_after_input(false, seq));
+            assert!(draft_after_input(true, seq));
+        }
     }
 }

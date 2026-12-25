@@ -640,7 +640,9 @@ impl App {
             text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
         };
         self.scroll_to_bottom(p);
+        let cleared_by_cancel = self.update_pane_draft(p, &bytes);
         self.reactor.write(p, bytes);
+        self.finish_pane_input(p, cleared_by_cancel);
     }
 
     pub(crate) fn scroll_to_bottom(&mut self, p: PaneId) {

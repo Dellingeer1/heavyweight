@@ -227,9 +227,16 @@ un tema:
   al dibujar.
 - `verify` (`verify.rs`): estado y ejecución asíncrona de las verificaciones de
   una tarea (`VerifyOps` en `App`, `Verifications`, `start_verification`,
-  `cancel_verification` y `forget_verification`), apoyado en `hw_core::verify`,
+  `verification_ended`, `deliver_held`, `cancel_verification` y
+  `forget_verification`), apoyado en `hw_core::verify`,
   `Reactor::run_command` / `run_command_tail` y registros en `verify/<id>/`
   (ver **Verificación de una tarea**).
+- `verify_gate` (`verify_gate.rs`): puerta de `hw task done` (`Gate`,
+  `DONE_WAIT` de 90 s, `Delivery` y `delivery`), que guarda los clientes en
+  espera diferida por el socket, retiene los fallos que no pudieron responderse
+  para escribirlos en la terminal del agente (`deliver_held` en `verify.rs`) y
+  distingue si un turno nuevo lo empezó el fallo escrito o la persona
+  (`apply_new_work` en `panes.rs`).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -1105,8 +1112,86 @@ git y `command.timeout` en segundos para cada comando aprobado).
   `head` (como en un repo sin commit inicial o en carpeta compartida sucia), la
   verificación previa no cubre el estado actual.
 
-Todavía nada inicia una verificación (`App::start_verification` tiene
-`#[allow(dead_code)]`): `hw task done` la usará en la pieza siguiente.
+- **Puerta de `hw task done` (`verify_gate.rs`, `verify.rs`, `ipc.rs` y `panes.rs`)**:
+  - **Respuesta diferida por el socket**: `App::task_done` comprueba que el
+    pane pertenezca a una tarea abierta y lanzada y guarda `summary` si llegó.
+    Si no hay comandos aprobados, limpia `Task.verification`, marca `ready` y
+    responde `Response::ok()` en el acto. Si hay comandos aprobados, consume
+    primero cualquier mensaje retenido (`Gate::take_held`) y lo devuelve como
+    `Response::error` sin relanzar; si no había ninguno, llama a
+    `start_verification`, registra al cliente con `Gate::wait` y devuelve
+    `None` para responder después por `Reactor::ipc_reply` (el CLI espera
+    hasta `100 s` en el socket). El formato IPC no cambia: un fallo devuelve
+    `Response::Error` con el texto para el agente.
+  - **Plazo de 90 s**: `Gate::wait` fija el vencimiento en `DONE_WAIT` (`90 s`).
+    En `App::about_to_wait` (`app.rs`), `Gate::next_deadline` solo devuelve un
+    instante cuando hay clientes esperando; si la lista está vacía devuelve
+    `None` y no despierta la app (`ControlFlow::Wait`). Al vencer,
+    `Gate::expired` saca a esos clientes y les responde `Response::error` con
+    `waiting_message(&progress)` (`phase_progress`) sin detener la verificación.
+  - **Resolución de cada final (`verification_ended` y `resolve_verify_end`)**:
+    `AlreadyPassed` y `Done` con `VerifyOutcome::Passed` dejan
+    `verify_failures = 0`, marcan `ready` y responden `Response::ok()` a todos
+    los clientes en espera (`take_clients`). `Dirty`, `Changed` y `Unreadable`
+    conservan `verify_failures` sin gastar intento, no marcan `ready` y
+    responden `Response::error` con su aviso. `Done` con
+    `VerifyOutcome::Failed` guarda `Task.verification`, incrementa
+    `verify_failures`, arma `failure_message` (con hasta `40` líneas / `3000`
+    caracteres por paso no aprobado, `9000` en total y la ruta del `.log`),
+    marca `ready` si `verify_failures >= verify_attempts.max(1)` y responde
+    `Response::error` a los clientes en espera. Al final llama a
+    `check_task_waiters` (mientras la verificación esté activa o `Gate::holds`
+    tenga un mensaje retenido, `wait_settled` en `task_ipc.rs` no resuelve).
+    `cancel_verification` detiene la ejecución y responde a los clientes
+    `"La verificación se canceló. Vuelve a ejecutar hw task done."`;
+    `forget_verification` detiene, limpia esperas, mensaje retenido y marca
+    `written` vía `Gate::forget` (responde `"la tarea ya no está en curso"`) y
+    borra `verify/<id>/`.
+  - **Mensajes guardados y escritura en la terminal**: con `Some(message)`,
+    `should_hold_failure` retiene el fallo (`Gate::hold`) solo si `!ready` y
+    además no había clientes esperando (`!has_waiters`) o el agente ya está en
+    `AgentState::Idle` reportado por hooks (`Delivery::Write`). `deliver_held`
+    evalúa `delivery(task_agent_pane)`: con `Delivery::Lost` descarta el
+    mensaje (`take_held`); con `Delivery::Later` (`Working`, `Blocked` o sin
+    `reported`) o sin proceso en primer plano ni `TermMode::BRACKETED_PASTE`,
+    lo conserva (`HeldDelivery::Keep`). Si está en `Idle` reportado con
+    proceso y pegado entre corchetes pero `pu.draft` es `true`
+    (`HeldDelivery::Draft`), no escribe en la terminal, conserva el mensaje y
+    avisa una sola vez por mensaje con un toast (`notify_draft`). Cuando
+    `!pu.draft` (`HeldDelivery::Write`), consume el mensaje, baja el scroll al
+    final, lo escribe con `paste_and_submit` y llama a `Gate::mark_written`. Si
+    la persona borra el texto sin enviar con `Ctrl+C` (`\x03`) o `Ctrl+U`
+    (`\x15`), `update_pane_draft` y `finish_pane_input` (`panes.rs`, con
+    `draft_after_input`, donde fuera de un pegado manda lo que haya después del
+    último Enter, `Ctrl+C` o `Ctrl+U`) activan `cleared_by_cancel` y llaman de
+    inmediato a `deliver_held`, que entonces sí escribe el fallo; si en cambio
+    lo envía (`\r`), `cleared_by_cancel` es `false` y el fallo guardado se
+    descarta al empezar el turno en `apply_new_work` (de modo que la próxima
+    entrega vuelve a verificar desde cero). `deliver_held` también vuelve a
+    intentarse al cambiar el estado del agente o cerrarse un pane (`panes.rs`).
+    Cuando el reactor avisa `ReactorEvent::ClientGone { client }` (`panes.rs`),
+    `Gate::leave` marca ese waiter como ido (`gone = true`) sin quitarlo:
+    `Gate::has_waiters` deja de contarlo, pero `Gate::take_clients` lo conserva
+    para que un cliente que solo cerró su escritura (`SHUT_WR`) igual reciba su
+    respuesta. Así, si el agente interrumpe `hw task done` (y queda en `Idle`),
+    el fallo se guarda para su terminal en vez de quedar solo para una conexión
+    cerrada, y si la persona le da trabajo nuevo mientras corre la
+    verificación, ésta se cancela.
+  - **Quién empezó el turno (`apply_new_work` en `panes.rs`)**: cuando el
+    agente de la tab relevante pasa de `Idle` a `Working` (`starts_new_work`
+    y `clears_ready`), `apply_new_work` quita `ready` y consume
+    `Gate::take_written(task.id)`. Si devuelve `true`, el turno lo inició el
+    fallo escrito por Heavyweight y se conserva `verify_failures`; si devuelve
+    `false`, el turno lo empezó la persona, así que vuelve `verify_failures` a
+    `0`, descarta cualquier fallo guardado (`take_held`) y, si sigue corriendo
+    una verificación de una entrega anterior sin clientes esperando
+    (`!has_waiters`), activa `cancel_verify` para que `panes.rs` la cancele con
+    `cancel_verification`.
+  - **Por qué el último intento nunca se escribe en la terminal**: al llegar a
+    `verify_attempts`, `resolve_verify_end` devuelve `ready = true` y la tarea
+    pasa a `para revisar`; como `should_hold_failure` exige `!ready`, ese
+    mensaje nunca entra en `Gate::hold` ni se escribe en la terminal (si el
+    agente seguía esperando por el socket, recibe ahí el `Response::Error`).
 
 ## IPC
 
@@ -1117,14 +1202,19 @@ Todavía nada inicia una verificación (`App::start_verification` tiene
   anterior responde "petición inválida").
   También atiende peticiones de tareas (`crates/heavyweight/src/task_cli.rs`
   y `task_delegate.rs`, que tampoco usan los hooks):
-  - `task_done` (`Request::TaskDone { pane, summary }`): se responde en el acto
-    en `App::ipc` (`hw-ui/src/ipc.rs`), marcando la tarea del pane como
-    lista para revisar (`Task::mark_ready`) si está lanzada y abierta, y
-    llamando después a `check_task_waiters`.
+  - `task_done` (`Request::TaskDone { pane, summary }`): atendido por
+    `App::task_done` (`hw-ui/src/ipc.rs`). El formato IPC no cambia: pasa o sin
+    comandos aprobados responde `Response::Ok`, y un fallo, espera vencida o
+    cancelación es `Response::Error` con el texto para el agente. Responde en
+    el acto si no hay comandos aprobados (marcando `ready`) o si ya había un
+    fallo retenido en `verify_gate`; con comandos aprobados devuelve `None`
+    para responder de forma diferida por `Reactor::ipc_reply` (ver
+    **Verificación de una tarea**), llamando a `check_task_waiters` cuando
+    responde en el acto.
   - `task_pr` (`Request::TaskPr { pane, title, body }`): `App::ipc` inicia
     `App::request_pr` y devuelve `None` para responder de forma diferida por
     `Reactor::ipc_reply` al terminar el flujo (el CLI espera hasta 300 s en
-    `task_pr`, frente a 5 s en `task_done`).
+    `task_pr`, frente a 100 s en `task_done` y 5 s en `task_propose`).
   - `task_propose` (`Request::TaskPropose { pane, what, how, criteria }`, con
     `how` y `criteria` opcionales): `App::ipc` lo responde en el acto con
     `App::task_propose` (`hw-ui/src/ipc.rs`), que guarda `Task.proposal` solo si
@@ -1140,19 +1230,21 @@ Todavía nada inicia una verificación (`App::start_verification` tiene
     antes de crear la tarea. Marca
     `by_agent = true` y muestra un toast si se creó.
   - `task_wait` (`Request::TaskWait { id }`, `hw-ui/src/task_ipc.rs`): `App::task_wait`
-    evalúa `wait_settled(task, live, launching, worked, seen_agent)` (`seen_agent`
-    arranca en `live.is_some()`): responde de inmediato con `Response::Task` si
-    `task.is_closed()`, o si `!launching` y (`live == Blocked`, `task.ready.is_some()`
-    sin `Working`, `Idle | DoneUnseen` con `main_agent_worked`, o `live == None`
-    cuando `seen_agent || task.status == Pending`). Si no resolvió todavía, guarda
+    evalúa `wait_settled(task, live, busy, verifying, worked, seen_agent)` (`seen_agent`
+    arranca en `live.is_some()`, `busy` cubre lanzamiento, cierre o merge y
+    `verifying` es `verify.runs.is_active(id) || verify_gate.holds(id)`): responde de inmediato con `Response::Task` si
+    `task.is_closed()`, o si `!busy` y (`live == Blocked`, o `!verifying` y
+    `task.ready.is_some()` sin `Working`, `Idle | DoneUnseen` con
+    `main_agent_worked`, o `live == None` cuando
+    `seen_agent || task.status == Pending`). Si no resolvió todavía, guarda
     `TaskWaiter { client, id, seen_agent }` en `self.task_waiters` (tope
     `MAX_TASK_WAITERS = 32`) y devuelve `None` para mantener la conexión sin
     polling ni timers (el CLI espera 86 400 s por defecto o `--timeout` y sale
     con código `3` si vence). `App::check_task_waiters` reevalúa cada espera,
-    actualiza `seen_agent` y responde por `Reactor::ipc_reply`; se llama en tres
-    sitios: `App::ipc` tras `Request::TaskDone` (`hw-ui/src/ipc.rs`),
-    `App::drain_reactor` al final de procesar eventos y `App::after_layout_change`
-    (`hw-ui/src/panes.rs`).
+    actualiza `seen_agent` y responde por `Reactor::ipc_reply`; se llama en
+    `App::ipc` tras `Request::TaskDone` cuando responde en el acto (`hw-ui/src/ipc.rs`),
+    en `verification_ended` (`hw-ui/src/verify.rs`), en `App::drain_reactor` al
+    final de procesar eventos y en `App::after_layout_change` (`hw-ui/src/panes.rs`).
   - `Response::Pr { ok, number, url, updated }`, `Response::Task { ok, task }` y
     `Response::Tasks { ok, tasks }`: van antes de `Response::Ok` y
     `Response::Error` en `Response` (`#[serde(untagged)]`) para que no las
@@ -1170,7 +1262,10 @@ Todavía nada inicia una verificación (`App::start_verification` tiene
     reporta cuántos intentos adicionales se omitieron.
 - Las respuestas nunca bloquean: cada cliente tiene un buffer de salida y el
   socket se escribe solo cuando acepta datos. Un cliente que cierra su
-  escritura (`SHUT_WR`) sigue registrado hasta recibir sus respuestas.
+  escritura (`SHUT_WR`) sigue registrado hasta recibir sus respuestas. Cuando un
+  cliente con respuestas pendientes (`pending_replies > 0`) cierra la lectura o
+  se desconecta (`drop_client`), el reactor emite una sola vez
+  `ReactorEvent::ClientGone { client }` hacia la UI.
 - Contrapresión por cliente (constantes en `hw-term/src/reactor.rs`): con
   `MAX_IN_FLIGHT` (32) peticiones reenviadas a la UI sin respuesta, o con
   `OUT_HIGH_WATER` (1 MiB) sin escribir, el reactor deja de procesar sus

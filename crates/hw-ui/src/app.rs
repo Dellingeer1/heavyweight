@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::WindowSize;
+use hw_core::ipc::Response;
+use hw_core::verify::waiting_message;
 use hw_core::{AgentStatus, Rect};
 use hw_render::{FontConfig, Renderer};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -18,6 +20,7 @@ use winit::window::{Window, WindowId};
 
 use crate::mouse::Press;
 use crate::update::AutoCheckTrigger;
+use crate::verify::phase_progress;
 use crate::{App, Toast, UserEvent, macos, menu, option_as_alt};
 
 impl ApplicationHandler<UserEvent> for App {
@@ -297,6 +300,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.close_guard.expire(now);
+        for (client, task_id) in self.verify_gate.expired(now) {
+            let progress = phase_progress(self.verify.runs.phase(task_id).as_ref());
+            self.reactor
+                .ipc_reply(client, Response::error(waiting_message(&progress)));
+        }
+        if let Some(deadline) = self.verify_gate.next_deadline() {
+            at(deadline);
+        }
         // Spinner y tiempos del panel: solo si hay agentes trabajando y la ventana se ve.
         if !self.hidden() && self.config.animations && !self.session.sidebar_collapsed {
             let any_working = self.panes.values().any(|p| {

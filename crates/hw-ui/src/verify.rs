@@ -4,19 +4,23 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hw_core::TaskId;
+use alacritty_terminal::term::TermMode;
+use hw_core::ipc::Response;
 use hw_core::paths::verify_dir;
 use hw_core::project::VerifyCommand;
 use hw_core::verify::{
-    StepEnd, TreeState, Verification, VerifyOutcome, VerifyStep, clean_output, log_file_name,
-    parse_tree_state, tree_state_args,
+    StepEnd, StepReport, TreeState, Verification, VerifyOutcome, VerifyStep, changed_message,
+    clean_output, dirty_message, failure_message, log_file_name, parse_tree_state, tree_state_args,
 };
+use hw_core::{AgentState, PaneId, TaskId};
 use hw_term::CommandSpec;
 
 use crate::App;
+use crate::note_send::{agent_pane, paste_and_submit};
 use crate::task_close::error_detail;
 use crate::task_launch::{StepResult, git_env};
 use crate::task_modal::unix_now;
+use crate::verify_gate::{Delivery, delivery};
 
 const TREE_STATE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -462,8 +466,194 @@ fn finish_done(job: Job, finished: u64) -> VerifyEnd {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifyResolution {
+    ready: bool,
+    failures: u32,
+    message: Option<String>,
+}
+
+pub(crate) fn phase_progress(phase: Option<&VerifyPhase>) -> String {
+    match phase {
+        Some(VerifyPhase::Queued { .. }) => "en cola".to_string(),
+        Some(VerifyPhase::Checking) | None => "preparando".to_string(),
+        Some(VerifyPhase::Running {
+            index, total, name, ..
+        }) => format!("{} de {}, {name}", index + 1, total),
+    }
+}
+
+fn resolve_verify_end(
+    task: TaskId,
+    end: &VerifyEnd,
+    failures: u32,
+    max_attempts: u32,
+) -> VerifyResolution {
+    match end {
+        VerifyEnd::AlreadyPassed => VerifyResolution {
+            ready: true,
+            failures: 0,
+            message: None,
+        },
+        VerifyEnd::Done {
+            verification,
+            outputs,
+        } => {
+            if verification.outcome == VerifyOutcome::Passed {
+                VerifyResolution {
+                    ready: true,
+                    failures: 0,
+                    message: None,
+                }
+            } else {
+                let next_failures = failures.saturating_add(1);
+                let limit = max_attempts.max(1);
+                let logs: Vec<PathBuf> = verification
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, step)| verify_log_path(task, i, &step.name))
+                    .collect();
+                let reports: Vec<StepReport<'_>> = verification
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, step)| StepReport {
+                        step,
+                        output: outputs.get(i).map(String::as_str).unwrap_or(""),
+                        log: &logs[i],
+                    })
+                    .collect();
+                let message =
+                    failure_message(verification.head.as_deref(), &reports, next_failures, limit);
+                VerifyResolution {
+                    ready: next_failures >= limit,
+                    failures: next_failures,
+                    message: Some(message),
+                }
+            }
+        }
+        VerifyEnd::Dirty => VerifyResolution {
+            ready: false,
+            failures,
+            message: Some(dirty_message().to_string()),
+        },
+        VerifyEnd::Changed => VerifyResolution {
+            ready: false,
+            failures,
+            message: Some(changed_message().to_string()),
+        },
+        VerifyEnd::Unreadable(reason) => VerifyResolution {
+            ready: false,
+            failures,
+            message: Some(reason.clone()),
+        },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldDelivery {
+    Write(PaneId),
+    Draft,
+    Keep,
+    Drop,
+}
+
+fn held_delivery(
+    step: Delivery,
+    has_foreground: bool,
+    bracketed_paste: bool,
+    draft: bool,
+) -> HeldDelivery {
+    match step {
+        Delivery::Write(pane) if has_foreground && bracketed_paste => {
+            if draft {
+                HeldDelivery::Draft
+            } else {
+                HeldDelivery::Write(pane)
+            }
+        }
+        Delivery::Write(_) | Delivery::Later => HeldDelivery::Keep,
+        Delivery::Lost => HeldDelivery::Drop,
+    }
+}
+
+fn should_hold_failure(
+    ready: bool,
+    has_waiters: bool,
+    agent: Option<(PaneId, AgentState, bool)>,
+) -> bool {
+    !ready && (!has_waiters || matches!(delivery(agent), Delivery::Write(_)))
+}
+
+fn reusable_previous(
+    previous: Option<&Verification>,
+    commands: &[VerifyCommand],
+) -> Option<Verification> {
+    let prev = previous?;
+    prev.steps
+        .iter()
+        .map(|step| step.name.as_str())
+        .eq(commands.iter().map(|command| command.name.as_str()))
+        .then(|| prev.clone())
+}
+
 impl App {
-    #[allow(dead_code)]
+    fn task_agent_pane(&self, id: TaskId) -> Option<(PaneId, AgentState, bool)> {
+        let task = self.session.task(id).filter(|t| !t.is_closed())?;
+        agent_pane(task, |p| {
+            self.panes
+                .get(&p)
+                .and_then(|pu| pu.agent.as_ref())
+                .map(|a| (a.state, a.reported))
+        })
+    }
+
+    pub(crate) fn deliver_held(&mut self, task: TaskId) {
+        if !self.verify_gate.holds(task) {
+            return;
+        }
+        let step = delivery(self.task_agent_pane(task));
+        let (has_foreground, bracketed, draft) = match step {
+            Delivery::Write(pane) => self
+                .panes
+                .get(&pane)
+                .map(|pu| {
+                    (
+                        pu.handle.has_foreground_process(),
+                        pu.handle
+                            .term
+                            .lock()
+                            .mode()
+                            .contains(TermMode::BRACKETED_PASTE),
+                        pu.draft,
+                    )
+                })
+                .unwrap_or((false, false, false)),
+            Delivery::Later | Delivery::Lost => (false, false, false),
+        };
+        match held_delivery(step, has_foreground, bracketed, draft) {
+            HeldDelivery::Write(pane) => {
+                if let Some(message) = self.verify_gate.take_held(task) {
+                    self.scroll_to_bottom(pane);
+                    self.reactor.write(pane, paste_and_submit(&message));
+                    self.verify_gate.mark_written(task);
+                }
+            }
+            HeldDelivery::Draft => {
+                if self.verify_gate.notify_draft(task) {
+                    self.toast(
+                        "La verificación falló y el agente no lo sabe: hay un mensaje sin enviar en su terminal",
+                    );
+                }
+            }
+            HeldDelivery::Keep => {}
+            HeldDelivery::Drop => {
+                self.verify_gate.take_held(task);
+            }
+        }
+    }
+
     pub(crate) fn start_verification(&mut self, id: TaskId) -> Result<(), String> {
         if self.verify.runs.is_active(id) {
             return Ok(());
@@ -476,11 +666,12 @@ impl App {
         let Some(task) = self.session.task(id) else {
             return Err("La tarea ya no existe".to_string());
         };
+        let previous = reusable_previous(task.verification.as_ref(), &commands);
         let request = VerifyRequest {
             task: id,
             commands,
             own_worktree: task.worktree.is_some(),
-            previous: task.verification.clone(),
+            previous,
         };
         let actions = self.verify.runs.request(request);
         if !actions.is_empty() {
@@ -605,7 +796,7 @@ impl App {
         self.run_verify_actions(actions);
     }
 
-    pub(crate) fn cancel_verification(&mut self, id: TaskId) {
+    fn stop_verification(&mut self, id: TaskId) {
         let was_active = self.verify.runs.is_active(id);
         for cmd_id in self.verify.take_commands(id) {
             self.reactor.cancel_command(cmd_id);
@@ -620,21 +811,79 @@ impl App {
         self.run_verify_actions(actions);
     }
 
+    pub(crate) fn cancel_verification(&mut self, id: TaskId) {
+        self.stop_verification(id);
+        for client in self.verify_gate.take_clients(id).clients {
+            self.reactor.ipc_reply(
+                client,
+                Response::error("La verificación se canceló. Vuelve a ejecutar hw task done."),
+            );
+        }
+    }
+
     pub(crate) fn forget_verification(&mut self, id: TaskId) {
-        self.cancel_verification(id);
+        self.stop_verification(id);
+        for client in self.verify_gate.forget(id) {
+            self.reactor
+                .ipc_reply(client, Response::error("la tarea ya no está en curso"));
+        }
         remove_verify_dir(&task_verify_dir(id));
     }
 
     pub(crate) fn verification_ended(&mut self, id: TaskId, end: VerifyEnd) {
-        if let VerifyEnd::Done {
-            verification,
-            outputs: _,
-        } = end
-            && let Some(task) = self.session.task_mut(id)
-        {
-            task.verification = Some(verification);
+        let Some(failures) = self.session.task(id).map(|task| task.verify_failures) else {
+            for client in self.verify_gate.take_clients(id).clients {
+                self.reactor
+                    .ipc_reply(client, Response::error("La tarea ya no existe"));
+            }
+            self.check_task_waiters();
+            self.needs_redraw = true;
+            return;
+        };
+        let max_attempts = self.config.tasks.verify_attempts as u32;
+        let resolution = resolve_verify_end(id, &end, failures, max_attempts);
+
+        let mut save = false;
+        if let Some(task) = self.session.task_mut(id) {
+            if let VerifyEnd::Done { verification, .. } = end {
+                task.verification = Some(verification);
+                save = true;
+            }
+            if task.verify_failures != resolution.failures {
+                task.verify_failures = resolution.failures;
+                save = true;
+            }
+            if resolution.ready {
+                task.mark_ready(None, unix_now());
+                save = true;
+            }
+        }
+        if save {
             self.schedule_save();
         }
+
+        let taken = self.verify_gate.take_clients(id);
+        match resolution.message {
+            None => {
+                for client in taken.clients {
+                    self.reactor.ipc_reply(client, Response::ok());
+                }
+            }
+            Some(message) => {
+                for client in taken.clients {
+                    self.reactor
+                        .ipc_reply(client, Response::error(message.clone()));
+                }
+                let agent = (!resolution.ready && taken.waiting)
+                    .then(|| self.task_agent_pane(id))
+                    .flatten();
+                if should_hold_failure(resolution.ready, taken.waiting, agent) {
+                    self.verify_gate.hold(id, message);
+                    self.deliver_held(id);
+                }
+            }
+        }
+        self.check_task_waiters();
         self.needs_redraw = true;
     }
 }
@@ -1563,5 +1812,336 @@ mod tests {
             cancelled: false,
         };
         assert_eq!(clean_step_output(&with_stdout), "salida\n");
+    }
+
+    #[test]
+    fn phase_progress_formatea_cada_fase() {
+        let now = Instant::now();
+        assert_eq!(phase_progress(None), "preparando");
+        assert_eq!(phase_progress(Some(&VerifyPhase::Checking)), "preparando");
+        assert_eq!(
+            phase_progress(Some(&VerifyPhase::Queued { ahead: 2 })),
+            "en cola"
+        );
+        assert_eq!(
+            phase_progress(Some(&VerifyPhase::Running {
+                index: 1,
+                total: 3,
+                name: "Tests".into(),
+                started: now,
+            })),
+            "2 de 3, Tests"
+        );
+    }
+
+    #[test]
+    fn resolve_verify_end_already_passed_marca_lista_y_resetea_fallos() {
+        let res = resolve_verify_end(TaskId(7), &VerifyEnd::AlreadyPassed, 2, 3);
+        assert_eq!(
+            res,
+            VerifyResolution {
+                ready: true,
+                failures: 0,
+                message: None,
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_verify_end_done_passed_marca_lista_y_resetea_fallos() {
+        let end = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Passed,
+                head: Some("abc1234".into()),
+                finished: 100,
+                steps: vec![VerifyStep {
+                    name: "Tests".into(),
+                    end: StepEnd::Passed,
+                    code: Some(0),
+                    secs: 2,
+                }],
+            },
+            outputs: vec!["ok\n".into()],
+        };
+        let res = resolve_verify_end(TaskId(7), &end, 2, 3);
+        assert_eq!(
+            res,
+            VerifyResolution {
+                ready: true,
+                failures: 0,
+                message: None,
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_verify_end_done_failed_antes_del_ultimo_intento() {
+        let step = VerifyStep {
+            name: "Tests".into(),
+            end: StepEnd::Failed,
+            code: Some(1),
+            secs: 3,
+        };
+        let end = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Failed,
+                head: Some("abc1234567".into()),
+                finished: 100,
+                steps: vec![step.clone()],
+            },
+            outputs: vec!["falló el test\n".into()],
+        };
+        let log = verify_log_path(TaskId(7), 0, "Tests");
+        let expected = failure_message(
+            Some("abc1234567"),
+            &[StepReport {
+                step: &step,
+                output: "falló el test\n",
+                log: &log,
+            }],
+            1,
+            3,
+        );
+        let res = resolve_verify_end(TaskId(7), &end, 0, 3);
+        assert_eq!(
+            res,
+            VerifyResolution {
+                ready: false,
+                failures: 1,
+                message: Some(expected),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_verify_end_done_failed_ultimo_intento() {
+        let step = VerifyStep {
+            name: "Tests".into(),
+            end: StepEnd::Failed,
+            code: Some(1),
+            secs: 3,
+        };
+        let end = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Failed,
+                head: Some("abc1234".into()),
+                finished: 100,
+                steps: vec![step.clone()],
+            },
+            outputs: vec!["falló\n".into()],
+        };
+        let log = verify_log_path(TaskId(7), 0, "Tests");
+        let expected = failure_message(
+            Some("abc1234"),
+            &[StepReport {
+                step: &step,
+                output: "falló\n",
+                log: &log,
+            }],
+            3,
+            3,
+        );
+        let res = resolve_verify_end(TaskId(7), &end, 2, 3);
+        assert_eq!(
+            res,
+            VerifyResolution {
+                ready: true,
+                failures: 3,
+                message: Some(expected),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_verify_end_done_failed_posterior_al_ultimo_intento() {
+        let step = VerifyStep {
+            name: "Tests".into(),
+            end: StepEnd::Failed,
+            code: Some(1),
+            secs: 3,
+        };
+        let end = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Failed,
+                head: Some("abc1234".into()),
+                finished: 100,
+                steps: vec![step.clone()],
+            },
+            outputs: vec!["falló\n".into()],
+        };
+        let log = verify_log_path(TaskId(7), 0, "Tests");
+        let expected = failure_message(
+            Some("abc1234"),
+            &[StepReport {
+                step: &step,
+                output: "falló\n",
+                log: &log,
+            }],
+            4,
+            3,
+        );
+        let res = resolve_verify_end(TaskId(7), &end, 3, 3);
+        assert_eq!(
+            res,
+            VerifyResolution {
+                ready: true,
+                failures: 4,
+                message: Some(expected),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_verify_end_dirty_no_gasta_intento() {
+        let res = resolve_verify_end(TaskId(7), &VerifyEnd::Dirty, 2, 3);
+        assert_eq!(
+            res,
+            VerifyResolution {
+                ready: false,
+                failures: 2,
+                message: Some(dirty_message().to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_verify_end_changed_no_gasta_intento() {
+        let res = resolve_verify_end(TaskId(7), &VerifyEnd::Changed, 2, 3);
+        assert_eq!(
+            res,
+            VerifyResolution {
+                ready: false,
+                failures: 2,
+                message: Some(changed_message().to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_verify_end_unreadable_no_gasta_intento() {
+        let res = resolve_verify_end(TaskId(7), &VerifyEnd::Unreadable("sin git".into()), 2, 3);
+        assert_eq!(
+            res,
+            VerifyResolution {
+                ready: false,
+                failures: 2,
+                message: Some("sin git".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn held_delivery_exige_primer_plano_pegado_entre_corchetes_y_sin_borrador() {
+        let pane = PaneId(4);
+        assert_eq!(
+            held_delivery(Delivery::Write(pane), true, true, false),
+            HeldDelivery::Write(pane)
+        );
+        assert_eq!(
+            held_delivery(Delivery::Write(pane), true, true, true),
+            HeldDelivery::Draft
+        );
+        assert_eq!(
+            held_delivery(Delivery::Write(pane), false, true, false),
+            HeldDelivery::Keep
+        );
+        assert_eq!(
+            held_delivery(Delivery::Write(pane), false, true, true),
+            HeldDelivery::Keep
+        );
+        assert_eq!(
+            held_delivery(Delivery::Write(pane), true, false, false),
+            HeldDelivery::Keep
+        );
+        assert_eq!(
+            held_delivery(Delivery::Write(pane), true, false, true),
+            HeldDelivery::Keep
+        );
+        assert_eq!(
+            held_delivery(Delivery::Write(pane), false, false, false),
+            HeldDelivery::Keep
+        );
+        assert_eq!(
+            held_delivery(Delivery::Later, true, true, false),
+            HeldDelivery::Keep
+        );
+        assert_eq!(
+            held_delivery(Delivery::Later, true, true, true),
+            HeldDelivery::Keep
+        );
+        assert_eq!(
+            held_delivery(Delivery::Lost, true, true, false),
+            HeldDelivery::Drop
+        );
+        assert_eq!(
+            held_delivery(Delivery::Lost, false, false, true),
+            HeldDelivery::Drop
+        );
+    }
+
+    #[test]
+    fn should_hold_failure_respeta_ultimo_intento_y_estado_del_agente() {
+        let pane = PaneId(9);
+        let idle_reported = Some((pane, AgentState::Idle, true));
+        let idle_inferred = Some((pane, AgentState::Idle, false));
+        let working = Some((pane, AgentState::Working, true));
+        let blocked = Some((pane, AgentState::Blocked, true));
+
+        assert!(!should_hold_failure(true, false, idle_reported));
+        assert!(!should_hold_failure(true, true, idle_reported));
+        assert!(!should_hold_failure(true, false, working));
+
+        assert!(should_hold_failure(false, false, working));
+        assert!(should_hold_failure(false, false, idle_reported));
+        assert!(should_hold_failure(false, false, idle_inferred));
+        assert!(should_hold_failure(false, false, None));
+
+        assert!(should_hold_failure(false, true, idle_reported));
+        assert!(!should_hold_failure(false, true, idle_inferred));
+        assert!(!should_hold_failure(false, true, working));
+        assert!(!should_hold_failure(false, true, blocked));
+        assert!(!should_hold_failure(false, true, None));
+    }
+
+    #[test]
+    fn reusable_previous_exige_mismos_nombres_en_orden() {
+        let passed = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: Some("abc1234".into()),
+            finished: 100,
+            steps: vec![
+                VerifyStep {
+                    name: "Tests".into(),
+                    end: StepEnd::Passed,
+                    code: Some(0),
+                    secs: 2,
+                },
+                VerifyStep {
+                    name: "Lint".into(),
+                    end: StepEnd::Passed,
+                    code: Some(0),
+                    secs: 1,
+                },
+            ],
+        };
+        let mismos = vec![cmd("Tests", "cargo test"), cmd("Lint", "cargo clippy")];
+        let con_extra = vec![
+            cmd("Tests", "cargo test"),
+            cmd("Lint", "cargo clippy"),
+            cmd("Fmt", "cargo fmt --check"),
+        ];
+        let con_menos = vec![cmd("Tests", "cargo test")];
+        let reordenados = vec![cmd("Lint", "cargo clippy"), cmd("Tests", "cargo test")];
+        let renombrado = vec![cmd("Tests", "cargo test"), cmd("Clippy", "cargo clippy")];
+
+        assert_eq!(reusable_previous(None, &mismos), None);
+        assert_eq!(
+            reusable_previous(Some(&passed), &mismos),
+            Some(passed.clone())
+        );
+        assert_eq!(reusable_previous(Some(&passed), &con_extra), None);
+        assert_eq!(reusable_previous(Some(&passed), &con_menos), None);
+        assert_eq!(reusable_previous(Some(&passed), &reordenados), None);
+        assert_eq!(reusable_previous(Some(&passed), &renombrado), None);
     }
 }

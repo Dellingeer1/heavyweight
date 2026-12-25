@@ -213,6 +213,9 @@ pub enum ReactorEvent {
         client: u64,
         request: Request,
     },
+    ClientGone {
+        client: u64,
+    },
     CommandDone {
         id: u64,
         code: Option<i32>,
@@ -711,6 +714,7 @@ struct Client {
     out: VecDeque<u8>,
     /// El cliente cerró su extremo de escritura (half-close); esperar respuestas pendientes.
     read_closed: bool,
+    gone_emitted: bool,
     /// Peticiones reenviadas a la UI pendientes de `Command::IpcReply`.
     pending_replies: usize,
     /// Se dejó de atender por la contrapresión (`saturated`): no se lee el
@@ -1468,6 +1472,7 @@ impl Inner {
                                 buf: Vec::new(),
                                 out: VecDeque::new(),
                                 read_closed: false,
+                                gone_emitted: false,
                                 pending_replies: 0,
                                 paused: false,
                             },
@@ -1515,6 +1520,14 @@ impl Inner {
                 match c.stream.read(&mut tmp) {
                     Ok(0) => {
                         c.read_closed = true;
+                        let emit = c.pending_replies > 0 && !c.gone_emitted;
+                        if emit {
+                            c.gone_emitted = true;
+                        }
+                        if emit {
+                            self.shared
+                                .emit(|ob| ob.events.push(ReactorEvent::ClientGone { client: id }));
+                        }
                         return self.rearm_client(id);
                     }
                     Ok(n) => {
@@ -1723,6 +1736,10 @@ impl Inner {
     fn drop_client(&mut self, id: u64) {
         if let Some(c) = self.clients.remove(&id) {
             let _ = self.poller.delete(&c.stream);
+            if c.pending_replies > 0 && !c.gone_emitted {
+                self.shared
+                    .emit(|ob| ob.events.push(ReactorEvent::ClientGone { client: id }));
+            }
         }
     }
 
@@ -2386,6 +2403,152 @@ mod tests {
             resp.contains("\"panes\":[]"),
             "respuesta inesperada tras half-close: {resp:?}"
         );
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_client_gone_se_emite_una_vez_con_peticion_pendiente() {
+        let dir = std::env::temp_dir().join(format!("hw-reactor-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("gone.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let mut s = UnixStream::connect(&sock).unwrap();
+        s.write_all(b"{\"cmd\":\"list_panes\"}\n").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut client_id = None;
+        while Instant::now() < deadline && client_id.is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+            for ev in reactor.take().events {
+                if let ReactorEvent::Ipc { client, .. } = ev {
+                    client_id = Some(client);
+                }
+            }
+        }
+        let client_id = client_id.expect("el reactor debía reenviar la petición IPC");
+        drop(s);
+
+        let mut gone = 0;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && gone == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+            for ev in reactor.take().events {
+                if let ReactorEvent::ClientGone { client } = ev
+                    && client == client_id
+                {
+                    gone += 1;
+                }
+            }
+        }
+        assert_eq!(gone, 1);
+
+        reactor.ipc_reply(client_id, Response::Panes { panes: Vec::new() });
+        std::thread::sleep(Duration::from_millis(100));
+        for ev in reactor.take().events {
+            if let ReactorEvent::ClientGone { client } = ev
+                && client == client_id
+            {
+                gone += 1;
+            }
+        }
+        assert_eq!(gone, 1);
+
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_client_gone_no_se_emite_si_ya_se_respondio() {
+        let dir = std::env::temp_dir().join(format!("hw-reactor-replied-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("replied.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let mut s = UnixStream::connect(&sock).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(b"{\"cmd\":\"list_panes\"}\n").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut client_id = None;
+        while Instant::now() < deadline && client_id.is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+            for ev in reactor.take().events {
+                if let ReactorEvent::Ipc { client, .. } = ev {
+                    reactor.ipc_reply(client, Response::Panes { panes: Vec::new() });
+                    client_id = Some(client);
+                }
+            }
+        }
+        let client_id = client_id.expect("el reactor debía reenviar la petición IPC");
+
+        let mut buf = [0u8; 256];
+        let n = s.read(&mut buf).unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("\"panes\":[]"));
+        drop(s);
+
+        std::thread::sleep(Duration::from_millis(100));
+        let saw_gone = reactor
+            .take()
+            .events
+            .into_iter()
+            .any(|ev| matches!(ev, ReactorEvent::ClientGone { client } if client == client_id));
+        assert!(!saw_gone);
+
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_half_close_emite_client_gone_y_recibe_respuesta() {
+        use std::net::Shutdown;
+        let dir = std::env::temp_dir().join(format!("hw-reactor-hc-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("hc-gone.sock");
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &sock,
+        )
+        .unwrap();
+        let mut s = UnixStream::connect(&sock).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(b"{\"cmd\":\"list_panes\"}\n").unwrap();
+        s.shutdown(Shutdown::Write).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut client_id = None;
+        let mut gone = 0;
+        while Instant::now() < deadline && (client_id.is_none() || gone == 0) {
+            std::thread::sleep(Duration::from_millis(10));
+            for ev in reactor.take().events {
+                match ev {
+                    ReactorEvent::Ipc { client, .. } => client_id = Some(client),
+                    ReactorEvent::ClientGone { client } if Some(client) == client_id => gone += 1,
+                    _ => {}
+                }
+            }
+        }
+        let client_id = client_id.expect("el reactor debía reenviar la petición IPC");
+        assert_eq!(gone, 1);
+
+        reactor.ipc_reply(client_id, Response::Panes { panes: Vec::new() });
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("\"panes\":[]"));
+
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -10,7 +10,8 @@ USO:
   hw task pr [--title TÍTULO] [--body TEXTO | --body-file ARCHIVO] [--pane N]
       Sube la rama y abre el PR en borrador, o solo sube los commits nuevos si la tarea ya tiene uno.
   hw task done [--summary TEXTO] [--pane N]
-      Marca la tarea «para revisar».
+      Corre las verificaciones aprobadas del proyecto y marca la tarea «para revisar» si pasan.
+      Espera hasta 90 s; si siguen en marcha, repite el comando para esperar el resultado.
   hw task propose --what TEXTO [--how TEXTO] [--criterion TEXTO]… [--pane N]
       Entrega la propuesta del refinador. Solo sirve para el refinador de una tarea pendiente y no cambia la descripción hasta que la persona la acepte.
   hw task new --title TÍTULO [--description TEXTO | --description-file ARCHIVO] [--launch] [--worktree | --no-worktree] [--type idea|feature|fix] [--link URL] [--profile NOMBRE] [--pane N] [--json]
@@ -323,7 +324,11 @@ pub(crate) fn run(args: &[String]) -> i32 {
                 return crate::missing_pane();
             };
             let req = Request::TaskDone { pane, summary };
-            send(&req, "Tarea marcada para revisar")
+            send(
+                &req,
+                Duration::from_secs(100),
+                "Tarea entregada para revisar",
+            )
         }
         TaskCmd::Propose {
             what,
@@ -342,14 +347,15 @@ pub(crate) fn run(args: &[String]) -> i32 {
             };
             send(
                 &req,
+                Duration::from_secs(5),
                 "Propuesta entregada: la persona la verá en la ficha de la tarea",
             )
         }
     }
 }
 
-fn send(req: &Request, success: &str) -> i32 {
-    match crate::request(req, Duration::from_secs(5)) {
+fn send(req: &Request, timeout: Duration, success: &str) -> i32 {
+    match crate::request(req, timeout) {
         Ok(Response::Ok { .. }) => {
             println!("{success}");
             0
@@ -397,6 +403,13 @@ mod tests {
         assert!(HELP.contains("--body-file"));
         assert!(HELP.contains("para revisar"));
         assert!(HELP.contains("hw task propose --what"));
+    }
+
+    #[test]
+    fn ayuda_de_done_explica_verificacion() {
+        assert!(HELP.contains("verificaciones aprobadas"));
+        assert!(HELP.contains("90 s"));
+        assert!(HELP.contains("repite el comando"));
     }
 
     #[test]

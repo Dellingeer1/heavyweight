@@ -44,6 +44,7 @@ mod term_view;
 mod text_area;
 mod update;
 mod verify;
+mod verify_gate;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -90,6 +91,7 @@ use crate::task_launch::Launches;
 use crate::task_list::TaskListState;
 use crate::task_modal::TaskModal;
 use crate::verify::VerifyOps;
+use crate::verify_gate::Gate;
 use crate::view::{Hit, HitBox};
 
 #[derive(Debug)]
@@ -136,6 +138,7 @@ pub struct PaneUi {
     pub size: WindowSize,
     pub cache: term_view::PaneCache,
     pub dirty: bool,
+    pub draft: bool,
     scroll_acc: f32,
     /// Límite de la historia con que se lanzó (`config.scrollback` de ese
     /// momento), para `find::content_shift`.
@@ -218,6 +221,7 @@ pub struct App {
     pub(crate) merge_ops: MergeOps,
     pub(crate) close_ops: CloseOps,
     pub(crate) verify: VerifyOps,
+    pub(crate) verify_gate: Gate,
     pub(crate) task_waiters: Vec<TaskWaiter>,
     pub(crate) review: Option<ReviewState>,
     pub(crate) review_seen: HashMap<TaskId, SeenFiles>,
@@ -354,6 +358,7 @@ pub fn run(
         merge_ops: MergeOps::default(),
         close_ops: CloseOps::default(),
         verify: VerifyOps::default(),
+        verify_gate: Gate::default(),
         task_waiters: Vec::new(),
         review: None,
         review_seen: HashMap::new(),

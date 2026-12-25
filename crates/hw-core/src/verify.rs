@@ -1,3 +1,6 @@
+use std::fmt::Write;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +247,111 @@ pub fn log_file_name(index: usize, name: &str) -> String {
     }
 }
 
+const MAX_STEP_TAIL_LINES: usize = 40;
+const MAX_STEP_TAIL_CHARS: usize = 3000;
+const MAX_TOTAL_TAIL_CHARS: usize = 9000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepReport<'a> {
+    pub step: &'a VerifyStep,
+    pub output: &'a str,
+    pub log: &'a Path,
+}
+
+pub fn failure_message(
+    head: Option<&str>,
+    reports: &[StepReport<'_>],
+    attempt: u32,
+    attempts: u32,
+) -> String {
+    let mut out = String::new();
+    match head.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(commit) => {
+            let short: String = commit.chars().take(7).collect();
+            let _ = write!(
+                out,
+                "La verificación del commit {short} falló (intento {attempt} de {attempts})."
+            );
+        }
+        None => {
+            let _ = write!(
+                out,
+                "La verificación falló (intento {attempt} de {attempts})."
+            );
+        }
+    }
+
+    if !reports.is_empty() {
+        out.push('\n');
+        for report in reports {
+            out.push('\n');
+            out.push_str(&report.step.describe());
+        }
+    }
+
+    let mut remaining = MAX_TOTAL_TAIL_CHARS;
+    for report in reports {
+        if report.step.end == StepEnd::Passed {
+            continue;
+        }
+        out.push_str("\n\n");
+        if report.output.trim().is_empty() {
+            let _ = write!(out, "«{}» no escribió nada.", report.step.name);
+        } else if remaining == 0 {
+            let _ = write!(
+                out,
+                "Salida completa de «{}» en {}.",
+                report.step.name,
+                report.log.display()
+            );
+        } else {
+            let tail = output_tail(
+                report.output,
+                MAX_STEP_TAIL_LINES,
+                MAX_STEP_TAIL_CHARS.min(remaining),
+            );
+            remaining = remaining.saturating_sub(tail.chars().count());
+            let _ = write!(
+                out,
+                "Final de la salida de «{}» (completa en {}):\n{tail}",
+                report.step.name,
+                report.log.display()
+            );
+        }
+    }
+
+    out.push_str("\n\n");
+    if attempt < attempts {
+        out.push_str(
+            "Corrige los fallos, haz commit y repite los pasos de entrega: hw task pr si corresponde y hw task done. La tarea no queda entregada hasta que la verificación pase.",
+        );
+    } else {
+        out.push_str(
+            "Era el último intento: la persona ya recibió la tarea con la verificación fallida. No sigas intentándolo; explica en tu respuesta qué falla y qué probaste.",
+        );
+    }
+
+    out
+}
+
+pub fn waiting_message(progress: &str) -> String {
+    format!(
+        "La verificación sigue en marcha ({progress}). Vuelve a ejecutar hw task done para esperar el resultado: no empieza de nuevo. La tarea todavía no está entregada."
+    )
+}
+
+pub fn dirty_message() -> &'static str {
+    "Hay cambios sin commit. La verificación corre sobre un commit: haz commit de todo, sin dejar cambios sueltos, y vuelve a ejecutar hw task done. Este aviso no gasta un intento."
+}
+
+pub fn changed_message() -> &'static str {
+    "El código cambió mientras se verificaba, así que el resultado no sirve. Revisa git status: si los cambios son tuyos, haz commit; si los dejó uno de los comandos (un archivo generado, por ejemplo), agrégalo al commit o a .gitignore, según corresponda. Después vuelve a ejecutar hw task done. Este aviso no gasta un intento."
+}
+
+pub fn skipped_message() -> &'static str {
+    "La persona omitió la verificación: la tarea queda entregada."
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,5 +545,205 @@ mod tests {
         assert_eq!(log_file_name(0, "!!! ---"), "1.log");
         assert_eq!(log_file_name(4, ""), "5.log");
         assert_eq!(log_file_name(1, "Verificación"), "2-verificaci-n.log");
+    }
+
+    #[test]
+    fn failure_message_dos_fallidos_y_uno_que_paso() {
+        let paso = VerifyStep {
+            name: "Formato".into(),
+            end: StepEnd::Passed,
+            code: Some(0),
+            secs: 1,
+        };
+        let clippy = VerifyStep {
+            name: "Clippy".into(),
+            end: StepEnd::Failed,
+            code: Some(101),
+            secs: 4,
+        };
+        let tests = VerifyStep {
+            name: "Tests".into(),
+            end: StepEnd::TimedOut,
+            code: None,
+            secs: 60,
+        };
+        let reports = [
+            StepReport {
+                step: &paso,
+                output: "todo bien\n",
+                log: Path::new("/tmp/1-formato.log"),
+            },
+            StepReport {
+                step: &clippy,
+                output: "error: variable sin usar\n",
+                log: Path::new("/tmp/2-clippy.log"),
+            },
+            StepReport {
+                step: &tests,
+                output: "test lento ... esperando\n",
+                log: Path::new("/tmp/3-tests.log"),
+            },
+        ];
+
+        let esperado = "\
+La verificación del commit abc1234 falló (intento 2 de 3).
+
+Formato: pasó
+Clippy: falló (código 101)
+Tests: superó el tiempo máximo
+
+Final de la salida de «Clippy» (completa en /tmp/2-clippy.log):
+error: variable sin usar
+
+Final de la salida de «Tests» (completa en /tmp/3-tests.log):
+test lento ... esperando
+
+Corrige los fallos, haz commit y repite los pasos de entrega: hw task pr si corresponde y hw task done. La tarea no queda entregada hasta que la verificación pase.";
+
+        assert_eq!(
+            failure_message(Some("abc1234567890"), &reports, 2, 3),
+            esperado
+        );
+    }
+
+    #[test]
+    fn failure_message_ultimo_intento() {
+        let tests = VerifyStep {
+            name: "Tests".into(),
+            end: StepEnd::Failed,
+            code: Some(1),
+            secs: 3,
+        };
+        let reports = [StepReport {
+            step: &tests,
+            output: "falló el test\n",
+            log: Path::new("/tmp/1-tests.log"),
+        }];
+
+        let esperado = "\
+La verificación del commit abc1234 falló (intento 3 de 3).
+
+Tests: falló (código 1)
+
+Final de la salida de «Tests» (completa en /tmp/1-tests.log):
+falló el test
+
+Era el último intento: la persona ya recibió la tarea con la verificación fallida. No sigas intentándolo; explica en tu respuesta qué falla y qué probaste.";
+
+        assert_eq!(failure_message(Some("abc1234"), &reports, 3, 3), esperado);
+        assert!(failure_message(Some("abc1234"), &reports, 4, 3).ends_with(
+            "Era el último intento: la persona ya recibió la tarea con la verificación fallida. No sigas intentándolo; explica en tu respuesta qué falla y qué probaste."
+        ));
+    }
+
+    #[test]
+    fn failure_message_sin_commit_y_sin_salida() {
+        let tests = VerifyStep {
+            name: "Tests".into(),
+            end: StepEnd::Failed,
+            code: None,
+            secs: 2,
+        };
+        let reports = [StepReport {
+            step: &tests,
+            output: "   \n\t\n",
+            log: Path::new("/tmp/1-tests.log"),
+        }];
+
+        let esperado = "\
+La verificación falló (intento 1 de 3).
+
+Tests: falló
+
+«Tests» no escribió nada.
+
+Corrige los fallos, haz commit y repite los pasos de entrega: hw task pr si corresponde y hw task done. La tarea no queda entregada hasta que la verificación pase.";
+
+        assert_eq!(failure_message(None, &reports, 1, 3), esperado);
+    }
+
+    #[test]
+    fn failure_message_salidas_que_pasan_del_total() {
+        let paso = |name: &str| VerifyStep {
+            name: name.into(),
+            end: StepEnd::Failed,
+            code: Some(1),
+            secs: 1,
+        };
+        let s1 = paso("Uno");
+        let s2 = paso("Dos");
+        let s3 = paso("Tres");
+        let s4 = paso("Cuatro");
+        let bloque_a = "a".repeat(3000);
+        let bloque_b = "b".repeat(3000);
+        let bloque_c = "c".repeat(3000);
+        let bloque_d = "d".repeat(500);
+        let reports = [
+            StepReport {
+                step: &s1,
+                output: &bloque_a,
+                log: Path::new("/tmp/1-uno.log"),
+            },
+            StepReport {
+                step: &s2,
+                output: &bloque_b,
+                log: Path::new("/tmp/2-dos.log"),
+            },
+            StepReport {
+                step: &s3,
+                output: &bloque_c,
+                log: Path::new("/tmp/3-tres.log"),
+            },
+            StepReport {
+                step: &s4,
+                output: &bloque_d,
+                log: Path::new("/tmp/4-cuatro.log"),
+            },
+        ];
+
+        let esperado = format!(
+            "\
+La verificación del commit deadbee falló (intento 1 de 2).
+
+Uno: falló (código 1)
+Dos: falló (código 1)
+Tres: falló (código 1)
+Cuatro: falló (código 1)
+
+Final de la salida de «Uno» (completa en /tmp/1-uno.log):
+{bloque_a}
+
+Final de la salida de «Dos» (completa en /tmp/2-dos.log):
+{bloque_b}
+
+Final de la salida de «Tres» (completa en /tmp/3-tres.log):
+{bloque_c}
+
+Salida completa de «Cuatro» en /tmp/4-cuatro.log.
+
+Corrige los fallos, haz commit y repite los pasos de entrega: hw task pr si corresponde y hw task done. La tarea no queda entregada hasta que la verificación pase."
+        );
+
+        assert_eq!(failure_message(Some("deadbeef"), &reports, 1, 2), esperado);
+    }
+
+    #[test]
+    fn mensajes_de_espera_cambios_y_omision() {
+        assert_eq!(
+            waiting_message("2 de 3, Tests"),
+            "La verificación sigue en marcha (2 de 3, Tests). Vuelve a ejecutar hw task done para esperar el resultado: no empieza de nuevo. La tarea todavía no está entregada."
+        );
+        assert_eq!(
+            dirty_message(),
+            "Hay cambios sin commit. La verificación corre sobre un commit: haz commit de todo, sin dejar cambios sueltos, y vuelve a ejecutar hw task done. Este aviso no gasta un intento."
+        );
+        assert_eq!(
+            changed_message(),
+            "El código cambió mientras se verificaba, así que el resultado no sirve. Revisa git status: si los cambios son tuyos, haz commit; si los dejó uno de los comandos (un archivo generado, por ejemplo), agrégalo al commit o a .gitignore, según corresponda. Después vuelve a ejecutar hw task done. Este aviso no gasta un intento."
+        );
+        assert_eq!(
+            skipped_message(),
+            "La persona omitió la verificación: la tarea queda entregada."
+        );
     }
 }

@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use hw_core::ipc::{AgentEntry, PaneEntry, Request, Response};
 use hw_core::{PaneId, Proposal, Task, TaskStatus};
@@ -63,6 +64,23 @@ fn ipc_chord(token: &str) -> Option<keys::Chord> {
     keys::Chord::parse(token)
 }
 
+fn apply_task_done(
+    task: &mut hw_core::Task,
+    summary: Option<&str>,
+    has_approved: bool,
+    now: u64,
+) -> bool {
+    let mut changed = task.set_summary(summary);
+    if has_approved {
+        changed |= task.clear_ready();
+    } else {
+        task.verification = None;
+        task.mark_ready(None, now);
+        changed = true;
+    }
+    changed
+}
+
 impl App {
     pub(crate) fn ipc(&mut self, client: u64, req: Request) -> Option<Response> {
         match req {
@@ -76,9 +94,11 @@ impl App {
             }
             Request::TaskWait { id } => self.task_wait(client, id),
             Request::TaskDone { pane, summary } => {
-                let resp = self.task_done(PaneId(pane), summary);
-                self.check_task_waiters();
-                Some(resp)
+                let resp = self.task_done(client, PaneId(pane), summary);
+                if resp.is_some() {
+                    self.check_task_waiters();
+                }
+                resp
             }
             Request::TaskPropose {
                 pane,
@@ -305,20 +325,40 @@ impl App {
         }
     }
 
-    fn task_done(&mut self, pane: PaneId, summary: Option<String>) -> Response {
+    fn task_done(
+        &mut self,
+        client: u64,
+        pane: PaneId,
+        summary: Option<String>,
+    ) -> Option<Response> {
         let Some(task_id) = self.task_of_pane(pane) else {
-            return Response::error("este pane no pertenece a una tarea");
+            return Some(Response::error("este pane no pertenece a una tarea"));
         };
+        let has_approved = self
+            .task_project_root(task_id)
+            .and_then(|root| self.projects.commands(&root))
+            .is_some_and(|cmds| !cmds.is_empty());
         let Some(task) = self.session.task_mut(task_id) else {
-            return Response::error("la tarea no está en curso");
+            return Some(Response::error("la tarea no está en curso"));
         };
         if task.is_closed() || !task.is_launched() {
-            return Response::error("la tarea no está en curso");
+            return Some(Response::error("la tarea no está en curso"));
         }
-        task.mark_ready(summary.as_deref(), unix_now());
-        self.schedule_save();
-        self.needs_redraw = true;
-        Response::ok()
+        if apply_task_done(task, summary.as_deref(), has_approved, unix_now()) {
+            self.schedule_save();
+            self.needs_redraw = true;
+        }
+        if !has_approved {
+            return Some(Response::ok());
+        }
+        if let Some(message) = self.verify_gate.take_held(task_id) {
+            return Some(Response::error(message));
+        }
+        if let Err(err) = self.start_verification(task_id) {
+            return Some(Response::error(err));
+        }
+        self.verify_gate.wait(client, task_id, Instant::now());
+        None
     }
 
     fn task_propose(
@@ -456,5 +496,39 @@ mod tests {
                 Err("la tarea ya se lanzó: la propuesta no se guardó")
             );
         }
+    }
+
+    #[test]
+    fn apply_task_done_quita_ready_con_comandos_aprobados_y_marca_sin_ellos() {
+        use hw_core::verify::{Verification, VerifyOutcome};
+
+        let ver = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: Some("abc1234".into()),
+            finished: 50,
+            steps: Vec::new(),
+        };
+
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        task.verification = Some(ver.clone());
+
+        assert!(!apply_task_done(&mut task, None, true, 100));
+        assert_eq!(task.ready, None);
+        assert_eq!(task.verification, Some(ver.clone()));
+
+        assert!(apply_task_done(&mut task, Some("resumen 1"), true, 101));
+        assert_eq!(task.summary.as_deref(), Some("resumen 1"));
+        assert_eq!(task.ready, None);
+
+        task.mark_ready(None, 102);
+        assert!(apply_task_done(&mut task, None, true, 103));
+        assert_eq!(task.ready, None);
+        assert_eq!(task.summary.as_deref(), Some("resumen 1"));
+        assert_eq!(task.verification, Some(ver));
+
+        assert!(apply_task_done(&mut task, Some("resumen 2"), false, 104));
+        assert_eq!(task.ready, Some(104));
+        assert_eq!(task.summary.as_deref(), Some("resumen 2"));
+        assert_eq!(task.verification, None);
     }
 }

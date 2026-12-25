@@ -364,11 +364,21 @@ impl Task {
         }
     }
 
+    pub fn set_summary(&mut self, summary: Option<&str>) -> bool {
+        let Some(trimmed) = summary.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let next: String = trimmed.chars().take(MAX_SUMMARY_CHARS).collect();
+        if self.summary.as_deref() == Some(next.as_str()) {
+            return false;
+        }
+        self.summary = Some(next);
+        true
+    }
+
     pub fn mark_ready(&mut self, summary: Option<&str>, at: u64) {
         self.ready = Some(at);
-        if let Some(trimmed) = summary.map(str::trim).filter(|s| !s.is_empty()) {
-            self.summary = Some(trimmed.chars().take(MAX_SUMMARY_CHARS).collect());
-        }
+        self.set_summary(summary);
     }
 
     pub fn clear_ready(&mut self) -> bool {
@@ -1671,5 +1681,30 @@ mod tests {
         assert!(t.clear_verify_failures());
         assert_eq!(t.verify_failures, 0);
         assert!(!t.clear_verify_failures());
+    }
+
+    #[test]
+    fn set_summary_recorta_sin_marcar_lista_y_respeta_resumen_previo() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        assert!(!t.set_summary(None));
+        assert!(!t.set_summary(Some("   \n\t ")));
+        assert_eq!(t.summary, None);
+        assert_eq!(t.ready, None);
+
+        assert!(t.set_summary(Some("  hecho  ")));
+        assert_eq!(t.summary.as_deref(), Some("hecho"));
+        assert_eq!(t.ready, None);
+
+        assert!(!t.set_summary(Some("hecho")));
+        assert!(!t.set_summary(Some("   ")));
+        assert_eq!(t.summary.as_deref(), Some("hecho"));
+
+        let largo = "á".repeat(MAX_SUMMARY_CHARS + 50);
+        assert!(t.set_summary(Some(&largo)));
+        assert_eq!(
+            t.summary.as_deref().map(|s| s.chars().count()),
+            Some(MAX_SUMMARY_CHARS)
+        );
+        assert_eq!(t.ready, None);
     }
 }
