@@ -1230,15 +1230,30 @@ git y `command.timeout` en segundos para cada comando aprobado).
   `mark_ready`, pone `verify_failures` en `0` y `Gate::forget` olvida lo guardado
   en la puerta (mensaje retenido, fallo en `Gate.last` y marca `written`).
   Responde `Response::ok()` a los clientes en espera y llama a `check_task_waiters`.
+- **`projects.toml` con un error**: cuando el archivo es inválido,
+  `Projects::commands` devuelve `None` y la tarea llega sin verificar porque el
+  agente no puede arreglarlo. La ficha dice `Sin verificar: projects.toml tiene
+  un error` (`VerifyInput.projects_error`) y no ofrece `Configurar
+  verificación`. La persona recibe un toast al arrancar (`startup_notice` en
+  `projects.rs`), al volver a la ventana si el archivo cambió
+  (`check_projects_changed`) y al llegar cada tarea (`App::task_done`); los tres
+  usan `Projects::error_notice`, que resume el error (p. ej. «projects.toml
+  inválido: error en la línea 12»).
 
 - **Puerta de `hw task done` (`verify_gate.rs`, `verify.rs`, `ipc.rs` y `panes.rs`)**:
   - **Respuesta diferida por el socket**: `App::task_done` comprueba que el
-    pane pertenezca a una tarea abierta y lanzada. Antes de `apply_task_done`,
+    pane pertenezca a una tarea abierta y lanzada. Si `projects.toml` tenía un
+    error, lo vuelve a leer antes (así una corrección hecha en segundo plano
+    sirve para la entrega siguiente) y, si sigue inválido, muestra el toast de
+    `Projects::error_notice`. Antes de `apply_task_done`,
     `last_failure_response` saca cualquier fallo del último intento
     (`Gate::take_last`) y, si la tarea sigue `ready`, lo devuelve una vez como
     `Response::error`, guarda `summary` si llegó y no corre nada ni quita
-    `ready` (el `hw task done` siguiente verifica otra vez). Si no,
-    `apply_task_done` guarda `summary` si llegó y, si no hay comandos aprobados,
+    `ready` (el `hw task done` siguiente verifica otra vez). Si ya había una
+    verificación de esa tarea en marcha o un fallo retenido, manda ese resultado
+    aunque `projects.toml` se haya roto después. Si no, `apply_task_done` guarda
+    `summary` si llegó y, si no hay comandos aprobados (incluido el caso de
+    `projects.toml` inválido, donde `Projects::commands` devuelve `None`),
     limpia `Task.verification`, marca `ready` y responde `Response::ok()` en el
     acto. Si hay comandos aprobados, consume primero cualquier mensaje retenido
     (`Gate::take_held`) y lo devuelve como `Response::error` sin relanzar; si no
@@ -1588,15 +1603,19 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
     comandos aprobados responde `Response::Ok`, si tras pasar la verificación
     empieza una revisión (`AfterVerified::Reviewing` en `verification_ended`)
     responde `Response::ok_with(REVIEWING_MESSAGE)`, y un fallo, espera vencida o
-    cancelación es `Response::Error` con el texto para el agente. Responde en
-    el acto si `last_failure_response` (antes de `apply_task_done`) saca un
-    fallo del último intento de `Gate.last` mientras la tarea sigue `ready`
-    (devuelve `Response::Error`, guarda el resumen y no corre nada ni quita
-    `ready`), si no hay comandos aprobados (marcando `ready`) o si ya había un
-    fallo retenido en `verify_gate`; con comandos aprobados devuelve `None`
-    para responder de forma diferida por `Reactor::ipc_reply` (ver
-    **Verificación de una tarea**), llamando a `check_task_waiters` cuando
-    responde en el acto.
+    cancelación es `Response::Error` con el texto para el agente. Si
+    `projects.toml` tenía un error, `App::task_done` lo relee antes y, si sigue
+    inválido, avisa con `Projects::error_notice`; salvo que ya hubiera una
+    verificación en marcha o un fallo guardado (que siguen mandando aunque el
+    archivo se haya roto después), `Projects::commands` devuelve `None` y la
+    tarea llega sin verificar. Responde en el acto si `last_failure_response`
+    (antes de `apply_task_done`) saca un fallo del último intento de `Gate.last`
+    mientras la tarea sigue `ready` (devuelve `Response::Error`, guarda el
+    resumen y no corre nada ni quita `ready`), si no hay comandos aprobados
+    (marcando `ready`) o si ya había un fallo retenido en `verify_gate`; con
+    comandos aprobados devuelve `None` para responder de forma diferida por
+    `Reactor::ipc_reply` (ver **Verificación de una tarea**), llamando a
+    `check_task_waiters` cuando responde en el acto.
   - `task_pr` (`Request::TaskPr { pane, title, body }`): `App::ipc` inicia
     `App::request_pr` y devuelve `None` para responder de forma diferida por
     `Reactor::ipc_reply` al terminar el flujo (el CLI espera hasta 300 s en

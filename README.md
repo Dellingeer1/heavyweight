@@ -886,7 +886,8 @@ después (cambios sin commitear u otro commit), la línea añade
 `desactualizada: hay cambios posteriores`. Se revisa al abrir la ficha y al
 volver a la app, y solo si la tarea ya tiene un resultado; sin commit guardado,
 nunca se marca. Sin resultado, la sección dice `Sin verificar` si la tarea está
-lista y el proyecto tiene comandos aprobados, o `Sin verificar: el proyecto no
+lista y el proyecto tiene comandos aprobados, `Sin verificar: projects.toml
+tiene un error` si el archivo es inválido, o `Sin verificar: el proyecto no
 tiene comandos aprobados` si no los tiene.
 
 Los botones de verificación de la ficha dependen del estado:
@@ -897,8 +898,8 @@ Los botones de verificación de la ficha dependen del estado:
   en cola o corre, y después de un fallo que todavía no agota los intentos.
 - `Ver registro` (`g`) aparece si el último resultado tiene pasos. Abre el
   registro del primer paso que falló, o del último si todos pasaron.
-- Sin comandos aprobados, en lugar de `Verificar` aparece
-  `Configurar verificación`, que abre **Proyectos** en `⌘,`.
+- Sin comandos aprobados (y sin error en `projects.toml`), en lugar de
+  `Verificar` aparece `Configurar verificación`, que abre **Proyectos** en `⌘,`.
 
 Ninguno aparece mientras la tarea se lanza, se cierra, crea su PR o se mergea,
 ni en tareas pendientes, terminadas o sin carpeta.
@@ -930,7 +931,11 @@ En `⌘,` → **Proyectos** puedes elegir el proyecto y:
 
 Las decisiones se guardan por ruta del proyecto en
 `~/.config/heavyweight/projects.toml`, en este equipo y no en el repositorio
-(sigue funcionando aunque `config.toml` tenga algún error).
+(sigue funcionando aunque `config.toml` tenga algún error). Si `projects.toml`
+tiene un error, la app muestra un aviso al arrancar, al volver a la ventana si
+cambió y al llegar cada tarea (el error completo está en `⌘,` → **Proyectos**),
+la ficha muestra `Sin verificar: projects.toml tiene un error` y las entregas
+nuevas llegan sin verificar hasta que se corrija.
 
 Para sumar o reemplazar detectores propios, agrega archivos `*.toml` en
 `~/.config/heavyweight/recipes/` (se cargan en orden alfabético después de las

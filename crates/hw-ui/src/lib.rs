@@ -81,7 +81,7 @@ use crate::note_editor::NoteEditor;
 use crate::places::Places;
 use crate::pr_merge::MergeOps;
 use crate::pr_status::PrStates;
-use crate::projects::Projects;
+use crate::projects::{Projects, startup_notice};
 use crate::review::{ReviewState, SeenFiles};
 use crate::reviewer::ReviewerOps;
 use crate::session_io::mtime;
@@ -312,6 +312,11 @@ pub fn run(
     let event_proxy = event_loop.create_proxy();
     let font_size_base = config.font_size;
     let initial_ws = session.active_workspace().map(|w| w.id);
+    let projects = Projects::load(paths::projects_file(), paths::recipes_dir());
+    if let Some(aviso) = projects.error_notice() {
+        log::warn!("{aviso}");
+    }
+    let notice = startup_notice(notice, &projects);
     let mut app = App {
         theme,
         palette,
@@ -366,7 +371,7 @@ pub fn run(
         launches: Launches::default(),
         pr_ops: PrOps::default(),
         pr_states: PrStates::default(),
-        projects: Projects::load(paths::projects_file(), paths::recipes_dir()),
+        projects,
         merge_ops: MergeOps::default(),
         close_ops: CloseOps::default(),
         verify: VerifyOps::default(),

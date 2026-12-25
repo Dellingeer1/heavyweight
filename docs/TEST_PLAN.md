@@ -4303,13 +4303,17 @@ nuevo, espera por tramos de 90 s, entrega diferida del fallo al quedar en
 reposo o con borrador sin enviar, cancelación, cola entre tareas, `hw task wait`,
 la fila y la ficha de la tarea con `t`, `s` y `g`, la falta de comandos aprobados,
 cierre limpio, reposo y la aprobación desde `⌘,` → Proyectos (S23, que es
-autónomo).
+autónomo). S24 a S28 cubren los arreglos de E6.15: un fallo que deja archivos
+sin commit, el fallo del último intento que nadie esperaba, `hw task wait` con
+un agente sin hooks, un comando editado y `projects.toml` con un error.
 
 **Reglas:** las del §0. Cada caso empieza donde dejó el anterior: se copia su
 bloque `sh` en `zsh` después de los anteriores. La app no se reinicia a mitad del
 bloque porque el agente simulado no vuelve a arrancar: solo se reinicia al final
 (S20 la detiene, S21 la reinicia sin `projects.toml`, S22 la reinicia para el
-reposo y S23 empieza de cero con `$H start`, que borra `$D`). Los comandos aprobados se escriben en `projects.toml` con la app
+reposo y S23 empieza de cero con `$H start`, que borra `$D`). S24 a S28 forman
+otro grupo: antes se repiten S0 y S1 en una `zsh` nueva, y S28 reinicia la app
+al final. Los comandos aprobados se escriben en `projects.toml` con la app
 detenida en S0. Si el commit no cambió y el último resultado pasó, `hw task done`
 responde al momento: los casos que necesitan una corrida hacen un commit antes.
 Para simular cliente desconectado, `nadie` cierra al arnés y también a su hijo
@@ -4837,6 +4841,26 @@ PASS: el primer `done_` tarda ~2 s y el segundo responde al momento. Con
 `timeout = 120` en Lint, `done_` sigue respondiendo al momento (`seg` 0–1). Con
 `run = "echo lint cambiado"`, el siguiente `done_` corre otra vez (`seg` ~2) y el
 último vuelve a responder al momento.
+
+### S28 Con `projects.toml` inválido la tarea llega y dice por qué no se verificó
+```sh
+$H stop >/dev/null; cp $CFG/projects.toml $FK/projects.bien; printf '\n[[project\n' >> $CFG/projects.toml
+$H start --keep-session --config $FK/config.toml >/dev/null; sleep 1.5; $H cli raise; sleep 0.5; $H snapshot s28-arranque >/dev/null
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+$H cli task new --pane $PP --title "Rota" --description "d" --launch >/dev/null; sleep 3
+TR=$(pane_t Rota); estado $TR working; ficha $TR; pasa; done_ $TR; sleep 0.5; $H snapshot s28-llegada >/dev/null
+estado $TR idle; sleep 3; $H snapshot s28-ficha >/dev/null; tarea Rota
+$H log 2000 | grep -E 'aviso: .*projects.toml'
+cp $FK/projects.bien $CFG/projects.toml; estado $TR working; done_ $TR; sleep 2.5; tarea Rota
+$H stop; rm -rf "$FK"
+```
+PASS: `s28-arranque` muestra el aviso «projects.toml inválido: error en la línea
+N»; `done_` responde «Tarea entregada para revisar» con `codigo=0`; `s28-llegada`
+muestra «La tarea llegó sin verificar. projects.toml inválido: …»; `s28-ficha`
+muestra «Sin verificar: projects.toml tiene un error» y no ofrece «Configurar
+verificación»; `tarea Rota` da `"ready": true` y `"resultado": null`. Con el
+archivo corregido y sin volver a la ventana, el último `done_` verifica y
+`tarea Rota` da `"resultado": "passed"`.
 
 ## Bloque T: Revisor de cada tarea (E6)
 
@@ -5409,7 +5433,7 @@ ejecutar; explicar por qué) y **OBS**.
 | P | Modal de configuración (E3): preservación de `config.toml`, números y zoom, texto, listas, límite de agentes, colores, atajos, errores, reposo y letra grande | ~15 min |
 | Q | Perfiles, agentes y conversaciones (E4): `--profile`, modal, `⌘,`, comando de cada agente, retomar desde la ficha, permisos, estados de pantalla, agentes reales y reposo | ~25 min |
 | R | Backlog: captura, tipo, orden y refinar (E5): captura rápida, edición, tipo, filtro, orden, `tasks.json` anterior, refinador simulado y real, ficha larga y reposo | ~15 min |
-| S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio y reposo | ~6 min hasta S20; S21 a S23 suman ~2 min |
+| S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio, reposo y arreglos de E6.15 (S24 a S28) | ~6 min hasta S20; S21 a S23 suman ~2 min y S24 a S28, ~2 min |
 | T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, revisores reales y límite de 15 min | ~12 min; T25 suma 15 min |
 | — | Pruebas manuales | ~20 min |
 

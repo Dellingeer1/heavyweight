@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.15** (Verificación y revisión, arreglos de la puerta).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.11** (Verificación y revisión, PR 3 de 3).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -252,7 +252,7 @@ Heavyweight, creada al mergear el anterior.
 
 **Arreglos de la puerta (entre el PR 2 y el PR 3)**
 
-- [ ] **E6.15** Cinco fallos de la puerta encontrados al cerrar el revisor: un fallo que deja archivos sueltos se perdía, el del último intento se repetía si nadie lo esperaba, `hw task wait` se colgaba con un agente sin hooks, cambiar un comando no obligaba a verificar otra vez y un `projects.toml` inválido no se decía. Con un caso por fallo en el bloque S
+- [x] **E6.15** Cinco fallos de la puerta encontrados al cerrar el revisor: un fallo que deja archivos sueltos se perdía, el del último intento se repetía si nadie lo esperaba, `hw task wait` se colgaba con un agente sin hooks, cambiar un comando no obligaba a verificar otra vez y un `projects.toml` inválido no se decía. Con un caso por fallo en el bloque S (S24 a S28). Resultado (2026-12-25): los cinco se reprodujeron en la app antes de corregirlos; después, PASS en S0 a S28, T0 a T25 (con los dos revisores reales y el límite de 15 minutos), el bloque F con E7.9 y el reposo del A (E1.1 a E1.4, E1.7 y E1.9 a E1.12)
 
 **PR 3 · CI y cierre**
 
@@ -1051,3 +1051,8 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   al salir desde el Dock quedaban procesos y copias. También se corrigió que la
   verificación pudiera correr sin el `PATH` de la shell tras abrir la app desde
   Finder. Falta el CI (PR 3).
+- 2026-12-25: cinco arreglos de la puerta, antes del CI (E6.15). Un fallo ya no se
+  pierde si el comando deja archivos sueltos ni si nadie esperaba el último
+  intento, `hw task wait` responde aunque el agente no tenga hooks, editar un
+  comando obliga a verificar otra vez y un `projects.toml` con un error se dice en
+  la ficha y con un aviso.

@@ -87,14 +87,23 @@ fn last_failure_response(
     Some(Response::error(message))
 }
 
+fn should_verify(
+    has_approved: bool,
+    projects_error: bool,
+    holds_failure: bool,
+    running: bool,
+) -> bool {
+    has_approved || (projects_error && (holds_failure || running))
+}
+
 fn apply_task_done(
     task: &mut hw_core::Task,
     summary: Option<&str>,
-    has_approved: bool,
+    verify: bool,
     now: u64,
 ) -> bool {
     let mut changed = task.set_summary(summary);
-    if has_approved {
+    if verify {
         changed |= task.clear_ready();
     } else {
         task.verification = None;
@@ -357,10 +366,19 @@ impl App {
         let Some(task_id) = self.task_of_pane(pane) else {
             return Some(Response::error("este pane no pertenece a una tarea"));
         };
+        if self.projects.error().is_some() {
+            self.check_projects_changed();
+        }
         let has_approved = self
             .task_project_root(task_id)
             .and_then(|root| self.projects.commands(&root))
             .is_some_and(|cmds| !cmds.is_empty());
+        let verify = should_verify(
+            has_approved,
+            self.projects.error().is_some(),
+            self.verify_gate.holds_failure(task_id),
+            self.verify.runs.is_active(task_id) && !self.verify.is_manual(task_id),
+        );
         let Some(task) = self.session.task_mut(task_id) else {
             return Some(Response::error("la tarea no está en curso"));
         };
@@ -372,11 +390,14 @@ impl App {
             self.needs_redraw = true;
             return Some(resp);
         }
-        if apply_task_done(task, summary.as_deref(), has_approved, unix_now()) {
+        if apply_task_done(task, summary.as_deref(), verify, unix_now()) {
             self.schedule_save();
             self.needs_redraw = true;
         }
-        if !has_approved {
+        if !verify {
+            if let Some(aviso) = self.projects.error_notice() {
+                self.toast(format!("La tarea llegó sin verificar. {aviso}"));
+            }
             return Some(Response::ok());
         }
         let held = self.verify_gate.take_held(task_id);
@@ -618,6 +639,20 @@ mod tests {
         assert_eq!(task.ready, Some(104));
         assert_eq!(task.summary.as_deref(), Some("resumen 2"));
         assert_eq!(task.verification, None);
+    }
+
+    #[test]
+    fn should_verify_respeta_lo_pendiente_si_projects_toml_se_rompe_a_mitad() {
+        for holds_failure in [false, true] {
+            for running in [false, true] {
+                assert!(should_verify(true, false, holds_failure, running));
+                assert!(!should_verify(false, false, holds_failure, running));
+                assert_eq!(
+                    should_verify(false, true, holds_failure, running),
+                    holds_failure || running
+                );
+            }
+        }
     }
 
     #[test]
