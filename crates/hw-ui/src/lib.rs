@@ -25,6 +25,7 @@ mod places;
 mod png;
 mod pr_merge;
 mod pr_status;
+mod projects;
 mod refine;
 mod review;
 mod review_rows;
@@ -75,6 +76,7 @@ use crate::note_editor::NoteEditor;
 use crate::places::Places;
 use crate::pr_merge::MergeOps;
 use crate::pr_status::PrStates;
+use crate::projects::Projects;
 use crate::review::{ReviewState, SeenFiles};
 use crate::session_io::mtime;
 use crate::settings::{Section, SettingsModal};
@@ -210,6 +212,7 @@ pub struct App {
     pub(crate) launches: Launches,
     pub(crate) pr_ops: PrOps,
     pub(crate) pr_states: PrStates,
+    pub(crate) projects: Projects,
     pub(crate) merge_ops: MergeOps,
     pub(crate) close_ops: CloseOps,
     pub(crate) task_waiters: Vec<TaskWaiter>,
@@ -344,6 +347,7 @@ pub fn run(
         launches: Launches::default(),
         pr_ops: PrOps::default(),
         pr_states: PrStates::default(),
+        projects: Projects::load(paths::projects_file(), paths::recipes_dir()),
         merge_ops: MergeOps::default(),
         close_ops: CloseOps::default(),
         task_waiters: Vec::new(),

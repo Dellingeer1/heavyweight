@@ -809,6 +809,52 @@ agente a crear y lanzar otros agentes por su cuenta.
   `x`) la rama local se conserva; tras un squash merge sin estado de PR,
   bórrala a mano con `git branch -D <rama>`.
 
+### Verificación por proyecto
+
+Heavyweight inspecciona la carpeta de cada proyecto abierto (sin ejecutar nada)
+para detectar comandos de tests, linter, formateador y archivos de CI en Rust,
+Node, Go, Python y `Makefile`. Cuando un proyecto aún no tiene decisión
+guardada y se detectan comandos, la cabecera de su lista de tareas muestra el
+botón `N comandos detectados · Revisar` (o `1 comando detectado · Revisar`), que
+abre `⌘,` en la sección **Proyectos**.
+
+Nada corre hasta que lo apruebes una vez por proyecto con **Aprobar**. Los
+comandos aprobados correrán con tu usuario y sin sandbox (igual que en tu
+terminal), dentro de la carpeta de la tarea con `sh`.
+
+En `⌘,` → **Proyectos** puedes elegir el proyecto y:
+
+- **Editar, agregar o quitar comandos**: elige un comando en **Comando** para
+  cambiar su **Nombre**, **Qué ejecuta** y **Tiempo máximo** (en minutos, de `1`
+  a `120`; pasarse cuenta como fallo), selecciona **Nuevo comando…** para
+  agregar otro (hasta 20 por proyecto) o pulsa **Quitar** dos veces para
+  sacarlo. Antes de aprobar (o tras **Detectar**), los cambios esperan en
+  borrador hasta pulsar **Aprobar**; en un proyecto ya decidido, los cambios
+  válidos se guardan al momento.
+- **No verificar**: guarda el proyecto sin comandos para no verificarlo y
+  oculta el aviso de la lista.
+- **Volver a detectar**: vuelve a revisar la carpeta y muestra lo detectado sin
+  cambiar los comandos aprobados hasta que vuelvas a aprobar.
+
+Las decisiones se guardan por ruta del proyecto en
+`~/.config/heavyweight/projects.toml`, en este equipo y no en el repositorio
+(sigue funcionando aunque `config.toml` tenga algún error).
+
+Para sumar o reemplazar detectores propios, agrega archivos `*.toml` en
+`~/.config/heavyweight/recipes/` (se cargan en orden alfabético después de las
+recetas incluidas; un `name` repetido reemplaza a la anterior; el formato
+completo está en
+[Diagnóstico del proyecto](docs/ARCHITECTURE.md#diagnóstico-del-proyecto)):
+
+```toml
+name = "Just"
+markers = ["justfile"]
+
+[[check]]
+kind = "tests"
+command = "just test"
+```
+
 ### Notas
 
 - Cada worktree es una copia del árbol de trabajo (en proyectos Rust, también su
@@ -828,7 +874,7 @@ agente a crear y lanzar otros agentes por su cuenta.
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
 "Configuración…"): una tarjeta de hasta 760×520 puntos con una columna de
-secciones a la izquierda (**Agentes**, **Tareas**, **Apariencia**, **Avisos**,
+secciones a la izquierda (**Agentes**, **Tareas**, **Proyectos**, **Apariencia**, **Avisos**,
 **Atajos** y **General**, con el botón "Abrir config.toml" al pie) y las opciones de la
 sección a la derecha, con scroll si no caben. Se cierra con `Esc`, `⌘,` o un
 clic fuera, y se abre en la última sección vista mientras siga abierta la app.
@@ -837,6 +883,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 |---|---|
 | **Agentes** | Perfil de las tareas (`[roles] task`), Perfil del refinador (`[roles] refiner`, si hay más de uno que pueda refinar), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
+| **Proyectos** | Proyecto, Verificación, Aprobar estos comandos, No verificar este proyecto, Volver a detectar, Comando, Nombre, Qué ejecuta, Tiempo máximo y Quitar comando (se guarda en `projects.toml`; ver [Verificación por proyecto](#verificación-por-proyecto)) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
 | **Atajos** | Solo lectura: los mismos grupos de `⌘?` y, al final, «Solo con <agente>» con las traducciones de `[agent_keys]` (de fábrica, Claude). Se cambian en `config.toml`, en `[keys]` y `[agent_keys]` |

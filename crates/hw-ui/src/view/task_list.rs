@@ -28,6 +28,7 @@ const OPEN_LABEL: &str = "Abiertas";
 const SHOW_FINISHED_TIP: &str = "Ver las terminadas (h)";
 const SHOW_OPEN_TIP: &str = "Ver las abiertas (h)";
 const KIND_FILTER_TIP: &str = "Filtrar las pendientes por tipo (t)";
+const PROJECT_CHECKS_TIP: &str = "Elige qué comandos comprueban las tareas de este proyecto";
 const EMPTY_KIND_TEXT: &str = "Ninguna pendiente de este tipo";
 const EMPTY_FINISHED_TEXT: &str = "Todavía no hay tareas terminadas.";
 const FINISH_LABEL: &str = "Terminar";
@@ -953,6 +954,14 @@ fn counted(label: &str, n: usize) -> String {
     }
 }
 
+fn project_checks_label(detected: usize) -> String {
+    if detected == 1 {
+        "1 comando detectado · Revisar".to_string()
+    } else {
+        format!("{detected} comandos detectados · Revisar")
+    }
+}
+
 fn list_header_buttons(
     dashboard: bool,
     show_finished: bool,
@@ -960,13 +969,21 @@ fn list_header_buttons(
     finished: usize,
     pending: usize,
     kind_filter: Option<TaskKind>,
+    detected: usize,
 ) -> Vec<DetailButton> {
     let (label, tip) = if show_finished {
         (counted(OPEN_LABEL, open), SHOW_OPEN_TIP)
     } else {
         (counted(FINISHED_TITLE, finished), SHOW_FINISHED_TIP)
     };
-    let mut buttons = Vec::with_capacity(4);
+    let mut buttons = Vec::with_capacity(5);
+    if !dashboard && !show_finished && detected > 0 {
+        buttons.push(DetailButton::new(
+            project_checks_label(detected),
+            PROJECT_CHECKS_TIP,
+            Hit::ProjectChecks,
+        ));
+    }
     if !show_finished && (pending > 0 || kind_filter.is_some()) {
         buttons.push(DetailButton::new(
             kind_filter_label(kind_filter),
@@ -1007,7 +1024,7 @@ impl App {
 
         let dashboard = self.session.dashboard;
         let show_finished = self.task_list.show_finished();
-        let (ws_name, open, finished) = if dashboard {
+        let (ws_name, open, finished, detected) = if dashboard {
             let finished = self
                 .session
                 .workspaces
@@ -1016,15 +1033,20 @@ impl App {
                 .filter(|t| t.is_closed())
                 .count();
             let total: usize = self.session.workspaces.iter().map(|w| w.tasks.len()).sum();
-            (None, total - finished, finished)
+            (None, total - finished, finished, 0)
         } else {
-            let Some((name, open, finished)) = self.session.active_workspace().map(|w| {
+            let Some((name, open, finished, detected)) = self.session.active_workspace().map(|w| {
                 let finished = w.tasks.iter().filter(|t| t.is_closed()).count();
-                (w.name.clone(), w.tasks.len() - finished, finished)
+                (
+                    w.name.clone(),
+                    w.tasks.len() - finished,
+                    finished,
+                    self.projects.detected(&w.root),
+                )
             }) else {
                 return;
             };
-            (Some(name), open, finished)
+            (Some(name), open, finished, detected)
         };
         let header_title = if show_finished {
             FINISHED_TITLE
@@ -1050,6 +1072,7 @@ impl App {
             finished,
             pending,
             kind_filter,
+            detected,
         );
 
         let selected_id = self.task_list.selected;
@@ -1158,13 +1181,13 @@ impl App {
             let w = (text_w + 2.0 * btn_pad_x).round();
             let rect = Rect::new((btn_right - w).round(), btn_y, w, btn_h);
             let is_kind_filter = button.hit == Hit::TaskKindFilter;
-            if is_kind_filter && rect.x < x0 {
+            if matches!(button.hit, Hit::TaskKindFilter | Hit::ProjectChecks) && rect.x < x0 {
                 continue;
             }
             btn_right = rect.x - btn_gap;
             let hover = allow_hover && self.hovered(rect);
-            let highlighted =
-                button.hit == Hit::TaskNew || (is_kind_filter && kind_filter.is_some());
+            let highlighted = matches!(button.hit, Hit::TaskNew | Hit::ProjectChecks)
+                || (is_kind_filter && kind_filter.is_some());
             let (bg, border, fg) = if highlighted {
                 (
                     ca(t.accent, if hover { 0.24 } else { 0.14 }),
@@ -2536,7 +2559,7 @@ mod tests {
     #[test]
     fn encabezado_alterna_entre_terminadas_y_abiertas() {
         let labels = |dashboard, show, open, finished| -> Vec<String> {
-            list_header_buttons(dashboard, show, open, finished, 0, None)
+            list_header_buttons(dashboard, show, open, finished, 0, None, 0)
                 .into_iter()
                 .map(|b| b.label)
                 .collect()
@@ -2560,7 +2583,8 @@ mod tests {
     #[test]
     fn encabezado_filtra_por_tipo_si_hay_pendientes_o_filtro_activo() {
         let first = |show_finished, pending, filter| {
-            let button = list_header_buttons(false, show_finished, 4, 3, pending, filter).remove(0);
+            let button =
+                list_header_buttons(false, show_finished, 4, 3, pending, filter, 0).remove(0);
             (button.label, button.hit)
         };
         let filter_button = |label: &str| (label.to_string(), Hit::TaskKindFilter);
@@ -2576,6 +2600,36 @@ mod tests {
         assert_eq!(first(false, 0, None).1, Hit::TaskListMode);
         assert_eq!(first(true, 2, None).1, Hit::TaskListMode);
         assert_eq!(first(true, 2, Some(TaskKind::Fix)).1, Hit::TaskListMode);
+    }
+
+    #[test]
+    fn encabezado_muestra_comandos_detectados_por_revisar() {
+        let none = list_header_buttons(false, false, 4, 3, 2, None, 0);
+        assert!(!none.iter().any(|b| b.hit == Hit::ProjectChecks));
+
+        let one = list_header_buttons(false, false, 4, 3, 2, None, 1);
+        assert_eq!(one[0].hit, Hit::ProjectChecks);
+        assert_eq!(one[0].label, "1 comando detectado · Revisar");
+        assert_eq!(
+            one[0].tooltip,
+            "Elige qué comandos comprueban las tareas de este proyecto"
+        );
+        assert_eq!(one[1].hit, Hit::TaskKindFilter);
+
+        let three = list_header_buttons(false, false, 4, 3, 0, None, 3);
+        assert_eq!(three[0].hit, Hit::ProjectChecks);
+        assert_eq!(three[0].label, "3 comandos detectados · Revisar");
+        assert_eq!(
+            three[0].tooltip,
+            "Elige qué comandos comprueban las tareas de este proyecto"
+        );
+        assert_eq!(three[1].hit, Hit::TaskListMode);
+
+        let in_dashboard = list_header_buttons(true, false, 4, 3, 2, None, 3);
+        assert!(!in_dashboard.iter().any(|b| b.hit == Hit::ProjectChecks));
+
+        let in_finished = list_header_buttons(false, true, 4, 3, 2, None, 3);
+        assert!(!in_finished.iter().any(|b| b.hit == Hit::ProjectChecks));
     }
 
     #[test]
@@ -3150,26 +3204,33 @@ mod tests {
         let km = Keymap::new(&BTreeMap::new());
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         let active = launched_task(2, TaskStatus::Active);
-        let mut texts: Vec<(String, String)> = Vec::new();
-        for buttons in [
-            list_header_buttons(false, false, 1, 1, 1, None),
-            list_header_buttons(false, false, 1, 1, 1, Some(TaskKind::Fix)),
-            list_header_buttons(false, true, 1, 1, 1, None),
-            list_header_buttons(true, false, 1, 1, 1, None),
-            list_header_buttons(true, true, 1, 1, 1, None),
+        let mut buttons = Vec::new();
+        for group in [
+            list_header_buttons(false, false, 1, 1, 1, None, 0),
+            list_header_buttons(false, false, 1, 1, 1, None, 2),
+            list_header_buttons(false, false, 1, 1, 1, Some(TaskKind::Fix), 0),
+            list_header_buttons(false, true, 1, 1, 1, None, 0),
+            list_header_buttons(true, false, 1, 1, 1, None, 0),
+            list_header_buttons(true, true, 1, 1, 1, None, 0),
             task_detail_buttons(&pending, false, false, false, false, &km),
             task_detail_buttons(&active, false, false, false, false, &km),
             task_detail_buttons(&active, false, false, false, true, &km),
             task_detail_buttons(&active, true, false, false, false, &km),
         ] {
-            texts.extend(buttons.into_iter().map(|b| (b.label, b.tooltip)));
+            buttons.extend(group);
         }
-        for (label, tooltip) in texts {
-            assert!(!label.contains("  "), "{label}");
-            assert!(
-                tooltip.ends_with(')') && tooltip.contains(" ("),
-                "{label}: {tooltip}"
-            );
+        for button in buttons {
+            assert!(!button.label.contains("  "), "{}", button.label);
+            if button.hit == Hit::ProjectChecks {
+                assert!(!button.tooltip.is_empty(), "{}", button.label);
+            } else {
+                assert!(
+                    button.tooltip.ends_with(')') && button.tooltip.contains(" ("),
+                    "{}: {}",
+                    button.label,
+                    button.tooltip
+                );
+            }
         }
     }
 

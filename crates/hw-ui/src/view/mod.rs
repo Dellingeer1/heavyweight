@@ -121,6 +121,7 @@ pub enum Hit {
     TaskCard(TaskId),
     TaskListMode,
     TaskKindFilter,
+    ProjectChecks,
     BackToList,
     ReviewFile(usize),
     ReviewList,

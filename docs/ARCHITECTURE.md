@@ -148,28 +148,39 @@ un tema:
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
   `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
-  más `profile`, `agent_memory` y `delete_armed` para el perfil que se edita, y
+  más `profile`, `agent_memory` y `armed` para el perfil que se edita y
+  `project`, `draft` y `command` para el proyecto, además de
   `App::settings_section` para conservar la última sección), secciones
-  `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `Atajos`, `General`),
-  tabla `SETTINGS` de las 34 opciones —10 interruptores, 5 números, 7 textos, 7
-  listas, 1 límite, 3 colores y 1 botón— (`Setting`, `Control::Toggle`, `Control::Number`
+  `Section` (`Agentes`, `Tareas`, `Proyectos`, `Apariencia`, `Avisos`, `Atajos`,
+  `General`),
+  tabla `SETTINGS` de las 45 opciones —10 interruptores, 6 números, 9 textos, 10
+  listas, 1 límite, 3 colores, 5 botones y 1 bloque informativo— (`Setting`,
+  `Control::Toggle`, `Control::Number`
   con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
   `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
-  (`Fixed`, `Profiles`, `Agents`, `Efforts`, `Fonts`), `Control::Limit` con
-  `LimitSpec`, `Control::Color` con `ColorSpec` y `Control::Button`, incluidos
+  (`Fixed`, `Profiles`, `RefinerProfiles`, `Agents`, `Efforts`, `Fonts`,
+  `Projects`, `Commands`), `Control::Limit` con
+  `LimitSpec`, `Control::Color` con `ColorSpec`, `Control::Button` y
+  `Control::Info` con `InfoSpec`, que `view/settings.rs` ajusta al ancho con
+  `wrap_info_lines` y recorta al desplazarse con `visible_info`, incluidos
   `[roles] task`, `[tasks] allow_task_commands`, `[tasks] worktree`,
   `[tasks] worktrees_dir`, `[tasks] base`,
   `[tasks] remote`, `[tasks] max_agent_tasks`, `[colors] background`,
-  `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd` y
-  `option_as_alt`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
+  `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd`,
+  `option_as_alt` y las filas de `PROJECT_TABLE`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
   que es de solo lectura y `draw_settings_shortcuts` en `view/settings.rs` arma
   sus grupos con `shortcuts::sections` y `shortcuts::agent_key_sections`),
-  `SettingsView` (la configuración guardada más el perfil que se edita y los
-  esfuerzos de su agente; de ella leen todas las filas, y las de tabla
-  `PROFILE_TABLE` cambian ese perfil con `save_profile_setting`),
+  `SettingsView` (la configuración guardada más el perfil que se edita, los
+  esfuerzos de su agente y `project: Option<ProjectView>` vía
+  `project_settings_view`; de ella leen todas las filas, las de tabla
+  `PROFILE_TABLE` cambian ese perfil con `save_profile_setting`, y las de
+  `PROJECT_TABLE` actúan sobre el proyecto elegido con `save_project_setting` y
+  `press_project_button` para guardar en `projects.toml` y no quedan bloqueadas
+  si `config.toml` es inválido según `setting_blocked_by_config_error`),
   campo en edición (`FieldEdit`, sobre `LineEdit`),
   `section_items` (las filas visibles: el nombre, el esfuerzo y el borrado
-  dependen del perfil, y `keep_focus` conserva el foco cuando cambian),
+  dependen del perfil, las de `PROJECT_TABLE` dependen de `ProjectView`, y
+  `keep_focus` conserva el foco cuando cambian),
   `config_error_summary`, guardado atómico en `config.toml` con
   `save_setting` (relee con `update_config_file`, escribe con `config::set_value_in` o `remove_key_in`, y
   aplica con `App::apply_config`, que comparte con `reload_config` para rehacer
@@ -184,6 +195,36 @@ un tema:
   los altos del modal crecen con `ui_font_size` (`ui_factor`), y
   `section_row_height` reparte el alto de las secciones para que quepan con la
   letra grande.
+- `projects` (`projects.rs`): almacén `Projects` (cargado al arrancar en `App`
+  con `Projects::load(paths::projects_file(), paths::recipes_dir())`), que guarda
+  en memoria `ProjectsFile` (`projects.toml`), su `mtime`, posible `error`, la
+  caché de recetas `recipes` (`load_recipes` en el primer `diagnose`) y el
+  mapa `diagnoses` por raíz de proyecto. `Projects::detected` cuenta las
+  sugerencias solo cuando no hay error ni decisión guardada (`commands(root)` es
+  `None`), para mostrar `Hit::ProjectChecks` en `view/task_list.rs`.
+  `ProjectView` (`ProjectState`: `Undecided | Redetected | Verified |
+  NotVerified`, donde `pending()` es cierto en `Undecided` y `Redetected`) y
+  `Draft` (`SettingsModal.draft`) separan qué espera aprobación y qué se guarda
+  al momento: mientras `pending()` sea cierto (proyecto sin decidir o tras
+  pulsar «Detectar» vía `redetected`), `with_field`, `with_new_command` y
+  `without_current` quedan en `Draft` (`DraftOutcome::Keep`, `needs_approval:
+  true`) hasta que `approve` valida los comandos y guarda en `projects.toml`; en
+  un proyecto ya decidido (`!pending()`), `with_field` y `without_current`
+  devuelven `DraftOutcome::Save` y guardan al momento si todos los comandos son
+  válidos (un comando nuevo vacío o un campo inválido quedan en `Draft` con
+  `needs_approval: false` hasta completarse o quitarse), mientras que
+  «No verificar» (`skip`) guarda `[]` al momento y «Aprobar» (`approve`) guarda
+  la lista validada y limpia el borrador. El disco se lee al arrancar
+  (`Projects::load`), al ganar el foco (`WindowEvent::Focused(true)` en `app.rs`
+  llama a `check_projects_changed` → `reload_if_changed`, y a
+  `refresh_active_diagnosis`), antes de guardar (`save_commands` llama a
+  `reload_if_changed`), al cambiar de vista en la lista (`after_layout_change`
+  en `panes.rs` llama a `refresh_active_diagnosis`, solo en lista de proyecto
+  sin `dashboard`, sin error y sin decisión guardada) y al abrir la sección
+  «Proyectos», cambiar de proyecto o pulsar «Detectar» (`open_settings_in`,
+  `select_settings_section`, `save_project_setting` `"edit"` y
+  `press_project_button` `"detect"`); nunca se lee el disco ni se diagnostica
+  al dibujar.
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por

@@ -301,7 +301,10 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     )
                     | (Hit::BackToList, 9)
                     | (Hit::TaskFinish(_), 10)
-                    | (Hit::TaskListMode | Hit::TaskKindFilter, 11)
+                    | (
+                        Hit::TaskListMode | Hit::TaskKindFilter | Hit::ProjectChecks,
+                        11,
+                    )
                     | (Hit::ReviewFile(_), 12)
                     | (Hit::ReviewSend | Hit::ReviewClose, 13)
             );
@@ -574,6 +577,7 @@ impl App {
             Hit::TaskReview(id) => self.open_review(id),
             Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::TaskKindFilter => self.cycle_task_kind_filter(),
+            Hit::ProjectChecks => self.open_active_project_settings(),
             Hit::BackToList => self.toggle_task_list(),
             Hit::ReviewFile(i) => self.review_select(i),
             Hit::ReviewSend => {
@@ -828,10 +832,17 @@ mod tests {
             hb(Hit::TaskNew),
             hb(Hit::TaskListMode),
             hb(Hit::TaskKindFilter),
+            hb(Hit::ProjectChecks),
         ];
+        assert!(Hit::ProjectChecks.is_button());
         assert_eq!(
             collect_hint_targets(&list_header),
-            vec![Hit::TaskNew, Hit::TaskListMode, Hit::TaskKindFilter]
+            vec![
+                Hit::TaskNew,
+                Hit::TaskListMode,
+                Hit::TaskKindFilter,
+                Hit::ProjectChecks,
+            ]
         );
     }
 

@@ -160,9 +160,11 @@ impl ApplicationHandler<UserEvent> for App {
                 self.window_focused = f;
                 if f {
                     self.check_config_changed();
+                    self.check_projects_changed();
                     self.mark_seen_visible();
                     self.refresh_review();
                     self.refresh_pr_states();
+                    self.refresh_active_diagnosis();
                     self.maybe_auto_check_updates(AutoCheckTrigger::Focus);
                 } else {
                     // Al irse a otra app con ⌘ apretado puede no llegar el

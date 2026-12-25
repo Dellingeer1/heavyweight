@@ -750,6 +750,7 @@ impl App {
             }
             Some(Hit::TaskListMode) => self.toggle_finished_tasks(),
             Some(Hit::TaskKindFilter) => self.cycle_task_kind_filter(),
+            Some(Hit::ProjectChecks) => self.open_active_project_settings(),
             Some(Hit::BackToList) => self.toggle_task_list(),
             Some(Hit::Dashboard) => self.open_dashboard(),
             Some(Hit::DashboardProject(i)) => self.open_dashboard_project(i),

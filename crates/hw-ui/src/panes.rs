@@ -653,6 +653,7 @@ impl App {
         self.invalidate_all();
         self.schedule_save();
         self.refresh_pr_states();
+        self.refresh_active_diagnosis();
         self.check_task_waiters();
     }
 }
