@@ -27,6 +27,7 @@ impl Default for Profile {
 #[serde(default)]
 pub struct RolesConfig {
     pub task: String,
+    pub refiner: String,
 }
 
 pub fn profile_name_error(name: &str) -> Option<&'static str> {

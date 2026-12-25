@@ -7,7 +7,7 @@ use hw_render::{FontStyle, Layer};
 use super::overlays::slice_around_cursor;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
-use crate::task_modal::{ModalFocus, ProfileOption};
+use crate::task_modal::{ModalFocus, ProfileOption, kind_label};
 
 const CARD_MAX_W: f32 = 520.0;
 const CARD_MARGIN_X: f32 = 24.0;
@@ -33,6 +33,13 @@ const PROFILE_BTN_W: f32 = 24.0;
 const PROFILE_CTRL_H: f32 = 26.0;
 const PROFILE_GAP: f32 = 4.0;
 const PROFILE_NAME_MAX_W: f32 = 160.0;
+const SELECTOR_H: f32 = 24.0;
+const SELECTOR_BTN_W: f32 = 20.0;
+const SELECTOR_LABEL_GAP: f32 = 6.0;
+const SELECTOR_GAP: f32 = 4.0;
+const SELECTOR_TOP_GAP: f32 = 6.0;
+const SELECTOR_VALUE_MAX_W: f32 = 180.0;
+const HEADER_ITEM_GAP: f32 = 16.0;
 const FOOTER_GAP_TOP: f32 = 12.0;
 const FOOTER_PAD_TOP: f32 = 12.0;
 const FOOTER_PAD_BOTTOM: f32 = 16.0;
@@ -43,6 +50,8 @@ const CARD_BG: Color = Color::hex(0x111318);
 const BACKDROP_BG: Color = Color::hex(0x000000);
 
 const MODAL_TITLE: &str = "Nueva tarea";
+const EDIT_MODAL_TITLE: &str = "Editar tarea";
+const ADJUST_MODAL_TITLE: &str = "Ajustar la propuesta";
 const TITLE_LABEL: &str = "Título";
 const TITLE_PLACEHOLDER: &str = "Título de la tarea";
 const DESC_LABEL: &str = "Descripción";
@@ -52,11 +61,92 @@ const LAUNCH_HELP: &str = "Abre el agente con la descripción como prompt";
 const WORKTREE_LABEL: &str = "Crear worktree";
 const WORKTREE_ON_HELP: &str = "En su propia carpeta y rama";
 const WORKTREE_OFF_HELP: &str = "En la carpeta del proyecto, en la rama actual";
+const PROJECT_LABEL: &str = "Proyecto";
+const KIND_LABEL: &str = "Tipo";
 const PROFILE_LABEL: &str = "Perfil";
 const PROFILE_PREV: &str = "‹";
 const PROFILE_NEXT: &str = "›";
 const CANCEL_LABEL: &str = "Cancelar";
 const CREATE_LABEL: &str = "Crear";
+const SAVE_LABEL: &str = "Guardar";
+
+struct Selector {
+    label: &'static str,
+    value: String,
+    hit: fn(i8) -> Hit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SelectorLayout {
+    label_w: f32,
+    ctrl_x: f32,
+    btn_w: f32,
+    value_x: f32,
+    value_w: f32,
+    next_x: f32,
+    ctrl_w: f32,
+    total_w: f32,
+}
+
+fn selector_row_h(s: f32, small_lh: f32) -> f32 {
+    (SELECTOR_H * s).max(small_lh + 4.0 * s).round()
+}
+
+fn selector_layout(
+    max_w: f32,
+    label_w: f32,
+    value_w: f32,
+    value_max_w: f32,
+    btn_w: f32,
+    label_gap: f32,
+    value_gap: f32,
+) -> SelectorLayout {
+    let avail = max_w.max(0.0);
+    let each_btn_w = btn_w.max(0.0).min((avail / 2.0).floor().max(0.0));
+    let rem = (avail - 2.0 * each_btn_w).max(0.0);
+    let lgap = label_gap.max(0.0);
+    let shown_label_w = if label_w > 0.0 && rem > lgap {
+        label_w.min(rem - lgap).max(0.0)
+    } else {
+        0.0
+    };
+    let used_label_gap = if shown_label_w > 0.0 { lgap } else { 0.0 };
+    let rem_val = (rem - shown_label_w - used_label_gap).max(0.0);
+    let vgap = value_gap.max(0.0);
+    let raw_val = value_w.max(0.0).min(value_max_w.max(0.0));
+    let (shown_value_w, used_value_gap) = if raw_val > 0.0 && rem_val > 2.0 * vgap {
+        (raw_val.min(rem_val - 2.0 * vgap).max(0.0), vgap)
+    } else {
+        (0.0, 0.0)
+    };
+    let ctrl_x = shown_label_w + used_label_gap;
+    let value_x = ctrl_x + each_btn_w + used_value_gap;
+    let next_x = value_x + shown_value_w + used_value_gap;
+    let ctrl_w = (next_x + each_btn_w - ctrl_x).max(0.0);
+    let total_w = (ctrl_x + ctrl_w).max(0.0);
+    SelectorLayout {
+        label_w: shown_label_w,
+        ctrl_x,
+        btn_w: each_btn_w,
+        value_x,
+        value_w: shown_value_w,
+        next_x,
+        ctrl_w,
+        total_w,
+    }
+}
+
+fn header_project_room(content_w: f32, kind_w: f32, gap: f32) -> f32 {
+    (content_w - kind_w - gap).max(0.0)
+}
+
+fn header_kind_offset(project_w: f32, gap: f32) -> f32 {
+    if project_w > 0.0 {
+        project_w + gap
+    } else {
+        0.0
+    }
+}
 
 struct ToggleRow {
     which: ModalFocus,
@@ -66,6 +156,166 @@ struct ToggleRow {
 }
 
 impl App {
+    fn modal_selector_layout(&mut self, selector: &Selector, max_w: f32) -> SelectorLayout {
+        let s = self.scale;
+        let (label_tw, value_tw) = {
+            let ts = self.ts();
+            (
+                ts.measure(selector.label, FontStyle::UiSmall),
+                ts.measure(&selector.value, FontStyle::UiSmall),
+            )
+        };
+        selector_layout(
+            max_w.floor().max(0.0),
+            label_tw.ceil(),
+            value_tw.ceil(),
+            (SELECTOR_VALUE_MAX_W * s).round(),
+            (SELECTOR_BTN_W * s).round(),
+            (SELECTOR_LABEL_GAP * s).round(),
+            (SELECTOR_GAP * s).round(),
+        )
+    }
+
+    fn draw_modal_selector(
+        &mut self,
+        l: &mut Layer,
+        hits: &mut Vec<HitBox>,
+        origin: (f32, f32),
+        max_w: f32,
+        selector: &Selector,
+        focused: bool,
+    ) -> f32 {
+        let s = self.scale;
+        let t = self.theme.clone();
+        let (small_a, small_lh, prev_tw, next_tw) = {
+            let ts = self.ts();
+            let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
+            let pw = ts.measure(PROFILE_PREV, FontStyle::UiSmall);
+            let nw = ts.measure(PROFILE_NEXT, FontStyle::UiSmall);
+            (sa, slh, pw, nw)
+        };
+        let row_h = selector_row_h(s, small_lh);
+        let x = origin.0.round();
+        let y = origin.1.round();
+        let layout = self.modal_selector_layout(selector, max_w);
+        let ctrl_rect = Rect::new((x + layout.ctrl_x).round(), y, layout.ctrl_w, row_h);
+        let prev_rect = Rect::new(ctrl_rect.x, y, layout.btn_w, row_h);
+        let next_rect = Rect::new((x + layout.next_x).round(), y, layout.btn_w, row_h);
+        let base = (y + (row_h - small_lh) / 2.0 + small_a).round();
+
+        let prev_hover = layout.btn_w > 0.0 && self.hovered(prev_rect);
+        let next_hover = layout.btn_w > 0.0 && self.hovered(next_rect);
+        if prev_hover {
+            l.rounded(
+                prev_rect.x,
+                prev_rect.y,
+                prev_rect.w,
+                prev_rect.h,
+                6.0 * s,
+                ca(t.text_bright, 0.10),
+            );
+        }
+        if next_hover {
+            l.rounded(
+                next_rect.x,
+                next_rect.y,
+                next_rect.w,
+                next_rect.h,
+                6.0 * s,
+                ca(t.text_bright, 0.10),
+            );
+        }
+        if focused && layout.ctrl_w > 0.0 {
+            l.bordered(
+                ctrl_rect.x,
+                ctrl_rect.y,
+                ctrl_rect.w,
+                ctrl_rect.h,
+                6.0 * s,
+                0,
+                1.0 * s,
+                c(t.accent),
+            );
+        }
+
+        {
+            let ts = self.ts();
+            if layout.label_w > 0.0 {
+                l.text(
+                    ts,
+                    selector.label,
+                    x,
+                    base,
+                    FontStyle::UiSmall,
+                    c(t.text_dim),
+                    layout.label_w,
+                );
+            }
+            if layout.btn_w > 0.0 {
+                l.text(
+                    ts,
+                    PROFILE_PREV,
+                    prev_rect.x + (prev_rect.w - prev_tw) / 2.0,
+                    base,
+                    FontStyle::UiSmall,
+                    if prev_hover {
+                        c(t.text_bright)
+                    } else {
+                        c(t.text_dim)
+                    },
+                    prev_rect.w,
+                );
+            }
+            if layout.value_w > 0.0 {
+                l.text(
+                    ts,
+                    &selector.value,
+                    (x + layout.value_x).round(),
+                    base,
+                    FontStyle::UiSmall,
+                    c(t.text_bright),
+                    layout.value_w,
+                );
+            }
+            if layout.btn_w > 0.0 {
+                l.text(
+                    ts,
+                    PROFILE_NEXT,
+                    next_rect.x + (next_rect.w - next_tw) / 2.0,
+                    base,
+                    FontStyle::UiSmall,
+                    if next_hover {
+                        c(t.text_bright)
+                    } else {
+                        c(t.text_dim)
+                    },
+                    next_rect.w,
+                );
+            }
+        }
+
+        if layout.ctrl_w > 0.0 {
+            hits.push(HitBox {
+                rect: ctrl_rect,
+                hit: (selector.hit)(1),
+                tooltip: None,
+            });
+        }
+        if layout.btn_w > 0.0 {
+            hits.push(HitBox {
+                rect: prev_rect,
+                hit: (selector.hit)(-1),
+                tooltip: None,
+            });
+            hits.push(HitBox {
+                rect: next_rect,
+                hit: (selector.hit)(1),
+                tooltip: None,
+            });
+        }
+        layout.total_w
+    }
+
     fn draw_modal_toggle(
         &mut self,
         l: &mut Layer,
@@ -321,6 +571,24 @@ impl App {
         };
         let focus = modal.focus;
         let target_ws = modal.workspace;
+        let shows_projects = modal.shows_projects();
+        let kind_selector = Selector {
+            label: KIND_LABEL,
+            value: kind_label(modal.kind).to_string(),
+            hit: Hit::TaskModalKind,
+        };
+        let modal_title = if modal.adjusting.is_some() {
+            ADJUST_MODAL_TITLE
+        } else if modal.edit.is_some() {
+            EDIT_MODAL_TITLE
+        } else {
+            MODAL_TITLE
+        };
+        let submit_label = if modal.edit.is_some() {
+            SAVE_LABEL
+        } else {
+            CREATE_LABEL
+        };
         let worktree_toggle = ToggleRow {
             which: ModalFocus::Worktree,
             label: WORKTREE_LABEL,
@@ -385,7 +653,7 @@ impl App {
             let (sa, slh) = ts.ui_line(FontStyle::UiSmall);
             let ew = ts.measure("esc", FontStyle::UiSmall);
             let cw = ts.measure(CANCEL_LABEL, FontStyle::UiSmall);
-            let crw = ts.measure(CREATE_LABEL, FontStyle::UiSmallBold);
+            let crw = ts.measure(submit_label, FontStyle::UiSmallBold);
             (ha, hlh, ua, ulh, sa, slh, ew, cw, crw)
         };
 
@@ -395,12 +663,8 @@ impl App {
         let label_gap = LABEL_GAP * s;
         let section_gap = SECTION_GAP * s;
         let sep_h = (1.0 * s).max(1.0);
-        let project_h = if project_name.is_empty() {
-            0.0
-        } else {
-            2.0 * s + small_lh
-        };
-        let header_h = pad + hdr_lh + project_h + HEADER_GAP * s;
+        let selector_h = selector_row_h(s, small_lh);
+        let header_h = pad + hdr_lh + SELECTOR_TOP_GAP * s + selector_h + HEADER_GAP * s;
         let title_h = (TITLE_FIELD_H * s).max(ui_lh + 12.0 * s).round();
         let toggle_h = (TOGGLE_H * s).max(ui_lh + small_lh + 14.0 * s).round();
         let btn_h = (BTN_H * s).round();
@@ -476,7 +740,7 @@ impl App {
             let ts = self.ts();
             l.text(
                 ts,
-                MODAL_TITLE,
+                modal_title,
                 card.x + pad,
                 (hdr_y + hdr_a).round(),
                 FontStyle::UiBold,
@@ -492,18 +756,55 @@ impl App {
                 c(t.text_dim),
                 esc_w + 1.0,
             );
-            if !project_name.is_empty() {
+        }
+        let line_x = card.x + pad;
+        let line_y = (hdr_y + hdr_lh + SELECTOR_TOP_GAP * s).round();
+        let line_w = content_w.floor();
+        let item_gap = (HEADER_ITEM_GAP * s).round();
+        let kind_w = self.modal_selector_layout(&kind_selector, line_w).total_w;
+        let project_room = header_project_room(line_w, kind_w, item_gap);
+        let project_w = if shows_projects {
+            let selector = Selector {
+                label: PROJECT_LABEL,
+                value: project_name,
+                hit: Hit::TaskModalProject,
+            };
+            self.draw_modal_selector(
+                l,
+                hits,
+                (line_x, line_y),
+                project_room,
+                &selector,
+                focus == ModalFocus::Project,
+            )
+        } else {
+            let ts = self.ts();
+            let name_w = ts
+                .measure(&project_name, FontStyle::UiSmall)
+                .ceil()
+                .min(project_room);
+            if name_w > 0.0 {
                 l.text(
                     ts,
                     &project_name,
-                    card.x + pad,
-                    (hdr_y + hdr_lh + 2.0 * s + small_a).round(),
+                    line_x,
+                    (line_y + (selector_h - small_lh) / 2.0 + small_a).round(),
                     FontStyle::UiSmall,
                     c(t.text_dim),
-                    content_w,
+                    name_w,
                 );
             }
-        }
+            name_w
+        };
+        let kind_x = header_kind_offset(project_w, item_gap);
+        self.draw_modal_selector(
+            l,
+            hits,
+            (line_x + kind_x, line_y),
+            line_w - kind_x,
+            &kind_selector,
+            focus == ModalFocus::Kind,
+        );
 
         let mut y = (card.y + header_h).round();
 
@@ -836,7 +1137,7 @@ impl App {
             );
             l.text(
                 ts,
-                CREATE_LABEL,
+                submit_label,
                 create_r.x + (create_r.w - create_tw) / 2.0,
                 btn_base,
                 FontStyle::UiSmallBold,
@@ -924,5 +1225,65 @@ mod tests {
         assert_eq!(scroll_top(20, 10, 19, 0), 10);
         assert_eq!(scroll_top(20, 10, 19, 10), 10);
         assert_eq!(scroll_top(12, 10, 5, 8), 2);
+    }
+
+    #[test]
+    fn el_tipo_cabe_siempre_y_el_proyecto_es_el_que_se_corta() {
+        let (kind_w, gap) = (120.0, 16.0);
+        for (content_w, natural_w, project_w, kind_x) in [
+            (480.0, 90.0, 90.0, 106.0),
+            (480.0, 600.0, 344.0, 360.0),
+            (200.0, 90.0, 64.0, 80.0),
+            (130.0, 90.0, 0.0, 0.0),
+            (480.0, 0.0, 0.0, 0.0),
+        ] {
+            let shown = header_project_room(content_w, kind_w, gap).min(natural_w);
+            assert_eq!(shown, project_w);
+            assert_eq!(header_kind_offset(shown, gap), kind_x);
+            assert!(kind_x + kind_w <= content_w);
+        }
+    }
+
+    #[test]
+    fn selector_layout_nombre_corto_largo_y_max_w_estrecho() {
+        let short = selector_layout(480.0, 50.0, 60.0, 180.0, 20.0, 6.0, 4.0);
+        assert_eq!(short.label_w, 50.0);
+        assert_eq!(short.btn_w, 20.0);
+        assert_eq!(short.value_w, 60.0);
+        assert_eq!(short.ctrl_x, 56.0);
+        assert_eq!(short.value_x, 80.0);
+        assert_eq!(short.next_x, 144.0);
+        assert_eq!(short.ctrl_w, 108.0);
+        assert_eq!(short.total_w, 164.0);
+
+        let long = selector_layout(480.0, 50.0, 500.0, 180.0, 20.0, 6.0, 4.0);
+        assert_eq!(long.value_w, 180.0);
+        assert_eq!(long.btn_w, 20.0);
+        assert!(long.next_x + long.btn_w <= 480.0);
+        assert_eq!(long.total_w, 284.0);
+
+        let tight_card = selector_layout(200.0, 50.0, 500.0, 180.0, 20.0, 6.0, 4.0);
+        assert_eq!(tight_card.label_w, 50.0);
+        assert_eq!(tight_card.btn_w, 20.0);
+        assert_eq!(tight_card.value_w, 96.0);
+        assert_eq!(tight_card.next_x + tight_card.btn_w, 200.0);
+        assert_eq!(tight_card.total_w, 200.0);
+
+        let narrower_than_arrows = selector_layout(30.0, 50.0, 60.0, 180.0, 20.0, 6.0, 4.0);
+        assert!(narrower_than_arrows.label_w >= 0.0);
+        assert!(narrower_than_arrows.btn_w >= 0.0);
+        assert!(narrower_than_arrows.value_w >= 0.0);
+        assert!(narrower_than_arrows.ctrl_w >= 0.0);
+        assert!(narrower_than_arrows.total_w >= 0.0);
+        assert!(narrower_than_arrows.total_w <= 30.0);
+        assert_eq!(narrower_than_arrows.btn_w, 15.0);
+        assert_eq!(narrower_than_arrows.value_w, 0.0);
+
+        let negative_max = selector_layout(-10.0, 50.0, 60.0, 180.0, 20.0, 6.0, 4.0);
+        assert_eq!(negative_max.label_w, 0.0);
+        assert_eq!(negative_max.btn_w, 0.0);
+        assert_eq!(negative_max.value_w, 0.0);
+        assert_eq!(negative_max.ctrl_w, 0.0);
+        assert_eq!(negative_max.total_w, 0.0);
     }
 }

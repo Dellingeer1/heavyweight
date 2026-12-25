@@ -28,6 +28,10 @@ enum FocusTarget {
     None,
 }
 
+fn is_review_proposal_notice(msg: &str) -> bool {
+    msg.starts_with("Propuesta lista: ") && msg.ends_with(" para revisarla")
+}
+
 fn focus_target(dir: Direction, neighbor: Option<PaneId>) -> FocusTarget {
     if let Some(pane) = neighbor {
         return FocusTarget::Pane(pane);
@@ -84,6 +88,7 @@ fn exits_nav(a: Action) -> bool {
             | Action::OpenConfig
             | Action::Dashboard
             | Action::TaskList
+            | Action::NewTask
     )
 }
 
@@ -119,6 +124,24 @@ fn default_new_cwd(session: &Session) -> PathBuf {
 }
 
 impl App {
+    pub(crate) fn open_task_card(&mut self) -> bool {
+        let opened = self
+            .session
+            .active_workspace_mut()
+            .is_some_and(|ws| ws.open_task_card());
+        if opened {
+            if self
+                .toast
+                .as_ref()
+                .is_some_and(|toast| is_review_proposal_notice(&toast.msg))
+            {
+                self.toast = None;
+            }
+            self.after_layout_change();
+        }
+        opened
+    }
+
     pub(crate) fn new_cwd(&self) -> PathBuf {
         let root = default_new_cwd(&self.session);
         match self.config.new_tab_cwd {
@@ -454,14 +477,16 @@ impl App {
                 }
             }
             Action::TaskList => self.toggle_task_list(),
+            Action::NewTask => self.capture_task(),
             Action::TaskCard => {
                 if !self.session.dashboard
                     && self.session.review.is_none()
                     && let Some(ws) = self.session.active_workspace_mut()
                 {
-                    if ws.close_task_card() || ws.open_task_card() {
+                    let in_task = matches!(ws.view, WorkspaceView::Task(_));
+                    if ws.close_task_card() {
                         self.after_layout_change();
-                    } else if !matches!(ws.view, WorkspaceView::Task(_)) {
+                    } else if !self.open_task_card() && !in_task {
                         self.toast("Entra a una tarea para ver su ficha");
                     }
                 }
@@ -629,6 +654,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solo_el_aviso_de_revisar_la_propuesta_se_quita_al_abrir_la_ficha() {
+        assert!(is_review_proposal_notice(
+            "Propuesta lista: ⌘I para revisarla"
+        ));
+        assert!(!is_review_proposal_notice("Propuesta lista: Arreglar X"));
+        assert!(!is_review_proposal_notice(
+            "Entra a una tarea para ver su ficha"
+        ));
+    }
 
     #[test]
     fn focus_target_con_y_sin_vecino() {
@@ -814,6 +850,7 @@ mod tests {
         assert!(session.toggle_dashboard());
         assert_eq!(viewed_task_tab_block(&session), None);
         assert!(exits_nav(Action::Dashboard));
+        assert!(exits_nav(Action::NewTask));
         assert!(!exits_nav(Action::GoBack));
         assert!(!exits_nav(Action::GoForward));
     }

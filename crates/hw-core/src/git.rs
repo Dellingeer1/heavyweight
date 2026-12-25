@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::task::TaskKind;
+
 const MAX_SLUG_LEN: usize = 48;
 
 fn fold_diacritic(c: char) -> char {
@@ -72,18 +74,45 @@ pub fn branch_slug(title: &str) -> String {
     }
 }
 
-pub fn branch_name(title: &str) -> String {
-    format!("hw/{}", branch_slug(title))
+pub fn branch_name(kind: Option<TaskKind>, title: &str) -> String {
+    let prefix = kind.and_then(TaskKind::commit_type).unwrap_or("hw");
+    format!("{prefix}/{}", branch_slug(title))
 }
 
-pub fn unique_branch(candidate: &str, existing: &[String]) -> String {
-    if !existing.iter().any(|b| b == candidate) {
-        return candidate.to_string();
+pub fn worktree_slug(branch: &str) -> String {
+    branch
+        .strip_prefix("hw/")
+        .unwrap_or(branch)
+        .replace('/', "-")
+}
+
+pub fn choose_branch(
+    kind: Option<TaskKind>,
+    title: &str,
+    existing: &[String],
+    folder_taken: impl Fn(&str) -> bool,
+) -> String {
+    let existing: Vec<String> = existing.iter().map(|b| b.to_lowercase()).collect();
+    let prefix_is_branch = kind
+        .and_then(TaskKind::commit_type)
+        .is_some_and(|prefix| existing.iter().any(|b| b == prefix));
+    let candidate = branch_name(kind.filter(|_| !prefix_is_branch), title);
+
+    let is_free = |branch: &str| {
+        let folder = worktree_slug(branch);
+        let nested = format!("{branch}/");
+        !existing
+            .iter()
+            .any(|b| b == branch || b.starts_with(&nested) || worktree_slug(b) == folder)
+            && !folder_taken(&folder)
+    };
+    if is_free(&candidate) {
+        return candidate;
     }
     let mut n = 2u32;
     loop {
         let next = format!("{candidate}-{n}");
-        if !existing.iter().any(|b| b == &next) {
+        if is_free(&next) {
             return next;
         }
         n += 1;
@@ -174,12 +203,23 @@ const TASK_INSTRUCTIONS_NO_BRANCH: &str = concat!(
     "Cuando el trabajo esté terminado y verificado, ejecuta `hw task done --summary '<resumen de una a tres frases>'`. Si después te piden cambios, vuelve a ejecutarlo al terminar. Si quedó algo sin resolver o necesitas una decisión, pregunta en lugar de usarlo.",
 );
 
-pub fn task_instructions(own_branch: bool) -> &'static str {
-    if own_branch {
+pub fn task_instructions(own_branch: bool, kind: Option<TaskKind>) -> String {
+    let base = if own_branch {
         TASK_INSTRUCTIONS_OWN_BRANCH
     } else {
         TASK_INSTRUCTIONS_NO_BRANCH
-    }
+    };
+    let Some((id, commit)) = kind.and_then(|k| Some((k.id(), k.commit_type()?))) else {
+        return base.to_string();
+    };
+    let usage = if own_branch {
+        "en los commits y en el título del PR"
+    } else {
+        "si haces commits"
+    };
+    format!(
+        "{base}\n\nEsta tarea es de tipo {id}: usa el tipo `{commit}` {usage}, salvo que el proyecto pida otro formato."
+    )
 }
 
 pub fn fetch_args(remote: &str, branch: &str) -> Vec<String> {
@@ -190,7 +230,8 @@ pub fn branch_list_args() -> Vec<String> {
     vec![
         "branch".into(),
         "--list".into(),
-        "--format=%(refname:short)".into(),
+        "--all".into(),
+        "--format=%(refname)".into(),
     ]
 }
 
@@ -499,11 +540,21 @@ pub fn has_changes(porcelain: &str) -> bool {
 }
 
 pub fn parse_branch_list(out: &str) -> Vec<String> {
-    out.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
+    let mut branches: Vec<String> = Vec::new();
+    for line in out.lines().map(str::trim) {
+        let name = line.strip_prefix("refs/heads/").or_else(|| {
+            let (_, branch) = line.strip_prefix("refs/remotes/")?.split_once('/')?;
+            Some(branch)
+        });
+        if let Some(name) = name
+            && !name.is_empty()
+            && name != "HEAD"
+            && !branches.iter().any(|b| b == name)
+        {
+            branches.push(name.to_string());
+        }
+    }
+    branches
 }
 
 pub fn parse_count(out: &str) -> Option<u32> {
@@ -673,14 +724,100 @@ mod tests {
     }
 
     #[test]
-    fn branch_name_y_unique_branch() {
-        assert_eq!(branch_name("Arreglar menú"), "hw/arreglar-menu");
-        assert_eq!(branch_name("???"), "hw/tarea");
+    fn branch_name_segun_el_tipo() {
+        assert_eq!(branch_name(None, "Arreglar menú"), "hw/arreglar-menu");
+        assert_eq!(
+            branch_name(Some(TaskKind::Idea), "Arreglar menú"),
+            "hw/arreglar-menu"
+        );
+        assert_eq!(
+            branch_name(Some(TaskKind::Feature), "Arreglar menú"),
+            "feat/arreglar-menu"
+        );
+        assert_eq!(
+            branch_name(Some(TaskKind::Fix), "Arreglar menú"),
+            "fix/arreglar-menu"
+        );
+        assert_eq!(branch_name(None, "???"), "hw/tarea");
+        assert_eq!(branch_name(Some(TaskKind::Feature), ""), "feat/tarea");
+        assert_eq!(branch_name(Some(TaskKind::Feature), "???"), "feat/tarea");
+    }
 
-        let existing: Vec<String> = vec!["hw/fix".into(), "hw/fix-2".into(), "hw/otro".into()];
-        assert_eq!(unique_branch("hw/nueva", &existing), "hw/nueva");
-        assert_eq!(unique_branch("hw/fix", &existing), "hw/fix-3");
-        assert_eq!(unique_branch("hw/otro", &existing), "hw/otro-2");
+    #[test]
+    fn worktree_slug_quita_hw_y_cambia_las_barras() {
+        assert_eq!(worktree_slug("hw/arreglar-bug"), "arreglar-bug");
+        assert_eq!(worktree_slug("hw/sub/rama"), "sub-rama");
+        assert_eq!(worktree_slug("feat/menu"), "feat-menu");
+        assert_eq!(worktree_slug("main"), "main");
+        assert_eq!(worktree_slug("otro/hw/rama"), "otro-hw-rama");
+    }
+
+    fn choose(kind: Option<TaskKind>, title: &str, existing: &[&str]) -> String {
+        let existing: Vec<String> = existing.iter().map(|b| b.to_string()).collect();
+        choose_branch(kind, title, &existing, |_| false)
+    }
+
+    #[test]
+    fn choose_branch_libre_o_con_el_siguiente_numero() {
+        let existing = ["hw/fix", "hw/fix-2", "hw/otro"];
+        assert_eq!(choose(None, "nueva", &existing), "hw/nueva");
+        assert_eq!(choose(None, "fix", &existing), "hw/fix-3");
+        assert_eq!(choose(None, "otro", &existing), "hw/otro-2");
+
+        let feature = Some(TaskKind::Feature);
+        assert_eq!(choose(feature, "menu", &["main"]), "feat/menu");
+        assert_eq!(
+            choose(feature, "menu", &["feat/menu", "feat/menu-2"]),
+            "feat/menu-3"
+        );
+        assert_eq!(choose(feature, "menu", &["fix/menu"]), "feat/menu");
+    }
+
+    #[test]
+    fn choose_branch_evita_una_rama_que_solo_esta_en_el_remoto() {
+        let existing = parse_branch_list("refs/heads/main\nrefs/remotes/origin/fix/menu\n");
+        assert_eq!(
+            choose_branch(Some(TaskKind::Fix), "menu", &existing, |_| false),
+            "fix/menu-2"
+        );
+    }
+
+    #[test]
+    fn choose_branch_no_distingue_mayusculas() {
+        let feature = Some(TaskKind::Feature);
+        assert_eq!(choose(feature, "menu", &["Feat/Menu"]), "feat/menu-2");
+        assert_eq!(choose(feature, "menu", &["FEAT"]), "hw/menu");
+    }
+
+    #[test]
+    fn choose_branch_usa_hw_si_el_prefijo_ya_es_una_rama() {
+        assert_eq!(
+            choose(Some(TaskKind::Feature), "menu", &["feat"]),
+            "hw/menu"
+        );
+        assert_eq!(
+            choose(Some(TaskKind::Fix), "menu", &["fix", "hw/menu"]),
+            "hw/menu-2"
+        );
+        assert_eq!(choose(Some(TaskKind::Fix), "menu", &["feat"]), "fix/menu");
+    }
+
+    #[test]
+    fn choose_branch_evita_una_rama_con_ramas_dentro() {
+        assert_eq!(
+            choose(Some(TaskKind::Feature), "menu", &["feat/menu/algo"]),
+            "feat/menu-2"
+        );
+    }
+
+    #[test]
+    fn choose_branch_evita_carpetas_ocupadas() {
+        let feature = Some(TaskKind::Feature);
+        assert_eq!(
+            choose_branch(feature, "menu", &[], |slug| slug == "feat-menu"),
+            "feat/menu-2"
+        );
+        assert_eq!(choose(feature, "menu", &["hw/feat-menu"]), "feat/menu-2");
     }
 
     #[test]
@@ -745,13 +882,36 @@ mod tests {
 
     #[test]
     fn task_instructions_incluye_comandos_segun_rama_propia() {
-        let con_rama = task_instructions(true);
+        let con_rama = task_instructions(true, None);
         assert!(con_rama.contains("hw task pr"));
         assert!(con_rama.contains("hw task done"));
         assert!(con_rama.contains("di el motivo en el resumen"));
 
-        let sin_rama = task_instructions(false);
+        let sin_rama = task_instructions(false, None);
         assert!(sin_rama.contains("hw task done"));
+    }
+
+    #[test]
+    fn task_instructions_agrega_el_tipo_de_commit() {
+        for (own_branch, base) in [
+            (true, TASK_INSTRUCTIONS_OWN_BRANCH),
+            (false, TASK_INSTRUCTIONS_NO_BRANCH),
+        ] {
+            assert_eq!(task_instructions(own_branch, None), base);
+            assert_eq!(task_instructions(own_branch, Some(TaskKind::Idea)), base);
+        }
+        assert_eq!(
+            task_instructions(true, Some(TaskKind::Feature)),
+            format!(
+                "{TASK_INSTRUCTIONS_OWN_BRANCH}\n\nEsta tarea es de tipo feature: usa el tipo `feat` en los commits y en el título del PR, salvo que el proyecto pida otro formato."
+            )
+        );
+        assert_eq!(
+            task_instructions(false, Some(TaskKind::Fix)),
+            format!(
+                "{TASK_INSTRUCTIONS_NO_BRANCH}\n\nEsta tarea es de tipo fix: usa el tipo `fix` si haces commits, salvo que el proyecto pida otro formato."
+            )
+        );
     }
 
     #[test]
@@ -759,7 +919,7 @@ mod tests {
         assert_eq!(fetch_args("origin", "main"), ["fetch", "origin", "main"]);
         assert_eq!(
             branch_list_args(),
-            ["branch", "--list", "--format=%(refname:short)"]
+            ["branch", "--list", "--all", "--format=%(refname)"]
         );
         assert_eq!(
             worktree_add_args("hw/fix", Path::new("/tmp/wt/fix"), "origin/main"),
@@ -868,12 +1028,28 @@ mod tests {
     }
 
     #[test]
-    fn parse_branch_list_devuelve_ramas_sin_vacias() {
+    fn parse_branch_list_devuelve_nombres_cortos_sin_repetir() {
         assert_eq!(parse_branch_list(""), Vec::<String>::new());
         assert_eq!(parse_branch_list("  \n\t\r\n  "), Vec::<String>::new());
         assert_eq!(
-            parse_branch_list("main\nhw/arreglar-bug\n\n  hw/otra  \r\n"),
+            parse_branch_list(
+                "refs/heads/main\nrefs/heads/hw/arreglar-bug\n\n  refs/heads/hw/otra  \r\n"
+            ),
             vec!["main", "hw/arreglar-bug", "hw/otra"]
+        );
+        assert_eq!(
+            parse_branch_list(concat!(
+                "(HEAD detached at 1a2b3c4)\n",
+                "refs/heads/main\n",
+                "refs/heads/feat/menu\n",
+                "refs/remotes/origin/HEAD\n",
+                "refs/remotes/origin/main\n",
+                "refs/remotes/origin/fix/solo-remota\n",
+                "refs/remotes/otro/fix/solo-remota\n",
+                "HEAD\n",
+                "suelta\n",
+            )),
+            vec!["main", "feat/menu", "fix/solo-remota"]
         );
     }
 

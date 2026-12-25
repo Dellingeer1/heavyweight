@@ -490,14 +490,6 @@ fn wrap_line(
 
     let mut pos = line_start;
     loop {
-        if measure(&text[pos..line_end]) <= width {
-            rows.push(VisualRow {
-                start: pos,
-                end: line_end,
-            });
-            return;
-        }
-
         let mut fit_end = pos;
         let mut last_space = None;
         let mut overflow_space = None;
@@ -516,6 +508,14 @@ fn wrap_line(
                 }
                 break;
             }
+        }
+
+        if fit_end == line_end {
+            rows.push(VisualRow {
+                start: pos,
+                end: line_end,
+            });
+            return;
         }
 
         if let Some(space_at) = overflow_space.or(last_space) {
@@ -1218,5 +1218,86 @@ mod tests {
         assert_eq!(from_chord("cmd+x"), Some(AreaKey::Cut));
         assert_eq!(from_chord("space"), Some(AreaKey::Text(" ".into())));
         assert_eq!(from_chord("tab"), Some(AreaKey::Text("\t".into())));
+    }
+
+    #[test]
+    fn wrap_long_paragraph_measures_linearly() {
+        let mut text = String::with_capacity(20_000);
+        while text.len() < 20_000 {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str("abcdef");
+        }
+        text.truncate(20_000);
+
+        let measured_chars = std::cell::Cell::new(0usize);
+        let measure = |s: &str| {
+            let count = s.chars().count();
+            measured_chars.set(measured_chars.get() + count);
+            count as f32
+        };
+
+        let ta = TextArea::new(&text, 20_000);
+        let rows = ta.layout(60.0, measure);
+        assert!(!rows.is_empty());
+        assert!(measured_chars.get() < 2_000_000);
+    }
+
+    #[test]
+    fn wrap_line_edge_cases() {
+        let exact = TextArea::new("abcdef", 100);
+        let rows = exact.layout(6.0, mono);
+        assert_eq!(row_slices(exact.text(), &rows), vec!["abcdef"]);
+
+        let exact_trailing_space = TextArea::new("abc ", 100);
+        let rows = exact_trailing_space.layout(4.0, mono);
+        assert_eq!(row_slices(exact_trailing_space.text(), &rows), vec!["abc "]);
+
+        let space_at_border = TextArea::new("abc def", 100);
+        let rows = space_at_border.layout(4.0, mono);
+        assert_eq!(
+            row_slices(space_at_border.text(), &rows),
+            vec!["abc", "def"]
+        );
+
+        let space_after_border = TextArea::new("abcd ef", 100);
+        let rows = space_after_border.layout(4.0, mono);
+        assert_eq!(
+            row_slices(space_after_border.text(), &rows),
+            vec!["abcd", "ef"]
+        );
+
+        let trailing_space_overflow = TextArea::new("abcd ", 100);
+        let rows = trailing_space_overflow.layout(4.0, mono);
+        assert_eq!(
+            row_slices(trailing_space_overflow.text(), &rows),
+            vec!["abcd", ""]
+        );
+
+        let long_word = TextArea::new("superlarga", 100);
+        let rows = long_word.layout(4.0, mono);
+        assert_eq!(
+            row_slices(long_word.text(), &rows),
+            vec!["supe", "rlar", "ga"]
+        );
+
+        let tiny_width = TextArea::new("ab", 100);
+        let rows = tiny_width.layout(0.5, mono);
+        assert_eq!(row_slices(tiny_width.text(), &rows), vec!["a", "b"]);
+
+        let unicode_words = TextArea::new("niño 🚀🔥 fin", 100);
+        let rows = unicode_words.layout(6.0, mono);
+        assert_eq!(
+            row_slices(unicode_words.text(), &rows),
+            vec!["niño", "🚀🔥 fin"]
+        );
+
+        let unicode_long = TextArea::new("añ🚀🔥ñ", 100);
+        let rows = unicode_long.layout(2.0, mono);
+        assert_eq!(
+            row_slices(unicode_long.text(), &rows),
+            vec!["añ", "🚀🔥", "ñ"]
+        );
     }
 }

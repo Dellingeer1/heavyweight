@@ -542,6 +542,22 @@ impl App {
                             self.needs_redraw = true;
                         }
                     }
+                    Some(Hit::TaskModalProject(delta)) => {
+                        if let Some(m) = &mut self.task_modal
+                            && m.step_project(delta as isize)
+                        {
+                            self.preedit = None;
+                            self.needs_redraw = true;
+                        }
+                    }
+                    Some(Hit::TaskModalKind(delta)) => {
+                        if let Some(m) = &mut self.task_modal
+                            && m.step_kind(delta as isize)
+                        {
+                            self.preedit = None;
+                            self.needs_redraw = true;
+                        }
+                    }
                     Some(Hit::TaskModalProfile(delta)) => {
                         if let Some(m) = &mut self.task_modal
                             && m.step_profile(delta as isize)
@@ -675,7 +691,13 @@ impl App {
         }
         if !matches!(
             hit,
-            Some(Hit::CloseTab(_) | Hit::TaskFinish(_) | Hit::TaskMerge(_))
+            Some(
+                Hit::CloseTab(_)
+                    | Hit::TaskFinish(_)
+                    | Hit::TaskMerge(_)
+                    | Hit::TaskProposalDiscard(_)
+                    | Hit::TaskRestoreOriginal(_)
+            )
         ) {
             self.close_guard.cancel();
         }
@@ -700,6 +722,15 @@ impl App {
             Some(Hit::TaskLaunch { id, prompt }) => {
                 self.launch_task(id, prompt);
             }
+            Some(Hit::TaskEdit(id)) => self.open_edit_modal(id),
+            Some(Hit::TaskRefine(id)) => self.refine_task(id),
+            Some(Hit::TaskProposalAccept(id)) => self.accept_proposal(id),
+            Some(Hit::TaskProposalDiscard(id)) => {
+                self.request_discard_proposal(id, REPEAT_CLICK);
+            }
+            Some(Hit::TaskRestoreOriginal(id)) => {
+                self.request_restore_original(id, REPEAT_CLICK);
+            }
             Some(Hit::TaskRelaunch(id)) => {
                 self.relaunch_task(id);
             }
@@ -715,13 +746,10 @@ impl App {
             Some(Hit::TaskMerge(id)) => self.request_merge(id, REPEAT_CLICK),
             Some(Hit::TaskReview(id)) => self.open_review(id),
             Some(Hit::TaskCard(_)) => {
-                if let Some(ws) = self.session.active_workspace_mut()
-                    && ws.open_task_card()
-                {
-                    self.after_layout_change();
-                }
+                self.open_task_card();
             }
             Some(Hit::TaskListMode) => self.toggle_finished_tasks(),
+            Some(Hit::TaskKindFilter) => self.cycle_task_kind_filter(),
             Some(Hit::BackToList) => self.toggle_task_list(),
             Some(Hit::Dashboard) => self.open_dashboard(),
             Some(Hit::DashboardProject(i)) => self.open_dashboard_project(i),
@@ -863,6 +891,8 @@ impl App {
                 | Hit::TaskModalCard
                 | Hit::TaskModalField(_)
                 | Hit::TaskModalToggle(_)
+                | Hit::TaskModalProject(_)
+                | Hit::TaskModalKind(_)
                 | Hit::TaskModalProfile(_)
                 | Hit::TaskModalCreate
                 | Hit::TaskModalCancel
@@ -1012,6 +1042,19 @@ impl App {
                 if self.task_list.scroll_by(rows) {
                     self.needs_redraw = true;
                 }
+            }
+            return;
+        }
+        if let Some(id) = self.empty_task_view() {
+            let (x, y) = self.mouse;
+            if self.main_rect().contains(x, y) {
+                let rows = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 3.0,
+                    MouseScrollDelta::PixelDelta(pos) => {
+                        -(pos.y as f32) / self.task_list.detail_row_h()
+                    }
+                };
+                self.scroll_task_detail(id, rows);
             }
             return;
         }

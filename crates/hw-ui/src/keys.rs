@@ -56,6 +56,7 @@ pub enum Action {
     GoForward,
     Dashboard,
     TaskList,
+    NewTask,
     TaskCard,
     ReviewTask,
     FinishTask,
@@ -120,6 +121,7 @@ impl Action {
             "go_forward" => Self::GoForward,
             "dashboard" => Self::Dashboard,
             "task_list" => Self::TaskList,
+            "new_task" => Self::NewTask,
             "task_card" => Self::TaskCard,
             "review_task" => Self::ReviewTask,
             "finish_task" => Self::FinishTask,
@@ -176,6 +178,7 @@ impl Action {
             Self::GoForward => "Adelante".into(),
             Self::Dashboard => "Todas las tareas".into(),
             Self::TaskList => "Lista de tareas".into(),
+            Self::NewTask => "Nueva tarea".into(),
             Self::TaskCard => "Ficha de la tarea".into(),
             Self::ReviewTask => "Ver cambios de la tarea".into(),
             Self::FinishTask => "Terminar tarea".into(),
@@ -470,6 +473,7 @@ impl Keymap {
         bind("cmd+right", Action::GoForward);
         bind("cmd+shift+l", Action::Dashboard);
         bind("cmd+l", Action::TaskList);
+        bind("cmd+shift+n", Action::NewTask);
         bind("cmd+i", Action::TaskCard);
         bind("cmd+shift+v", Action::ReviewTask);
         bind("cmd+j", Action::NavMode);
@@ -1140,6 +1144,17 @@ mod tests {
         let ch = k.chord_for(Action::TaskList).unwrap();
         assert_eq!(ch.to_symbols(), "⌘L");
         assert_eq!(ch.to_muda().unwrap(), "Cmd+L");
+    }
+
+    #[test]
+    fn new_task_accion_y_atajo() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("new_task"), Some(Action::NewTask));
+        assert_eq!(Action::NewTask.label(), "Nueva tarea");
+        assert_eq!(k.lookup(MOD_CMD | MOD_SHIFT, "n"), Some(Action::NewTask));
+        let ch = k.chord_for(Action::NewTask).unwrap();
+        assert_eq!(ch.to_symbols(), "⌘⇧N");
+        assert_eq!(ch.to_muda().unwrap(), "Cmd+Shift+N");
     }
 
     #[test]

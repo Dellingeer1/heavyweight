@@ -25,6 +25,7 @@ mod places;
 mod png;
 mod pr_merge;
 mod pr_status;
+mod refine;
 mod review;
 mod review_rows;
 mod session_io;

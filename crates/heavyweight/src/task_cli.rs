@@ -11,7 +11,9 @@ USO:
       Sube la rama y abre el PR en borrador, o solo sube los commits nuevos si la tarea ya tiene uno.
   hw task done [--summary TEXTO] [--pane N]
       Marca la tarea «para revisar».
-  hw task new --title TÍTULO [--description TEXTO | --description-file ARCHIVO] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]
+  hw task propose --what TEXTO [--how TEXTO] [--criterion TEXTO]… [--pane N]
+      Entrega la propuesta del refinador. Solo sirve para el refinador de una tarea pendiente y no cambia la descripción hasta que la persona la acepte.
+  hw task new --title TÍTULO [--description TEXTO | --description-file ARCHIVO] [--launch] [--worktree | --no-worktree] [--type idea|feature|fix] [--link URL] [--profile NOMBRE] [--pane N] [--json]
       Crea una tarea en el proyecto del pane (y con --launch la lanza).
   hw task list [--all] [--pane N] [--json]
       Lista las tareas abiertas del proyecto del pane (o todas con --all o sin pane).
@@ -25,11 +27,15 @@ OPCIONES:
   --body TEXTO           Descripción del PR (solo en pr)
   --body-file ARCHIVO    Lee la descripción desde ARCHIVO, o desde la entrada estándar con - (solo en pr)
   --summary TEXTO        Resumen opcional al marcar la tarea para revisar (solo en done)
+  --what TEXTO           Qué hacer (solo en propose)
+  --how TEXTO            Cómo hacerlo (solo en propose)
+  --criterion TEXTO      Criterio de aceptación; se puede repetir (solo en propose)
   --description TEXTO    Descripción de la tarea (solo en new)
   --description-file F   Lee la descripción desde F, o desde stdin con - (solo en new)
   --launch               Lanza el agente al crear la tarea (solo en new)
   --worktree             Crea un worktree para la tarea (solo en new)
   --no-worktree          No crea worktree (solo en new)
+  --type TIPO            Tipo de la tarea: idea, feature o fix; si se omite, idea (solo en new)
   --link URL             Enlace asociado a la tarea (solo en new)
   --profile NOMBRE       Perfil de agente de la tarea (solo en new)
   --all                  Lista tareas de todos los proyectos (solo en list)
@@ -57,6 +63,12 @@ pub(crate) enum TaskCmd {
         summary: Option<String>,
         pane: Option<u64>,
     },
+    Propose {
+        what: String,
+        how: String,
+        criteria: Vec<String>,
+        pane: Option<u64>,
+    },
 }
 
 pub(crate) fn parse(args: &[String]) -> Result<TaskCmd, String> {
@@ -64,6 +76,7 @@ pub(crate) fn parse(args: &[String]) -> Result<TaskCmd, String> {
         None | Some("help" | "--help" | "-h") => Ok(TaskCmd::Help),
         Some("pr") => parse_pr(&args[1..]),
         Some("done") => parse_done(&args[1..]),
+        Some("propose") => parse_propose(&args[1..]),
         Some(other) => Err(format!("subcomando desconocido: {other}")),
     }
 }
@@ -172,6 +185,52 @@ fn parse_done(args: &[String]) -> Result<TaskCmd, String> {
     Ok(TaskCmd::Done { summary, pane })
 }
 
+fn parse_propose(args: &[String]) -> Result<TaskCmd, String> {
+    let mut what = String::new();
+    let mut how = String::new();
+    let mut criteria = Vec::new();
+    let mut pane = None;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--help" || arg == "-h" {
+            return Ok(TaskCmd::Help);
+        }
+        if arg.starts_with('-') && arg.len() > 1 {
+            let (opt, inline) = match arg.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (arg.as_str(), None),
+            };
+            match opt {
+                "--what" => what = next_value(args, &mut i, opt, inline)?.to_string(),
+                "--how" => how = next_value(args, &mut i, opt, inline)?.to_string(),
+                "--criterion" => {
+                    criteria.push(next_value(args, &mut i, opt, inline)?.to_string());
+                }
+                "--pane" => {
+                    pane = Some(parse_pane(next_value(args, &mut i, opt, inline)?)?);
+                }
+                _ => return Err(format!("opción desconocida: {opt}")),
+            }
+        } else {
+            return Err(format!("argumento inesperado: {arg}"));
+        }
+        i += 1;
+    }
+
+    if what.trim().is_empty() {
+        return Err("falta --what".to_string());
+    }
+
+    Ok(TaskCmd::Propose {
+        what,
+        how,
+        criteria,
+        pane,
+    })
+}
+
 pub(crate) fn resolve_pane(pane: Option<u64>) -> Option<u64> {
     pane.or_else(|| hw_core::env::var("PANE_ID").and_then(|v| v.trim().parse::<u64>().ok()))
 }
@@ -264,24 +323,48 @@ pub(crate) fn run(args: &[String]) -> i32 {
                 return crate::missing_pane();
             };
             let req = Request::TaskDone { pane, summary };
-            match crate::request(&req, Duration::from_secs(5)) {
-                Ok(Response::Ok { .. }) => {
-                    println!("Tarea marcada para revisar");
-                    0
-                }
-                Ok(Response::Error { error, .. }) => {
-                    eprintln!("hw: {error}");
-                    1
-                }
-                Ok(_) => {
-                    eprintln!("hw: respuesta inesperada");
-                    1
-                }
-                Err(e) => {
-                    eprintln!("hw: {e}");
-                    1
-                }
-            }
+            send(&req, "Tarea marcada para revisar")
+        }
+        TaskCmd::Propose {
+            what,
+            how,
+            criteria,
+            pane,
+        } => {
+            let Some(pane) = resolve_pane(pane) else {
+                return crate::missing_pane();
+            };
+            let req = Request::TaskPropose {
+                pane,
+                what,
+                how,
+                criteria,
+            };
+            send(
+                &req,
+                "Propuesta entregada: la persona la verá en la ficha de la tarea",
+            )
+        }
+    }
+}
+
+fn send(req: &Request, success: &str) -> i32 {
+    match crate::request(req, Duration::from_secs(5)) {
+        Ok(Response::Ok { .. }) => {
+            println!("{success}");
+            0
+        }
+        Ok(Response::Error { error, .. }) => {
+            eprintln!("hw: {error}");
+            1
+        }
+        Ok(_) => {
+            eprintln!("hw: respuesta inesperada");
+            1
+        }
+        Err(e) => {
+            eprintln!("hw: {e}");
+            1
         }
     }
 }
@@ -305,12 +388,15 @@ mod tests {
             s(&["pr", "-h"]),
             s(&["done", "--help"]),
             s(&["done", "-h"]),
+            s(&["propose", "--help"]),
+            s(&["propose", "-h"]),
         ] {
             assert_eq!(parse(&caso), Ok(TaskCmd::Help));
         }
         assert!(HELP.contains("HEAVYWEIGHT_PANE_ID"));
         assert!(HELP.contains("--body-file"));
         assert!(HELP.contains("para revisar"));
+        assert!(HELP.contains("hw task propose --what"));
     }
 
     #[test]
@@ -535,5 +621,66 @@ mod tests {
             parse(&s(&["pr", "--body", "texto", "--body-file", "archivo.md"])),
             Err("usa --body o --body-file, no ambos".into())
         );
+    }
+
+    #[test]
+    fn propose_con_una_o_todas_las_opciones() {
+        assert_eq!(
+            parse(&s(&["propose", "--what", "Agregar X"])),
+            Ok(TaskCmd::Propose {
+                what: "Agregar X".into(),
+                how: String::new(),
+                criteria: Vec::new(),
+                pane: None,
+            })
+        );
+        assert_eq!(
+            parse(&s(&[
+                "propose",
+                "--criterion",
+                "- uno",
+                "--what=--que=x",
+                "--criterion=dos",
+                "--how",
+                "- en a.rs\n- en b.rs",
+                "--criterion",
+                "--tres",
+                "--pane=4",
+            ])),
+            Ok(TaskCmd::Propose {
+                what: "--que=x".into(),
+                how: "- en a.rs\n- en b.rs".into(),
+                criteria: vec!["- uno".into(), "dos".into(), "--tres".into()],
+                pane: Some(4),
+            })
+        );
+    }
+
+    #[test]
+    fn errores_de_propose() {
+        for (args, error) in [
+            (vec!["propose"], "falta --what"),
+            (vec!["propose", "--how", "x"], "falta --what"),
+            (vec!["propose", "--what", " \n "], "falta --what"),
+            (vec!["propose", "--what"], "falta el valor de --what"),
+            (
+                vec!["propose", "--what", "x", "--criterion"],
+                "falta el valor de --criterion",
+            ),
+            (
+                vec!["propose", "--what", "x", "--summary", "y"],
+                "opción desconocida: --summary",
+            ),
+            (
+                vec!["propose", "--what", "x", "suelto"],
+                "argumento inesperado: suelto",
+            ),
+            (
+                vec!["propose", "--what", "x", "--pane", "abc"],
+                "--pane debe ser un número",
+            ),
+        ] {
+            assert_eq!(parse(&s(&args)), Err(error.into()), "{args:?}");
+        }
     }
 }

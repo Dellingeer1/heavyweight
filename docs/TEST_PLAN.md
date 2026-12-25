@@ -1616,8 +1616,8 @@ PASS (mediana), en la lista y con el modal: `frames == 0`, `cpu_pct <= 0.5`,
 `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`.
 
 ### J2 Crear y borrar tareas pendientes
-La app no permite editar una tarea: se prueban la validación del título, Cancelar,
-una descripción de varias líneas y el borrado. Continúa sobre la instancia de J1
+Prueba la validación del título, Cancelar, una descripción de varias líneas y el
+borrado (la edición se prueba en R2). Continúa sobre la instancia de J1
 (la lista debe estar abierta; si no, `cmd+l`).
 ```sh
 $H cli key n; $H cli key enter; sleep 0.5                   # sin título: no crea y avisa
@@ -3965,6 +3965,333 @@ $H cli key escape escape; sleep 3; $H metrics 15; $H cli key cmd+,; sleep 3; $H 
 ```
 PASS: 0 fps, CPU ≤ 0,5 % y ≤ 2 wake-ups/s en ambos casos.
 
+## Bloque R: Backlog: captura, tipo, orden y refinar (E5)
+
+Prueba la captura rápida (`⌘⇧N`), la edición, el tipo de tarea, el filtro y el
+orden manual de pendientes, la compatibilidad con `tasks.json` anterior, el
+refinador en modo de solo lectura (simulado en R5–R6 y real en R7) y la ficha
+larga en reposo.
+
+**Reglas:** las de Q0. R7 usa Claude real; sin sesión iniciada es **BLOCKED**, no
+**FAIL**. Aceptar la confianza solo en el proyecto de prueba.
+
+### R0 Preparación
+Crea un agente `claude` falso que anota `argv` y `cwd` en `argv.jsonl`, un
+shell que lo pone primero en el `PATH`, una configuración con los perfiles `agy`
+y `refi` (este con `args = "--verbose"`), `[roles] refiner = "refi"` y
+`agent_args = "--dangerously-skip-permissions"`, y dos repositorios `uno` y `dos`
+con `origin` local.
+
+`tasks.json` se guarda con unos 2 s de retraso: esperar 3 s (`sleep 3`) antes de
+llamar a `tareas` tras un cambio en la app.
+```sh
+H=./scripts/hw-test.sh; D=${HEAVYWEIGHT_TEST_DIR:-/tmp/hw-test-$USER}
+T=$D/cfg/heavyweight/tasks.json
+FK=$PWD/test-results/input/r
+pane_of() { $H cli panes --json | python3 -I -c 'import json,sys; t=sys.argv[1]; print([p["pane"] for p in json.load(sys.stdin)["panes"] if (p.get("task") or "")==t][0])' "$1"; }
+pane_ws() { $H cli panes --json | python3 -I -c 'import json,sys; t=sys.argv[1]; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]==t and not p.get("task")][0])' "$1"; }
+tareas() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]));
+def w(o):
+    if isinstance(o,dict):
+        if "title" in o and "status" in o: yield o
+        else:
+            for v in o.values(): yield from w(v)
+    elif isinstance(o,list):
+        for v in o: yield from w(v)
+for t in w(d): print(json.dumps({k:t.get(k) for k in ("id","title","kind","order","status","branch","profile","original","proposal","refine_tab")},ensure_ascii=False))' "$T"; }
+argv() { cut -c1-3000 "$FK/argv.jsonl"; }
+
+$H stop; mkdir -p "$FK"; rm -f "$FK/argv.jsonl"
+cat > "$FK/claude" <<FIN
+#!/bin/sh
+/usr/bin/python3 -I -c 'import json,os,sys; open(sys.argv[1],"a").write(json.dumps({"argv":sys.argv[2:],"cwd":os.getcwd()})+"\n")' "$FK/argv.jsonl" claude "\$@"
+while read -r linea; do :; done
+FIN
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK" > "$FK/zsh"
+chmod +x "$FK/claude" "$FK/zsh"
+cat > "$FK/config.toml" <<FIN
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+confirm_close_working = false
+check_updates = false
+resume_agents = true
+shell = "$FK/zsh"
+
+[tasks]
+agent = "claude"
+agent_args = "--dangerously-skip-permissions"
+worktrees_dir = "$D/wt"
+
+[profiles.agy]
+agent = "antigravity"
+
+[profiles.refi]
+agent = "claude"
+model = "sonnet"
+effort = "low"
+args = "--verbose"
+
+[roles]
+refiner = "refi"
+FIN
+$H start --config "$FK/config.toml"; sleep 1.5; $H raise
+mkdir -p $D/fx
+for r in uno dos; do
+  git init -q -b main $D/fx/$r; printf 'hola\n' > $D/fx/$r/a.txt
+  git -C $D/fx/$r config user.name qa; git -C $D/fx/$r config user.email qa@example.invalid
+  git -C $D/fx/$r add .; git -C $D/fx/$r commit -q -m "chore: inicio"
+  git init -q --bare $D/fx/$r.git; git -C $D/fx/$r remote add origin $D/fx/$r.git; git -C $D/fx/$r push -q -u origin main
+  $H cli open $D/fx/$r; sleep 1
+done
+$H cli panes
+```
+PASS: la instancia arranca y `uno` y `dos` quedan abiertos.
+
+### R1 Captura
+```sh
+P2=$(pane_ws dos); $H cli focus --pane $P2; sleep 0.4
+$H cli key cmd+shift+n; sleep 0.4; $H snapshot r1-modal
+$H cli type "Captura uno"; $H cli key enter; sleep 0.5; $H snapshot r1-toast
+$H cli panes --json | python3 -I -c 'import json,sys; print([(p["pane"],p["workspace"]) for p in json.load(sys.stdin)["panes"] if p["focused"]])'
+$H cli key cmd+shift+n; sleep 0.3; $H cli key shift+tab shift+tab; $H cli key right; sleep 0.3; $H snapshot r1-proyecto
+$H cli key tab tab; $H cli type "Captura en otro proyecto"; $H cli key enter; sleep 3
+tareas
+```
+PASS: el modal abre con el proyecto actual (`dos`); tras `↩` el foco sigue en el
+mismo pane y sale `Tarea creada en dos: Captura uno`; con `←`/`→` en el
+proyecto, la tarea se crea en el elegido.
+
+### R2 Editar, tipo, filtro y orden
+```sh
+P1=$(pane_ws uno); $H cli focus --pane $P1; sleep 0.3; $H cli key cmd+l; sleep 0.4
+for t in "Alfa" "Beta" "Gama"; do $H cli key n; sleep 0.2; $H cli type "$t"; $H cli key enter; sleep 0.3; done
+$H cli key e; sleep 0.3; $H cli type " editada"; $H cli key shift+tab; $H cli key right right; sleep 0.2; $H snapshot r2-editar
+$H cli key cmd+enter; sleep 0.4
+$H cli key alt+up alt+up; sleep 0.4; $H snapshot r2-orden
+sleep 3; tareas
+$H cli key t t t; sleep 0.3; $H snapshot r2-filtro-fix; $H cli key t; sleep 0.3
+$H stop; $H start --keep-session --config "$FK/config.toml"; sleep 1.5; $H raise; tareas; $H snapshot r2-reinicio
+```
+PASS: el título y el tipo cambian, `⌥↑` la sube, `t` filtra por tipo y todo
+sigue igual después de reiniciar.
+
+### R3 Ramas y `--type`
+```sh
+PP=$(pane_ws uno)
+$H cli task new --pane $PP --title "Menu nuevo" --type feature --launch; sleep 3
+$H cli task new --pane $PP --title "Menu nuevo" --type feature --launch; sleep 3
+$H cli task new --pane $PP --title "Foco roto" --type FIX --launch; sleep 3
+$H cli task new --pane $PP --title "Una idea" --launch; sleep 3
+$H cli task new --pane $PP --title "Mala" --type otra; echo "código $?"
+git -C $D/fx/uno branch --list; git -C $D/fx/uno worktree list
+$H cli task list --pane $PP
+argv | python3 -I -c 'import json,sys
+for l in sys.stdin:
+    a=json.loads(l); s=" ".join(a["argv"]); i=s.find("Esta tarea es de tipo"); print(a["cwd"].split("/")[-1], "|", s[i:i+110] if i>=0 else "sin tipo")'
+```
+PASS: ramas `feat/menu-nuevo`, `feat/menu-nuevo-2`, `fix/foco-roto` y
+`hw/una-idea`; las de `feature` y `fix` reciben en sus instrucciones el tipo de
+commit; `--type otra` sale con código 2 y no crea nada.
+
+### R4 `tasks.json` anterior
+```sh
+$H stop; cp $T $T.nuevo
+python3 -I - "$T" <<'FIN'
+import json,sys
+d=json.load(open(sys.argv[1]))
+quitar=("kind","order","proposal","original","refine_tab")
+def w(o):
+    if isinstance(o,dict):
+        if "title" in o and "status" in o:
+            for k in quitar: o.pop(k,None)
+        for v in o.values(): w(v)
+    elif isinstance(o,list):
+        for v in o: w(v)
+w(d); json.dump(d,open(sys.argv[1],"w"),ensure_ascii=False,indent=1)
+FIN
+antes=$(python3 -I -c 'import json,sys; print(open(sys.argv[1]).read().count("\"title\""))' $T)
+$H start --keep-session --config "$FK/config.toml"; sleep 1.5; $H raise
+echo "títulos antes: $antes"; tareas; ls $D/cfg/heavyweight; $H cli key cmd+l; sleep 0.4; $H snapshot r4-anterior
+```
+PASS: abre con las mismas tareas y ninguna muestra tipo.
+
+### R5 Refinador: comando y entrega
+```sh
+PP=$(pane_ws dos); rm -f "$FK/argv.jsonl"
+$H cli task new --pane $PP --title "Refinable" --description "texto original" >/dev/null; sleep 0.5
+$H cli focus --pane $PP; sleep 0.3; $H cli key cmd+l; sleep 0.4
+for i in 1 2 3 4 5 6 7 8; do $H cli key down; done; sleep 0.2    # bajar hasta «Refinable» (comprobar con snapshot si hace falta)
+$H cli key r; sleep 2.5; $H snapshot r5-tab
+argv | python3 -I -c 'import json,sys
+for l in sys.stdin:
+    a=json.loads(l); print("cwd",a["cwd"]); [print("  ",repr(x)[:260]) for x in a["argv"]]'
+R=$(pane_of "Refinable"); echo "pane del refinador: $R"
+$H cli task propose --pane $PP --what x; echo "código $?"
+$H cli task propose --pane $R; echo "código $?"
+$H cli task propose --pane $R --what ""; echo "código $?"
+$H cli task propose --pane $R --what "Saludar en a.txt" --how "Cambiar a.txt" --criterion "a.txt dice hola" --criterion "- con guion"; echo "código $?"
+sleep 0.4; $H snapshot r5-toast; sleep 3; tareas | grep Refinable
+$H cli key cmd+i; sleep 0.4; $H snapshot r5-ficha
+$H cli key l; sleep 0.5; $H snapshot r5-bloqueo
+$H cli key enter; sleep 3; $H snapshot r5-aceptada; tareas | grep Refinable
+```
+PASS: `cwd` es la raíz del proyecto; `argv` tiene `--permission-mode plan`,
+`--strict-mcp-config`, `--disallowedTools`, `--settings` con
+`failIfUnavailable: true`, `autoAllowBashIfSandboxed: false` y `denyWrite` con
+el proyecto, y el modelo de `refi`; no tiene `--verbose` ni
+`--dangerously-skip-permissions`; `propose` desde otro pane sale con 1 y sin
+`--what` con 2; la descripción no cambia hasta aceptar; `l` avisa
+`Revisa la propuesta antes de lanzar`; `↩` la acepta y `original` guarda el
+texto anterior.
+
+### R6 Ajustar, descartar, retomar y lanzar
+```sh
+PP=$(pane_ws dos); rm -f "$FK/argv.jsonl"; R=$(pane_of "Refinable")
+$H cli task propose --pane $R --what "Segunda propuesta" --criterion "uno"; sleep 0.4
+$H cli key e; sleep 0.4; $H snapshot r6-ajustar
+$H cli type "Texto ajustado"; $H cli key cmd+enter; sleep 3; tareas | grep Refinable
+$H cli task propose --pane $R --what "Tercera propuesta"; sleep 0.4
+$H cli key d; sleep 0.3; $H snapshot r6-descartar-aviso; $H cli key d; sleep 3; tareas | grep Refinable
+S=550e8400-e29b-41d4-a716-446655440006
+printf '{"session_id":"%s","cwd":"%s"}' $S "$D/fx/dos" | HEAVYWEIGHT_PANE_ID=$R HEAVYWEIGHT_SOCKET=$D/gt.sock target/release/heavyweight hook prompt --agent claude
+sleep 3; grep -c $S $T
+$H stop; rm -f "$FK/argv.jsonl"; $H start --keep-session --config "$FK/config.toml"; sleep 1; $H raise
+$H cli focus --pane $(pane_of "Refinable"); sleep 2; argv        # al verla, retoma en solo lectura
+$H cli key cmd+w; sleep 0.5; $H snapshot r6-ficha                # sin tabs: se ve la ficha
+rm -f "$FK/argv.jsonl"; $H cli key "cmd+j f"; sleep 0.4; $H snapshot r6-hints
+```
+Pulsa con `$H cli key` la etiqueta de la conversación `Claude · refi · refinador`
+que se ve en `r6-hints`, comprueba con `argv | tail -1` que lleva las mismas
+protecciones y sigue con el lanzamiento y el borrado:
+```sh
+$H cli key cmd+i; sleep 0.4; $H cli key l; sleep 3; argv | tail -1   # lanza con el refinador abierto
+$H cli key cmd+l; sleep 0.3; $H cli key n; $H cli type "Para borrar"; $H cli key enter; sleep 0.4
+$H cli key r; sleep 1.5; $H cli panes --json | grep "Para borrar"
+$H cli key cmd+l; sleep 0.3; $H cli key d; sleep 0.2; $H cli key d; sleep 1
+$H cli panes --json | grep "Para borrar" || echo "tab cerrada"
+```
+PASS: `e` abre «Ajustar la propuesta» con el cursor al inicio de la descripción;
+`d` `d` descarta; al reiniciar y mirar esa tab, `claude --resume` lleva las
+mismas protecciones; la ficha muestra la conversación como
+`Claude · refi · refinador` y retomarla también las lleva; al lanzar, el agente
+empieza una conversación nueva en su worktree con la descripción aceptada;
+borrar una pendiente cierra la tab de su refinador.
+
+### R7 Refinador real
+Usa `claude` real (sin el script de `$FK/claude`), `refi` con un modelo
+económico, `hw` en el `PATH` apuntando a `target/release/heavyweight` y un shell
+de prueba que define `alias claude="claude --dangerously-skip-permissions"`.
+```sh
+$H stop; mkdir -p "$FK/bin-real" "$FK/zdot-real"
+ln -sf "$PWD/target/release/heavyweight" "$FK/bin-real/hw"
+cat > "$FK/zdot-real/.zshrc" <<FIN
+[ -f "\$HOME/.zshrc" ] && . "\$HOME/.zshrc"
+export PATH="$FK/bin-real:\$PATH"
+alias claude="claude --dangerously-skip-permissions"
+FIN
+cat > "$FK/zsh-real" <<FIN
+#!/bin/sh
+ZDOTDIR="$FK/zdot-real" exec /bin/zsh "\$@"
+FIN
+chmod +x "$FK/zsh-real"
+cat > "$FK/real.toml" <<FIN
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+confirm_close_working = false
+check_updates = false
+resume_agents = true
+shell = "$FK/zsh-real"
+
+[tasks]
+agent = "claude"
+agent_args = "--model haiku"
+worktrees_dir = "$D/wt"
+
+[profiles.refi]
+agent = "claude"
+model = "haiku"
+
+[roles]
+refiner = "refi"
+FIN
+$H start --config "$FK/real.toml"; sleep 1.5; $H raise
+mkdir -p $D/fx; P=$D/fx/saludo; git init -q -b main $P
+printf 'def saludar(nombre):\n    return "Hola " + nombre\n' > $P/saludo.py
+printf '# Saludo\nUn módulo que saluda.\n' > $P/README.md
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+$H cli open $P; sleep 1.5; $H cli panes
+$H cli task new --pane $(pane_ws saludo) --title "Mejorar saludo" --description "saludar(nombre) acepta un segundo parámetro opcional con el saludo; por defecto, Hola. Sin más cambios."
+$H cli focus --pane $(pane_ws saludo); sleep 0.5
+$H cli key cmd+l; sleep 0.4; $H cli key r; sleep 9
+```
+Si aparece la pantalla de confianza en `$P`, acéptala bajando de «No, exit»
+(comprobar con `snapshot` si hace falta):
+```sh
+R=$(pane_of "Mejorar saludo"); $H cli send --pane $R $'\e[B'; sleep 0.5; $H cli send --pane $R $'\r'
+```
+Si el refinador hace una pregunta, se responde en su tab. Comprueba el proceso
+real y, cuando entregue la propuesta, el estado de Git y el reinicio:
+```sh
+ps -axo command | grep -E "^claude (--resume [0-9a-f-]+ )?--permission-mode plan" | cut -c1-200
+git -C $P status -uall
+ls -la $P/.claude
+$H stop; $H start --keep-session --config "$FK/real.toml"; sleep 3; $H raise
+$H cli focus --pane $(pane_of "Mejorar saludo"); sleep 5
+ps -axo command | grep -E "^claude (--resume [0-9a-f-]+ )?--permission-mode plan" | cut -c1-200
+```
+PASS: el proceso real no lleva `--dangerously-skip-permissions`; entrega la
+propuesta sin pedir permisos; `git status` queda limpio y lo único nuevo es la
+carpeta vacía `.claude/.cc-writes`; al reiniciar retoma la misma conversación en
+modo plan.
+
+### R8 Ficha larga y reposo
+Parte de R0 (con el `claude` falso y el repo `dos`), crea una propuesta de 60
+líneas, mide el scroll y el reposo, y comprueba el aviso cuando ningún perfil
+puede refinar.
+```sh
+P2=$(pane_ws dos); $H cli focus --pane $P2; sleep 0.3
+$H cli key cmd+shift+n; sleep 0.3; $H cli type "Larga"; $H cli key enter; sleep 0.4
+$H cli key cmd+l; sleep 0.4
+for i in 1 2 3 4 5 6 7 8; do $H cli key down; done; sleep 0.2
+$H cli key r; sleep 1.2
+R=$(pane_of Larga)
+L=$(python3 -I -c 'print("\n".join(f"Línea {i} de la explicación, con texto suficiente para ocupar buena parte del ancho de la ficha y envolver en dos." for i in range(1,61)))')
+$H cli task propose --pane $R --what "Algo largo" --how "$L" --criterion "último"; sleep 0.3
+$H cli key cmd+i; sleep 0.3; $H snapshot r8-ficha
+$H cli key down down pagedown; sleep 0.2; $H snapshot r8-scroll
+$H cli key up pageup; sleep 0.2
+$H cli key d; sleep 0.3; $H snapshot r8-aviso
+sleep 3; $H metrics 15
+```
+Sin ningún perfil que pueda refinar:
+```sh
+$H stop
+cat > "$FK/sin-refi.toml" <<FIN
+notify_sound = false
+notify_bounce = false
+confirm_quit = false
+check_updates = false
+
+[tasks]
+agent = "antigravity"
+worktrees_dir = "$D/wt"
+FIN
+$H start --config "$FK/sin-refi.toml"; sleep 1.5; $H raise
+mkdir -p $D/fx/dos; git init -q -b main $D/fx/dos
+$H cli open $D/fx/dos; sleep 1
+$H cli key cmd+l; sleep 0.4; $H cli key n; $H cli type "Sin refinador"; $H cli key enter; sleep 0.4
+$H cli key r; sleep 0.4; $H snapshot r8-sin-refinador
+$H cli panes --json | grep "Sin refinador" || echo "sin tab"
+```
+PASS: `↑`/`↓` y `RePág`/`AvPág` la desplazan, los botones quedan a la vista por
+encima del aviso y, con la ficha abierta, `frames == 0`, `cpu_pct <= 0.5` y
+`idle_wakeups_per_s <= 2`. Sin ningún perfil que pueda refinar, `r` avisa
+`Ningún perfil usa un agente que pueda refinar (sirven: Claude)` y no abre
+ninguna tab.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -4037,6 +4364,7 @@ ejecutar; explicar por qué) y **OBS**.
 | O | Agentes reales y ficha de la tarea (E2): pantalla de confianza, sin worktree, `⌘←`/`⌘→`, reanudar, modal, preautorización, ficha, ruta en barra y repo grande | ~25 min |
 | P | Modal de configuración (E3): preservación de `config.toml`, números y zoom, texto, listas, límite de agentes, colores, atajos, errores, reposo y letra grande | ~15 min |
 | Q | Perfiles, agentes y conversaciones (E4): `--profile`, modal, `⌘,`, comando de cada agente, retomar desde la ficha, permisos, estados de pantalla, agentes reales y reposo | ~25 min |
+| R | Backlog: captura, tipo, orden y refinar (E5): captura rápida, edición, tipo, filtro, orden, `tasks.json` anterior, refinador simulado y real, ficha larga y reposo | ~15 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".

@@ -285,6 +285,11 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     | (Hit::TaskPrincipal, 7)
                     | (
                         Hit::TaskLaunch { .. }
+                            | Hit::TaskEdit(_)
+                            | Hit::TaskRefine(_)
+                            | Hit::TaskProposalAccept(_)
+                            | Hit::TaskProposalDiscard(_)
+                            | Hit::TaskRestoreOriginal(_)
                             | Hit::TaskRelaunch(_)
                             | Hit::TaskOpenAgent(_)
                             | Hit::TaskConversation { .. }
@@ -296,7 +301,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                     )
                     | (Hit::BackToList, 9)
                     | (Hit::TaskFinish(_), 10)
-                    | (Hit::TaskListMode, 11)
+                    | (Hit::TaskListMode | Hit::TaskKindFilter, 11)
                     | (Hit::ReviewFile(_), 12)
                     | (Hit::ReviewSend | Hit::ReviewClose, 13)
             );
@@ -529,11 +534,7 @@ impl App {
                 }
             }
             Hit::TaskCard(_) => {
-                if let Some(ws) = self.session.active_workspace_mut()
-                    && ws.open_task_card()
-                {
-                    self.after_layout_change();
-                }
+                self.open_task_card();
             }
             Hit::Tab(i) => {
                 if let Some(ws) = self.session.active_workspace_mut()
@@ -547,6 +548,15 @@ impl App {
             Hit::TaskPrincipal => self.open_principal(),
             Hit::TaskLaunch { id, prompt } => {
                 self.launch_task(id, prompt);
+            }
+            Hit::TaskEdit(id) => self.open_edit_modal(id),
+            Hit::TaskRefine(id) => self.refine_task(id),
+            Hit::TaskProposalAccept(id) => self.accept_proposal(id),
+            Hit::TaskProposalDiscard(id) => {
+                self.request_discard_proposal(id, REPEAT_CLICK);
+            }
+            Hit::TaskRestoreOriginal(id) => {
+                self.request_restore_original(id, REPEAT_CLICK);
             }
             Hit::TaskRelaunch(id) => {
                 self.relaunch_task(id);
@@ -563,6 +573,7 @@ impl App {
             Hit::TaskMerge(id) => self.request_merge(id, REPEAT_CLICK),
             Hit::TaskReview(id) => self.open_review(id),
             Hit::TaskListMode => self.toggle_finished_tasks(),
+            Hit::TaskKindFilter => self.cycle_task_kind_filter(),
             Hit::BackToList => self.toggle_task_list(),
             Hit::ReviewFile(i) => self.review_select(i),
             Hit::ReviewSend => {
@@ -753,6 +764,8 @@ mod tests {
                 id: TaskId(2),
                 prompt: true,
             }),
+            hb(Hit::TaskEdit(TaskId(2))),
+            hb(Hit::TaskEdit(TaskId(2))),
             hb(Hit::TaskRelaunch(TaskId(2))),
             hb(Hit::TaskRelaunch(TaskId(2))),
             hb(Hit::TaskOpenAgent(TaskId(2))),
@@ -793,6 +806,7 @@ mod tests {
                     id: TaskId(2),
                     prompt: false,
                 },
+                Hit::TaskEdit(TaskId(2)),
                 Hit::TaskRelaunch(TaskId(2)),
                 Hit::TaskOpenAgent(TaskId(2)),
                 Hit::TaskConversation {
@@ -809,6 +823,41 @@ mod tests {
 
         let single_pane = vec![hb(Hit::Pane(PaneId(1))), hb(Hit::TaskNew)];
         assert_eq!(collect_hint_targets(&single_pane), vec![Hit::TaskNew]);
+
+        let list_header = vec![
+            hb(Hit::TaskNew),
+            hb(Hit::TaskListMode),
+            hb(Hit::TaskKindFilter),
+        ];
+        assert_eq!(
+            collect_hint_targets(&list_header),
+            vec![Hit::TaskNew, Hit::TaskListMode, Hit::TaskKindFilter]
+        );
+    }
+
+    #[test]
+    fn los_botones_del_refinador_tienen_hint_en_el_orden_de_la_ficha() {
+        use hw_core::{Rect, TaskId};
+
+        let id = TaskId(2);
+        let buttons = [
+            Hit::TaskProposalAccept(id),
+            Hit::TaskEdit(id),
+            Hit::TaskProposalDiscard(id),
+            Hit::TaskRefine(id),
+            Hit::TaskRestoreOriginal(id),
+            Hit::TaskFinish(id),
+        ];
+        let hits: Vec<HitBox> = buttons
+            .iter()
+            .map(|hit| HitBox {
+                rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+                hit: hit.clone(),
+                tooltip: None,
+            })
+            .collect();
+        assert!(buttons.iter().all(Hit::is_button));
+        assert_eq!(collect_hint_targets(&hits), buttons);
     }
 
     #[test]

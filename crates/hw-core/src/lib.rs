@@ -16,6 +16,7 @@ pub mod paths;
 pub mod persist;
 pub mod pr;
 pub mod profile;
+pub mod refine;
 pub mod resume;
 pub mod task;
 pub mod theme;
@@ -23,8 +24,8 @@ pub mod update;
 
 pub use agent::{AgentState, AgentStatus};
 pub use launch::{
-    LaunchArgs, LaunchSpec, LaunchSpecs, PermissionsSpec, agent_warning, integration_source,
-    merge_permissions,
+    LaunchArgs, LaunchSpec, LaunchSpecs, PermissionsSpec, RefineArgs, RefineSpec, agent_warning,
+    integration_source, merge_permissions,
 };
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
 pub use model::{
@@ -35,6 +36,6 @@ pub use note::{NoteSide, ReviewNote, notes_message};
 pub use pr::{PrChecks, PrNeed, PrPhase, PrStatus};
 pub use profile::{DEFAULT_PROFILE, Profile, RolesConfig};
 pub use task::{
-    Conversation, PrInfo, ProjectTasks, Task, TaskId, TaskOutcome, TaskStatus, TasksStore,
-    WorkspaceView, list_rank, sort_finished, sort_for_list,
+    Conversation, MAX_DESCRIPTION_CHARS, PrInfo, ProjectTasks, Proposal, Task, TaskId, TaskKind,
+    TaskOutcome, TaskStatus, TasksStore, WorkspaceView, list_rank, sort_finished, sort_for_list,
 };

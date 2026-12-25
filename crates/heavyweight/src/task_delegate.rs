@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use hw_core::TaskKind;
 use hw_core::ipc::{Request, Response, TaskEntry};
 
 use crate::task_cli::{HELP, next_value, parse_pane, read_body_file, resolve_pane};
@@ -17,6 +18,7 @@ pub(crate) enum DelegateCmd {
         worktree: Option<bool>,
         link: Option<String>,
         profile: Option<String>,
+        kind: Option<TaskKind>,
         pane: Option<u64>,
         json: bool,
     },
@@ -69,8 +71,15 @@ fn walk_args(
 }
 
 fn parse_new(args: &[String]) -> Result<DelegateCmd, String> {
-    let (mut title, mut description, mut description_file, mut link, mut profile, mut pane) =
-        (None, None, None, None, None, None);
+    let (
+        mut title,
+        mut description,
+        mut description_file,
+        mut link,
+        mut profile,
+        mut kind,
+        mut pane,
+    ) = (None, None, None, None, None, None, None);
     let (mut launch, mut wt, mut no_wt, mut json) = (false, false, false, false);
     walk_args(
         args,
@@ -87,6 +96,10 @@ fn parse_new(args: &[String]) -> Result<DelegateCmd, String> {
                         return Err("--profile necesita un nombre".to_string());
                     }
                     profile = Some(val.to_string());
+                }
+                "--type" => {
+                    let val = next_value(args, i, opt, inline)?;
+                    kind = Some(TaskKind::parse(val).ok_or("--type debe ser idea, feature o fix")?);
                 }
                 "--pane" => pane = Some(parse_pane(next_value(args, i, opt, inline)?)?),
                 "--launch" if inline.is_none() => launch = true,
@@ -119,6 +132,7 @@ fn parse_new(args: &[String]) -> Result<DelegateCmd, String> {
         worktree,
         link,
         profile,
+        kind,
         pane,
         json,
     })
@@ -200,9 +214,10 @@ fn list_text(tasks: &[TaskEntry]) -> String {
         .iter()
         .map(|t| {
             let pr = t.pr.map(|n| format!("#{n}")).unwrap_or_default();
+            let kind = t.kind.map(TaskKind::id).unwrap_or_default();
             format!(
-                "{:>4}  {:<16} {:<6} {} · {}",
-                t.id, t.state, pr, t.project, t.title
+                "{:>4}  {:<16} {:<8} {:<6} {} · {}",
+                t.id, t.state, kind, pr, t.project, t.title
             )
         })
         .collect::<Vec<_>>()
@@ -218,6 +233,7 @@ fn entry_text(task: &TaskEntry, with_description: bool) -> String {
     };
     add("Título", Some(&task.title));
     add("Proyecto", Some(&task.project));
+    add("Tipo", task.kind.map(TaskKind::id));
     add("Perfil", task.profile.as_deref());
     add("Rama", task.branch.as_deref());
     add("Carpeta", task.worktree.as_deref());
@@ -277,6 +293,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
             worktree,
             link,
             profile,
+            kind,
             pane,
             json,
         } => {
@@ -298,6 +315,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
                 worktree,
                 link,
                 profile,
+                kind,
             };
             emit_response(crate::request(&req, DEFAULT_TIMEOUT), json, |t| {
                 new_text(t, launch)
@@ -361,6 +379,7 @@ mod tests {
                 worktree: w,
                 link: k.map(str::to_string),
                 profile: pr.map(str::to_string),
+                kind: None,
                 pane: p,
                 json: j,
             }
@@ -429,6 +448,22 @@ mod tests {
     }
 
     #[test]
+    fn tipo_de_la_tarea() {
+        for (cmd, esperado) in [
+            ("new --title T", None),
+            ("new --title T --type idea", Some(TaskKind::Idea)),
+            ("new --title T --type feature", Some(TaskKind::Feature)),
+            ("new --title T --type=fix", Some(TaskKind::Fix)),
+            ("new --title T --type FEATURE", Some(TaskKind::Feature)),
+        ] {
+            let Ok(New { kind, .. }) = parse(&s(cmd)) else {
+                panic!("{cmd}");
+            };
+            assert_eq!(kind, esperado, "{cmd}");
+        }
+    }
+
+    #[test]
     fn errores_de_parse() {
         let casos = [
             ("new", "falta --title"),
@@ -456,6 +491,16 @@ mod tests {
             ("new --title T --profile", "falta el valor de --profile"),
             ("new --title T --profile=", "--profile necesita un nombre"),
             ("list --profile rapido", "opción desconocida: --profile"),
+            (
+                "new --title T --type chore",
+                "--type debe ser idea, feature o fix",
+            ),
+            (
+                "new --title T --type=",
+                "--type debe ser idea, feature o fix",
+            ),
+            ("new --title T --type", "falta el valor de --type"),
+            ("list --type fix", "opción desconocida: --type"),
         ];
         for (cmd, error) in casos {
             assert_eq!(parse(&s(cmd)), Err(error.to_string()), "{cmd}");
@@ -477,7 +522,7 @@ mod tests {
             r#"{"id":12,"project":"heavyweight","title":"Delegar tareas","state":"para revisar","description":"Detalle completo","branch":"feat/delegate","worktree":"/tmp/wt/12","pr":45,"pr_url":"https://example.invalid/pr/45","summary":"Pruebas en verde","link":"https://example.invalid/issues/12","by_agent":true}"#,
         );
         let con_perfil = parse_entry(
-            r#"{"id":12,"project":"heavyweight","title":"Delegar tareas","state":"para revisar","branch":"feat/delegate","profile":"rapido"}"#,
+            r#"{"id":12,"project":"heavyweight","title":"Delegar tareas","state":"para revisar","branch":"feat/delegate","profile":"rapido","kind":"feature"}"#,
         );
         let simple = parse_entry(r#"{"id":3,"project":"hw","title":"Otra","state":"en curso"}"#);
         let casos = [
@@ -492,7 +537,11 @@ mod tests {
             (list_text(&[]), "Sin tareas abiertas"),
             (
                 list_text(&[completa.clone(), simple.clone()]),
-                "  12  para revisar     #45    heavyweight · Delegar tareas\n   3  en curso                hw · Otra",
+                "  12  para revisar              #45    heavyweight · Delegar tareas\n   3  en curso                         hw · Otra",
+            ),
+            (
+                list_text(std::slice::from_ref(&con_perfil)),
+                "  12  para revisar     feature         heavyweight · Delegar tareas",
             ),
             (
                 entry_text(&completa, true),
@@ -500,7 +549,7 @@ mod tests {
             ),
             (
                 entry_text(&con_perfil, true),
-                "Tarea 12 · para revisar\nTítulo: Delegar tareas\nProyecto: heavyweight\nPerfil: rapido\nRama: feat/delegate",
+                "Tarea 12 · para revisar\nTítulo: Delegar tareas\nProyecto: heavyweight\nTipo: feature\nPerfil: rapido\nRama: feat/delegate",
             ),
             (
                 entry_text(&simple, true),

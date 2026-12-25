@@ -33,3 +33,19 @@ effort = ["--effort", "{effort}"]
 efforts = ["low", "medium", "high", "xhigh", "max"]
 prompt = ["{prompt}"]
 resume = ["--resume", "{session}"]
+
+[launch.refine]
+args = [
+  "--permission-mode",
+  "plan",
+  "--strict-mcp-config",
+  "--disallowedTools",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "ExitPlanMode",
+  "--settings",
+  "{settings}",
+]
+settings = '{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":false,"allowUnsandboxedCommands":false,"network":{"allowUnixSockets":{sockets}},"filesystem":{"denyWrite":{protected}}}}'
+allow = ["--allowedTools", "Bash(hw task propose:*)"]

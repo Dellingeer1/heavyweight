@@ -216,6 +216,17 @@ impl Config {
         DEFAULT_PROFILE.to_string()
     }
 
+    pub fn refiner_profile_name(&self, can_refine: impl Fn(&str) -> bool) -> Option<String> {
+        [
+            self.roles.refiner.clone(),
+            self.task_profile_name(None),
+            DEFAULT_PROFILE.to_string(),
+        ]
+        .into_iter()
+        .chain(self.profile_names())
+        .find(|name| self.profile(name).is_some_and(|p| can_refine(&p.agent)))
+    }
+
     /// Archivo de ejemplo que se escribe la primera vez.
     pub const TEMPLATE: &'static str = r##"# Configuración de Heavyweight. Los cambios se aplican al guardar.
 
@@ -277,9 +288,12 @@ allow_task_commands = true                 # los agentes de las tareas usan hw t
 # effort = "low"
 # args = ""
 
-# Perfil que usa el agente de las tareas (vacío = predeterminado).
+# Perfil que usa el agente de las tareas (`task`; vacío = predeterminado) y perfil que refina
+# las tareas pendientes (`refiner`). Para refinar solo sirven los agentes con modo de solo lectura
+# (por ahora, Claude Code); vacío usa el perfil de las tareas si puede.
 # [roles]
 # task = "rapido"
+# refiner = "rapido"
 "##;
 }
 
@@ -732,8 +746,11 @@ pub fn remove_profile_in(text: &str, name: &str) -> Result<String, String> {
 
     let mut parsed =
         Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
-    if parsed.roles.task == name {
-        nuevo = remove_key_in(&nuevo, Some("roles"), "task")?;
+    let roles = roles_with_profile(&parsed.roles, name);
+    if !roles.is_empty() {
+        for role in roles {
+            nuevo = remove_key_in(&nuevo, Some("roles"), role)?;
+        }
         parsed =
             Config::parse(&nuevo).map_err(|e| format!("configuración resultante inválida: {e}"))?;
     }
@@ -743,6 +760,13 @@ pub fn remove_profile_in(text: &str, name: &str) -> Result<String, String> {
         ));
     }
     Ok(nuevo)
+}
+
+fn roles_with_profile(roles: &RolesConfig, name: &str) -> Vec<&'static str> {
+    [("task", &roles.task), ("refiner", &roles.refiner)]
+        .into_iter()
+        .filter_map(|(role, profile)| (profile == name).then_some(role))
+        .collect()
 }
 
 pub fn rename_profile_in(text: &str, old: &str, new: &str) -> Result<String, String> {
@@ -779,11 +803,11 @@ pub fn rename_profile_in(text: &str, old: &str, new: &str) -> Result<String, Str
     nuevo.push_str(&new_section);
     nuevo.push_str(&text[header_start + close..]);
 
-    if parsed_before.roles.task == old {
+    for role in roles_with_profile(&parsed_before.roles, old) {
         nuevo = set_value_in(
             &nuevo,
             Some("roles"),
-            "task",
+            role,
             &ConfigValue::Text(new.to_string()),
         )?;
     }
@@ -1601,6 +1625,98 @@ agent = "claude"
             assert!(
                 rename_profile_in(src, "rapido", malo).is_err(),
                 "rename: {malo:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refiner_profile_name_elige_el_primero_que_puede_refinar() {
+        let config = |roles: &str, default_agent: &str| {
+            Config::parse(&format!(
+                r#"
+[profiles.predeterminado]
+agent = "{default_agent}"
+[profiles.zeta]
+agent = "claude"
+[profiles.alfa]
+agent = "claude"
+[profiles.codex]
+agent = "codex"
+[roles]
+{roles}
+"#
+            ))
+            .unwrap()
+        };
+        let claude = |agent: &str| agent == "claude";
+        let name = |roles: &str, default_agent: &str| {
+            config(roles, default_agent).refiner_profile_name(claude)
+        };
+
+        let both = "task = \"alfa\"\nrefiner = \"zeta\"";
+        assert_eq!(name(both, "claude").as_deref(), Some("zeta"));
+        for refiner in ["", "fantasma", "codex"] {
+            let roles = format!("task = \"zeta\"\nrefiner = \"{refiner}\"");
+            assert_eq!(name(&roles, "claude").as_deref(), Some("zeta"));
+        }
+        let task_no_puede = "task = \"codex\"";
+        assert_eq!(
+            name(task_no_puede, "claude").as_deref(),
+            Some(DEFAULT_PROFILE)
+        );
+        assert_eq!(name(task_no_puede, "codex").as_deref(), Some("alfa"));
+        assert_eq!(config(both, "claude").refiner_profile_name(|_| false), None);
+    }
+
+    #[test]
+    fn una_config_sin_refiner_queda_en_automatico() {
+        let c = Config::parse("[roles]\ntask = \"rapido\"\n").unwrap();
+        assert_eq!(c.roles.refiner, "");
+        assert_eq!(
+            Config::default().refiner_profile_name(|agent| agent == "claude"),
+            Some(DEFAULT_PROFILE.to_string())
+        );
+    }
+
+    #[test]
+    fn el_template_documenta_los_dos_roles() {
+        let text = Config::TEMPLATE
+            .replace("# [roles]", "[roles]")
+            .replace("# task = \"rapido\"", "task = \"rapido\"")
+            .replace("# refiner = \"rapido\"", "refiner = \"rapido\"");
+        let c = Config::parse(&text).unwrap();
+        assert_eq!(c.roles.task, "rapido");
+        assert_eq!(c.roles.refiner, "rapido");
+    }
+
+    #[test]
+    fn borrar_y_renombrar_un_perfil_actualiza_los_roles_que_lo_usan() {
+        let profiles =
+            "[profiles.rapido]\nagent = \"claude\"\n\n[profiles.lento]\nagent = \"claude\"\n\n";
+        for (task, refiner) in [
+            ("lento", "rapido"),
+            ("rapido", "rapido"),
+            ("rapido", "lento"),
+        ] {
+            let src = format!("{profiles}[roles]\ntask = \"{task}\"\nrefiner = \"{refiner}\"\n");
+            let expected = |replacement: &str| {
+                [task, refiner].map(|name| {
+                    if name == "rapido" {
+                        replacement.to_string()
+                    } else {
+                        name.to_string()
+                    }
+                })
+            };
+
+            let removed = Config::parse(&remove_profile_in(&src, "rapido").unwrap()).unwrap();
+            assert_eq!([removed.roles.task, removed.roles.refiner], expected(""));
+
+            let renamed =
+                Config::parse(&rename_profile_in(&src, "rapido", "veloz").unwrap()).unwrap();
+            assert_eq!(
+                [renamed.roles.task, renamed.roles.refiner],
+                expected("veloz")
             );
         }
     }

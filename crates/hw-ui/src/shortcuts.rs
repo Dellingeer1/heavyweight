@@ -65,6 +65,7 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
             Item::One(Action::GoBack),
             Item::One(Action::GoForward),
             Item::One(Action::Dashboard),
+            Item::One(Action::NewTask),
             Item::One(Action::TaskList),
             Item::One(Action::TaskCard),
             Item::One(Action::ReviewTask),
@@ -184,7 +185,7 @@ pub(crate) fn sections(keymap: &Keymap) -> Vec<ShortcutSection> {
             .collect(),
     });
     out.push(ShortcutSection {
-        title: "Nueva tarea".to_string(),
+        title: "Nueva tarea o editarla".to_string(),
         rows: TASK_MODAL_KEYS
             .iter()
             .map(|(k, l)| ShortcutRow {
@@ -343,7 +344,7 @@ mod tests {
                 "Texto y fuente",
                 "Ventana y configuración",
                 "Lista de tareas ⌘L",
-                "Nueva tarea",
+                "Nueva tarea o editarla",
                 "Tarea sin terminales",
                 "Visor de cambios",
                 "Modo navegación ⌘J",
@@ -357,9 +358,11 @@ mod tests {
         assert_eq!(s[2].rows[0].label, "Atrás");
         assert_eq!(s[2].rows[1].label, "Adelante");
         assert_eq!(s[2].rows[2].label, "Todas las tareas");
-        assert_eq!(s[2].rows[3].label, "Lista de tareas");
-        assert_eq!(s[2].rows[4].label, "Ficha de la tarea");
-        assert_eq!(s[2].rows[5].label, "Ver cambios de la tarea");
+        assert_eq!(s[2].rows[3].label, "Nueva tarea");
+        assert_eq!(s[2].rows[4].label, "Lista de tareas");
+        assert_eq!(s[2].rows[5].label, "Ficha de la tarea");
+        assert_eq!(s[2].rows[6].label, "Ver cambios de la tarea");
+        assert_eq!(find(&s, "Nueva tarea").unwrap().keys, "⌘⇧N");
         assert_eq!(find(&s, "Lista de tareas").unwrap().keys, "⌘L");
         assert_eq!(find(&s, "Ficha de la tarea").unwrap().keys, "⌘I");
         assert_eq!(find(&s, "Ver cambios de la tarea").unwrap().keys, "⌘⇧V");
@@ -392,8 +395,16 @@ mod tests {
             detail.rows[0].label,
             "Lanzar la tarea pendiente con su descripción como prompt"
         );
-        assert_eq!(detail.rows[1].keys, "a");
-        assert_eq!(detail.rows[1].label, "Iniciar el agente sin prompt");
+        assert_eq!(detail.rows[1].keys, "e");
+        assert_eq!(detail.rows[1].label, "Editar la tarea pendiente");
+        assert_eq!(detail.rows[2].keys, "r");
+        assert_eq!(detail.rows[2].label, "Refinar la tarea pendiente");
+        assert!(
+            detail
+                .rows
+                .iter()
+                .any(|r| r.keys == "a" && r.label == "Iniciar el agente sin prompt")
+        );
         let review = &s[9];
         assert_eq!(review.title, "Visor de cambios");
         assert_eq!(review.rows.len(), REVIEW_KEYS.len());
