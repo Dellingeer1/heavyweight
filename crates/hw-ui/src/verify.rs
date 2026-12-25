@@ -656,12 +656,29 @@ fn draft_notice(review: bool) -> &'static str {
     }
 }
 
-fn should_hold_failure(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureHold {
+    None,
+    Terminal,
+    NextDone,
+}
+
+fn failure_hold(
     ready: bool,
     has_waiters: bool,
     agent: Option<(PaneId, AgentState, bool)>,
-) -> bool {
-    !ready && (!has_waiters || matches!(delivery(agent), Delivery::Write(_)))
+) -> FailureHold {
+    if ready {
+        if has_waiters {
+            FailureHold::None
+        } else {
+            FailureHold::NextDone
+        }
+    } else if !has_waiters || matches!(delivery(agent), Delivery::Write(_)) {
+        FailureHold::Terminal
+    } else {
+        FailureHold::None
+    }
 }
 
 fn reusable_previous(
@@ -699,6 +716,7 @@ fn save_manual_verification(task: &mut Task, gate: &mut Gate, verification: Veri
     if verification.outcome == VerifyOutcome::Passed {
         task.clear_verify_failures();
         gate.take_held(task.id);
+        gate.take_last(task.id);
     }
     task.verification = Some(verification);
 }
@@ -1197,9 +1215,15 @@ impl App {
                     let agent = (!resolution.ready && taken.waiting)
                         .then(|| self.task_agent_pane(id))
                         .flatten();
-                    if should_hold_failure(resolution.ready, taken.waiting, agent) {
-                        self.verify_gate.hold(id, message);
-                        self.deliver_held(id);
+                    match failure_hold(resolution.ready, taken.waiting, agent) {
+                        FailureHold::Terminal => {
+                            self.verify_gate.hold(id, message);
+                            self.deliver_held(id);
+                        }
+                        FailureHold::NextDone => {
+                            self.verify_gate.keep_last(id, message);
+                        }
+                        FailureHold::None => {}
                     }
                 }
             }
@@ -2459,27 +2483,46 @@ mod tests {
     }
 
     #[test]
-    fn should_hold_failure_respeta_ultimo_intento_y_estado_del_agente() {
+    fn failure_hold_respeta_ultimo_intento_y_estado_del_agente() {
         let pane = PaneId(9);
         let idle_reported = Some((pane, AgentState::Idle, true));
         let idle_inferred = Some((pane, AgentState::Idle, false));
         let working = Some((pane, AgentState::Working, true));
         let blocked = Some((pane, AgentState::Blocked, true));
 
-        assert!(!should_hold_failure(true, false, idle_reported));
-        assert!(!should_hold_failure(true, true, idle_reported));
-        assert!(!should_hold_failure(true, false, working));
+        assert_eq!(
+            failure_hold(true, false, idle_reported),
+            FailureHold::NextDone
+        );
+        assert_eq!(failure_hold(true, false, working), FailureHold::NextDone);
+        assert_eq!(
+            failure_hold(true, false, idle_inferred),
+            FailureHold::NextDone
+        );
+        assert_eq!(failure_hold(true, false, None), FailureHold::NextDone);
+        assert_eq!(failure_hold(true, true, idle_reported), FailureHold::None);
+        assert_eq!(failure_hold(true, true, working), FailureHold::None);
+        assert_eq!(failure_hold(true, true, None), FailureHold::None);
 
-        assert!(should_hold_failure(false, false, working));
-        assert!(should_hold_failure(false, false, idle_reported));
-        assert!(should_hold_failure(false, false, idle_inferred));
-        assert!(should_hold_failure(false, false, None));
+        assert_eq!(failure_hold(false, false, working), FailureHold::Terminal);
+        assert_eq!(
+            failure_hold(false, false, idle_reported),
+            FailureHold::Terminal
+        );
+        assert_eq!(
+            failure_hold(false, false, idle_inferred),
+            FailureHold::Terminal
+        );
+        assert_eq!(failure_hold(false, false, None), FailureHold::Terminal);
 
-        assert!(should_hold_failure(false, true, idle_reported));
-        assert!(!should_hold_failure(false, true, idle_inferred));
-        assert!(!should_hold_failure(false, true, working));
-        assert!(!should_hold_failure(false, true, blocked));
-        assert!(!should_hold_failure(false, true, None));
+        assert_eq!(
+            failure_hold(false, true, idle_reported),
+            FailureHold::Terminal
+        );
+        assert_eq!(failure_hold(false, true, idle_inferred), FailureHold::None);
+        assert_eq!(failure_hold(false, true, working), FailureHold::None);
+        assert_eq!(failure_hold(false, true, blocked), FailureHold::None);
+        assert_eq!(failure_hold(false, true, None), FailureHold::None);
     }
 
     #[test]
@@ -2691,12 +2734,13 @@ mod tests {
             finished: 10,
             steps: Vec::new(),
         };
-        for (outcome, failures, held) in [
-            (VerifyOutcome::Passed, 0, None),
+        for (outcome, failures, held, last) in [
+            (VerifyOutcome::Passed, 0, None, None),
             (
                 VerifyOutcome::Failed,
                 2,
                 Some(HeldKind::Failure("fallo uno".into())),
+                Some("ultimo fallo".into()),
             ),
         ] {
             for ready in [None, Some(5)] {
@@ -2706,6 +2750,8 @@ mod tests {
                 let mut gate = Gate::default();
                 gate.hold(TaskId(1), "fallo uno".into());
                 gate.hold(TaskId(2), "fallo dos".into());
+                gate.keep_last(TaskId(1), "ultimo fallo".into());
+                gate.keep_last(TaskId(2), "ultimo dos".into());
 
                 save_manual_verification(&mut task, &mut gate, result(outcome));
 
@@ -2714,6 +2760,8 @@ mod tests {
                 assert_eq!(task.verification, Some(result(outcome)));
                 assert_eq!(gate.take_held(TaskId(1)), held);
                 assert!(gate.holds(TaskId(2)));
+                assert_eq!(gate.take_last(TaskId(1)), last);
+                assert_eq!(gate.take_last(TaskId(2)), Some("ultimo dos".into()));
             }
         }
     }

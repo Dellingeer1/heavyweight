@@ -130,6 +130,7 @@ pub(crate) struct NewWorkEffect {
 
 pub(crate) fn apply_new_work(task: &mut Task, gate: &mut Gate, manual: bool) -> NewWorkEffect {
     let mut save = task.clear_ready();
+    gate.take_last(task.id);
     let mut cancel_verify = false;
     let mut cancel_review = false;
     if !gate.take_written(task.id) {
@@ -1091,6 +1092,26 @@ mod tests {
         assert_eq!(task.ready, None);
         assert_eq!(task.verify_failures, 0);
         assert!(!gate.holds(task.id));
+    }
+
+    #[test]
+    fn apply_new_work_descarta_el_ultimo_fallo_de_la_app_y_de_la_persona() {
+        let mut task = Task::new(TaskId(6), "t".into(), String::new(), 0);
+        let mut gate = Gate::default();
+        gate.keep_last(task.id, "fallo de app".into());
+        gate.keep_last(TaskId(99), "otra tarea".into());
+        gate.mark_written(task.id);
+
+        apply_new_work(&mut task, &mut gate, false);
+        assert_eq!(gate.take_last(task.id), None);
+        assert_eq!(gate.take_last(TaskId(99)), Some("otra tarea".into()));
+
+        gate.keep_last(task.id, "fallo de persona".into());
+        gate.keep_last(TaskId(99), "otra tarea".into());
+
+        apply_new_work(&mut task, &mut gate, false);
+        assert_eq!(gate.take_last(task.id), None);
+        assert_eq!(gate.take_last(TaskId(99)), Some("otra tarea".into()));
     }
 
     #[test]

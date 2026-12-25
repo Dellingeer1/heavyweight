@@ -872,7 +872,8 @@ seguir esperando. Si termina su turno sin esperar el resultado y la verificació
 falla (antes del último intento), el fallo se escribe en su terminal cuando quede
 en reposo; si tienes un mensaje sin enviar ahí, no se escribe y la app te avisa
 (si lo envías, ese fallo se descarta, los intentos vuelven a cero y la próxima
-entrega verifica de nuevo).
+entrega verifica de nuevo). Si el que falla es el último intento, no se escribe
+en la terminal; lo recibe si repite `hw task done`.
 
 En la ficha de la tarea (`⌘I`), la sección **Verificación** muestra el resultado
 con su commit y cada comando con su tiempo (`✓` o `✗`). Si el código cambió

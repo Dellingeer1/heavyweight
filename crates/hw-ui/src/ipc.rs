@@ -12,7 +12,7 @@ use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::task_modal::unix_now;
 use crate::verify::wait_for_agent;
-use crate::verify_gate::HeldKind;
+use crate::verify_gate::{Gate, HeldKind};
 use crate::{App, UpdateStatus, keys, png};
 
 const MAX_SUBAGENTS: usize = 200;
@@ -74,6 +74,17 @@ fn held_done_response(
         HeldKind::Failure(message) => Some(Response::error(message)),
         HeldKind::Review => take_review().map(Response::error),
     }
+}
+
+fn last_failure_response(
+    task: &mut hw_core::Task,
+    gate: &mut Gate,
+    summary: Option<&str>,
+) -> Option<Response> {
+    let message = gate.take_last(task.id)?;
+    task.ready?;
+    task.set_summary(summary);
+    Some(Response::error(message))
 }
 
 fn apply_task_done(
@@ -356,6 +367,11 @@ impl App {
         if task.is_closed() || !task.is_launched() {
             return Some(Response::error("la tarea no está en curso"));
         }
+        if let Some(resp) = last_failure_response(task, &mut self.verify_gate, summary.as_deref()) {
+            self.schedule_save();
+            self.needs_redraw = true;
+            return Some(resp);
+        }
         if apply_task_done(task, summary.as_deref(), has_approved, unix_now()) {
             self.schedule_save();
             self.needs_redraw = true;
@@ -602,5 +618,48 @@ mod tests {
         assert_eq!(task.ready, Some(104));
         assert_eq!(task.summary.as_deref(), Some("resumen 2"));
         assert_eq!(task.verification, None);
+    }
+
+    #[test]
+    fn last_failure_response_devuelve_una_vez_si_esta_ready_y_descarta_si_no() {
+        use hw_core::verify::{Verification, VerifyOutcome};
+
+        let ver = Verification {
+            outcome: VerifyOutcome::Failed,
+            head: Some("abc1234".into()),
+            finished: 50,
+            steps: Vec::new(),
+        };
+
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        task.verify_failures = 3;
+        task.verification = Some(ver.clone());
+        task.mark_ready(None, 100);
+        let mut gate = Gate::default();
+        gate.keep_last(task.id, "ultimo fallo".into());
+
+        assert_eq!(
+            last_failure_response(&mut task, &mut gate, Some("resumen")),
+            Some(Response::error("ultimo fallo"))
+        );
+        assert_eq!(task.ready, Some(100));
+        assert_eq!(task.verify_failures, 3);
+        assert_eq!(task.verification, Some(ver.clone()));
+        assert_eq!(task.summary.as_deref(), Some("resumen"));
+
+        assert_eq!(
+            last_failure_response(&mut task, &mut gate, Some("otro")),
+            None
+        );
+        assert_eq!(task.summary.as_deref(), Some("resumen"));
+
+        task.clear_ready();
+        gate.keep_last(task.id, "fallo vencido".into());
+        assert_eq!(
+            last_failure_response(&mut task, &mut gate, Some("nuevo")),
+            None
+        );
+        assert_eq!(gate.take_last(task.id), None);
+        assert_eq!(task.summary.as_deref(), Some("resumen"));
     }
 }

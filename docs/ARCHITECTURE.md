@@ -1203,11 +1203,11 @@ git y `command.timeout` en segundos para cada comando aprobado).
   no responde a clientes ni cambia `ready`: `resolve_manual_end` guarda cualquier
   `Done` con `save_manual_verification(task, &mut Gate, …)`. Un fallo no cambia
   `verify_failures` ni la puerta; un pase pone `verify_failures` en `0` y
-  descarta el fallo retenido (`Gate::take_held`). Avisa con un toast en `Dirty`,
-  `Changed` y `Unreadable`.
+  descarta el fallo retenido (`Gate::take_held`) y el del último intento
+  (`Gate::take_last`). Avisa con un toast en `Dirty`, `Changed` y `Unreadable`.
   `wait_for_agent` (`verify.rs`, llamada desde `App::task_done` en `ipc.rs`)
   quita la marca cuando un agente entrega mientras corre: ese final se resuelve
-  como entrega (intentos, `ready` y `Gate::hold`). `stop_verification` también la
+  como entrega (intentos, `ready` y `failure_hold`). `stop_verification` también la
   quita al cancelar, omitir u olvidar.
 - **Resultado desactualizado**: `verify_view::is_outdated` compara
   `Verification.head` con el `TreeState` guardado en `VerifyOps.trees`. Esa
@@ -1222,20 +1222,25 @@ git y `command.timeout` en segundos para cada comando aprobado).
   corrida y la saca de la cola. Guarda `Verification` con
   `VerifyOutcome::Skipped` (sin `head` ni pasos), marca la tarea lista con
   `mark_ready`, pone `verify_failures` en `0` y `Gate::forget` olvida lo guardado
-  en la puerta (mensaje retenido y marca `written`). Responde `Response::ok()` a
-  los clientes en espera y llama a `check_task_waiters`.
+  en la puerta (mensaje retenido, fallo en `Gate.last` y marca `written`).
+  Responde `Response::ok()` a los clientes en espera y llama a `check_task_waiters`.
 
 - **Puerta de `hw task done` (`verify_gate.rs`, `verify.rs`, `ipc.rs` y `panes.rs`)**:
   - **Respuesta diferida por el socket**: `App::task_done` comprueba que el
-    pane pertenezca a una tarea abierta y lanzada y guarda `summary` si llegó.
-    Si no hay comandos aprobados, limpia `Task.verification`, marca `ready` y
-    responde `Response::ok()` en el acto. Si hay comandos aprobados, consume
-    primero cualquier mensaje retenido (`Gate::take_held`) y lo devuelve como
-    `Response::error` sin relanzar; si no había ninguno, llama a
-    `start_verification`, registra al cliente con `Gate::wait` y devuelve
-    `None` para responder después por `Reactor::ipc_reply` (el CLI espera
-    hasta `100 s` en el socket). El formato IPC no cambia: un fallo devuelve
-    `Response::Error` con el texto para el agente.
+    pane pertenezca a una tarea abierta y lanzada. Antes de `apply_task_done`,
+    `last_failure_response` saca cualquier fallo del último intento
+    (`Gate::take_last`) y, si la tarea sigue `ready`, lo devuelve una vez como
+    `Response::error`, guarda `summary` si llegó y no corre nada ni quita
+    `ready` (el `hw task done` siguiente verifica otra vez). Si no,
+    `apply_task_done` guarda `summary` si llegó y, si no hay comandos aprobados,
+    limpia `Task.verification`, marca `ready` y responde `Response::ok()` en el
+    acto. Si hay comandos aprobados, consume primero cualquier mensaje retenido
+    (`Gate::take_held`) y lo devuelve como `Response::error` sin relanzar; si no
+    había ninguno, llama a `start_verification`, registra al cliente con
+    `Gate::wait` y devuelve `None` para responder después por
+    `Reactor::ipc_reply` (el CLI espera hasta `100 s` en el socket). El formato
+    IPC no cambia: un fallo devuelve `Response::Error` con el texto para el
+    agente.
   - **Plazo de 90 s**: `Gate::wait` fija el vencimiento en `DONE_WAIT` (`90 s`).
     En `App::about_to_wait` (`app.rs`), `Gate::next_deadline` solo devuelve un
     instante cuando hay clientes esperando; si la lista está vacía devuelve
@@ -1258,13 +1263,18 @@ git y `command.timeout` en segundos para cada comando aprobado).
     tenga un mensaje retenido, `wait_settled` en `task_ipc.rs` no resuelve).
     `cancel_verification` detiene la ejecución y responde a los clientes
     `"La verificación se canceló. Vuelve a ejecutar hw task done."`;
-    `forget_verification` detiene, limpia esperas, mensaje retenido y marca
-    `written` vía `Gate::forget` (responde `"la tarea ya no está en curso"`) y
+    `forget_verification` detiene, limpia esperas, mensaje retenido, fallo en
+    `Gate.last` y marca `written` vía `Gate::forget` (responde `"la tarea ya no está en curso"`) y
     borra `verify/<id>/`.
   - **Mensajes guardados y escritura en la terminal**: con `Some(message)`,
-    `should_hold_failure` retiene el fallo (`Gate::hold`) solo si `!ready` y
-    además no había clientes esperando (`!has_waiters`) o el agente ya está en
-    `AgentState::Idle` reportado por hooks (`Delivery::Write`). `deliver_held`
+    `failure_hold(ready, has_waiters, agent)` devuelve `FailureHold`:
+    `Terminal` (solo si `!ready` y además `!has_waiters` o el agente ya está en
+    `AgentState::Idle` reportado por hooks, es decir `Delivery::Write`) retiene
+    el fallo con `Gate::hold` para entregarlo vía `deliver_held`; `NextDone`
+    (último intento con `ready` y sin clientes esperando, `!has_waiters`)
+    guarda el mensaje con `Gate::keep_last` en un mapa aparte (`Gate.last`) que
+    no cuenta para `Gate::holds`, así que no se escribe en la terminal ni frena
+    a `hw task wait`; y `None` no guarda nada. `deliver_held`
     evalúa `delivery(task_agent_pane)`: con `Delivery::Lost` descarta el
     mensaje (`take_held`); con `Delivery::Later` (`Working`, `Blocked` o sin
     `reported`) o sin proceso en primer plano ni `TermMode::BRACKETED_PASTE`,
@@ -1293,7 +1303,8 @@ git y `command.timeout` en segundos para cada comando aprobado).
     verificación, ésta se cancela.
   - **Quién empezó el turno (`apply_new_work` en `panes.rs`)**: cuando el
     agente de la tab relevante pasa de `Idle` a `Working` (`starts_new_work`
-    y `clears_ready`), `apply_new_work` quita `ready` y consume
+    y `clears_ready`), `apply_new_work` quita `ready`, descarta cualquier fallo
+    del último intento (`Gate::take_last`) y consume
     `Gate::take_written(task.id)`. Si devuelve `true`, el turno lo inició el
     fallo escrito por Heavyweight y se conserva `verify_failures`; si devuelve
     `false`, el turno lo empezó la persona, así que vuelve `verify_failures` a
@@ -1303,15 +1314,25 @@ git y `command.timeout` en segundos para cada comando aprobado).
     `cancel_verification`.
   - **Por qué el último intento nunca se escribe en la terminal**: al llegar a
     `verify_attempts`, `resolve_verify_end` devuelve `ready = true` y la tarea
-    pasa a `para revisar`; como `should_hold_failure` exige `!ready`, ese
-    mensaje nunca entra en `Gate::hold` ni se escribe en la terminal (si el
-    agente seguía esperando por el socket, recibe ahí el `Response::Error`).
-  - **Vías que descartan un fallo guardado**: `apply_new_work` al empezar un
-    turno que no escribió Heavyweight (`take_held`); `deliver_held` con
-    `Delivery::Lost`; `save_manual_verification` cuando una verificación manual
-    pasa; `skip_verification` y `forget_verification` (con `Gate::forget`). Una
-    verificación manual que falla no lo descarta, y `App::task_done` solo lo
-    consume para devolverlo como `Response::error` al agente.
+    pasa a `para revisar`; como `failure_hold` solo devuelve
+    `FailureHold::Terminal` cuando `!ready`, ese mensaje nunca entra en
+    `Gate::hold` ni se escribe en la terminal. Si el agente seguía esperando por
+    el socket, recibe ahí el `Response::Error`; si no había clientes esperando,
+    `failure_hold` devuelve `FailureHold::NextDone` y `Gate::keep_last` lo
+    guarda en `Gate.last` (que no cuenta para `Gate::holds` ni bloquea
+    `hw task wait`) para devolverlo una vez como `Response::error` si el agente
+    repite `hw task done` mientras la tarea siga `ready`.
+  - **Vías que descartan un fallo guardado**: para un fallo retenido
+    (`Gate::hold`), `apply_new_work` al empezar un turno que no escribió
+    Heavyweight (`take_held`), `deliver_held` con `Delivery::Lost`,
+    `save_manual_verification` cuando una verificación manual pasa,
+    `skip_verification` y `forget_verification` (con `Gate::forget`). Para el
+    fallo del último intento (`Gate.last`), `apply_new_work` al empezar
+    cualquier turno nuevo del agente (`Gate::take_last`, ya que siempre quita
+    `ready`), `save_manual_verification` cuando una verificación manual pasa y
+    `Gate::forget` (`skip_verification` y `forget_verification`). En ambos
+    casos, una verificación manual que falla no lo descarta, y `App::task_done`
+    solo lo consume para devolverlo una vez como `Response::error` al agente.
 
 ## Revisión por otro agente
 
@@ -1557,7 +1578,10 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
     empieza una revisión (`AfterVerified::Reviewing` en `verification_ended`)
     responde `Response::ok_with(REVIEWING_MESSAGE)`, y un fallo, espera vencida o
     cancelación es `Response::Error` con el texto para el agente. Responde en
-    el acto si no hay comandos aprobados (marcando `ready`) o si ya había un
+    el acto si `last_failure_response` (antes de `apply_task_done`) saca un
+    fallo del último intento de `Gate.last` mientras la tarea sigue `ready`
+    (devuelve `Response::Error`, guarda el resumen y no corre nada ni quita
+    `ready`), si no hay comandos aprobados (marcando `ready`) o si ya había un
     fallo retenido en `verify_gate`; con comandos aprobados devuelve `None`
     para responder de forma diferida por `Reactor::ipc_reply` (ver
     **Verificación de una tarea**), llamando a `check_task_waiters` cuando

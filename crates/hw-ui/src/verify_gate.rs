@@ -27,6 +27,7 @@ struct Held {
 pub(crate) struct Gate {
     waiters: Vec<Waiter>,
     held: HashMap<TaskId, Held>,
+    last: HashMap<TaskId, String>,
     written: HashSet<TaskId>,
 }
 
@@ -162,8 +163,17 @@ impl Gate {
         self.written.contains(&task)
     }
 
+    pub(crate) fn keep_last(&mut self, task: TaskId, message: String) {
+        self.last.insert(task, message);
+    }
+
+    pub(crate) fn take_last(&mut self, task: TaskId) -> Option<String> {
+        self.last.remove(&task)
+    }
+
     pub(crate) fn forget(&mut self, task: TaskId) -> Vec<u64> {
         self.held.remove(&task);
+        self.last.remove(&task);
         self.written.remove(&task);
         self.take_clients(task).clients
     }
@@ -430,6 +440,31 @@ mod tests {
         assert!(!gate.holds(TaskId(2)));
         assert!(!gate.take_written(TaskId(2)));
         assert_eq!(gate.next_deadline(), None);
+    }
+
+    #[test]
+    fn keep_last_y_take_last_se_consumen_una_vez_sin_afectar_holds() {
+        let mut gate = Gate::default();
+
+        assert_eq!(gate.take_last(TaskId(1)), None);
+
+        gate.keep_last(TaskId(1), "primer fallo".into());
+        gate.keep_last(TaskId(2), "fallo dos".into());
+        gate.keep_last(TaskId(1), "ultimo fallo".into());
+
+        assert!(!gate.holds(TaskId(1)));
+        assert!(!gate.holds(TaskId(2)));
+
+        assert_eq!(gate.take_last(TaskId(1)), Some("ultimo fallo".into()));
+        assert_eq!(gate.take_last(TaskId(1)), None);
+        assert_eq!(gate.take_last(TaskId(2)), Some("fallo dos".into()));
+        assert_eq!(gate.take_last(TaskId(2)), None);
+
+        gate.keep_last(TaskId(1), "borrable".into());
+        gate.keep_last(TaskId(2), "otro".into());
+        assert!(gate.forget(TaskId(1)).is_empty());
+        assert_eq!(gate.take_last(TaskId(1)), None);
+        assert_eq!(gate.take_last(TaskId(2)), Some("otro".into()));
     }
 
     #[test]

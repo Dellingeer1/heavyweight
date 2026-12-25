@@ -4778,6 +4778,24 @@ otras dos (todo pasa pero queda un archivo suelto; falla y además cambia el
 commit) muestran «El código cambió mientras se verificaba», y `tarea Uno` sigue en
 `"fallos": 1` con el mismo `head`.
 
+### S25 El último intento falla sin nadie esperando: el siguiente `done` lo entrega una vez
+```sh
+corrida() { stat -f '%m' $CFG/verify/$(tarea Uno | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')/2-tests.log; }
+IDU=$(tarea Uno | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+estado $T idle; sleep 0.3; estado $T working; R=$FK/recibido.log; : > $R
+falla; done_ $T 2>&1 | head -1; done_ $T 2>&1 | head -1
+falla 2; nadie; sleep 4; tarea Uno; C=$(corrida)
+estado $T idle; sleep 0.5; echo "terminal: [$(cat -v $R)]"
+t0=$(date +%s); $H cli task wait $IDU | head -3; echo "wait seg=$(($(date +%s)-t0))"
+done_ $T; [ "$C" = "$(corrida)" ] && echo "sin correr nada" || echo "corrió otra vez"; sleep 2.5; tarea Uno
+done_ $T 2>&1 | grep -E 'intento|codigo'; [ "$C" = "$(corrida)" ] && echo "sin correr nada" || echo "corrió otra vez"
+```
+PASS: tras `nadie`, `tarea Uno` da `"fallos": 3`, `"ready": true` y
+`"resultado": "failed"`; `terminal: []` aunque el agente quede en reposo; `wait`
+responde al momento (`seg` 0–1) con «para revisar». El primer `done_` muestra
+«intento 3 de 3» con `codigo=1`, `seg` 0–1 y `sin correr nada`, y `tarea Uno`
+sigue en `"ready": true`; el segundo tarda ~2 s y dice `corrió otra vez`.
+
 ## Bloque T: Revisor de cada tarea (E6)
 
 Prueba la revisión automática por otro agente tras pasar la verificación: copia
