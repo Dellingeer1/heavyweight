@@ -4760,6 +4760,24 @@ PASS:
 - Paso 4 (`cmd+,`, siete `down` hasta «Tiempo máximo» y `right`): `timeout = 660` en Lint (el comando 0, seleccionado al abrir) y `timeout = 600` en Tests; se guarda al momento porque el proyecto ya está aprobado.
 - Paso 5 (`cmd+,`, dos `down` hasta «No verificar» y `enter`): `grep -c` da 0 (sin `[[project.command]]`) y `s23-lista` no muestra «2 comandos detectados · Revisar».
 
+### S24 Un comando falla y deja un archivo sin commit
+S24 a S28 son un grupo aparte: S22 borra `$FK` y S23 deja otra instancia, así
+que antes se corren otra vez S0 y S1. El archivo que «deja el comando» se crea
+mientras corre, como en S2.
+```sh
+echo s24 >> $W/a.txt; git -C $W commit -qam "feat: s24"; estado $T working
+falla 2; (sleep 1; echo x > $W/reporte.txt) & done_ $T; sleep 2.5; tarea Uno
+done_ $T 2>&1 | cut -c1-60; rm $W/reporte.txt
+pasa 2; (sleep 1; echo x > $W/reporte.txt) & done_ $T 2>&1 | cut -c1-60; sleep 2.5; tarea Uno; rm $W/reporte.txt
+falla 2; (sleep 1; git -C $W commit -q --allow-empty -m "feat: otro") & done_ $T 2>&1 | cut -c1-60; sleep 2.5; tarea Uno
+```
+PASS: la primera entrega sale con `codigo=1` y «La verificación del commit …
+falló (intento 1 de 3).» con la salida de Tests, y `tarea Uno` da `"fallos": 1` y
+`"resultado": "failed"`; repetir sin limpiar muestra «Hay cambios sin commit». Las
+otras dos (todo pasa pero queda un archivo suelto; falla y además cambia el
+commit) muestran «El código cambió mientras se verificaba», y `tarea Uno` sigue en
+`"fallos": 1` con el mismo `head`.
+
 ## Bloque T: Revisor de cada tarea (E6)
 
 Prueba la revisión automática por otro agente tras pasar la verificación: copia

@@ -300,7 +300,7 @@ impl Verifications {
         let mut job = self.jobs.remove(pos);
         if matches!(job.stage, Stage::Confirming { .. }) {
             let changed = match tree {
-                Ok(state) => state.dirty || state.head != job.head,
+                Ok(state) => state.head != job.head || (state.dirty && all_passed(&job.steps)),
                 Err(_) => false,
             };
             let end = if changed {
@@ -515,8 +515,12 @@ impl Verifications {
     }
 }
 
+fn all_passed(steps: &[VerifyStep]) -> bool {
+    steps.iter().all(|step| step.end == StepEnd::Passed)
+}
+
 fn finish_done(job: Job, finished: u64) -> VerifyEnd {
-    let outcome = if job.steps.iter().all(|step| step.end == StepEnd::Passed) {
+    let outcome = if all_passed(&job.steps) {
         VerifyOutcome::Passed
     } else {
         VerifyOutcome::Failed
@@ -1750,6 +1754,47 @@ mod tests {
             );
             assert!(!v.is_active(TaskId(1)));
         }
+    }
+
+    #[test]
+    fn confirmar_conserva_un_fallo_que_ensucia_el_worktree() {
+        let now = Instant::now();
+        let end = |codes: [i32; 2], tree: TreeState| {
+            let mut v = Verifications::default();
+            v.request(req(1, true, None));
+            v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 1, 1);
+            for code in codes {
+                v.step_done(
+                    TaskId(1),
+                    step_result(Some(code), "salida", false),
+                    now,
+                    2,
+                    1,
+                );
+            }
+            match v.tree_read(TaskId(1), Ok(tree), now, 3, 1).remove(0) {
+                VerifyAction::Finished { end, .. } => end,
+                other => panic!("se esperaba el final y llegó {other:?}"),
+            }
+        };
+
+        for codes in [[1, 0], [0, 1], [1, 1]] {
+            let VerifyEnd::Done {
+                verification,
+                outputs,
+            } = end(codes, dirty_tree("abc"))
+            else {
+                panic!("el fallo {codes:?} se perdió");
+            };
+            assert_eq!(verification.outcome, VerifyOutcome::Failed);
+            assert_eq!(verification.head.as_deref(), Some("abc"));
+            assert_eq!(outputs, vec!["salida", "salida"]);
+        }
+
+        assert_eq!(end([0, 0], dirty_tree("abc")), VerifyEnd::Changed);
+        assert_eq!(end([0, 0], clean_tree("def")), VerifyEnd::Changed);
+        assert_eq!(end([1, 0], clean_tree("def")), VerifyEnd::Changed);
+        assert_eq!(end([1, 0], dirty_tree("def")), VerifyEnd::Changed);
     }
 
     #[test]

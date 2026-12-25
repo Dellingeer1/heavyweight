@@ -859,7 +859,8 @@ en orden (una tarea a la vez por defecto; las demás esperan en cola,
 configurable con `[tasks] verify_parallel`). Si pasan, la tarea queda
 `para revisar`; si alguno falla o supera su tiempo máximo, el agente recibe el
 final de su salida y la ruta del registro en `~/.config/heavyweight/verify/<id>/`
-para corregirlo y repetir la entrega. Al tercer fallo (`[tasks] verify_attempts`,
+para corregirlo y repetir la entrega. Si un comando falla y además deja archivos
+sueltos, cuenta como fallo igual. Al tercer fallo (`[tasks] verify_attempts`,
 `3` por defecto), la tarea te llega igual como `para revisar` con la verificación
 fallida, y eso no impide mergear. Los intentos vuelven a empezar cuando le
 escribes al agente, cuando la verificación pasa o cuando la omites. Si hay

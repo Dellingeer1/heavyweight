@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.11** (Verificación y revisión, PR 3 de 3).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.15** (Verificación y revisión, arreglos de la puerta).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -249,6 +249,10 @@ Heavyweight, creada al mergear el anterior.
 - [x] **E6.8** Rol «revisor»: perfil en `⌘,`, copia desechable, ejecución en segundo plano y lectura del resultado
 - [x] **E6.9** Sus comentarios en el visor, los criterios en la ficha, la vuelta automática y «Revisar otra vez»
 - [x] **E6.10** Bloque de pruebas T en `docs/TEST_PLAN.md`, regresión e instalación. Resultado (2026-12-25): PASS en T0 a T25, con los dos revisores reales y el límite de 15 minutos incluidos, y en los bloques A, C, D, E, F, K, L, N, P y S, más Q0, Q1 y Q3. No se corrieron E7.9, la mitad de E1.3 con la ventana tapada ni las partes que usan el portapapeles (E3.5 y E6.7). Los corrió el agente de la tarea. La fila nueva «Perfil del revisor» corrió un lugar las filas de `⌘,` → Agentes, así que se corrigieron las teclas de E4.9, P3, P7, P8 y Q3
+
+**Arreglos de la puerta (entre el PR 2 y el PR 3)**
+
+- [ ] **E6.15** Cinco fallos de la puerta encontrados al cerrar el revisor: un fallo que deja archivos sueltos se perdía, el del último intento se repetía si nadie lo esperaba, `hw task wait` se colgaba con un agente sin hooks, cambiar un comando no obligaba a verificar otra vez y un `projects.toml` inválido no se decía. Con un caso por fallo en el bloque S
 
 **PR 3 · CI y cierre**
 

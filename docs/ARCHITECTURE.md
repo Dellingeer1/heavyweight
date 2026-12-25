@@ -1172,9 +1172,13 @@ git y `command.timeout` en segundos para cada comando aprobado).
      guarda cada salida limpia en su archivo `.log`.
   4. **Confirmación del árbol** (`Confirming`): solo con worktree propio, al
      terminar el último paso vuelve a leer el árbol (manteniendo ocupado su
-     lugar en `verify_parallel`). Si ahora está sucio o cambió de `HEAD`,
-     termina en `Changed`; si esa segunda lectura falla, conserva el resultado
-     obtenido. Sin worktree propio termina al acabar el último paso.
+     lugar en `verify_parallel`). En `Verifications::tree_read`, termina en
+     `VerifyEnd::Changed` si cambió el commit, o si todos los pasos pasaron
+     (`all_passed`) pero el árbol quedó con cambios sin commitear; si algún
+     paso falló y el commit es el mismo, sale como un `VerifyEnd::Done` fallido
+     normal aunque el árbol quede sucio (se guarda, gasta un intento y el
+     agente recibe la salida). Si esa segunda lectura falla, conserva el
+     resultado obtenido. Sin worktree propio termina al acabar el último paso.
   5. **Resultado** (`Finished`): al completarse sin cambios externos, guarda en
      `Task.verification` (`Verification { outcome, head, finished, steps }`) con
      `VerifyOutcome::Passed` si todos los pasos terminaron en `StepEnd::Passed`,
@@ -1183,8 +1187,9 @@ git y `command.timeout` en segundos para cada comando aprobado).
 - **Finales posibles (`VerifyEnd`)**: `AlreadyPassed` (la verificación previa ya
   cubría el commit limpio actual, no reescribe nada), `Dirty` (cambios sin
   commitear antes de empezar, solo con worktree propio), `Unreadable` (fallo al
-  leer git con worktree propio, o la carpeta de la tarea dejó de existir), `Changed` (el árbol cambió o quedó sucio
-  durante los comandos, solo con worktree propio) y `Done` (corrieron todos los
+  leer git con worktree propio, o la carpeta de la tarea dejó de existir),
+  `Changed` (cambió el commit durante los comandos, o pasaron todos pero el
+  árbol quedó sucio, solo con worktree propio) y `Done` (corrieron todos los
   comandos y se guarda `Task.verification`).
 - **Ligado a un commit**: `Verification::covers(&tree)` solo devuelve `true` si
   `outcome == VerifyOutcome::Passed`, `!tree.dirty`, `head.is_some()` y
