@@ -116,6 +116,10 @@ pub fn tasks_file() -> PathBuf {
     config_dir().join("tasks.json")
 }
 
+pub fn projects_file() -> PathBuf {
+    config_dir().join("projects.toml")
+}
+
 pub fn update_file() -> PathBuf {
     config_dir().join("update.json")
 }
@@ -127,6 +131,10 @@ pub fn log_file() -> PathBuf {
 /// Directorio de manifests de agentes definidos por el usuario.
 pub fn agents_dir() -> PathBuf {
     config_dir().join("agents")
+}
+
+pub fn recipes_dir() -> PathBuf {
+    config_dir().join("recipes")
 }
 
 pub fn integrations_dir() -> PathBuf {
@@ -297,6 +305,16 @@ mod tests {
     #[test]
     fn integrations_dir_vive_dentro_de_config_dir() {
         assert_eq!(integrations_dir(), config_dir().join("integrations"));
+    }
+
+    #[test]
+    fn recipes_dir_vive_dentro_de_config_dir() {
+        assert_eq!(recipes_dir(), config_dir().join("recipes"));
+    }
+
+    #[test]
+    fn projects_file_vive_dentro_de_config_dir() {
+        assert_eq!(projects_file(), config_dir().join("projects.toml"));
     }
 
     #[test]

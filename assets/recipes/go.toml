@@ -1,0 +1,24 @@
+name = "Go"
+markers = ["go.mod"]
+
+[[check]]
+kind = "format"
+command = 'out=$(gofmt -l .) && [ -z "$out" ] || { echo "$out"; exit 1; }'
+
+[[check]]
+kind = "lint"
+command = "golangci-lint run"
+when = [
+    "file:.golangci.yml",
+    "file:.golangci.yaml",
+    "file:.golangci.toml",
+    "file:.golangci.json",
+]
+
+[[check]]
+kind = "lint"
+command = "go vet ./..."
+
+[[check]]
+kind = "tests"
+command = "go test ./..."

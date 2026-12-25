@@ -952,6 +952,45 @@ El nombre de un tab es el que le puso el usuario o, si no hay, el título de
 chat que emite el agente por OSC 0/2 (sin spinners, sufijos del harness, rutas
 ni comandos), el nombre del agente o la carpeta del pane.
 
+## Diagnóstico del proyecto
+
+`hw_core::recipe` (`crates/hw-core/src/recipe.rs`) detecta verificaciones en
+una carpeta sin ejecutar nada. Una receta TOML define `name`, `markers` (vacío
+aplica siempre), `fallback`, `[[runner]]` y `[[check]]` (`kind`: `format`,
+`lint`, `tests` o `ci`; `name`, `command` salvo en `ci`, `when`, `unless`):
+
+```toml
+name = "Rust"
+markers = ["Cargo.toml"]
+
+[[check]]
+kind = "format"
+command = "cargo fmt --all --check"
+
+[[check]]
+kind = "lint"
+command = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[[check]]
+kind = "tests"
+command = "cargo test --workspace"
+```
+
+`when` (basta una condición) y `unless` (cualquiera descarta el check) usan
+rutas relativas sin `..`: `file:<patrón>` (hasta un `*` al final, eligiendo el
+menor lexicográficamente), `key:<archivo>:<ruta>` (clave no nula ni vacía en
+JSON o TOML de hasta 1 MiB), `value:<archivo>:<ruta>=<texto>` (subcadena) y
+`target:<objetivo>` (en `GNUmakefile`, `makefile` o `Makefile`). El primer
+`[[runner]]` coincidente sustituye `{run}` en `command`. `diagnose` evalúa
+antes las recetas sin `fallback`, y las `fallback = true` solo cubren los
+`kind` faltantes. Dentro de una receta gana el primer `(kind, name)`; si dos
+recetas distintas dan el mismo nombre a un check no `ci` (por ejemplo, `Tests`
+en Rust y en Node), cada uno pasa a llevar su ecosistema (`Tests (Rust)` y
+`Tests (Node)`). `load_recipes(paths::recipes_dir())` carga las incluidas en
+orden fijo (Rust, Node, Go, Python, Make y CI) y después las de
+`~/.config/heavyweight/recipes/*.toml` en orden alfabético: un `name` igual
+reemplaza a la anterior, y una receta inválida registra un `WARN`.
+
 ## IPC
 
 - JSON por líneas sobre un socket Unix (`hw_core::ipc`). El reactor responde
@@ -1131,6 +1170,23 @@ avisen hasta el primer mensaje. Si el agente no arranca, no se guarda. El perfil
 sale de `conversation_profile`: el guardado si todavía existe y es del mismo
 agente, si no el de la tarea, y si tampoco, solo el agente. Al abrir la app, los
 panes de una tarea usan la misma regla.
+
+`ProjectsFile` guarda en `~/.config/heavyweight/projects.toml`
+(`paths::projects_file()`, `config::write_atomic`) cada `[[project]]` con su
+`root` (ruta absoluta) y hasta 20 `[[project.command]]` (`name`, `run` y
+`timeout` en segundos: 600 si falta, 7200 como máximo). Un proyecto que no
+está en el archivo todavía no tiene una decisión; uno que está sin comandos es
+un proyecto que la persona decidió no verificar; y un archivo inválido devuelve
+un error y no se modifica ni se borra:
+
+```toml
+[[project]]
+root = "/Users/persona/repo"
+[[project.command]]
+name = "Tests"
+run = "cargo test --workspace"
+timeout = 600
+```
 
 Migración desde Vord (y GerTerm): en el primer arranque, antes de abrir el
 log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o

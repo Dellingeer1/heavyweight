@@ -1,0 +1,38 @@
+name = "Make"
+markers = ["Makefile", "makefile", "GNUmakefile"]
+fallback = true
+
+[[check]]
+kind = "format"
+command = "make format-check"
+when = ["target:format-check"]
+
+[[check]]
+kind = "format"
+command = "make fmt-check"
+when = ["target:fmt-check"]
+
+[[check]]
+kind = "format"
+command = "make check-format"
+when = ["target:check-format"]
+
+[[check]]
+kind = "lint"
+command = "make lint"
+when = ["target:lint"]
+
+[[check]]
+kind = "tests"
+command = "make test"
+when = ["target:test"]
+
+[[check]]
+kind = "tests"
+command = "make tests"
+when = ["target:tests"]
+
+[[check]]
+kind = "tests"
+command = "make check"
+when = ["target:check"]

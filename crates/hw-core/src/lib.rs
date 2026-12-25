@@ -16,6 +16,8 @@ pub mod paths;
 pub mod persist;
 pub mod pr;
 pub mod profile;
+pub mod project;
+pub mod recipe;
 pub mod refine;
 pub mod resume;
 pub mod task;
