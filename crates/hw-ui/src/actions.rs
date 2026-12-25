@@ -535,10 +535,14 @@ impl App {
     }
 
     pub(crate) fn kill_pane(&mut self, p: PaneId) {
+        let task = self.task_of_pane(p);
         self.reactor.kill(p);
         self.panes.remove(&p);
         self.launches.forget_resuming(p);
         self.session.remove_pane(p);
+        if let Some(task) = task {
+            self.deliver_held(task);
+        }
     }
 
     fn close_pane(&mut self, p: PaneId) {

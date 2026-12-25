@@ -1378,13 +1378,15 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
     del worktree.
   - Al terminar (`finish_review`) o cancelar (`drop_job`), `drop_copy` lanza
     `cleanup_spec` (`CLEANUP_SCRIPT`, `rm -rf` hasta 5 intentos con 0,2 s de
-    espera, `CLEANUP_TIMEOUT` = 60 s) en el reactor. Al salir de la app
-    (`App::force_quit` tras `reactor.shutdown()`),
+    espera, `CLEANUP_TIMEOUT` = 60 s) en el reactor. Al salir de la app,
+    con `⌘Q`, desde el Dock o al cerrar la sesión de macOS (`exiting` en
+    `app.rs`), `Reactor::shutdown_and_wait` espera hasta `EXIT_WAIT` (1 s) a que
+    el reactor corte los comandos en marcha, y después
     `remove_review_copies_on_exit` ejecuta `cleanup_spec(&[root])` directo con
     `process_group(0)`. Tras un crash, al arrancar (`hw-ui/src/lib.rs`),
     `Task::settle_interrupted_review` resuelve las tareas con `review_pending` y,
-    si `[roles] reviewer` no está vacío, `sweep_review_copies` lanza
-    `sweep_spec` (`SWEEP_SCRIPT`), que borra carpetas reales
+    si resolvió alguna o `[roles] reviewer` no está vacío, `sweep_review_copies`
+    lanza `sweep_spec` (`SWEEP_SCRIPT`), que borra carpetas reales
     `heavyweight-revisor-*` cuyo PID no responde a `kill -0`.
 - **Comando lanzado y aislamiento**:
   - `launch_reviewer` usa el perfil del revisor (`Config::reviewer_profile` +
@@ -1469,8 +1471,10 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
     `review_pending`, fija `review_used = true`, llama a `sync_review_notes()`
     y programa guardado.
   - `release_review(id)` apaga `task.review_pending` y, si la tarea sigue
-    abierta, llama a `task.mark_ready(None, unix_now())`, guarda y llama a
-    `check_task_waiters()`.
+    abierta y no hay una entrega verificándose (`release_task`), llama a
+    `task.mark_ready(None, unix_now())`; después guarda y llama a
+    `check_task_waiters()`. `kill_pane` también llama a `deliver_held`: cerrar el
+    pane del agente con comentarios esperando suelta la tarea.
   - Si el agente repite `hw task done` con `HeldKind::Review` en la puerta,
     `App::task_done` (`ipc.rs`) y `held_done_response` consumen los comentarios
     con `take_review_comments(task_id)` y responden `Response::error(message)`

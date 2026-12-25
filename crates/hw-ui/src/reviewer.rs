@@ -345,6 +345,16 @@ fn take_task_review_comments(task: &mut Task, now: u64) -> Option<(Vec<u64>, Str
     Some((ids, message))
 }
 
+fn release_task(task: &mut Task, verifying: bool, now: u64) {
+    if !task.review_pending {
+        return;
+    }
+    task.review_pending = false;
+    if !task.is_closed() && !verifying {
+        task.mark_ready(None, now);
+    }
+}
+
 fn delivered_review_label(count: usize) -> String {
     if count == 1 {
         "El agente recibió 1 comentario importante del revisor".to_string()
@@ -366,7 +376,10 @@ fn resolve_held_review(
         gate.take_held(task.id);
         match take_task_review_comments(task, now) {
             Some((_, message)) => HeldReviewAction::Comments(message),
-            None => HeldReviewAction::Continue,
+            None => {
+                task.review_pending = false;
+                HeldReviewAction::Continue
+            }
         }
     } else {
         task.review_pending = true;
@@ -1215,13 +1228,9 @@ impl App {
     }
 
     pub(crate) fn release_review(&mut self, id: TaskId) {
-        if let Some(task) = self.session.task_mut(id)
-            && task.review_pending
-        {
-            task.review_pending = false;
-            if !task.is_closed() {
-                task.mark_ready(None, unix_now());
-            }
+        let verifying = self.verify.runs.is_active(id) && !self.verify.is_manual(id);
+        if let Some(task) = self.session.task_mut(id) {
+            release_task(task, verifying, unix_now());
         }
         self.schedule_save();
         self.check_task_waiters();
@@ -2771,11 +2780,13 @@ mod tests {
         assert!(task.pending_important_notes().is_empty());
 
         let mut empty_task = Task::new(TaskId(2), "Tarea".into(), String::new(), 0);
+        empty_task.review_pending = true;
         gate.hold_review(empty_task.id);
         assert_eq!(
             resolve_held_review(&mut gate, &mut empty_task, true, 40),
             HeldReviewAction::Continue
         );
+        assert!(!empty_task.review_pending);
         assert!(!gate.holds_review(empty_task.id));
         assert!(!empty_task.review_used);
     }
@@ -2790,6 +2801,36 @@ mod tests {
             delivered_review_label(3),
             "El agente recibió 3 comentarios importantes del revisor"
         );
+    }
+
+    #[test]
+    fn release_task_no_marca_lista_a_mitad_de_una_verificacion() {
+        let nueva = |pending: bool| {
+            let mut task = Task::new(TaskId(1), "Uno".into(), String::new(), 1);
+            task.status = hw_core::TaskStatus::Active;
+            task.review_pending = pending;
+            task
+        };
+
+        let mut libre = nueva(true);
+        release_task(&mut libre, false, 10);
+        assert!(libre.ready.is_some());
+        assert!(!libre.review_pending);
+
+        let mut verificando = nueva(true);
+        release_task(&mut verificando, true, 10);
+        assert!(verificando.ready.is_none());
+        assert!(!verificando.review_pending);
+
+        let mut sin_revision = nueva(false);
+        release_task(&mut sin_revision, false, 10);
+        assert!(sin_revision.ready.is_none());
+
+        let mut cerrada = nueva(true);
+        cerrada.status = hw_core::TaskStatus::Closed;
+        release_task(&mut cerrada, false, 10);
+        assert!(cerrada.ready.is_none());
+        assert!(!cerrada.review_pending);
     }
 
     #[test]

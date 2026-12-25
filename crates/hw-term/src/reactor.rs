@@ -15,6 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -318,6 +319,7 @@ impl Shared {
 pub struct Reactor {
     poller: Arc<Poller>,
     shared: Arc<Shared>,
+    finished: Arc<Mutex<Receiver<()>>>,
 }
 
 impl Reactor {
@@ -358,10 +360,18 @@ impl Reactor {
             buf: vec![0u8; READ_CHUNK].into_boxed_slice(),
             reap: Vec::new(),
         };
+        let (running, finished) = channel::<()>();
         std::thread::Builder::new()
             .name("hw-reactor".into())
-            .spawn(move || inner.run())?;
-        Ok(Self { poller, shared })
+            .spawn(move || {
+                let _running = running;
+                inner.run();
+            })?;
+        Ok(Self {
+            poller,
+            shared,
+            finished: Arc::new(Mutex::new(finished)),
+        })
     }
 
     fn send(&self, cmd: Command) {
@@ -452,6 +462,11 @@ impl Reactor {
 
     pub fn shutdown(&self) {
         self.send(Command::Shutdown);
+    }
+
+    pub fn shutdown_and_wait(&self, limit: Duration) -> bool {
+        self.shutdown();
+        self.finished.lock().unwrap().recv_timeout(limit) == Err(RecvTimeoutError::Disconnected)
     }
 
     /// Contadores acumulados desde el arranque (para `vord stats`).
@@ -2194,6 +2209,55 @@ mod tests {
             cell_width: 8,
             cell_height: 16,
         }
+    }
+
+    #[test]
+    fn shutdown_and_wait_corta_los_comandos_antes_de_volver() {
+        let dir = std::env::temp_dir().join(format!("hw-reactor-fin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &dir.join("f.sock"),
+        )
+        .unwrap();
+        let pid_file = dir.join("pid");
+        reactor.run_command(
+            1,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("echo $$ > '{}'; exec sleep 1000", pid_file.display()),
+                ],
+                cwd: Some(dir.clone()),
+                env: Vec::new(),
+                timeout: None,
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut pid = None;
+        while pid.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            pid = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok());
+        }
+        let pid = pid.expect("el comando no arrancó");
+
+        assert!(reactor.shutdown_and_wait(Duration::from_secs(5)));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut alive = true;
+        while alive && Instant::now() < deadline {
+            let mut status = 0;
+            unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            alive = unsafe { libc::kill(pid, 0) } == 0;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive, "el comando siguió vivo tras cerrar el reactor");
+        assert!(reactor.shutdown_and_wait(Duration::from_secs(1)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

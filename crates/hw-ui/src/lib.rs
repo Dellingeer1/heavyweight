@@ -401,7 +401,7 @@ pub fn run(
     if settled_reviews {
         app.schedule_save();
     }
-    if !app.config.roles.reviewer.trim().is_empty() {
+    if settled_reviews || !app.config.roles.reviewer.trim().is_empty() {
         app.sweep_review_copies();
     }
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
