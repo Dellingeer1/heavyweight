@@ -35,6 +35,7 @@ pub(crate) struct Gate {
 pub(crate) enum Delivery {
     Write(PaneId),
     Later,
+    Unreported,
     Lost,
 }
 
@@ -133,6 +134,29 @@ impl Gate {
         self.held.contains_key(&task)
     }
 
+    pub(crate) fn holds_failure(&self, task: TaskId) -> bool {
+        matches!(
+            self.held.get(&task).map(|h| &h.kind),
+            Some(HeldKind::Failure(_))
+        )
+    }
+
+    pub(crate) fn failure_stuck(
+        &self,
+        task: TaskId,
+        agent: Option<(PaneId, AgentState, bool)>,
+    ) -> bool {
+        self.holds_failure(task) && delivery(agent) == Delivery::Unreported
+    }
+
+    pub(crate) fn blocks_wait(
+        &self,
+        task: TaskId,
+        agent: Option<(PaneId, AgentState, bool)>,
+    ) -> bool {
+        self.holds(task) && !self.failure_stuck(task, agent)
+    }
+
     pub(crate) fn holds_review(&self, task: TaskId) -> bool {
         matches!(
             self.held.get(&task).map(|h| &h.kind),
@@ -140,7 +164,7 @@ impl Gate {
         )
     }
 
-    pub(crate) fn notify_draft(&mut self, task: TaskId) -> bool {
+    pub(crate) fn notify_once(&mut self, task: TaskId) -> bool {
         let Some(held) = self.held.get_mut(&task) else {
             return false;
         };
@@ -183,6 +207,7 @@ pub(crate) fn delivery(agent: Option<(PaneId, AgentState, bool)>) -> Delivery {
     match agent {
         None => Delivery::Lost,
         Some((pane, AgentState::Idle, true)) => Delivery::Write(pane),
+        Some((_, AgentState::Idle, false)) => Delivery::Unreported,
         Some(_) => Delivery::Later,
     }
 }
@@ -359,8 +384,8 @@ mod tests {
         gate.hold_review(TaskId(1));
         assert!(gate.holds(TaskId(1)));
         assert!(gate.holds_review(TaskId(1)));
-        assert!(gate.notify_draft(TaskId(1)));
-        assert!(!gate.notify_draft(TaskId(1)));
+        assert!(gate.notify_once(TaskId(1)));
+        assert!(!gate.notify_once(TaskId(1)));
         assert_eq!(gate.take_held(TaskId(1)), Some(HeldKind::Review));
         assert!(!gate.holds(TaskId(1)));
         assert!(!gate.holds_review(TaskId(1)));
@@ -376,23 +401,23 @@ mod tests {
     }
 
     #[test]
-    fn notify_draft_avisa_una_sola_vez_por_mensaje_guardado() {
+    fn notify_once_avisa_una_sola_vez_por_mensaje_guardado() {
         let mut gate = Gate::default();
 
-        assert!(!gate.notify_draft(TaskId(1)));
+        assert!(!gate.notify_once(TaskId(1)));
         gate.hold(TaskId(1), "primer fallo".into());
-        assert!(gate.notify_draft(TaskId(1)));
-        assert!(!gate.notify_draft(TaskId(1)));
+        assert!(gate.notify_once(TaskId(1)));
+        assert!(!gate.notify_once(TaskId(1)));
 
         gate.hold(TaskId(1), "segundo fallo".into());
-        assert!(gate.notify_draft(TaskId(1)));
-        assert!(!gate.notify_draft(TaskId(1)));
+        assert!(gate.notify_once(TaskId(1)));
+        assert!(!gate.notify_once(TaskId(1)));
 
         assert_eq!(
             gate.take_held(TaskId(1)),
             Some(HeldKind::Failure("segundo fallo".into()))
         );
-        assert!(!gate.notify_draft(TaskId(1)));
+        assert!(!gate.notify_once(TaskId(1)));
     }
 
     #[test]
@@ -478,7 +503,7 @@ mod tests {
         );
         assert_eq!(
             delivery(Some((pane, AgentState::Idle, false))),
-            Delivery::Later
+            Delivery::Unreported
         );
         assert_eq!(
             delivery(Some((pane, AgentState::Working, true))),
@@ -496,5 +521,43 @@ mod tests {
             delivery(Some((pane, AgentState::Blocked, false))),
             Delivery::Later
         );
+    }
+
+    #[test]
+    fn failure_stuck_y_blocks_wait_liberan_espera_solo_para_fallo_sin_reportar_en_reposo() {
+        let mut gate = Gate::default();
+        let pane = PaneId(7);
+        let idle_unreported = Some((pane, AgentState::Idle, false));
+        let idle_reported = Some((pane, AgentState::Idle, true));
+        let working_unreported = Some((pane, AgentState::Working, false));
+        let blocked_unreported = Some((pane, AgentState::Blocked, false));
+
+        assert!(!gate.holds_failure(TaskId(1)));
+        assert!(!gate.failure_stuck(TaskId(1), idle_unreported));
+        assert!(!gate.blocks_wait(TaskId(1), idle_unreported));
+        assert!(!gate.blocks_wait(TaskId(1), None));
+
+        gate.hold(TaskId(1), "fallo".into());
+        assert!(gate.holds_failure(TaskId(1)));
+        assert!(gate.failure_stuck(TaskId(1), idle_unreported));
+        assert!(!gate.blocks_wait(TaskId(1), idle_unreported));
+
+        for agent in [idle_reported, working_unreported, blocked_unreported, None] {
+            assert!(!gate.failure_stuck(TaskId(1), agent));
+            assert!(gate.blocks_wait(TaskId(1), agent));
+        }
+
+        assert!(!gate.holds_failure(TaskId(2)));
+        assert!(!gate.failure_stuck(TaskId(2), idle_unreported));
+        assert!(!gate.blocks_wait(TaskId(2), idle_unreported));
+
+        gate.hold_review(TaskId(1));
+        assert!(!gate.holds_failure(TaskId(1)));
+        assert!(!gate.failure_stuck(TaskId(1), idle_unreported));
+        assert!(gate.blocks_wait(TaskId(1), idle_unreported));
+
+        assert!(!gate.holds_failure(TaskId(2)));
+        assert!(!gate.failure_stuck(TaskId(2), idle_unreported));
+        assert!(!gate.blocks_wait(TaskId(2), idle_unreported));
     }
 }

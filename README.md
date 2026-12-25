@@ -784,9 +784,11 @@ pane (`--pane` es opcional dentro de Heavyweight):
 - `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
   `wait` espera sin polling hasta que la tarea queda para revisar, necesita
   input, pasa a reposo tras haber trabajado (salvo que siga verificándose, en
-  revisión o con un fallo pendiente de entregar al agente) o termina (código
-  `3` si vence el plazo, 24 h por defecto). Todos aceptan `--json`. `list` y
-  `show` muestran el tipo; en `--json` es el campo `kind`.
+  revisión o con un fallo pendiente que pueda entregarse en su terminal; si el
+  agente no reporta su estado con hooks, ese fallo no frena la espera y devuelve
+  el estado real, p. ej. «en reposo») o termina (código `3` si vence el plazo,
+  24 h por defecto). Todos aceptan `--json`. `list` y `show` muestran el tipo;
+  en `--json` es el campo `kind`.
 
 Las tareas creadas por un agente aparecen en la lista como las demás y nunca
 cambian tu vista actual. Por defecto no hay límite para las tareas que lanzan;
@@ -872,8 +874,10 @@ seguir esperando. Si termina su turno sin esperar el resultado y la verificació
 falla (antes del último intento), el fallo se escribe en su terminal cuando quede
 en reposo; si tienes un mensaje sin enviar ahí, no se escribe y la app te avisa
 (si lo envías, ese fallo se descarta, los intentos vuelven a cero y la próxima
-entrega verifica de nuevo). Si el que falla es el último intento, no se escribe
-en la terminal; lo recibe si repite `hw task done`.
+entrega verifica de nuevo). Si el agente no reporta su estado con hooks,
+tampoco se escribe; la app avisa una vez y el agente lo recibe al repetir
+`hw task done`. Si el que falla es el último intento, no se escribe en la
+terminal; lo recibe si repite `hw task done`.
 
 En la ficha de la tarea (`⌘I`), la sección **Verificación** muestra el resultado
 con su commit y cada comando con su tiempo (`✓` o `✗`). Si el código cambió

@@ -25,6 +25,8 @@ use crate::verify_gate::{Delivery, Gate, HeldKind, delivery};
 
 const TREE_STATE_TIMEOUT: Duration = Duration::from_secs(15);
 const REVIEWING_MESSAGE: &str = "La verificación pasó y otro agente está revisando el cambio. Termina tu turno: si encuentra algo importante, te llegará como un mensaje nuevo.";
+const UNREPORTED_NOTICE: &str =
+    "La verificación falló y el agente no lo sabe: pídele que repita hw task done";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VerifyCommandKind {
@@ -625,6 +627,7 @@ fn resolve_verify_end(
 enum HeldDelivery {
     Write(PaneId),
     Draft,
+    Unreported,
     Keep,
     Drop,
 }
@@ -644,6 +647,7 @@ fn held_delivery(
             }
         }
         Delivery::Write(_) | Delivery::Later => HeldDelivery::Keep,
+        Delivery::Unreported => HeldDelivery::Unreported,
         Delivery::Lost => HeldDelivery::Drop,
     }
 }
@@ -773,7 +777,7 @@ impl App {
                     )
                 })
                 .unwrap_or((false, false, false)),
-            Delivery::Later | Delivery::Lost => (false, false, false),
+            Delivery::Later | Delivery::Unreported | Delivery::Lost => (false, false, false),
         };
         match held_delivery(step, has_foreground, bracketed, draft) {
             HeldDelivery::Write(pane) => match self.verify_gate.take_held(task) {
@@ -788,8 +792,13 @@ impl App {
                 None => {}
             },
             HeldDelivery::Draft => {
-                if self.verify_gate.notify_draft(task) {
+                if self.verify_gate.notify_once(task) {
                     self.toast(draft_notice(self.verify_gate.holds_review(task)));
+                }
+            }
+            HeldDelivery::Unreported => {
+                if self.verify_gate.holds_failure(task) && self.verify_gate.notify_once(task) {
+                    self.toast(UNREPORTED_NOTICE);
                 }
             }
             HeldDelivery::Keep => {}
@@ -2468,6 +2477,20 @@ mod tests {
             held_delivery(Delivery::Lost, false, false, true),
             HeldDelivery::Drop
         );
+    }
+
+    #[test]
+    fn held_delivery_unreported_ignora_los_otros_argumentos() {
+        for has_foreground in [false, true] {
+            for bracketed_paste in [false, true] {
+                for draft in [false, true] {
+                    assert_eq!(
+                        held_delivery(Delivery::Unreported, has_foreground, bracketed_paste, draft),
+                        HeldDelivery::Unreported
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -1259,8 +1259,9 @@ git y `command.timeout` en segundos para cada comando aprobado).
     aprobado, `9000` en total y la ruta del `.log`), marca `ready` si
     `verify_failures >= verify_attempts.max(1)` y responde
     `Response::error` a los clientes en espera. Al final llama a
-    `check_task_waiters` (mientras la verificación esté activa o `Gate::holds`
-    tenga un mensaje retenido, `wait_settled` en `task_ipc.rs` no resuelve).
+    `check_task_waiters` (mientras la verificación esté activa o
+    `Gate::blocks_wait` sea cierto —una revisión guardada o un fallo que no
+    esté atascado sin hooks—, `wait_settled` en `task_ipc.rs` no resuelve).
     `cancel_verification` detiene la ejecución y responde a los clientes
     `"La verificación se canceló. Vuelve a ejecutar hw task done."`;
     `forget_verification` detiene, limpia esperas, mensaje retenido, fallo en
@@ -1276,12 +1277,16 @@ git y `command.timeout` en segundos para cada comando aprobado).
     no cuenta para `Gate::holds`, así que no se escribe en la terminal ni frena
     a `hw task wait`; y `None` no guarda nada. `deliver_held`
     evalúa `delivery(task_agent_pane)`: con `Delivery::Lost` descarta el
-    mensaje (`take_held`); con `Delivery::Later` (`Working`, `Blocked` o sin
-    `reported`) o sin proceso en primer plano ni `TermMode::BRACKETED_PASTE`,
-    lo conserva (`HeldDelivery::Keep`). Si está en `Idle` reportado con
-    proceso y pegado entre corchetes pero `pu.draft` es `true`
-    (`HeldDelivery::Draft`), no escribe en la terminal, conserva el mensaje y
-    avisa una sola vez por mensaje con un toast (`notify_draft`). Cuando
+    mensaje (`take_held`); con `Delivery::Later` (`Working` o `Blocked`) o sin
+    proceso en primer plano ni `TermMode::BRACKETED_PASTE`, lo conserva
+    (`HeldDelivery::Keep`). Con `Delivery::Unreported` (`Idle` salido de la
+    pantalla y no de un hook), nunca escribe: conserva el mensaje para el
+    siguiente `hw task done` y, si es un fallo (`Gate::holds_failure`), muestra
+    un toast una sola vez por mensaje («La verificación falló y el agente no lo
+    sabe: pídele que repita hw task done») mediante `notify_once`. Si está en
+    `Idle` reportado con proceso y pegado entre corchetes pero `pu.draft` es
+    `true` (`HeldDelivery::Draft`), no escribe en la terminal, conserva el
+    mensaje y avisa una sola vez por mensaje con un toast (`notify_once`). Cuando
     `!pu.draft` (`HeldDelivery::Write`), consume el mensaje, baja el scroll al
     final, lo escribe con `paste_and_submit` y llama a `Gate::mark_written`. Si
     la persona borra el texto sin enviar con `Ctrl+C` (`\x03`) o `Ctrl+U`
@@ -1608,13 +1613,18 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
     evalúa `wait_settled(task, live, busy, verifying, worked, seen_agent)` (`seen_agent`
     arranca en `live.is_some()`, `busy` cubre lanzamiento, cierre o merge y
     `verifying` es `is_wait_verifying` —`verify.runs.is_active(id) ||
-    verify_gate.holds(id) || reviewer.is_active(id) ||
-    (verify_gate.is_written(id) && live.is_some())`—): responde de inmediato
-    con `Response::Task` si
-    `task.is_closed()`, o si `!busy` y (`live == Blocked`, o `!verifying` y
-    `task.ready.is_some()` sin `Working`, `Idle | DoneUnseen` con
-    `main_agent_worked`, o `live == None` cuando
-    `seen_agent || task.status == Pending`). `task_state` devuelve `"en revisión"`
+    verify_gate.blocks_wait(…) || reviewer.is_active(id) ||
+    (verify_gate.is_written(id) && live.is_some())`—): `Gate::blocks_wait`
+    devuelve `false` si un fallo guardado está atascado (`Gate::failure_stuck`:
+    fallo guardado y `Delivery::Unreported`), mientras que una revisión guardada
+    sigue frenando la espera; cuando no bloquea, `wait` responde con el estado
+    real de la tarea (por ejemplo «en reposo»). Responde de inmediato con
+    `Response::Task` si `task.is_closed()`, o si `!busy` y (`live == Blocked`, o
+    `!verifying` y `task.ready.is_some()` sin `Working`, `Idle | DoneUnseen` con
+    `worked` —calculado con `wait_worked`, que incluye `main_agent_worked` y da
+    por trabajado al agente ante `Gate::failure_stuck` aunque la pantalla nunca
+    lo haya mostrado trabajando—, o `live == None` cuando `seen_agent ||
+    task.status == Pending`). `task_state` devuelve `"en revisión"`
     mientras `task.review_pending` es `true` (si no está bloqueada ni
     trabajando). Si no resolvió todavía, guarda
     `TaskWaiter { client, id, seen_agent }` en `self.task_waiters` (tope

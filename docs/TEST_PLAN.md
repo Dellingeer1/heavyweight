@@ -4796,6 +4796,31 @@ responde al momento (`seg` 0–1) con «para revisar». El primer `done_` muestr
 «intento 3 de 3» con `codigo=1`, `seg` 0–1 y `sin correr nada`, y `tarea Uno`
 sigue en `"ready": true`; el segundo tarda ~2 s y dice `corrió otra vez`.
 
+### S26 `hw task wait` con un agente sin hooks y un fallo sin entregar
+La tarea nueva nunca recibe `estado`: su agente se detecta por `HEAVYWEIGHT_AGENT`
+y por la pantalla, así que su reposo no viene de un hook.
+```sh
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+cp $FK/zsh $FK/zsh.bien; sed -i '' 's/^PATH=/HEAVYWEIGHT_AGENT=claude PATH=/' $FK/zsh
+$H cli task new --pane $PP --title "Sin hooks" --description "d" --launch >/dev/null; sleep 3; mv $FK/zsh.bien $FK/zsh
+$H cli agents
+TH=$(pane_t "Sin hooks"); IDH=$(tarea "Sin hooks" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+R=$FK/recibido.log; : > $R; falla 2; nadie $TH
+($H cli task wait $IDH > $FK/wait.txt 2>&1; echo "wait codigo=$?" >> $FK/wait.txt) & PW=$!
+sleep 2; $H snapshot s26-aviso >/dev/null; sleep 6; head -3 $FK/wait.txt; grep codigo $FK/wait.txt || { echo "wait sigue esperando"; pkill -P $PW; }
+echo "terminal: [$(cat -v $R)]"; tarea "Sin hooks"
+$H cli focus --pane $T; sleep 0.5; $H cli focus --pane $TH; sleep 0.5
+echo "avisos: $($H log 2000 | grep -c 'aviso: La verificación falló y el agente no lo sabe')"
+done_ $TH 2>&1 | grep -E 'intento|codigo'
+done_ $TH 2>&1 | grep -E 'intento|codigo'
+```
+PASS: `agents` muestra el pane nuevo en `idle`; `wait` termina con «en reposo» y
+`wait codigo=0`; `terminal: []`; `tarea "Sin hooks"` da `"fallos": 1` y
+`"ready": false`; `avisos: 1` aunque cambie el foco, y `s26-aviso` muestra «La
+verificación falló y el agente no lo sabe: pídele que repita hw task done». El
+primer `done_` entrega el fallo guardado (`intento 1 de 3`, `seg` 0–1) y el
+segundo verifica otra vez (`intento 2 de 3`, `seg` ~2).
+
 ## Bloque T: Revisor de cada tarea (E6)
 
 Prueba la revisión automática por otro agente tras pasar la verificación: copia
