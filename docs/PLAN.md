@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6** (Verificación y revisión).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.1** (Verificación y revisión, PR 1 de 3).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -134,7 +134,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | hecha |
 | E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | hecha |
 | E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | hecha |
-| E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | pendiente |
+| E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | en curso |
 | E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
 | E8 | Atención y continuidad | Atajo «siguiente que necesita atención», Dock que cuenta todo, reanudar mejor, reiniciar en reposo, el Mac no se duerme | pendiente |
 | E9 | Planes y orquestador | La app entiende planes, tarea desde una pieza, orquestador de nivel 2 con sus frenos | pendiente |
@@ -227,6 +227,35 @@ seguir.
 - [x] **E5.5** Prueba del refinador: comprobar con agentes reales, en un proyecto temporal, que pueden leer el proyecto, preguntar y entregar el resultado sin modificar nada
 - [x] **E5.6** Refinar: desde una pendiente, un agente trabaja en una tab de la tarea, en la carpeta del proyecto y sin worktree, y entrega qué hacer, cómo y los criterios de aceptación. Su perfil se elige en `⌘,` como rol «refinador»
 - [x] **E5.7** Bloque de pruebas nuevo (R) en `docs/TEST_PLAN.md`, bloques de regresión que correspondan e instalación
+
+### E6 · Verificación y revisión
+
+Diseño acordado el 2026-12-25 (§6, «E6 · Verificación y revisión»). Las piezas se
+hacen en este orden, con un commit por pieza y en tres PR; cada PR es una tarea de
+Heavyweight, creada al mergear el anterior.
+
+**PR 1 · La puerta**
+
+- [ ] **E6.1** Recetas por ecosistema como datos (Rust, Node, Go, Python y `Makefile`), detección de tests, linter, formateador y CI, y comandos de verificación guardados por proyecto en el equipo
+- [ ] **E6.2** Sección «Proyectos» en `⌘,`: diagnóstico, aprobar los comandos, formulario (nombre, comando y tiempo máximo) y aviso en la lista de tareas
+- [ ] **E6.3** Correr la verificación: cola, tiempo máximo, registro de la salida y resultado por commit
+- [ ] **E6.4** Puerta de `hw task done`: espera por tramos, rechazo con el resumen del error y 3 intentos
+- [ ] **E6.5** Verificación visible en la ficha y en la fila de la tarea, omitirla y volver a correrla
+- [ ] **E6.6** Bloque de pruebas S en `docs/TEST_PLAN.md`, regresión e instalación
+
+**PR 2 · El revisor**
+
+- [ ] **E6.7** Prueba con agentes reales: entregan su resultado desde la copia desechable sin escribir fuera de ella
+- [ ] **E6.8** Rol «revisor»: perfil en `⌘,`, copia desechable, ejecución en segundo plano y lectura del resultado
+- [ ] **E6.9** Sus comentarios en el visor, los criterios en la ficha, la vuelta automática y «Revisar otra vez»
+- [ ] **E6.10** Pruebas del revisor, regresión e instalación
+
+**PR 3 · CI y cierre**
+
+- [ ] **E6.11** Cada check del CI en la ficha de la tarea
+- [ ] **E6.12** El CI fallido vuelve al agente
+- [ ] **E6.13** Lo que le falta al proyecto (tests, linter, formateador o CI) se ofrece como tarea
+- [ ] **E6.14** Pruebas del CI, regresión, instalación y bitácora
 
 ## 5. Arquitectura en breve
 
@@ -794,6 +823,114 @@ después en su tema:
 - **Fuera de E5:** planes para ideas grandes y convertir una idea en plan (E9),
   prioridades, etiquetas, fechas, kanban, sincronizar con GitHub Issues y un
   atajo que funcione fuera de la app.
+
+### E6 · Verificación y revisión (2026-12-25)
+
+- **Los comandos se aprueban una vez por proyecto:** Heavyweight muestra los que
+  detectó, la persona quita o corrige lo que quiera y acepta; desde ahí corren
+  solos en todas las tareas de ese proyecto. Se descartó correrlos sin
+  preguntar.
+  *Por qué:* la detección puede equivocarse (un `npm test` que se queda
+  esperando cambios, tests que tocan una base de datos real), y son comandos
+  del repo que se ejecutan en el equipo de la persona.
+- **Corren con el usuario de la persona y sin sandbox,** y la pantalla donde se
+  aprueban lo dice. Riesgo aceptado: un agente que trabaja en sandbox podría
+  cambiar lo que hace un test, y la verificación lo ejecutaría fuera.
+  *Por qué:* dentro de un sandbox fallarían muchos tests válidos, como los de
+  este repo, que abren terminales y sockets.
+- **Sin comandos aprobados, nada se bloquea:** `hw task done` funciona como hasta
+  ahora y la tarea llega con la etiqueta «sin verificar» y un botón para
+  configurar la verificación.
+  *Por qué:* no frena un proyecto de documentación ni una prueba de concepto.
+- **Sección «Proyectos» en `⌘,`:** ahí se ven y se editan el diagnóstico y los
+  comandos. Al agregar un proyecto, y en los que ya existen, lo detectado se
+  avisa en su lista de tareas («3 comandos detectados · Revisar»), sin abrir
+  ninguna ventana.
+- **Primeras recetas:** Rust, Node, Go, Python y `Makefile`. Las demás se agregan
+  como datos.
+- **El agente espera por tramos:** `hw task done` espera hasta 90 segundos; si la
+  verificación no ha terminado, responde que sigue en curso, y al repetirlo se
+  engancha a la misma, sin empezar de nuevo. Si el agente termina su turno sin
+  esperar, el error se escribe en su terminal, como los comentarios del visor.
+  *Por qué:* los agentes cortan los comandos largos (Claude Code, a los 2 minutos
+  si no pide más). Responder al momento y avisar después era más simple, pero el
+  agente ya no corregiría en el mismo turno.
+- **Corren todos los comandos, aunque uno falle.** El agente recibe el final de
+  cada salida y la ruta del registro completo.
+  *Por qué:* con 3 intentos, no debe gastar uno en formato, otro en lint y otro
+  en tests.
+- **Tiempo máximo por comando:** 10 minutos al inicio, editable en el formulario.
+  Al pasarse, se corta y cuenta como fallo.
+  *Por qué:* el cuelgue puede venir del cambio del agente.
+- **Una verificación a la vez,** con las demás en cola y ese número editable en
+  `⌘,`. El tiempo en la cola no cuenta para el máximo.
+  *Por qué:* compilar ya usa todos los núcleos, y cada worktree compila lo suyo.
+  En este repo, la primera verificación de un worktree tarda cerca de 1 minuto y
+  las siguientes, unos 6 segundos (medido el 2026-12-25).
+- **La persona puede omitirla; el agente no.** Un botón de la tarea la omite,
+  también con la verificación en marcha, y la tarea llega «sin verificar». La
+  puerta solo frena al agente: una verificación fallida avisa, pero no impide
+  mergear.
+  *Por qué:* es el principio 3 (§3).
+- **El resultado vale para un commit exacto:** con commits nuevos se ve
+  «desactualizado» y el siguiente `done` verifica otra vez; si nada cambió y ya
+  había pasado, no se repite. Con cambios sin commitear en el worktree, `done` se
+  rechaza sin gastar un intento.
+  *Por qué:* si no, se verificaría algo distinto de lo que va en el PR.
+- **Los 3 intentos vuelven a empezar** cuando la persona le escribe al agente o
+  cuando la verificación pasa.
+- **El orden no cambia:** commit, PR en borrador y `hw task done`. El PR puede
+  existir unos minutos con código que falla; la tarea llega «para revisar» solo
+  después de la puerta.
+- **El revisor trabaja en una copia desechable:** un clon local en el commit
+  exacto, sin remoto, que se borra al terminar. En este repo, crearla tardó medio
+  segundo y ocupó 68 MB (medido el 2026-12-25).
+  *Por qué:* si escribe algo, no toca la rama de la tarea ni tiene remoto al que
+  subirlo; así puede ser un agente sin modo de solo lectura comprobado, que es lo
+  que limita al refinador.
+- **Cada agente se ofrece como revisor solo después de probarlo** con el agente
+  real: que entregue su resultado sin escribir fuera de la copia, como en E5.5.
+  Primero Antigravity CLI y Claude Code; Codex después.
+- **Corre en segundo plano, sin terminal,** con el modo del agente que entrega el
+  resultado en un formato fijo y se cierra solo. Se ve en la tarea como
+  «Revisor · en curso», con un botón para cancelarlo.
+  *Por qué:* tiene todo lo que necesita y no pregunta nada; en una terminal podría
+  quedarse esperando permisos.
+- **Entrega** comentarios con archivo, línea e importancia («importante» o
+  «menor»), y cada criterio de aceptación como cumplido, no cumplido o no
+  comprobable.
+- **Los comentarios son para el agente y para la persona:** todos aparecen en el
+  visor, firmados por el revisor. Los importantes van solos al agente, que los
+  corrige o explica por qué no; los menores esperan a que la persona los envíe o
+  los borre.
+  *Por qué:* lo grave llega ya corregido, y lo discutible lo decide la persona.
+- **Una vuelta automática:** revisor, corrección del agente, verificación y
+  persona. Otra vuelta se pide con «Revisar otra vez».
+  *Por qué:* más vueltas gastan cuota y pueden terminar en detalles.
+- **La tarea llega «para revisar» al terminar esa vuelta;** mientras tanto se ve
+  «en revisión», y la persona puede entrar cuando quiera. Si el revisor falla o
+  pasa de 15 minutos, llega igual, marcada «sin revisión automática».
+- **Apagado hasta elegir su perfil en `⌘,`,** y se puede omitir en una tarea. Si su
+  perfil usa el mismo agente y modelo que programó, no corre y dice por qué.
+  *Por qué:* gasta cuota en cada tarea, y su valor está en que sea otro modelo
+  (tema 3).
+- **CI fallido, lo que recibe el agente:** el nombre del check y el final de su
+  registro, con la indicación de avisar, sin tocar nada, si el fallo no viene de
+  su cambio. Los checks cancelados o que piden una acción de la persona solo le
+  llegan a ella.
+- **Lo recibe al terminar su turno,** como los comentarios del visor. Si el agente
+  ya no está abierto, no se relanza: el fallo se ve en la tarea, con un botón para
+  enviárselo.
+- **Los 3 intentos del CI se cuentan aparte** de los locales.
+  *Por qué:* un fallo de tests en el equipo no debe gastar los del CI.
+- **La tarea no espera al CI para llegar a la persona.** Si falla después, deja de
+  estar «para revisar» mientras el agente corrige. El número del Dock que cuenta
+  estos fallos sigue en E8.
+- **Tres PR:** la puerta, el revisor, y el CI con el cierre. Cada uno es una tarea
+  de Heavyweight, creada al mergear el anterior.
+  *Por qué:* E3, E4 y E5 fueron un PR por épica, de 5.000 a 8.000 líneas cada uno,
+  y la revisión es el cuello de botella; además, la puerta se usa en trabajo real
+  antes de construir el revisor.
 
 ## 7. Ideas
 
