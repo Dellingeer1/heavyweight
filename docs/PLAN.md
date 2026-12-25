@@ -918,6 +918,12 @@ después en su tema:
   del sandbox corren fuera de él, igual que los hooks de los dos.
   *Por qué se anota así:* la barrera es el sistema, no lo que obedezca el modelo;
   si una versión nueva cambia una de estas opciones, hay que repetir la prueba.
+  *Agregado el 2026-12-25 (E6.10):* Antigravity protege `.git`. Si el modelo abre
+  uno de sus archivos para ver el historial, pide un permiso que nadie responde y
+  la corrida termina sin resultado; pasó en 2 de 2 revisiones desde la app. Las
+  instrucciones del revisor ahora dicen que use los comandos de git y que no abra
+  esos archivos: 5 de 5 entregaron su resultado. Si vuelve a pasar, la tarea llega
+  igual, `sin revisión automática`.
 - **Lo que la prueba le exige a la app:**
   - La copia va en la carpeta temporal del sistema y se clona sin enlaces duros.
     El sandbox de Antigravity no puede leer `~/.config`, y con enlaces duros los
