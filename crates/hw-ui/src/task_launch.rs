@@ -340,7 +340,7 @@ pub(crate) struct Launches {
     in_flight: HashMap<u64, (TaskId, LaunchStep)>,
     tasks: HashMap<TaskId, TaskLaunchState>,
     login_path: Option<String>,
-    resolving_path: bool,
+    path_probe: Option<u64>,
     waiting_path: Vec<TaskId>,
     pending_first: HashMap<PaneId, String>,
     resuming: HashMap<PaneId, ResumeInfo>,
@@ -348,7 +348,21 @@ pub(crate) struct Launches {
 
 impl Launches {
     pub(crate) fn has_command(&self, id: u64) -> bool {
-        self.in_flight.contains_key(&id)
+        self.path_probe == Some(id) || self.in_flight.contains_key(&id)
+    }
+
+    pub(crate) fn login_path_known(&self) -> bool {
+        self.login_path.is_some()
+    }
+
+    fn start_path_probe(&mut self, id: u64) {
+        self.path_probe = Some(id);
+    }
+
+    fn finish_path_probe(&mut self, result: &StepResult, current: Option<&str>) -> Vec<TaskId> {
+        self.path_probe = None;
+        self.login_path = Some(login_path_from(result, current));
+        std::mem::take(&mut self.waiting_path)
     }
 
     pub(crate) fn is_launching(&self, id: TaskId) -> bool {
@@ -414,28 +428,38 @@ impl App {
         self.launches.is_launching(id)
     }
 
+    fn probe_login_path(&mut self) {
+        if self.launches.login_path_known() || self.launches.path_probe.is_some() {
+            return;
+        }
+        let env_shell = std::env::var("SHELL").ok();
+        let (program, args) = path_probe_command(&self.config.shell, env_shell.as_deref());
+        let cmd_id = self.next_command_id();
+        self.launches.start_path_probe(cmd_id);
+        self.reactor.run_command(
+            cmd_id,
+            CommandSpec {
+                program,
+                args,
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(step_timeout(LaunchStep::ResolvePath)),
+            },
+        );
+    }
+
+    pub(crate) fn ensure_login_path(&mut self) -> bool {
+        if self.launches.login_path_known() {
+            return true;
+        }
+        self.probe_login_path();
+        false
+    }
+
     fn start_launch_flow(&mut self, id: TaskId, first: LaunchStep) {
-        if self.launches.login_path.is_none() {
+        if !self.launches.login_path_known() {
             self.launches.waiting_path.push(id);
-            if !self.launches.resolving_path {
-                self.launches.resolving_path = true;
-                let env_shell = std::env::var("SHELL").ok();
-                let (program, args) = path_probe_command(&self.config.shell, env_shell.as_deref());
-                let cmd_id = self.next_command_id();
-                self.launches
-                    .in_flight
-                    .insert(cmd_id, (id, LaunchStep::ResolvePath));
-                self.reactor.run_command(
-                    cmd_id,
-                    CommandSpec {
-                        program,
-                        args,
-                        cwd: None,
-                        env: Vec::new(),
-                        timeout: Some(step_timeout(LaunchStep::ResolvePath)),
-                    },
-                );
-            }
+            self.probe_login_path();
             return;
         }
         self.run_launch_step(id, first);
@@ -599,6 +623,24 @@ impl App {
         timed_out: bool,
         cancelled: bool,
     ) -> bool {
+        if self.launches.path_probe == Some(id) {
+            let result = StepResult {
+                code,
+                stdout,
+                stderr,
+                timed_out,
+                cancelled,
+            };
+            let current_path = std::env::var("PATH").ok();
+            let waiting = self
+                .launches
+                .finish_path_probe(&result, current_path.as_deref());
+            for waiting_id in waiting {
+                self.handle_launch_step_done(waiting_id, LaunchStep::ResolvePath, &result);
+            }
+            self.login_path_ready();
+            return true;
+        }
         let Some((task_id, step)) = self.launches.in_flight.remove(&id) else {
             return false;
         };
@@ -609,16 +651,6 @@ impl App {
             timed_out,
             cancelled,
         };
-        if step == LaunchStep::ResolvePath {
-            let current_path = std::env::var("PATH").ok();
-            self.launches.login_path = Some(login_path_from(&result, current_path.as_deref()));
-            self.launches.resolving_path = false;
-            let waiting = std::mem::take(&mut self.launches.waiting_path);
-            for waiting_id in waiting {
-                self.handle_launch_step_done(waiting_id, LaunchStep::ResolvePath, &result);
-            }
-            return true;
-        }
         self.handle_launch_step_done(task_id, step, &result);
         true
     }
@@ -1811,5 +1843,63 @@ task = "rapido"
         assert!(!has_agent_tabs(session.task(id).unwrap()));
         session.add_task_tab(id, "/tmp/wt".into()).unwrap();
         assert!(has_agent_tabs(session.task(id).unwrap()));
+    }
+
+    #[test]
+    fn launches_has_command_y_login_path_known_con_la_sonda() {
+        let mut launches = Launches::default();
+        assert!(!launches.login_path_known());
+        assert!(!launches.has_command(10));
+
+        launches.start_path_probe(10);
+        launches
+            .in_flight
+            .insert(11, (TaskId(1), LaunchStep::Fetch));
+        assert!(launches.has_command(10));
+        assert!(launches.has_command(11));
+        assert!(!launches.has_command(12));
+        assert!(!launches.login_path_known());
+
+        launches.waiting_path.push(TaskId(1));
+        launches.waiting_path.push(TaskId(2));
+        let waiting = launches.finish_path_probe(&ok_result("/custom/bin:/usr/bin\n"), None);
+
+        assert_eq!(waiting, vec![TaskId(1), TaskId(2)]);
+        assert!(!launches.has_command(10));
+        assert!(launches.has_command(11));
+        assert!(launches.login_path_known());
+        assert_eq!(launches.effective_path(), "/custom/bin:/usr/bin");
+        assert!(launches.waiting_path.is_empty());
+    }
+
+    #[test]
+    fn finish_path_probe_fallida_o_vencida_deja_path_conocido_y_vacia_espera() {
+        let mut failed = Launches::default();
+        failed.start_path_probe(5);
+        failed.waiting_path.push(TaskId(1));
+        let waiting = failed.finish_path_probe(&failed_result(Some(1), "boom"), Some("/usr/bin"));
+        assert_eq!(waiting, vec![TaskId(1)]);
+        assert!(!failed.has_command(5));
+        assert!(failed.login_path_known());
+        assert_eq!(
+            failed.effective_path(),
+            "/usr/bin:/opt/homebrew/bin:/usr/local/bin"
+        );
+        assert!(failed.waiting_path.is_empty());
+
+        let mut timed_out = Launches::default();
+        timed_out.start_path_probe(6);
+        timed_out.waiting_path.push(TaskId(2));
+        let waiting = timed_out.finish_path_probe(
+            &StepResult {
+                timed_out: true,
+                ..ok_result("")
+            },
+            None,
+        );
+        assert_eq!(waiting, vec![TaskId(2)]);
+        assert!(!timed_out.has_command(6));
+        assert!(timed_out.login_path_known());
+        assert!(timed_out.waiting_path.is_empty());
     }
 }

@@ -452,14 +452,18 @@ trayendo la ventana al frente (`raise_window`).
 
 `App::launch_task` (`hw-ui/src/task_launch.rs`) prepara una tarea `Pending` (`!Task::is_launched`) sin otro lanzamiento en curso. Si `use_worktree` es `false`, no corre comandos git ni crea rama y pasa directo a abrir la tab principal en la raíz del proyecto; con `use_worktree = true`, encadena comandos en segundo plano en el reactor, sin timers ni hilos extra:
 
-- **Caché del `PATH` del shell de login** (`ResolvePath`, timeout 10 s): la
-  primera vez que se lanza una tarea se consulta el `PATH` con
-  `<shell> -l -c 'printf %s "$PATH"'` (tomando `config.shell`, `$SHELL` o
-  `/bin/zsh`). Si falla o sale vacío se usa el `PATH` actual (o
+- **Caché del `PATH` del shell de login** (`probe_login_path`, timeout 10 s): la
+  primera vez que se lanza una tarea o corre una verificación se consulta el
+  `PATH` con `<shell> -l -c 'printf %s "$PATH"'` (tomando `config.shell`,
+  `$SHELL` o `/bin/zsh`). Si falla o sale vacío se usa el `PATH` actual (o
   `/usr/bin:/bin:/usr/sbin:/sbin`) ampliado con `/opt/homebrew/bin` y
   `/usr/local/bin`. El resultado queda en caché en `Launches.login_path`; si
   se lanzan varias tareas mientras la consulta sigue en curso, comparten la
-  misma ejecución y todas avanzan al terminar.
+  misma ejecución y todas avanzan al terminar. Una verificación que llega antes
+  de tenerlo (`ensure_login_path`) deja su comando en `VerifyOps.waiting_path`,
+  y `login_path_ready` lo corre al terminar la consulta: así encuentra `cargo` o
+  `node` aunque la app se haya abierto desde Finder y no se haya lanzado ninguna
+  tarea.
 - **Pasos de `git` y timeouts**: todos corren con `cwd` en la raíz del proyecto
   de la tarea y con el entorno `PATH=<login_path>` y `GIT_TERMINAL_PROMPT=0`:
   1. `Fetch` (timeout 60 s): `git fetch <remoto> <rama>` si `tasks.base` tiene

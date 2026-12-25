@@ -49,6 +49,7 @@ pub(crate) struct VerifyOps {
     commands: HashMap<u64, VerifyCommandKind>,
     manual: HashSet<TaskId>,
     trees: HashMap<TaskId, TreeState>,
+    waiting_path: Vec<VerifyAction>,
 }
 
 impl VerifyOps {
@@ -58,6 +59,18 @@ impl VerifyOps {
 
     pub(crate) fn is_manual(&self, task: TaskId) -> bool {
         self.manual.contains(&task)
+    }
+
+    fn defer_for_path(&mut self, action: VerifyAction) {
+        self.waiting_path.push(action);
+    }
+
+    fn take_waiting_path(&mut self) -> Vec<VerifyAction> {
+        std::mem::take(&mut self.waiting_path)
+    }
+
+    fn drop_waiting_path(&mut self, task: TaskId) {
+        self.waiting_path.retain(|action| action.task() != task);
     }
 
     fn is_checking_tree(&self, task: TaskId) -> bool {
@@ -186,6 +199,16 @@ pub(crate) enum VerifyAction {
         task: TaskId,
         end: VerifyEnd,
     },
+}
+
+impl VerifyAction {
+    fn task(&self) -> TaskId {
+        match self {
+            Self::ReadTree(task) | Self::RunStep { task, .. } | Self::Finished { task, .. } => {
+                *task
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -874,6 +897,13 @@ impl App {
         }
     }
 
+    pub(crate) fn login_path_ready(&mut self) {
+        let actions = self.verify.take_waiting_path();
+        if !actions.is_empty() {
+            self.run_verify_actions(actions);
+        }
+    }
+
     pub(crate) fn run_verify_actions(&mut self, actions: Vec<VerifyAction>) {
         for action in actions {
             match action {
@@ -902,30 +932,40 @@ impl App {
                     task,
                     index,
                     command,
-                } => match self.task_active_workdir(task) {
-                    Ok(cwd) => {
-                        if index == 0 {
-                            remove_verify_dir(&task_verify_dir(task));
-                        }
-                        let cmd_id = self.next_command_id();
-                        self.verify
-                            .commands
-                            .insert(cmd_id, VerifyCommandKind::Step(task));
-                        let spec =
-                            step_spec(&command, cwd, git_env(&self.launches.effective_path()));
-                        self.reactor.run_command_tail(cmd_id, spec);
-                    }
-                    Err(err) => {
-                        let next = self.verify.runs.abort(
+                } => {
+                    if !self.ensure_login_path() {
+                        self.verify.defer_for_path(VerifyAction::RunStep {
                             task,
-                            err.to_string(),
-                            Instant::now(),
-                            self.config.tasks.verify_parallel,
-                        );
-                        self.needs_redraw = true;
-                        self.run_verify_actions(next);
+                            index,
+                            command,
+                        });
+                        continue;
                     }
-                },
+                    match self.task_active_workdir(task) {
+                        Ok(cwd) => {
+                            if index == 0 {
+                                remove_verify_dir(&task_verify_dir(task));
+                            }
+                            let cmd_id = self.next_command_id();
+                            self.verify
+                                .commands
+                                .insert(cmd_id, VerifyCommandKind::Step(task));
+                            let spec =
+                                step_spec(&command, cwd, git_env(&self.launches.effective_path()));
+                            self.reactor.run_command_tail(cmd_id, spec);
+                        }
+                        Err(err) => {
+                            let next = self.verify.runs.abort(
+                                task,
+                                err.to_string(),
+                                Instant::now(),
+                                self.config.tasks.verify_parallel,
+                            );
+                            self.needs_redraw = true;
+                            self.run_verify_actions(next);
+                        }
+                    }
+                }
                 VerifyAction::Finished { task, end } => self.verification_ended(task, end),
             }
         }
@@ -1008,6 +1048,7 @@ impl App {
     fn stop_verification(&mut self, id: TaskId) {
         let was_active = self.verify.runs.is_active(id);
         self.verify.manual.remove(&id);
+        self.verify.drop_waiting_path(id);
         for cmd_id in self.verify.take_run_commands(id) {
             self.reactor.cancel_command(cmd_id);
         }
@@ -2565,5 +2606,32 @@ mod tests {
                 assert!(gate.holds(TaskId(2)));
             }
         }
+    }
+
+    #[test]
+    fn verify_ops_waiting_path_conserva_dos_tareas_y_quita_solo_la_cancelada() {
+        let mut ops = VerifyOps::default();
+        let paso1 = VerifyAction::RunStep {
+            task: TaskId(1),
+            index: 0,
+            command: cmd("Tests", "cargo test"),
+        };
+        let paso2 = VerifyAction::RunStep {
+            task: TaskId(2),
+            index: 1,
+            command: cmd("Lint", "cargo clippy"),
+        };
+
+        ops.defer_for_path(paso1.clone());
+        ops.defer_for_path(paso2.clone());
+        ops.drop_waiting_path(TaskId(1));
+
+        assert_eq!(ops.take_waiting_path(), vec![paso2.clone()]);
+        assert!(ops.take_waiting_path().is_empty());
+
+        ops.defer_for_path(paso1.clone());
+        ops.defer_for_path(paso2.clone());
+        assert_eq!(ops.take_waiting_path(), vec![paso1, paso2]);
+        assert!(ops.take_waiting_path().is_empty());
     }
 }
