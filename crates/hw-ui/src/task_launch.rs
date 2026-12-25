@@ -1666,6 +1666,7 @@ task = "rapido"
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
             refine: None,
+            review: None,
         }
     }
 

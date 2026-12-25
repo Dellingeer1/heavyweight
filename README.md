@@ -708,7 +708,11 @@ eso: van al inicio del prompt, así que no las recibe si lanzas sin prompt.
    justo después de `necesita input` en la lista, y contada en «Todas las
    tareas») y guarda un resumen de hasta 2000 caracteres visible al pie de la
    columna de archivos del visor y en la ficha de la tarea (también en el
-   historial).
+   historial). Si elegiste un revisor (ver
+   [Revisión por otro agente](#revisión-por-otro-agente)), el comando responde
+   enseguida que la verificación pasó y que otro agente revisa el cambio, para
+   que el agente termine su turno. La tarea queda `en revisión` y pasa a
+   `para revisar` cuando esa revisión acaba.
 
 Si la tarea es feature o fix, las instrucciones también le piden el tipo de
 commit (`feat` o `fix`) en los commits y en el título del PR, salvo que el
@@ -762,10 +766,10 @@ pane (`--pane` es opcional dentro de Heavyweight):
   opción, es `idea`.
 - `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
   `wait` espera sin polling hasta que la tarea queda para revisar, necesita
-  input, pasa a reposo tras haber trabajado (salvo que siga verificándose o
-  tenga un fallo pendiente de entregar al agente) o termina (código `3` si
-  vence el plazo, 24 h por defecto). Todos aceptan `--json`. `list` y `show`
-  muestran el tipo; en `--json` es el campo `kind`.
+  input, pasa a reposo tras haber trabajado (salvo que siga verificándose, en
+  revisión o con un fallo pendiente de entregar al agente) o termina (código
+  `3` si vence el plazo, 24 h por defecto). Todos aceptan `--json`. `list` y
+  `show` muestran el tipo; en `--json` es el campo `kind`.
 
 Las tareas creadas por un agente aparecen en la lista como las demás y nunca
 cambian tu vista actual. Por defecto no hay límite para las tareas que lanzan;
@@ -919,6 +923,35 @@ kind = "tests"
 command = "just test"
 ```
 
+### Revisión por otro agente
+
+Cuando la verificación pasa, otro agente puede revisar el cambio en segundo
+plano antes de que la tarea pase a `para revisar`. Los comentarios que deja se
+guardan en la tarea y se ven en el visor de cambios.
+
+- **Cómo se activa**: viene apagado (`Ninguno`). Se elige en `⌘,` → **Agentes**
+  → «Perfil del revisor» (cuando hay algún perfil capaz de revisar) o con
+  `[roles] reviewer` en `config.toml`. Solo pueden revisar los agentes con
+  `[launch.review]` (Claude Code y Antigravity CLI). Conviene elegir otro
+  modelo u otro agente: si usa el mismo agente y modelo que programó, no corre
+  y lo dice.
+- **Cuándo corre**: solo si la verificación pasó con comandos aprobados, en
+  tareas con worktree propio. Sin comandos aprobados, con la verificación
+  omitida o fallida, no entra sola.
+- **Qué recibe**: el cambio desde la rama base, el título, la descripción y los
+  criterios de aceptación si la descripción incluye una lista bajo el título
+  «Criterios de aceptación».
+- **Dónde trabaja**: en una copia desechable en el commit exacto, sin remoto y
+  con los permisos cerrados del agente. Se borra al terminar, al cancelar y al
+  cerrar la app.
+- **Estado y espera**: `hw task done` responde enseguida que la verificación
+  pasó y otro agente está revisando el cambio, y el estado es `en revisión`
+  hasta que termina; `hw task wait` espera a que acabe.
+- **Cuándo se cancela**: con un commit nuevo entregado, con un mensaje tuyo al
+  agente o al cerrar la tarea.
+- **Si falla o tarda**: si el revisor falla o pasa de 15 minutos, la tarea
+  llega igual a `para revisar`, y el motivo queda guardado.
+
 ### Notas
 
 - Cada worktree es una copia del árbol de trabajo (en proyectos Rust, también su
@@ -945,7 +978,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 
 | Sección | Opciones |
 |---|---|
-| **Agentes** | Perfil de las tareas (`[roles] task`), Perfil del refinador (`[roles] refiner`, si hay más de uno que pueda refinar), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
+| **Agentes** | Perfil de las tareas (`[roles] task`), Perfil del refinador (`[roles] refiner`, si hay más de uno que pueda refinar), Perfil del revisor (`[roles] reviewer`, si hay algún perfil que pueda revisar), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`), Verificaciones a la vez (`[tasks] verify_parallel`), Intentos del agente (`[tasks] verify_attempts`) |
 | **Proyectos** | Proyecto, Verificación, Aprobar estos comandos, No verificar este proyecto, Volver a detectar, Comando, Nombre, Qué ejecuta, Tiempo máximo y Quitar comando (se guarda en `projects.toml`; ver [Verificación por proyecto](#verificación-por-proyecto)) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
@@ -1075,6 +1108,10 @@ task = "rapido"
 - `[roles] refiner` es el perfil que refina las tareas pendientes (ver
   [Refinar](#refinar)). Si está vacío o no puede refinar, se usa el de
   `[roles] task` si puede, y si no, el predeterminado o el primero que pueda.
+- `[roles] reviewer` es el perfil que revisa cada tarea cuando pasa la
+  verificación (ver [Revisión por otro agente](#revisión-por-otro-agente)).
+  Viene apagado hasta elegir un perfil, y no corre si usa el mismo agente y
+  modelo que la tarea.
 - Una tarea puede usar otro perfil: se elige en el modal (al crearla o al
   editarla mientras esté pendiente) o con `hw task new --profile NOMBRE`. Si lo
   renombras o lo borras en `⌘,`, la tarea
@@ -1099,6 +1136,9 @@ task = "rapido"
 
 Solo Claude Code puede refinar una tarea pendiente: es el único con un modo de solo
 lectura comprobado (ver [Refinar](#refinar)).
+
+Claude Code y Antigravity CLI pueden revisar el cambio de una tarea cuando pasa
+la verificación (ver [Revisión por otro agente](#revisión-por-otro-agente)).
 
 Heavyweight no cambia los ajustes de ninguno al lanzarlo. La opción de permisos
 de Antigravity (`--settings`) reemplaza los tuyos en esa sesión, así que
@@ -1160,6 +1200,12 @@ En `[launch]`, `command` y `prompt` son obligatorios; el resto es opcional:
   argumentos que autorizan `hw task propose`; se omiten con
   `allow_task_commands = false`. Sin `[launch.refine]`, el agente no se ofrece como
   refinador.
+- `[launch.review]`: cómo arranca el agente como revisor, en segundo plano.
+  `args` son sus argumentos, con `{prompt}`, `{instructions}` y `{schema}` (y
+  `{settings}` si define `settings`, un JSON con los permisos cerrados del
+  agente). Si `settings` usa `{permissions}`, `permissions` indica el archivo
+  JSON de permisos del agente para vaciar `allow` conservando el resto. Sin
+  `[launch.review]`, el agente no se ofrece como revisor.
 
 Fuera de `[launch]`, `working` y `blocked` reconocen el estado en la pantalla
 cuando no hay hooks. Con hooks, `prompts` reconoce un cuadro que espera una
@@ -1186,14 +1232,14 @@ hw new-tab --cwd ~/Proyectos/x --command claude
 hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
-hw task done --summary "Arreglé el foco y pasaron los tests"                # corre las verificaciones aprobadas (espera hasta 90 s; si siguen en marcha, repetir) y marca la tarea «para revisar» si pasan (deduce la tarea del pane, o --pane N)
+hw task done --summary "Arreglé el foco y pasaron los tests"                # corre las verificaciones aprobadas (espera hasta 90 s); si pasan y hay revisor activo, responde enseguida que el cambio está en revisión; si no, marca «para revisar» (deduce la tarea del pane, o --pane N)
 hw task propose --what TEXTO [--how TEXTO] [--criterion TEXTO]… [--pane N]
                                           # entrega la propuesta del refinador (solo desde su tab, en una tarea pendiente)
 hw task new --title "…" [--type idea|feature|fix] [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]
                                           # crea una tarea en el proyecto del pane (con --launch arranca el agente)
 hw task list [--all] [--pane N] [--json]  # lista tareas abiertas del proyecto (o todas con --all o sin pane)
 hw task show ID [--json]                  # muestra la ficha completa de una tarea
-hw task wait ID [--timeout SEG] [--json]  # espera sin polling (24 h por defecto; código 3 si vence)
+hw task wait ID [--timeout SEG] [--json]  # espera sin polling hasta que quede para revisar (también espera al revisor), pida input o termine (24 h por defecto; código 3 si vence)
 hw snapshot /tmp/hw.png                   # depuración: PNG de la ventana
 hw key "cmd+t cmd+d"                      # automatización: atajos (con un campo abierto, enter/escape/backspace y alt+cmd+r; en modo navegación o panel de atajos las teclas van al modo/panel, p. ej. hw key "cmd+j j G")
 hw type "API"                             # pruebas: escribe en el campo de texto abierto; sin campo no hace nada

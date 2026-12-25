@@ -39,6 +39,9 @@ pub(crate) fn task_state(
     if live == Some(AgentStatus::Working) {
         return "trabajando";
     }
+    if task.review_pending {
+        return "en revisión";
+    }
     if task.ready.is_some() {
         return "para revisar";
     }
@@ -280,7 +283,7 @@ impl App {
     }
 
     fn wait_verifying(&self, id: TaskId) -> bool {
-        self.verify.runs.is_active(id) || self.verify_gate.holds(id)
+        self.verify.runs.is_active(id) || self.verify_gate.holds(id) || self.reviewer.is_active(id)
     }
 
     pub(crate) fn task_wait(&mut self, client: u64, id: u64) -> Option<Response> {
@@ -383,6 +386,27 @@ mod tests {
             task_state(&activa, Some(AgentStatus::Working), false, false),
             "trabajando"
         );
+
+        let mut en_revision = tarea(TaskStatus::Active);
+        en_revision.review_pending = true;
+        en_revision.ready = Some(100);
+        assert_eq!(
+            task_state(&en_revision, Some(AgentStatus::Blocked), false, false),
+            "necesita input"
+        );
+        assert_eq!(
+            task_state(&en_revision, Some(AgentStatus::Working), false, false),
+            "trabajando"
+        );
+        assert_eq!(
+            task_state(&en_revision, Some(AgentStatus::Idle), false, false),
+            "en revisión"
+        );
+        assert_eq!(
+            task_state(&en_revision, Some(AgentStatus::DoneUnseen), false, false),
+            "en revisión"
+        );
+        assert_eq!(task_state(&en_revision, None, false, false), "en revisión");
 
         let mut lista = tarea(TaskStatus::Active);
         lista.ready = Some(100);

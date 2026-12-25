@@ -7,6 +7,7 @@ use crate::model::{Tab, TabId, WorkspaceId};
 use crate::note::{MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NoteSide, ReviewNote};
 use crate::pr::PrNeed;
 use crate::resume::ResumeInfo;
+use crate::reviewer::{AgentReview, Importance, PlacedComment, ReviewOutcome};
 use crate::verify::Verification;
 
 pub const DEFAULT_BASE: &str = "origin/main";
@@ -236,6 +237,14 @@ pub struct Task {
     pub verification: Option<Verification>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub verify_failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<AgentReview>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_pending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_used: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_review: bool,
 }
 
 impl Task {
@@ -271,6 +280,10 @@ impl Task {
             refine_tab: None,
             verification: None,
             verify_failures: 0,
+            review: None,
+            review_pending: false,
+            review_used: false,
+            skip_review: false,
         }
     }
 
@@ -331,8 +344,30 @@ impl Task {
             text,
             created,
             sent: None,
+            reviewer: None,
         });
         Some(id)
+    }
+
+    pub fn set_reviewer_notes(&mut self, comments: &[PlacedComment], created: u64) {
+        self.notes
+            .retain(|n| !(n.reviewer.is_some() && n.sent.is_none()));
+        for comment in comments {
+            if self
+                .add_note(
+                    comment.path.clone(),
+                    NoteSide::New,
+                    comment.line,
+                    comment.quote.clone(),
+                    comment.text.clone(),
+                    created,
+                )
+                .is_some()
+                && let Some(note) = self.notes.last_mut()
+            {
+                note.reviewer = Some(comment.importance);
+            }
+        }
     }
 
     pub fn remove_note(&mut self, id: u64) -> bool {
@@ -346,6 +381,37 @@ impl Task {
             self.notes.iter().filter(|n| n.sent.is_none()).collect();
         pending.sort_by_key(|n| (n.path.as_str(), n.line, n.id));
         pending
+    }
+
+    pub fn pending_important_notes(&self) -> Vec<&ReviewNote> {
+        self.pending_notes()
+            .into_iter()
+            .filter(|n| n.reviewer == Some(Importance::Important))
+            .collect()
+    }
+
+    pub fn settle_interrupted_review(&mut self, now: u64) -> bool {
+        if !self.review_pending {
+            return false;
+        }
+        self.review_pending = false;
+        if self.is_closed() {
+            return true;
+        }
+        if self.pending_important_notes().is_empty() {
+            self.review = Some(AgentReview {
+                outcome: ReviewOutcome::Failed,
+                head: None,
+                finished: now,
+                reviewer: String::new(),
+                reason: "se interrumpió antes de terminar".into(),
+                important: 0,
+                minor: 0,
+                criteria: Vec::new(),
+            });
+        }
+        self.mark_ready(None, now);
+        true
     }
 
     pub fn mark_notes_sent(&mut self, ids: &[u64], at: u64) {
@@ -1706,5 +1772,265 @@ mod tests {
             Some(MAX_SUMMARY_CHARS)
         );
         assert_eq!(t.ready, None);
+    }
+
+    #[test]
+    fn campos_de_revision_son_opcionales_y_van_y_vuelven_en_json() {
+        use crate::reviewer::{CriterionReport, CriterionResult};
+
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.review, None);
+        assert!(!old.review_pending);
+        assert!(!old.review_used);
+        assert!(!old.skip_review);
+        let old_json = serde_json::to_string(&old).unwrap();
+        assert!(!old_json.contains("review"));
+        assert!(!old_json.contains("skip_review"));
+
+        let mut t = old;
+        t.review_pending = true;
+        t.review_used = true;
+        t.skip_review = true;
+        t.review = Some(AgentReview {
+            outcome: ReviewOutcome::Reviewed,
+            head: Some("abc1234".into()),
+            finished: 900,
+            reviewer: "agy".into(),
+            reason: String::new(),
+            important: 1,
+            minor: 2,
+            criteria: vec![CriterionReport {
+                text: "Sin regresiones".into(),
+                result: CriterionResult::Met,
+                reason: "Todo pasa".into(),
+            }],
+        });
+
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""review":"#));
+        assert!(json.contains(r#""review_pending":true"#));
+        assert!(json.contains(r#""review_used":true"#));
+        assert!(json.contains(r#""skip_review":true"#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+    }
+
+    #[test]
+    fn set_reviewer_notes_reemplaza_solo_pendientes_del_revisor_y_respeta_limites() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        let humana_id = t
+            .add_note(
+                "src/a.rs".into(),
+                NoteSide::Old,
+                4,
+                "vieja".into(),
+                "nota humana".into(),
+                11,
+            )
+            .unwrap();
+
+        t.set_reviewer_notes(
+            &[
+                PlacedComment {
+                    path: "src/b.rs".into(),
+                    line: 10,
+                    quote: "uno".into(),
+                    importance: Importance::Important,
+                    text: "enviada luego".into(),
+                },
+                PlacedComment {
+                    path: "src/c.rs".into(),
+                    line: 20,
+                    quote: "dos".into(),
+                    importance: Importance::Minor,
+                    text: "pendiente vieja".into(),
+                },
+            ],
+            20,
+        );
+        let enviada_id = t
+            .notes
+            .iter()
+            .find(|n| n.text == "enviada luego")
+            .unwrap()
+            .id;
+        t.mark_notes_sent(&[enviada_id], 25);
+
+        let texto_largo = "x".repeat(MAX_NOTE_CHARS + 50);
+        let cita_larga = "q".repeat(MAX_QUOTE_CHARS + 50);
+        t.set_reviewer_notes(
+            &[
+                PlacedComment {
+                    path: "src/vacio.rs".into(),
+                    line: 1,
+                    quote: String::new(),
+                    importance: Importance::Important,
+                    text: "   \n ".into(),
+                },
+                PlacedComment {
+                    path: "src/d.rs".into(),
+                    line: 30,
+                    quote: cita_larga,
+                    importance: Importance::Important,
+                    text: texto_largo,
+                },
+            ],
+            30,
+        );
+
+        assert_eq!(t.notes.len(), 3);
+        assert!(
+            t.notes
+                .iter()
+                .any(|n| n.id == humana_id && n.reviewer.is_none())
+        );
+        assert!(
+            t.notes
+                .iter()
+                .any(|n| n.id == enviada_id && n.sent == Some(25))
+        );
+        assert!(!t.notes.iter().any(|n| n.text == "pendiente vieja"));
+
+        let nueva = t.notes.iter().find(|n| n.path == "src/d.rs").unwrap();
+        assert_eq!(nueva.side, NoteSide::New);
+        assert_eq!(nueva.reviewer, Some(Importance::Important));
+        assert_eq!(nueva.sent, None);
+        assert_eq!(nueva.created, 30);
+        assert_eq!(nueva.text.chars().count(), MAX_NOTE_CHARS);
+        assert_eq!(nueva.quote.chars().count(), MAX_QUOTE_CHARS);
+        assert!(nueva.id > enviada_id);
+    }
+
+    #[test]
+    fn pending_important_notes_filtra_y_conserva_el_orden_de_pending_notes() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        t.add_note(
+            "src/a.rs".into(),
+            NoteSide::New,
+            1,
+            String::new(),
+            "humana".into(),
+            11,
+        );
+        t.set_reviewer_notes(
+            &[
+                PlacedComment {
+                    path: "src/z.rs".into(),
+                    line: 5,
+                    quote: String::new(),
+                    importance: Importance::Important,
+                    text: "tercera".into(),
+                },
+                PlacedComment {
+                    path: "src/a.rs".into(),
+                    line: 9,
+                    quote: String::new(),
+                    importance: Importance::Important,
+                    text: "segunda".into(),
+                },
+                PlacedComment {
+                    path: "src/a.rs".into(),
+                    line: 2,
+                    quote: String::new(),
+                    importance: Importance::Minor,
+                    text: "menor".into(),
+                },
+                PlacedComment {
+                    path: "src/a.rs".into(),
+                    line: 3,
+                    quote: String::new(),
+                    importance: Importance::Important,
+                    text: "primera".into(),
+                },
+                PlacedComment {
+                    path: "src/a.rs".into(),
+                    line: 1,
+                    quote: String::new(),
+                    importance: Importance::Important,
+                    text: "ya enviada".into(),
+                },
+            ],
+            20,
+        );
+        let enviada = t.notes.iter().find(|n| n.text == "ya enviada").unwrap().id;
+        t.mark_notes_sent(&[enviada], 25);
+
+        let texts: Vec<&str> = t
+            .pending_important_notes()
+            .into_iter()
+            .map(|n| n.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["primera", "segunda", "tercera"]);
+    }
+
+    #[test]
+    fn settle_interrupted_review_cubre_todos_los_casos() {
+        let mut sin_pendiente = make_task(1, TaskStatus::Active, 10);
+        assert!(!sin_pendiente.settle_interrupted_review(100));
+        assert_eq!(sin_pendiente.review, None);
+        assert_eq!(sin_pendiente.ready, None);
+
+        let mut cerrada = make_task(2, TaskStatus::Closed, 10);
+        cerrada.review_pending = true;
+        assert!(cerrada.settle_interrupted_review(100));
+        assert!(!cerrada.review_pending);
+        assert_eq!(cerrada.review, None);
+        assert_eq!(cerrada.ready, None);
+
+        let mut sin_importantes = make_task(3, TaskStatus::Active, 10);
+        sin_importantes.review_pending = true;
+        sin_importantes.set_reviewer_notes(
+            &[PlacedComment {
+                path: "src/a.rs".into(),
+                line: 1,
+                quote: String::new(),
+                importance: Importance::Minor,
+                text: "solo menor".into(),
+            }],
+            50,
+        );
+        assert!(sin_importantes.settle_interrupted_review(200));
+        assert!(!sin_importantes.review_pending);
+        assert_eq!(sin_importantes.ready, Some(200));
+        assert_eq!(
+            sin_importantes.review,
+            Some(AgentReview {
+                outcome: ReviewOutcome::Failed,
+                head: None,
+                finished: 200,
+                reviewer: String::new(),
+                reason: "se interrumpió antes de terminar".into(),
+                important: 0,
+                minor: 0,
+                criteria: Vec::new(),
+            })
+        );
+
+        let mut con_importantes = make_task(4, TaskStatus::Active, 10);
+        con_importantes.review_pending = true;
+        let previa = AgentReview {
+            outcome: ReviewOutcome::Reviewed,
+            head: Some("1234567".into()),
+            finished: 80,
+            reviewer: "agy".into(),
+            reason: String::new(),
+            important: 1,
+            minor: 0,
+            criteria: Vec::new(),
+        };
+        con_importantes.review = Some(previa.clone());
+        con_importantes.set_reviewer_notes(
+            &[PlacedComment {
+                path: "src/a.rs".into(),
+                line: 1,
+                quote: String::new(),
+                importance: Importance::Important,
+                text: "importante".into(),
+            }],
+            80,
+        );
+        assert!(con_importantes.settle_interrupted_review(300));
+        assert!(!con_importantes.review_pending);
+        assert_eq!(con_importantes.review, Some(previa));
+        assert_eq!(con_importantes.ready, Some(300));
     }
 }

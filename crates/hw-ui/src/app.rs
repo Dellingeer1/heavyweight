@@ -583,6 +583,7 @@ impl App {
     fn force_quit(&mut self, el: &ActiveEventLoop) {
         self.save_session();
         self.reactor.shutdown();
+        self.remove_review_copies_on_exit();
         macos::set_badge(None);
         if let Some(app_bundle) = self.pending_restart_app.take()
             && let Err(e) = crate::update::spawn_restart_helper(std::process::id(), &app_bundle)

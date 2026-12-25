@@ -23,6 +23,15 @@ pub struct RefineSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ReviewSpec {
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub settings: String,
+    #[serde(default)]
+    pub permissions: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct LaunchSpec {
     pub command: String,
     #[serde(default)]
@@ -52,6 +61,8 @@ pub struct LaunchSpec {
     pub resume: Vec<String>,
     #[serde(default)]
     pub refine: Option<RefineSpec>,
+    #[serde(default)]
+    pub review: Option<ReviewSpec>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -71,6 +82,16 @@ pub struct LaunchArgs<'a> {
 pub struct RefineArgs<'a> {
     pub protected: &'a [String],
     pub sockets: &'a [String],
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReviewArgs<'a> {
+    pub model: &'a str,
+    pub effort: &'a str,
+    pub instructions: &'a str,
+    pub prompt: &'a str,
+    pub schema: &'a str,
+    pub permissions: &'a str,
 }
 
 struct ReadOnlyMode<'a> {
@@ -182,6 +203,9 @@ impl LaunchSpec {
         if let Some(refine) = &self.refine {
             refine.validate()?;
         }
+        if let Some(review) = &self.review {
+            review.validate()?;
+        }
         Ok(())
     }
 
@@ -191,6 +215,34 @@ impl LaunchSpec {
 
     pub fn can_refine(&self) -> bool {
         self.refine.as_ref().is_some_and(|r| !r.args.is_empty())
+    }
+
+    pub fn can_review(&self) -> bool {
+        self.review.as_ref().is_some_and(|r| !r.args.is_empty())
+    }
+
+    pub fn review_command(&self, args: &ReviewArgs) -> Option<(String, Vec<String>)> {
+        let spec = self.review.as_ref().filter(|r| !r.args.is_empty())?;
+        let program = self.command.trim();
+        if program.is_empty() || program.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let settings = spec.expand_settings(args.permissions)?;
+        let mut argv = Vec::new();
+        push_raw_option(&mut argv, &self.model, "{model}", args.model);
+        push_raw_option(&mut argv, &self.effort, "{effort}", args.effort);
+        for arg in &spec.args {
+            argv.push(expand_placeholders(
+                arg,
+                &[
+                    ("{prompt}", Some(args.prompt)),
+                    ("{instructions}", Some(args.instructions)),
+                    ("{schema}", Some(args.schema)),
+                    ("{settings}", Some(&settings)),
+                ],
+            )?);
+        }
+        Some((program.to_string(), argv))
     }
 
     pub fn start_command(&self, args: &LaunchArgs) -> String {
@@ -492,20 +544,69 @@ impl RefineSpec {
     }
 }
 
-pub fn merge_permissions(settings: Option<&str>, allow: &[String]) -> Option<String> {
-    let mut perms = match settings {
-        None => Map::new(),
+impl ReviewSpec {
+    fn validate(&self) -> Result<(), String> {
+        if self.args.is_empty() {
+            return Err("launch.review.args no puede estar vacío".into());
+        }
+        for placeholder in ["{prompt}", "{instructions}", "{schema}"] {
+            if !self.args.iter().any(|arg| arg.contains(placeholder)) {
+                return Err(format!("launch.review.args debe incluir {placeholder}"));
+            }
+        }
+        let uses_settings = self.args.iter().any(|arg| arg.contains("{settings}"));
+        if self.settings.trim().is_empty() {
+            return if uses_settings {
+                Err("launch.review.settings no puede estar vacío".into())
+            } else {
+                Ok(())
+            };
+        }
+        if !uses_settings {
+            return Err("launch.review.args debe incluir {settings}".into());
+        }
+        let settings = self.fill_settings("{}");
+        serde_json::from_str::<Value>(&settings)
+            .map_err(|e| format!("launch.review.settings no es JSON válido: {e}"))?;
+        if self.settings.contains("{permissions}") && self.permissions.trim().is_empty() {
+            return Err("launch.review.permissions no puede estar vacío".into());
+        }
+        Ok(())
+    }
+
+    fn expand_settings(&self, permissions: &str) -> Option<String> {
+        if self.settings.trim().is_empty() {
+            return Some(String::new());
+        }
+        let settings = self.fill_settings(permissions);
+        serde_json::from_str::<Value>(&settings).ok()?;
+        Some(settings)
+    }
+
+    fn fill_settings(&self, permissions: &str) -> String {
+        expand_placeholders(&self.settings, &[("{permissions}", Some(permissions))])
+            .unwrap_or_default()
+    }
+}
+
+fn extract_permissions(settings: Option<&str>) -> Option<Map<String, Value>> {
+    match settings {
+        None => Some(Map::new()),
         Some(text) => {
             let Value::Object(mut root) = serde_json::from_str::<Value>(text).ok()? else {
                 return None;
             };
             match root.remove("permissions") {
-                None => Map::new(),
-                Some(Value::Object(map)) => map,
-                Some(_) => return None,
+                None => Some(Map::new()),
+                Some(Value::Object(map)) => Some(map),
+                Some(_) => None,
             }
         }
-    };
+    }
+}
+
+pub fn merge_permissions(settings: Option<&str>, allow: &[String]) -> Option<String> {
+    let mut perms = extract_permissions(settings)?;
 
     let mut allowed = match perms.remove("allow") {
         None => Vec::new(),
@@ -523,6 +624,22 @@ pub fn merge_permissions(settings: Option<&str>, allow: &[String]) -> Option<Str
     let mut out = Map::new();
     out.insert("permissions".into(), Value::Object(perms));
     serde_json::to_string(&Value::Object(out)).ok()
+}
+
+pub fn review_permissions(settings: Option<&str>) -> Option<String> {
+    let mut perms = extract_permissions(settings)?;
+    perms.insert("allow".into(), Value::Array(Vec::new()));
+    serde_json::to_string(&Value::Object(perms)).ok()
+}
+
+fn push_raw_option(argv: &mut Vec<String>, template: &[String], placeholder: &str, value: &str) {
+    let value = value.trim();
+    if value.is_empty() || template.is_empty() {
+        return;
+    }
+    for arg in template {
+        argv.push(arg.replace(placeholder, value));
+    }
 }
 
 fn push_extra(cmd: &mut String, extra: &str) {
@@ -708,6 +825,7 @@ mod tests {
             prompt: vec!["{prompt}".into()],
             resume: vec!["--resume".into(), "{session}".into()],
             refine: None,
+            review: None,
         }
     }
 
@@ -824,6 +942,7 @@ mod tests {
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
             refine: None,
+            review: None,
         };
         assert_eq!(spec.validate(), Ok(()));
         assert_eq!(
@@ -1103,6 +1222,7 @@ mod tests {
             prompt: vec!["-i".into(), "{prompt}".into()],
             resume: Vec::new(),
             refine: None,
+            review: None,
         };
         assert_eq!(
             sin_opcion.start_command(&args("", Some("Regla"), false, Some("Tarea"))),
@@ -1310,6 +1430,7 @@ command = "codex"
             prompt: vec!["{prompt}".into()],
             resume: vec!["resume".into(), "{session}".into()],
             refine: None,
+            review: None,
         };
 
         assert_eq!(
@@ -1368,6 +1489,7 @@ command = "codex"
             prompt: vec!["--prompt".into(), "{prompt}".into()],
             resume: vec!["--session".into(), "{session}".into()],
             refine: None,
+            review: None,
         };
         assert_eq!(spec.validate(), Ok(()));
 
@@ -1432,6 +1554,7 @@ command = "codex"
             prompt: vec!["{prompt}".into()],
             resume: Vec::new(),
             refine: None,
+            review: None,
         };
         assert_eq!(spec.validate(), Ok(()));
         assert_eq!(
@@ -1829,5 +1952,385 @@ command = "codex"
                 .unwrap_err()
                 .starts_with("launch.refine.settings no es JSON válido")
         );
+    }
+
+    fn claude_review_spec() -> LaunchSpec {
+        let mut env = BTreeMap::new();
+        env.insert("EXTRA_ENV".into(), "ignorado".into());
+        LaunchSpec {
+            env,
+            args: vec!["--ignorado".into()],
+            note: "Nota ignorada".into(),
+            review: Some(ReviewSpec {
+                args: vec![
+                    "-p".into(),
+                    "{prompt}".into(),
+                    "--append-system-prompt".into(),
+                    "{instructions}".into(),
+                    "--output-format".into(),
+                    "json".into(),
+                    "--json-schema".into(),
+                    "{schema}".into(),
+                    "--permission-mode".into(),
+                    "dontAsk".into(),
+                    "--strict-mcp-config".into(),
+                    "--no-session-persistence".into(),
+                    "--settings".into(),
+                    "{settings}".into(),
+                    "--disallowedTools".into(),
+                    "Edit".into(),
+                    "Write".into(),
+                    "NotebookEdit".into(),
+                ],
+                settings: r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false}}"#.into(),
+                permissions: String::new(),
+            }),
+            ..claude_spec()
+        }
+    }
+
+    fn antigravity_review_spec() -> LaunchSpec {
+        LaunchSpec {
+            command: "agy".into(),
+            env: BTreeMap::new(),
+            integration: String::new(),
+            args: vec!["--ignorado".into()],
+            allow: vec!["--ignorado".into()],
+            permissions: None,
+            instructions: Vec::new(),
+            note: "Nota ignorada".into(),
+            model: vec!["--model".into(), "{model}".into()],
+            effort: vec!["--effort".into(), "{effort}".into()],
+            efforts: vec![
+                "none".into(),
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "xhigh".into(),
+                "max".into(),
+            ],
+            warning: String::new(),
+            prompt: vec!["-i".into(), "{prompt}".into()],
+            resume: vec!["--conversation".into(), "{session}".into()],
+            refine: None,
+            review: Some(ReviewSpec {
+                args: vec![
+                    "-p".into(),
+                    "{instructions}\n\n{prompt}".into(),
+                    "--no-server".into(),
+                    "--sandbox".into(),
+                    "--mode".into(),
+                    "accept-edits".into(),
+                    "--output-format".into(),
+                    "json".into(),
+                    "--json-schema".into(),
+                    "{schema}".into(),
+                    "--settings".into(),
+                    "{settings}".into(),
+                    "--print-timeout".into(),
+                    "15m".into(),
+                ],
+                settings: r#"{"toolPermission":"proceed-in-sandbox","permissions":{permissions}}"#
+                    .into(),
+                permissions: "~/.gemini/antigravity-cli/settings.json".into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn review_command_de_claude_y_antigravity() {
+        let claude = claude_review_spec();
+        let agy = antigravity_review_spec();
+        assert_eq!(claude.validate(), Ok(()));
+        assert_eq!(agy.validate(), Ok(()));
+        assert!(claude.can_review());
+        assert!(agy.can_review());
+        assert!(!claude_spec().can_review());
+        assert!(
+            !LaunchSpec {
+                review: Some(ReviewSpec {
+                    args: Vec::new(),
+                    settings: String::new(),
+                    permissions: String::new(),
+                }),
+                ..claude_spec()
+            }
+            .can_review()
+        );
+
+        let prompt = "it's \"raro\"\nlinea 2 $HOME {schema}";
+        let instructions = "Revisa {prompt}";
+        let schema = r#"{"type":"object"}"#;
+        let claude_settings = r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false}}"#;
+
+        let (prog, argv) = claude
+            .review_command(&ReviewArgs {
+                model: " opus ",
+                effort: " high ",
+                instructions,
+                prompt,
+                schema,
+                permissions: "",
+            })
+            .unwrap();
+        assert_eq!(prog, "claude");
+        assert_eq!(
+            argv,
+            vec![
+                "--model",
+                "opus",
+                "--effort",
+                "high",
+                "-p",
+                prompt,
+                "--append-system-prompt",
+                instructions,
+                "--output-format",
+                "json",
+                "--json-schema",
+                schema,
+                "--permission-mode",
+                "dontAsk",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "--settings",
+                claude_settings,
+                "--disallowedTools",
+                "Edit",
+                "Write",
+                "NotebookEdit",
+            ]
+        );
+
+        let (prog_sin, argv_sin) = claude
+            .review_command(&ReviewArgs {
+                model: "   ",
+                effort: "",
+                instructions,
+                prompt,
+                schema,
+                permissions: "",
+            })
+            .unwrap();
+        assert_eq!(prog_sin, "claude");
+        assert_eq!(argv_sin[0], "-p");
+        assert_eq!(argv_sin[1], prompt);
+        assert_eq!(argv_sin.len(), 18);
+
+        let perms = r#"{"allow":[],"deny":["command(rm -rf)"]}"#;
+        let agy_settings =
+            format!(r#"{{"toolPermission":"proceed-in-sandbox","permissions":{perms}}}"#);
+        let (prog_agy, argv_agy) = agy
+            .review_command(&ReviewArgs {
+                model: "gemini-3-pro",
+                effort: "xhigh",
+                instructions,
+                prompt,
+                schema,
+                permissions: perms,
+            })
+            .unwrap();
+        assert_eq!(prog_agy, "agy");
+        assert_eq!(
+            argv_agy,
+            vec![
+                "--model",
+                "gemini-3-pro",
+                "--effort",
+                "xhigh",
+                "-p",
+                &format!("{instructions}\n\n{prompt}"),
+                "--no-server",
+                "--sandbox",
+                "--mode",
+                "accept-edits",
+                "--output-format",
+                "json",
+                "--json-schema",
+                schema,
+                "--settings",
+                &agy_settings,
+                "--print-timeout",
+                "15m",
+            ]
+        );
+
+        let (prog_agy_sin, argv_agy_sin) = agy
+            .review_command(&ReviewArgs {
+                model: "",
+                effort: "  ",
+                instructions,
+                prompt,
+                schema,
+                permissions: r#"{"allow":[]}"#,
+            })
+            .unwrap();
+        assert_eq!(prog_agy_sin, "agy");
+        assert_eq!(argv_agy_sin[0], "-p");
+        assert_eq!(argv_agy_sin[1], format!("{instructions}\n\n{prompt}"));
+
+        assert_eq!(
+            agy.review_command(&ReviewArgs {
+                instructions,
+                prompt,
+                schema,
+                permissions: "",
+                ..ReviewArgs::default()
+            }),
+            None
+        );
+        assert_eq!(claude_spec().review_command(&ReviewArgs::default()), None);
+    }
+
+    #[test]
+    fn review_command_rechaza_comando_con_espacios() {
+        let base = claude_review_spec();
+        let review_args = ReviewArgs {
+            instructions: "Regla",
+            prompt: "Diff",
+            schema: "{}",
+            ..ReviewArgs::default()
+        };
+
+        let con_espacios = LaunchSpec {
+            command: "env claude".into(),
+            ..base.clone()
+        };
+        assert_eq!(con_espacios.review_command(&review_args), None);
+
+        let vacio = LaunchSpec {
+            command: "   ".into(),
+            ..base.clone()
+        };
+        assert_eq!(vacio.review_command(&review_args), None);
+
+        let con_bordes = LaunchSpec {
+            command: "  claude  ".into(),
+            ..base
+        };
+        assert_eq!(con_bordes.review_command(&review_args).unwrap().0, "claude");
+    }
+
+    #[test]
+    fn valida_errores_del_modo_de_revision() {
+        let error = |args: &[&str], settings: &str, permissions: &str| {
+            LaunchSpec {
+                review: Some(ReviewSpec {
+                    args: args.iter().map(|a| a.to_string()).collect(),
+                    settings: settings.into(),
+                    permissions: permissions.into(),
+                }),
+                ..claude_spec()
+            }
+            .validate()
+        };
+
+        assert_eq!(
+            error(&["{instructions}", "{prompt}", "{schema}"], "", ""),
+            Ok(())
+        );
+        assert_eq!(
+            error(
+                &["{instructions}", "{prompt}", "{schema}", "{settings}"],
+                r#"{"sandbox":true}"#,
+                ""
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            error(
+                &["{instructions}\n\n{prompt}", "{schema}", "{settings}"],
+                r#"{"permissions":{permissions}}"#,
+                "~/.config/agente/settings.json"
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            error(&[], "", ""),
+            Err("launch.review.args no puede estar vacío".into())
+        );
+        assert_eq!(
+            error(&["{instructions}", "{schema}"], "", ""),
+            Err("launch.review.args debe incluir {prompt}".into())
+        );
+        assert_eq!(
+            error(&["{prompt}", "{schema}"], "", ""),
+            Err("launch.review.args debe incluir {instructions}".into())
+        );
+        assert_eq!(
+            error(&["{prompt}", "{instructions}"], "", ""),
+            Err("launch.review.args debe incluir {schema}".into())
+        );
+        assert_eq!(
+            error(&["{prompt}", "{instructions}", "{schema}"], "{}", ""),
+            Err("launch.review.args debe incluir {settings}".into())
+        );
+        assert_eq!(
+            error(
+                &["{prompt}", "{instructions}", "{schema}", "{settings}"],
+                "   ",
+                ""
+            ),
+            Err("launch.review.settings no puede estar vacío".into())
+        );
+        assert!(
+            error(
+                &["{prompt}", "{instructions}", "{schema}", "{settings}"],
+                r#"{"a":{otro}}"#,
+                ""
+            )
+            .unwrap_err()
+            .starts_with("launch.review.settings no es JSON válido")
+        );
+        assert_eq!(
+            error(
+                &["{prompt}", "{instructions}", "{schema}", "{settings}"],
+                r#"{"permissions":{permissions}}"#,
+                "  "
+            ),
+            Err("launch.review.permissions no puede estar vacío".into())
+        );
+    }
+
+    #[test]
+    fn review_permissions_vacia_allow_conserva_el_resto_y_rechaza_invalidos() {
+        assert_eq!(
+            serde_json::from_str::<Value>(&review_permissions(None).unwrap()).unwrap(),
+            serde_json::json!({ "allow": [] })
+        );
+
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &review_permissions(Some(r#"{"theme":"dark","model":"pro"}"#)).unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({ "allow": [] })
+        );
+
+        let completo = review_permissions(Some(
+            r#"{
+                "theme": "dark",
+                "permissions": {
+                    "allow": ["command(git status)", "command(cargo test)"],
+                    "deny": ["command(rm -rf)", "command(git push)"],
+                    "ask": ["command(curl)", "command(ssh)"],
+                    "desconocida": {"modo": "estricto"}
+                }
+            }"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&completo).unwrap(),
+            serde_json::json!({
+                "allow": [],
+                "deny": ["command(rm -rf)", "command(git push)"],
+                "ask": ["command(curl)", "command(ssh)"],
+                "desconocida": {"modo": "estricto"}
+            })
+        );
+
+        assert_eq!(review_permissions(Some("{no es json")), None);
+        assert_eq!(review_permissions(Some("[]")), None);
+        assert_eq!(review_permissions(Some(r#"{"permissions": ["a"]}"#)), None);
     }
 }

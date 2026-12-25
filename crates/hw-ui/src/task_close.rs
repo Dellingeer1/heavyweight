@@ -536,6 +536,7 @@ impl App {
         };
         self.close_ops.tasks.insert(id, title);
         self.cancel_verification(id);
+        self.forget_review(id);
         if kind == CloseKind::Discard && self.kill_task_panes(id) {
             self.update_badge();
             self.after_layout_change();

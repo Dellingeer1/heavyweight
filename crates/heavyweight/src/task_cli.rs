@@ -354,10 +354,17 @@ pub(crate) fn run(args: &[String]) -> i32 {
     }
 }
 
+fn success_message<'a>(message: Option<&'a str>, fallback: &'a str) -> &'a str {
+    message
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(fallback)
+}
+
 fn send(req: &Request, timeout: Duration, success: &str) -> i32 {
     match crate::request(req, timeout) {
-        Ok(Response::Ok { .. }) => {
-            println!("{success}");
+        Ok(Response::Ok { message, .. }) => {
+            println!("{}", success_message(message.as_deref(), success));
             0
         }
         Ok(Response::Error { error, .. }) => {
@@ -695,5 +702,21 @@ mod tests {
         ] {
             assert_eq!(parse(&s(&args)), Err(error.into()), "{args:?}");
         }
+    }
+
+    #[test]
+    fn texto_de_exito_prefiere_message_no_vacio() {
+        let fallback = "Tarea entregada para revisar";
+        assert_eq!(success_message(None, fallback), fallback);
+        assert_eq!(success_message(Some(""), fallback), fallback);
+        assert_eq!(success_message(Some("  \t\n "), fallback), fallback);
+        assert_eq!(
+            success_message(Some("El cambio quedó en revisión"), fallback),
+            "El cambio quedó en revisión"
+        );
+        assert_eq!(
+            success_message(Some("  El cambio quedó en revisión\n"), fallback),
+            "El cambio quedó en revisión"
+        );
     }
 }

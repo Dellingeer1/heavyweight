@@ -17,12 +17,14 @@ use hw_term::CommandSpec;
 
 use crate::App;
 use crate::note_send::{agent_pane, paste_and_submit};
+use crate::reviewer::AfterVerified;
 use crate::task_close::error_detail;
 use crate::task_launch::{StepResult, git_env};
 use crate::task_modal::unix_now;
-use crate::verify_gate::{Delivery, Gate, delivery};
+use crate::verify_gate::{Delivery, Gate, HeldKind, delivery};
 
 const TREE_STATE_TIMEOUT: Duration = Duration::from_secs(15);
+const REVIEWING_MESSAGE: &str = "La verificación pasó y otro agente está revisando el cambio. Termina tu turno: si encuentra algo importante, te llegará como un mensaje nuevo.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VerifyCommandKind {
@@ -745,7 +747,7 @@ impl App {
         };
         match held_delivery(step, has_foreground, bracketed, draft) {
             HeldDelivery::Write(pane) => {
-                if let Some(message) = self.verify_gate.take_held(task) {
+                if let Some(HeldKind::Failure(message)) = self.verify_gate.take_held(task) {
                     self.scroll_to_bottom(pane);
                     self.reactor.write(pane, paste_and_submit(&message));
                     self.verify_gate.mark_written(task);
@@ -765,7 +767,7 @@ impl App {
         }
     }
 
-    fn tree_state_spec(&self, cwd: PathBuf) -> CommandSpec {
+    pub(crate) fn tree_state_spec(&self, cwd: PathBuf) -> CommandSpec {
         CommandSpec {
             program: "git".to_string(),
             args: tree_state_args(),
@@ -862,6 +864,7 @@ impl App {
             return;
         }
         self.stop_verification(id);
+        self.cancel_review(id);
         let now = unix_now();
         if let Some(task) = self.session.task_mut(id) {
             task.verification = Some(Verification {
@@ -902,6 +905,7 @@ impl App {
         if !actions.is_empty() {
             self.run_verify_actions(actions);
         }
+        self.resume_waiting_reviews();
     }
 
     pub(crate) fn run_verify_actions(&mut self, actions: Vec<VerifyAction>) {
@@ -1083,6 +1087,7 @@ impl App {
                 .ipc_reply(client, Response::error("la tarea ya no está en curso"));
         }
         remove_verify_dir(&task_verify_dir(id));
+        self.forget_review(id);
     }
 
     pub(crate) fn verification_ended(&mut self, id: TaskId, end: VerifyEnd) {
@@ -1125,34 +1130,57 @@ impl App {
                 task.verify_failures = resolution.failures;
                 save = true;
             }
-            if resolution.ready {
+        }
+
+        if resolution.ready && resolution.message.is_none() {
+            match self.review_after_verified(id) {
+                AfterVerified::Ready => {
+                    if let Some(task) = self.session.task_mut(id) {
+                        task.mark_ready(None, unix_now());
+                        save = true;
+                    }
+                    for client in taken.clients {
+                        self.reactor.ipc_reply(client, Response::ok());
+                    }
+                }
+                AfterVerified::Reviewing => {
+                    for client in taken.clients {
+                        self.reactor
+                            .ipc_reply(client, Response::ok_with(REVIEWING_MESSAGE));
+                    }
+                }
+            }
+        } else {
+            self.cancel_review(id);
+            if resolution.ready
+                && let Some(task) = self.session.task_mut(id)
+            {
                 task.mark_ready(None, unix_now());
                 save = true;
+            }
+            match resolution.message {
+                None => {
+                    for client in taken.clients {
+                        self.reactor.ipc_reply(client, Response::ok());
+                    }
+                }
+                Some(message) => {
+                    for client in taken.clients {
+                        self.reactor
+                            .ipc_reply(client, Response::error(message.clone()));
+                    }
+                    let agent = (!resolution.ready && taken.waiting)
+                        .then(|| self.task_agent_pane(id))
+                        .flatten();
+                    if should_hold_failure(resolution.ready, taken.waiting, agent) {
+                        self.verify_gate.hold(id, message);
+                        self.deliver_held(id);
+                    }
+                }
             }
         }
         if save {
             self.schedule_save();
-        }
-
-        match resolution.message {
-            None => {
-                for client in taken.clients {
-                    self.reactor.ipc_reply(client, Response::ok());
-                }
-            }
-            Some(message) => {
-                for client in taken.clients {
-                    self.reactor
-                        .ipc_reply(client, Response::error(message.clone()));
-                }
-                let agent = (!resolution.ready && taken.waiting)
-                    .then(|| self.task_agent_pane(id))
-                    .flatten();
-                if should_hold_failure(resolution.ready, taken.waiting, agent) {
-                    self.verify_gate.hold(id, message);
-                    self.deliver_held(id);
-                }
-            }
         }
         self.check_task_waiters();
         self.needs_redraw = true;
@@ -2587,7 +2615,11 @@ mod tests {
         };
         for (outcome, failures, held) in [
             (VerifyOutcome::Passed, 0, None),
-            (VerifyOutcome::Failed, 2, Some("fallo uno")),
+            (
+                VerifyOutcome::Failed,
+                2,
+                Some(HeldKind::Failure("fallo uno".into())),
+            ),
         ] {
             for ready in [None, Some(5)] {
                 let mut task = Task::new(TaskId(1), "T".into(), String::new(), 1);
@@ -2602,7 +2634,7 @@ mod tests {
                 assert_eq!(task.verify_failures, failures);
                 assert_eq!(task.ready, ready);
                 assert_eq!(task.verification, Some(result(outcome)));
-                assert_eq!(gate.take_held(TaskId(1)).as_deref(), held);
+                assert_eq!(gate.take_held(TaskId(1)), held);
                 assert!(gate.holds(TaskId(2)));
             }
         }

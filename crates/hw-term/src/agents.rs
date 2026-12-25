@@ -1007,4 +1007,25 @@ prompt = ["--sin-marcador"]
         assert!(!codex.was_interrupted(pantalla_siguiente_turno));
         assert!(!codex.was_interrupted(&pantalla_con_working));
     }
+
+    #[test]
+    fn solo_antigravity_y_claude_pueden_revisar() {
+        let specs = Registry::bundled().launch_specs();
+        let revisores: Vec<&str> = specs
+            .iter()
+            .filter(|(_, spec)| spec.can_review())
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(revisores, vec!["antigravity", "claude"]);
+
+        let args = hw_core::ReviewArgs {
+            instructions: "Revisa",
+            prompt: "Diff",
+            schema: "{}",
+            permissions: r#"{"allow":[]}"#,
+            ..hw_core::ReviewArgs::default()
+        };
+        assert_eq!(specs["antigravity"].review_command(&args).unwrap().0, "agy");
+        assert_eq!(specs["claude"].review_command(&args).unwrap().0, "claude");
+    }
 }

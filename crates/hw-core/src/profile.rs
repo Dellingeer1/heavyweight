@@ -23,11 +23,19 @@ impl Default for Profile {
     }
 }
 
+impl Profile {
+    pub fn same_model(&self, other: &Profile) -> bool {
+        self.agent.trim().to_lowercase() == other.agent.trim().to_lowercase()
+            && self.model.trim().to_lowercase() == other.model.trim().to_lowercase()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RolesConfig {
     pub task: String,
     pub refiner: String,
+    pub reviewer: String,
 }
 
 pub fn profile_name_error(name: &str) -> Option<&'static str> {
@@ -59,6 +67,66 @@ mod tests {
         assert!(p.effort.is_empty());
         assert!(p.args.is_empty());
         assert!(RolesConfig::default().task.is_empty());
+        assert!(RolesConfig::default().refiner.is_empty());
+        assert!(RolesConfig::default().reviewer.is_empty());
+    }
+
+    #[test]
+    fn same_model_compara_agente_y_modelo_sin_espacios_ni_mayusculas() {
+        let base = Profile {
+            agent: "claude".into(),
+            model: "opus".into(),
+            effort: "high".into(),
+            args: "--verbose".into(),
+        };
+        let equivalente = Profile {
+            agent: "  CLAUDE ".into(),
+            model: " Opus\t".into(),
+            effort: "low".into(),
+            args: String::new(),
+        };
+        assert!(base.same_model(&equivalente));
+        assert!(equivalente.same_model(&base));
+
+        let otro_modelo = Profile {
+            model: "sonnet".into(),
+            ..base.clone()
+        };
+        assert!(!base.same_model(&otro_modelo));
+
+        let sin_modelo = Profile {
+            model: String::new(),
+            ..base.clone()
+        };
+        assert!(!base.same_model(&sin_modelo));
+        assert!(sin_modelo.same_model(&Profile {
+            agent: "CLAUDE".into(),
+            model: "   ".into(),
+            effort: "medium".into(),
+            args: "--fast".into(),
+        }));
+
+        let otro_agente = Profile {
+            agent: "agy".into(),
+            ..base.clone()
+        };
+        assert!(!base.same_model(&otro_agente));
+    }
+
+    #[test]
+    fn roles_config_lee_datos_antiguos_y_hace_ida_y_vuelta() {
+        let antiguo: RolesConfig = toml::from_str("task = \"rapido\"\n").unwrap();
+        assert_eq!(antiguo.task, "rapido");
+        assert_eq!(antiguo.refiner, "");
+        assert_eq!(antiguo.reviewer, "");
+
+        let completo = RolesConfig {
+            task: "rapido".into(),
+            refiner: "refinador".into(),
+            reviewer: "revisor".into(),
+        };
+        let encoded = toml::to_string(&completo).unwrap();
+        assert_eq!(toml::from_str::<RolesConfig>(&encoded).unwrap(), completo);
     }
 
     #[test]

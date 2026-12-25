@@ -12,6 +12,7 @@ use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::task_modal::unix_now;
 use crate::verify::wait_for_agent;
+use crate::verify_gate::HeldKind;
 use crate::{App, UpdateStatus, keys, png};
 
 const MAX_SUBAGENTS: usize = 200;
@@ -352,7 +353,7 @@ impl App {
         if !has_approved {
             return Some(Response::ok());
         }
-        if let Some(message) = self.verify_gate.take_held(task_id) {
+        if let Some(HeldKind::Failure(message)) = self.verify_gate.take_held(task_id) {
             return Some(Response::error(message));
         }
         if let Err(err) = self.start_verification(task_id) {

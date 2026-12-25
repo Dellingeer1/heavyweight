@@ -2165,6 +2165,7 @@ mod tests {
             text: text.to_string(),
             created: 0,
             sent,
+            reviewer: None,
         }
     }
 

@@ -49,3 +49,26 @@ args = [
 ]
 settings = '{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":false,"allowUnsandboxedCommands":false,"network":{"allowUnixSockets":{sockets}},"filesystem":{"denyWrite":{protected}}}}'
 allow = ["--allowedTools", "Bash(hw task propose:*)"]
+
+[launch.review]
+args = [
+  "-p",
+  "{prompt}",
+  "--append-system-prompt",
+  "{instructions}",
+  "--output-format",
+  "json",
+  "--json-schema",
+  "{schema}",
+  "--permission-mode",
+  "dontAsk",
+  "--strict-mcp-config",
+  "--no-session-persistence",
+  "--settings",
+  "{settings}",
+  "--disallowedTools",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+]
+settings = '{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false}}'

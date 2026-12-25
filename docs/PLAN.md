@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.8** (Verificación y revisión, PR 2 de 3).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.9** (Verificación y revisión, PR 2 de 3).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -246,7 +246,7 @@ Heavyweight, creada al mergear el anterior.
 **PR 2 · El revisor**
 
 - [x] **E6.7** Prueba con agentes reales: entregan su resultado desde la copia desechable sin escribir fuera de ella
-- [ ] **E6.8** Rol «revisor»: perfil en `⌘,`, copia desechable, ejecución en segundo plano y lectura del resultado
+- [x] **E6.8** Rol «revisor»: perfil en `⌘,`, copia desechable, ejecución en segundo plano y lectura del resultado
 - [ ] **E6.9** Sus comentarios en el visor, los criterios en la ficha, la vuelta automática y «Revisar otra vez»
 - [ ] **E6.10** Pruebas del revisor, regresión e instalación
 

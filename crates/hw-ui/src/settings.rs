@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use hw_core::config::{self, Config, ConfigValue, NewTabCwd, OptionAsAlt};
+use hw_core::config::{self, Config, ConfigValue, NewTabCwd, OptionAsAlt, ReviewerProfile};
 use hw_core::profile::profile_name_error;
 use hw_core::project::{MAX_COMMAND_CHARS, MAX_COMMANDS, VerifyCommand};
 use hw_core::theme::{Color, Theme};
@@ -80,6 +80,8 @@ pub(crate) struct SettingsView {
     pub efforts: Vec<String>,
     pub refiner_profiles: Vec<String>,
     refiner_profile: String,
+    pub reviewer_profiles: Vec<String>,
+    reviewer_warning: String,
     warning: String,
     pub project: Option<ProjectView>,
 }
@@ -107,6 +109,29 @@ impl SettingsView {
             .filter(|name| config.profile(name).is_some_and(|p| can_refine(&p.agent)))
             .collect();
         let refiner_profile = config.refiner_profile_name(can_refine).unwrap_or_default();
+        let can_review = |agent: &str| specs.get(agent).is_some_and(LaunchSpec::can_review);
+        let reviewer_profiles = config
+            .profile_names()
+            .into_iter()
+            .filter(|name| config.profile(name).is_some_and(|p| can_review(&p.agent)))
+            .collect();
+        let reviewer_warning = match config.reviewer_profile(can_review) {
+            ReviewerProfile::Off => String::new(),
+            ReviewerProfile::Missing(_) => {
+                "Ese perfil ya no existe: el revisor no corre".to_string()
+            }
+            ReviewerProfile::Unable(_) => "El agente de ese perfil no puede revisar".to_string(),
+            ReviewerProfile::Ready(name) => {
+                let task_name = config.task_profile_name(None);
+                let reviewer = resolve_profile(&config, specs, Some(&name));
+                let task = resolve_profile(&config, specs, Some(&task_name));
+                if reviewer.same_model(&task) {
+                    "Usa el mismo agente y modelo que las tareas: no revisará".to_string()
+                } else {
+                    String::new()
+                }
+            }
+        };
         let warning = hw_core::agent_warning(specs, &profile.agent)
             .unwrap_or_default()
             .to_string();
@@ -117,6 +142,8 @@ impl SettingsView {
             efforts,
             refiner_profiles,
             refiner_profile,
+            reviewer_profiles,
+            reviewer_warning,
             warning,
             project: None,
         }
@@ -128,8 +155,15 @@ impl SettingsView {
     }
 
     pub(crate) fn warning_for(&self, setting: &Setting) -> Option<&str> {
-        (setting.table == Some(PROFILE_TABLE) && setting.key == "agent" && !self.warning.is_empty())
-            .then_some(self.warning.as_str())
+        match (setting.table, setting.key) {
+            (Some(PROFILE_TABLE), "agent") if !self.warning.is_empty() => {
+                Some(self.warning.as_str())
+            }
+            (Some("roles"), "reviewer") if !self.reviewer_warning.is_empty() => {
+                Some(self.reviewer_warning.as_str())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -162,6 +196,7 @@ pub(crate) enum ChoiceOptions {
     Fixed(&'static [(&'static str, &'static str)]),
     Profiles,
     RefinerProfiles,
+    ReviewerProfiles,
     Agents,
     Efforts,
     Fonts,
@@ -279,7 +314,7 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 47] = [
+pub(crate) const SETTINGS: [Setting; 48] = [
     Setting {
         section: Section::Agents,
         table: Some("roles"),
@@ -300,6 +335,17 @@ pub(crate) const SETTINGS: [Setting; 47] = [
         control: Control::Choice(ChoiceSpec {
             get: |c| c.refiner_profile.clone(),
             options: ChoiceOptions::RefinerProfiles,
+        }),
+    },
+    Setting {
+        section: Section::Agents,
+        table: Some("roles"),
+        key: "reviewer",
+        label: "Perfil del revisor",
+        help: "Otro agente revisa cada tarea verificada; gasta cuota",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| c.roles.reviewer.clone(),
+            options: ChoiceOptions::ReviewerProfiles,
         }),
     },
     Setting {
@@ -968,6 +1014,14 @@ fn profile_label(name: &str) -> String {
     }
 }
 
+fn reviewer_label(value: &str) -> String {
+    if value.is_empty() {
+        "Ninguno".to_string()
+    } else {
+        profile_label(value)
+    }
+}
+
 fn effort_label(value: &str) -> String {
     if value.is_empty() {
         "El del agente".to_string()
@@ -999,6 +1053,7 @@ pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str, view: &SettingsView) 
             .unwrap_or(value)
             .to_string(),
         ChoiceOptions::Profiles | ChoiceOptions::RefinerProfiles => profile_label(value),
+        ChoiceOptions::ReviewerProfiles => reviewer_label(value),
         ChoiceOptions::Agents => hw_core::agent::display_name(value),
         ChoiceOptions::Efforts => effort_label(value),
         ChoiceOptions::Fonts => value.to_string(),
@@ -1116,6 +1171,18 @@ fn effort_choice_options(view: &SettingsView) -> Vec<(String, String)> {
         .collect()
 }
 
+fn reviewer_choice_options(view: &SettingsView) -> Vec<(String, String)> {
+    let mut options: Vec<(String, String)> = std::iter::once((String::new(), reviewer_label("")))
+        .chain(labeled_profiles(view.reviewer_profiles.clone()))
+        .collect();
+    if !view.roles.reviewer.is_empty() && !options.iter().any(|(v, _)| v == &view.roles.reviewer) {
+        let name = view.roles.reviewer.clone();
+        let label = profile_label(&name);
+        options.push((name, label));
+    }
+    options
+}
+
 fn switch_agent(profile: &Profile, agent: &str, memory: &mut BTreeMap<String, Profile>) -> Profile {
     memory.insert(profile.agent.clone(), profile.clone());
     memory.get(agent).cloned().unwrap_or_else(|| Profile {
@@ -1185,7 +1252,10 @@ fn value_to_save(setting: &Setting, value: Option<ConfigValue>) -> Option<Config
         let default_task_profile = setting.table == Some("roles")
             && setting.key == "task"
             && matches!(value, ConfigValue::Text(name) if name == DEFAULT_PROFILE);
-        !default_task_profile
+        let empty_reviewer_profile = setting.table == Some("roles")
+            && setting.key == "reviewer"
+            && matches!(value, ConfigValue::Text(name) if name.is_empty());
+        !default_task_profile && !empty_reviewer_profile
     })
 }
 
@@ -1193,6 +1263,9 @@ fn setting_visible(setting: &Setting, view: &SettingsView) -> bool {
     match (setting.table, setting.key) {
         (Some("roles"), "task") => view.profile_names().len() > 1,
         (Some("roles"), "refiner") => view.refiner_profiles.len() > 1,
+        (Some("roles"), "reviewer") => {
+            !view.reviewer_profiles.is_empty() || !view.roles.reviewer.is_empty()
+        }
         (Some(PROFILE_TABLE), "name" | "delete") => view.profile_name != DEFAULT_PROFILE,
         (Some(PROFILE_TABLE), "effort") => {
             !view.efforts.is_empty() || !view.profile.effort.is_empty()
@@ -2137,6 +2210,7 @@ impl App {
                 .collect(),
             ChoiceOptions::Profiles => profile_choice_options(&view),
             ChoiceOptions::RefinerProfiles => labeled_profiles(view.refiner_profiles.clone()),
+            ChoiceOptions::ReviewerProfiles => reviewer_choice_options(&view),
             ChoiceOptions::Agents => {
                 agent_choice_options(self.launch_specs.keys().map(String::as_str))
             }
@@ -3874,6 +3948,7 @@ mod tests {
             vec![
                 "task",
                 "refiner",
+                "reviewer",
                 "edit",
                 "name",
                 "agent",
@@ -4008,6 +4083,7 @@ mod tests {
         assert_eq!(
             keys_uno,
             vec![
+                "reviewer",
                 "edit",
                 "agent",
                 "model",
@@ -4030,6 +4106,7 @@ mod tests {
             vec![
                 "task",
                 "refiner",
+                "reviewer",
                 "edit",
                 "agent",
                 "model",
@@ -4051,6 +4128,7 @@ mod tests {
             vec![
                 "task",
                 "refiner",
+                "reviewer",
                 "edit",
                 "name",
                 "agent",
@@ -4319,6 +4397,161 @@ mod tests {
         for name in [DEFAULT_PROFILE, "rapido"] {
             assert_eq!(value_to_save(refiner_setting(), text(name)), text(name));
         }
+    }
+
+    fn reviewer_setting() -> &'static Setting {
+        SETTINGS
+            .iter()
+            .find(|s| s.table == Some("roles") && s.key == "reviewer")
+            .unwrap()
+    }
+
+    #[test]
+    fn el_perfil_del_revisor_ofrece_ninguno_los_capaces_y_el_guardado() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let view = |text: &str| SettingsView::new(Config::parse(text).unwrap(), &specs, None);
+        let setting = reviewer_setting();
+        let Control::Choice(spec) = setting.control else {
+            panic!("el revisor se elige de una lista");
+        };
+
+        let cero = view("[tasks]\nagent = \"codex\"\n");
+        assert!(cero.reviewer_profiles.is_empty());
+        assert!(!setting_visible(setting, &cero));
+        assert_eq!(
+            reviewer_choice_options(&cero),
+            [(String::new(), "Ninguno".to_string())]
+        );
+        assert_eq!(choice_label(&spec, "", &cero), "Ninguno");
+
+        let uno = view("[profiles.codex]\nagent = \"codex\"\n");
+        assert_eq!(uno.reviewer_profiles, [DEFAULT_PROFILE]);
+        assert!(setting_visible(setting, &uno));
+        assert_eq!((spec.get)(&uno), "");
+        assert_eq!(
+            reviewer_choice_options(&uno),
+            [
+                (String::new(), "Ninguno".to_string()),
+                (DEFAULT_PROFILE.to_string(), "Predeterminado".to_string()),
+            ]
+        );
+        assert_eq!(choice_label(&spec, DEFAULT_PROFILE, &uno), "Predeterminado");
+
+        let varios = view(
+            "[profiles.zeta]\nagent = \"antigravity\"\n\n[profiles.alfa]\nagent = \"claude\"\n\n[profiles.codex]\nagent = \"codex\"\n\n[roles]\nreviewer = \"zeta\"\n",
+        );
+        assert_eq!(varios.reviewer_profiles, [DEFAULT_PROFILE, "alfa", "zeta"]);
+        assert!(setting_visible(setting, &varios));
+        assert_eq!((spec.get)(&varios), "zeta");
+        assert_eq!(
+            reviewer_choice_options(&varios),
+            [
+                (String::new(), "Ninguno".to_string()),
+                (DEFAULT_PROFILE.to_string(), "Predeterminado".to_string()),
+                ("alfa".to_string(), "alfa".to_string()),
+                ("zeta".to_string(), "zeta".to_string()),
+            ]
+        );
+        assert_eq!(choice_label(&spec, "zeta", &varios), "zeta");
+
+        let fantasma_sin_capaces =
+            view("[tasks]\nagent = \"codex\"\n\n[roles]\nreviewer = \"fantasma\"\n");
+        assert!(fantasma_sin_capaces.reviewer_profiles.is_empty());
+        assert!(setting_visible(setting, &fantasma_sin_capaces));
+        assert_eq!((spec.get)(&fantasma_sin_capaces), "fantasma");
+        assert_eq!(
+            reviewer_choice_options(&fantasma_sin_capaces),
+            [
+                (String::new(), "Ninguno".to_string()),
+                ("fantasma".to_string(), "fantasma".to_string()),
+            ]
+        );
+        assert_eq!(
+            choice_label(&spec, "fantasma", &fantasma_sin_capaces),
+            "fantasma"
+        );
+
+        let fantasma_con_capaces = view(
+            "[profiles.revisor]\nagent = \"antigravity\"\n\n[roles]\nreviewer = \"fantasma\"\n",
+        );
+        assert_eq!(
+            reviewer_choice_options(&fantasma_con_capaces),
+            [
+                (String::new(), "Ninguno".to_string()),
+                (DEFAULT_PROFILE.to_string(), "Predeterminado".to_string()),
+                ("revisor".to_string(), "revisor".to_string()),
+                ("fantasma".to_string(), "fantasma".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn avisos_del_revisor_en_cada_caso() {
+        let specs = hw_term::agents::Registry::bundled().launch_specs();
+        let view = |text: &str| SettingsView::new(Config::parse(text).unwrap(), &specs, None);
+        let setting = reviewer_setting();
+
+        let apagado = view("");
+        assert_eq!(apagado.warning_for(setting), None);
+
+        let faltante = view("[roles]\nreviewer = \"fantasma\"\n");
+        assert_eq!(
+            faltante.warning_for(setting),
+            Some("Ese perfil ya no existe: el revisor no corre")
+        );
+        assert_eq!(faltante.warning_for(refiner_setting()), None);
+
+        let incapaz =
+            view("[profiles.codex]\nagent = \"codex\"\n\n[roles]\nreviewer = \"codex\"\n");
+        assert_eq!(
+            incapaz.warning_for(setting),
+            Some("El agente de ese perfil no puede revisar")
+        );
+
+        let mismo_modelo = view(
+            "[tasks]\nagent = \"claude\"\nagent_args = \"--model opus\"\n\n[profiles.revisor]\nagent = \"claude\"\nmodel = \"OPUS\"\n\n[roles]\nreviewer = \"revisor\"\n",
+        );
+        assert_eq!(
+            mismo_modelo.warning_for(setting),
+            Some("Usa el mismo agente y modelo que las tareas: no revisará")
+        );
+
+        let otro_modelo = view(
+            "[tasks]\nagent = \"claude\"\nagent_args = \"--model opus\"\n\n[profiles.revisor]\nagent = \"claude\"\nmodel = \"sonnet\"\n\n[roles]\nreviewer = \"revisor\"\n",
+        );
+        assert_eq!(otro_modelo.warning_for(setting), None);
+
+        let otro_agente = view(
+            "[profiles.revisor]\nagent = \"antigravity\"\n\n[roles]\nreviewer = \"revisor\"\n",
+        );
+        assert_eq!(otro_agente.warning_for(setting), None);
+    }
+
+    #[test]
+    fn elegir_ninguno_borra_reviewer_y_elegir_perfil_lo_escribe() {
+        let setting = reviewer_setting();
+        let text = |name: &str| Some(ConfigValue::Text(name.to_string()));
+        assert_eq!(value_to_save(setting, text("")), None);
+        assert_eq!(
+            value_to_save(setting, text(DEFAULT_PROFILE)),
+            text(DEFAULT_PROFILE)
+        );
+        assert_eq!(value_to_save(setting, text("revisor")), text("revisor"));
+
+        let apply = |doc: &str, choice: &str| {
+            let value = value_to_save(setting, text(choice));
+            match value.as_ref() {
+                Some(v) => config::set_value_in(doc, setting.table, setting.key, v).unwrap(),
+                None => config::remove_key_in(doc, setting.table, setting.key).unwrap(),
+            }
+        };
+
+        let escrito = apply("[profiles.revisor]\nagent = \"antigravity\"\n", "revisor");
+        assert_eq!(Config::parse(&escrito).unwrap().roles.reviewer, "revisor");
+
+        let borrado = apply(&escrito, "");
+        assert_eq!(Config::parse(&borrado).unwrap().roles.reviewer, "");
+        assert!(!borrado.contains("reviewer"));
     }
 
     fn make_project_view(

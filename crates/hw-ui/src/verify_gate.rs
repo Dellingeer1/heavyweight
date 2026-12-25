@@ -12,8 +12,15 @@ struct Waiter {
     gone: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HeldKind {
+    Failure(String),
+    #[allow(dead_code)]
+    Review,
+}
+
 struct Held {
-    message: String,
+    kind: HeldKind,
     notified: bool,
 }
 
@@ -102,18 +109,37 @@ impl Gate {
         self.held.insert(
             task,
             Held {
-                message,
+                kind: HeldKind::Failure(message),
                 notified: false,
             },
         );
     }
 
-    pub(crate) fn take_held(&mut self, task: TaskId) -> Option<String> {
-        self.held.remove(&task).map(|h| h.message)
+    #[allow(dead_code)]
+    pub(crate) fn hold_review(&mut self, task: TaskId) {
+        self.held.insert(
+            task,
+            Held {
+                kind: HeldKind::Review,
+                notified: false,
+            },
+        );
+    }
+
+    pub(crate) fn take_held(&mut self, task: TaskId) -> Option<HeldKind> {
+        self.held.remove(&task).map(|h| h.kind)
     }
 
     pub(crate) fn holds(&self, task: TaskId) -> bool {
         self.held.contains_key(&task)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn holds_review(&self, task: TaskId) -> bool {
+        matches!(
+            self.held.get(&task).map(|h| &h.kind),
+            Some(HeldKind::Review)
+        )
     }
 
     pub(crate) fn notify_draft(&mut self, task: TaskId) -> bool {
@@ -133,6 +159,11 @@ impl Gate {
 
     pub(crate) fn take_written(&mut self, task: TaskId) -> bool {
         self.written.remove(&task)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_written(&self, task: TaskId) -> bool {
+        self.written.contains(&task)
     }
 
     pub(crate) fn forget(&mut self, task: TaskId) -> Vec<u64> {
@@ -293,13 +324,49 @@ mod tests {
         assert!(gate.holds(TaskId(1)));
         assert!(gate.holds(TaskId(2)));
 
-        assert_eq!(gate.take_held(TaskId(1)), Some("segundo fallo".into()));
+        assert_eq!(
+            gate.take_held(TaskId(1)),
+            Some(HeldKind::Failure("segundo fallo".into()))
+        );
         assert!(!gate.holds(TaskId(1)));
         assert_eq!(gate.take_held(TaskId(1)), None);
 
         assert!(gate.holds(TaskId(2)));
-        assert_eq!(gate.take_held(TaskId(2)), Some("fallo dos".into()));
+        assert_eq!(
+            gate.take_held(TaskId(2)),
+            Some(HeldKind::Failure("fallo dos".into()))
+        );
         assert!(!gate.holds(TaskId(2)));
+    }
+
+    #[test]
+    fn hold_review_y_holds_review_distinguen_revision_de_fallo() {
+        let mut gate = Gate::default();
+
+        assert!(!gate.holds(TaskId(1)));
+        assert!(!gate.holds_review(TaskId(1)));
+
+        gate.hold(TaskId(1), "fallo".into());
+        assert!(gate.holds(TaskId(1)));
+        assert!(!gate.holds_review(TaskId(1)));
+
+        gate.hold_review(TaskId(1));
+        assert!(gate.holds(TaskId(1)));
+        assert!(gate.holds_review(TaskId(1)));
+        assert!(gate.notify_draft(TaskId(1)));
+        assert!(!gate.notify_draft(TaskId(1)));
+        assert_eq!(gate.take_held(TaskId(1)), Some(HeldKind::Review));
+        assert!(!gate.holds(TaskId(1)));
+        assert!(!gate.holds_review(TaskId(1)));
+
+        gate.hold_review(TaskId(2));
+        assert!(gate.holds_review(TaskId(2)));
+        gate.hold(TaskId(2), "otro fallo".into());
+        assert!(!gate.holds_review(TaskId(2)));
+        assert_eq!(
+            gate.take_held(TaskId(2)),
+            Some(HeldKind::Failure("otro fallo".into()))
+        );
     }
 
     #[test]
@@ -315,7 +382,10 @@ mod tests {
         assert!(gate.notify_draft(TaskId(1)));
         assert!(!gate.notify_draft(TaskId(1)));
 
-        assert_eq!(gate.take_held(TaskId(1)), Some("segundo fallo".into()));
+        assert_eq!(
+            gate.take_held(TaskId(1)),
+            Some(HeldKind::Failure("segundo fallo".into()))
+        );
         assert!(!gate.notify_draft(TaskId(1)));
     }
 
@@ -323,13 +393,19 @@ mod tests {
     fn mark_written_y_take_written_se_consumen_una_sola_vez() {
         let mut gate = Gate::default();
 
+        assert!(!gate.is_written(TaskId(1)));
         assert!(!gate.take_written(TaskId(1)));
         gate.mark_written(TaskId(1));
         gate.mark_written(TaskId(2));
 
+        assert!(gate.is_written(TaskId(1)));
+        assert!(gate.is_written(TaskId(1)));
         assert!(gate.take_written(TaskId(1)));
+        assert!(!gate.is_written(TaskId(1)));
         assert!(!gate.take_written(TaskId(1)));
+        assert!(gate.is_written(TaskId(2)));
         assert!(gate.take_written(TaskId(2)));
+        assert!(!gate.is_written(TaskId(2)));
         assert!(!gate.take_written(TaskId(2)));
     }
 

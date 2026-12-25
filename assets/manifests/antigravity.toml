@@ -31,3 +31,23 @@ resume = ["--conversation", "{session}"]
 file = "~/.gemini/antigravity-cli/settings.json"
 allow = ["command(hw task pr)", "command(hw task done)", "command(hw task list)", "command(hw task show)", "command(hw task wait)"]
 args = ["--settings", "{permissions}"]
+
+[launch.review]
+args = [
+  "-p",
+  "{instructions}\n\n{prompt}",
+  "--no-server",
+  "--sandbox",
+  "--mode",
+  "accept-edits",
+  "--output-format",
+  "json",
+  "--json-schema",
+  "{schema}",
+  "--settings",
+  "{settings}",
+  "--print-timeout",
+  "15m",
+]
+settings = '{"toolPermission":"proceed-in-sandbox","permissions":{permissions}}'
+permissions = "~/.gemini/antigravity-cli/settings.json"
