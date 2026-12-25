@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.6** (Verificación y revisión, PR 1 de 3).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.7** (Verificación y revisión, PR 2 de 3).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -241,7 +241,7 @@ Heavyweight, creada al mergear el anterior.
 - [x] **E6.3** Correr la verificación: cola, tiempo máximo, registro de la salida y resultado por commit
 - [x] **E6.4** Puerta de `hw task done`: espera por tramos, rechazo con el resumen del error y 3 intentos
 - [x] **E6.5** Verificación visible en la ficha y en la fila de la tarea, omitirla y volver a correrla
-- [ ] **E6.6** Bloque de pruebas S en `docs/TEST_PLAN.md`, regresión e instalación
+- [x] **E6.6** Bloque de pruebas S en `docs/TEST_PLAN.md`, regresión e instalación. Resultado (2026-12-25): PASS en S0 a S23 y en los bloques A, C, D, E, F, L, N y P; no se corrieron E7.9, de una parte que este PR no cambia, ni la mitad de E1.3 con la ventana tapada. Los corrió el agente de la tarea. Falta comprobar a mano que `Ver registro` abre el archivo, porque abre una ventana de otra app
 
 **PR 2 · El revisor**
 
@@ -970,3 +970,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   cualquier lugar, cada tarea tiene un tipo que define su rama, las pendientes se
   editan y se ordenan a mano, y un agente de solo lectura propone cómo refinarlas.
   Solo Claude Code sirve de refinador por ahora.
+- 2026-12-25: primera parte de E6, la puerta. `hw task done` corre los comandos que
+  la persona aprobó para el proyecto y, si fallan, el agente recibe el error y
+  corrige, con tres intentos. El resultado se ve en la ficha y en la fila de la
+  tarea. Faltan el revisor (PR 2) y el CI (PR 3).
