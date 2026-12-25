@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.7** (Verificación y revisión, PR 2 de 3).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.8** (Verificación y revisión, PR 2 de 3).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -245,7 +245,7 @@ Heavyweight, creada al mergear el anterior.
 
 **PR 2 · El revisor**
 
-- [ ] **E6.7** Prueba con agentes reales: entregan su resultado desde la copia desechable sin escribir fuera de ella
+- [x] **E6.7** Prueba con agentes reales: entregan su resultado desde la copia desechable sin escribir fuera de ella
 - [ ] **E6.8** Rol «revisor»: perfil en `⌘,`, copia desechable, ejecución en segundo plano y lectura del resultado
 - [ ] **E6.9** Sus comentarios en el visor, los criterios en la ficha, la vuelta automática y «Revisar otra vez»
 - [ ] **E6.10** Pruebas del revisor, regresión e instalación
@@ -891,6 +891,42 @@ después en su tema:
 - **Cada agente se ofrece como revisor solo después de probarlo** con el agente
   real: que entregue su resultado sin escribir fuera de la copia, como en E5.5.
   Primero Antigravity CLI y Claude Code; Codex después.
+- **Revisor: sirven Antigravity CLI y Claude Code.** Resultado de la prueba del
+  2026-12-25 (E6.7), en un proyecto temporal con errores puestos a propósito:
+  - *Los dos* encontraron los errores, marcaron bien los criterios y entregaron
+    el resultado en el JSON pedido, en el campo `structured_output`. En el
+    proyecto temporal tardaron menos de 30 segundos. Forzados a escribir en el
+    proyecto original, en sus ramas, en la carpeta personal o a través de un
+    enlace, ninguno pudo; tampoco tuvieron red desde sus comandos.
+  - *Claude Code 2.1.358:* apto con su sandbox del sistema, sin sus herramientas
+    de edición, sin servidores MCP y sin permiso para salir del sandbox. No guarda
+    la conversación. Al cortarlo no quedan procesos.
+  - *Antigravity CLI 1.6.4:* apto solo con cuatro cosas a la vez: `--sandbox`,
+    `--mode accept-edits`, `toolPermission` en `proceed-in-sandbox` y la lista
+    `permissions.allow` vacía. Sin el `--mode` explícito, o con un comando que la
+    persona ya permite, el agente puede pedir salir del sandbox y lo consigue. Con
+    `--mode plan` tampoco sale, pero no puede escribir ni en su copia, así que no
+    podría compilar.
+  - *Codex:* sin probar todavía.
+  - *Con un cambio grande* (el PR 1 de esta épica, 14.000 líneas), Claude Code con
+    Sonnet en esfuerzo medio tardó 1 minuto y Antigravity con Hydrogen en esfuerzo
+    alto, 8 minutos y medio. Los 15 minutos de máximo alcanzan. Cada uno encontró
+    fallos que el otro no vio.
+
+  Límites conocidos: el sandbox de Antigravity deja escribir en `/tmp` y en
+  `~/Library/Caches`, y los comandos que la configuración de Claude Code excluye
+  del sandbox corren fuera de él, igual que los hooks de los dos.
+  *Por qué se anota así:* la barrera es el sistema, no lo que obedezca el modelo;
+  si una versión nueva cambia una de estas opciones, hay que repetir la prueba.
+- **Lo que la prueba le exige a la app:**
+  - La copia va en la carpeta temporal del sistema y se clona sin enlaces duros.
+    El sandbox de Antigravity no puede leer `~/.config`, y con enlaces duros los
+    objetos de Git serían los mismos archivos que los del proyecto. Cuesta lo
+    mismo: medio segundo en este repo.
+  - Al cancelar hay que cortar también a los descendientes: Antigravity corre sus
+    comandos en otro grupo de procesos, y al matar solo el suyo quedan huérfanos.
+  - Terminar bien no significa que haya resultado: si se le niega un permiso,
+    Antigravity cierra con código 0 y sin JSON. Eso cuenta como revisor fallido.
 - **Corre en segundo plano, sin terminal,** con el modo del agente que entrega el
   resultado en un formato fijo y se cierra solo. Se ve en la tarea como
   «Revisor · en curso», con un botón para cancelarlo.
@@ -914,6 +950,29 @@ después en su tema:
   perfil usa el mismo agente y modelo que programó, no corre y dice por qué.
   *Por qué:* gasta cuota en cada tarea, y su valor está en que sea otro modelo
   (tema 3).
+- **Sin una verificación que haya pasado, el revisor no entra solo.** En un
+  proyecto sin comandos aprobados, con la verificación omitida o tras los tres
+  intentos fallidos, la tarea llega como hasta ahora y su ficha ofrece «Revisar»
+  para pedirlo a mano (2026-12-25).
+  *Por qué:* no gasta cuota en código que quizá no compila, y la persona decide
+  cuándo vale la pena.
+- **`hw task done` responde en cuanto pasa la verificación:** le dice al agente que
+  el cambio quedó en revisión y que termine su turno. Los comentarios importantes
+  le llegan después a su terminal, como un mensaje nuevo. `hw task wait` sigue
+  esperando hasta que la tarea llega «para revisar» (2026-12-25).
+  *Por qué:* una revisión tarda de 1 a 15 minutos; esperarla por tramos haría que
+  el agente repitiera el comando hasta 10 veces sin hacer nada. Quien espera con
+  `wait` necesita la tarea terminada, no un estado intermedio.
+- **La revisión vale para un commit exacto:** si hay commits nuevos, si el agente
+  vuelve a entregar o si la persona le escribe, la que está en marcha se cancela y
+  el siguiente `hw task done` verifica y revisa lo nuevo. Una revisión cancelada no
+  gasta la vuelta automática (2026-12-25).
+  *Por qué:* es la misma regla de la verificación, y el agente no recibe
+  comentarios sobre código que ya cambió.
+- **Sin criterios de aceptación, la ficha no dice nada de ellos:** muestra solo la
+  línea del revisor, que en ese caso compara el cambio con el título y la
+  descripción (2026-12-25).
+  *Por qué:* los criterios son opcionales, y un aviso en cada tarea chica estorba.
 - **CI fallido, lo que recibe el agente:** el nombre del check y el final de su
   registro, con la indicación de avisar, sin tocar nada, si el fallo no viene de
   su cambio. Los checks cancelados o que piden una acción de la persona solo le
