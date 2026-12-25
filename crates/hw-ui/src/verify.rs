@@ -396,6 +396,7 @@ impl Verifications {
         };
         let step = VerifyStep {
             name: self.jobs[pos].request.commands[index].name.clone(),
+            run: Some(self.jobs[pos].request.commands[index].run.clone()),
             end,
             code: result.code,
             secs: now.saturating_duration_since(started).as_secs(),
@@ -692,8 +693,10 @@ fn reusable_previous(
     let prev = previous?;
     prev.steps
         .iter()
-        .map(|step| step.name.as_str())
-        .eq(commands.iter().map(|command| command.name.as_str()))
+        .map(|step| (step.name.as_str(), step.run.as_deref()))
+        .eq(commands
+            .iter()
+            .map(|command| (command.name.as_str(), Some(command.run.as_str()))))
         .then(|| prev.clone())
 }
 
@@ -1650,12 +1653,14 @@ mod tests {
                         steps: vec![
                             VerifyStep {
                                 name: "Tests".into(),
+                                run: Some("cargo test".into()),
                                 end: StepEnd::Failed,
                                 code: Some(1),
                                 secs: 2,
                             },
                             VerifyStep {
                                 name: "Lint".into(),
+                                run: Some("cargo clippy".into()),
                                 end: StepEnd::Passed,
                                 code: Some(0),
                                 secs: 3,
@@ -1704,24 +1709,28 @@ mod tests {
                         steps: vec![
                             VerifyStep {
                                 name: "T".into(),
+                                run: Some("t".into()),
                                 end: StepEnd::TimedOut,
                                 code: Some(0),
                                 secs: 5,
                             },
                             VerifyStep {
                                 name: "P".into(),
+                                run: Some("p".into()),
                                 end: StepEnd::Passed,
                                 code: Some(0),
                                 secs: 2,
                             },
                             VerifyStep {
                                 name: "N".into(),
+                                run: Some("n".into()),
                                 end: StepEnd::Failed,
                                 code: None,
                                 secs: 7,
                             },
                             VerifyStep {
                                 name: "F".into(),
+                                run: Some("f".into()),
                                 end: StepEnd::Failed,
                                 code: Some(2),
                                 secs: 3,
@@ -1745,12 +1754,14 @@ mod tests {
                 steps: vec![
                     VerifyStep {
                         name: "Tests".into(),
+                        run: Some("cargo test".into()),
                         end: StepEnd::Passed,
                         code: Some(0),
                         secs: 0,
                     },
                     VerifyStep {
                         name: "Lint".into(),
+                        run: Some("cargo clippy".into()),
                         end: StepEnd::Passed,
                         code: Some(0),
                         secs: 0,
@@ -1852,12 +1863,14 @@ mod tests {
                         steps: vec![
                             VerifyStep {
                                 name: "Tests".into(),
+                                run: Some("cargo test".into()),
                                 end: StepEnd::Passed,
                                 code: Some(0),
                                 secs: 0,
                             },
                             VerifyStep {
                                 name: "Lint".into(),
+                                run: Some("cargo clippy".into()),
                                 end: StepEnd::Passed,
                                 code: Some(0),
                                 secs: 0,
@@ -2254,6 +2267,7 @@ mod tests {
                 finished: 100,
                 steps: vec![VerifyStep {
                     name: "Tests".into(),
+                    run: None,
                     end: StepEnd::Passed,
                     code: Some(0),
                     secs: 2,
@@ -2276,6 +2290,7 @@ mod tests {
     fn resolve_verify_end_done_failed_antes_del_ultimo_intento() {
         let step = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(1),
             secs: 3,
@@ -2315,6 +2330,7 @@ mod tests {
     fn resolve_verify_end_done_failed_ultimo_intento() {
         let step = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(1),
             secs: 3,
@@ -2354,6 +2370,7 @@ mod tests {
     fn resolve_verify_end_done_failed_posterior_al_ultimo_intento() {
         let step = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(1),
             secs: 3,
@@ -2549,45 +2566,111 @@ mod tests {
     }
 
     #[test]
-    fn reusable_previous_exige_mismos_nombres_en_orden() {
-        let passed = Verification {
+    fn reusable_previous_exige_mismos_nombres_y_comandos_en_orden() {
+        let step = |name: &str, run: Option<&str>| VerifyStep {
+            name: name.into(),
+            run: run.map(str::to_string),
+            end: StepEnd::Passed,
+            code: Some(0),
+            secs: 2,
+        };
+        let passed = |steps| Verification {
             outcome: VerifyOutcome::Passed,
             head: Some("abc1234".into()),
             finished: 100,
-            steps: vec![
-                VerifyStep {
-                    name: "Tests".into(),
-                    end: StepEnd::Passed,
-                    code: Some(0),
-                    secs: 2,
-                },
-                VerifyStep {
-                    name: "Lint".into(),
-                    end: StepEnd::Passed,
-                    code: Some(0),
-                    secs: 1,
-                },
-            ],
+            steps,
         };
+        let current = passed(vec![
+            step("Tests", Some("cargo test")),
+            step("Lint", Some("cargo clippy")),
+        ]);
         let mismos = vec![cmd("Tests", "cargo test"), cmd("Lint", "cargo clippy")];
-        let con_extra = vec![
-            cmd("Tests", "cargo test"),
+        let otro_tiempo = vec![
+            VerifyCommand::new("Tests", "cargo test", 600).unwrap(),
             cmd("Lint", "cargo clippy"),
-            cmd("Fmt", "cargo fmt --check"),
         ];
-        let con_menos = vec![cmd("Tests", "cargo test")];
-        let reordenados = vec![cmd("Lint", "cargo clippy"), cmd("Tests", "cargo test")];
-        let renombrado = vec![cmd("Tests", "cargo test"), cmd("Clippy", "cargo clippy")];
 
         assert_eq!(reusable_previous(None, &mismos), None);
+        for commands in [&mismos, &otro_tiempo] {
+            assert_eq!(
+                reusable_previous(Some(&current), commands),
+                Some(current.clone())
+            );
+        }
+
+        for (caso, commands) in [
+            (
+                "con uno más",
+                vec![
+                    cmd("Tests", "cargo test"),
+                    cmd("Lint", "cargo clippy"),
+                    cmd("Fmt", "cargo fmt --check"),
+                ],
+            ),
+            ("con uno menos", vec![cmd("Tests", "cargo test")]),
+            (
+                "en otro orden",
+                vec![cmd("Lint", "cargo clippy"), cmd("Tests", "cargo test")],
+            ),
+            (
+                "con otro nombre",
+                vec![cmd("Tests", "cargo test"), cmd("Clippy", "cargo clippy")],
+            ),
+            (
+                "con otro comando",
+                vec![
+                    cmd("Tests", "cargo test --workspace"),
+                    cmd("Lint", "cargo clippy"),
+                ],
+            ),
+        ] {
+            assert_eq!(reusable_previous(Some(&current), &commands), None, "{caso}");
+        }
+
+        let anterior = passed(vec![step("Tests", None), step("Lint", None)]);
+        assert_eq!(reusable_previous(Some(&anterior), &mismos), None);
+    }
+
+    #[test]
+    fn un_resultado_guarda_sus_comandos_y_solo_se_reutiliza_con_los_mismos() {
+        let now = Instant::now();
+        let run = |commands: Vec<VerifyCommand>, previous: Option<Verification>| {
+            let mut v = Verifications::default();
+            let previous = reusable_previous(previous.as_ref(), &commands);
+            v.request(VerifyRequest {
+                task: TaskId(1),
+                commands,
+                own_worktree: true,
+                previous,
+            });
+            let first = v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 1, 1);
+            if !matches!(first[..], [VerifyAction::RunStep { .. }]) {
+                return first;
+            }
+            v.step_done(TaskId(1), step_result(Some(0), "ok", false), now, 2, 1);
+            v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 3, 1)
+        };
+        let done = |actions: Vec<VerifyAction>| match actions.into_iter().next() {
+            Some(VerifyAction::Finished {
+                end: VerifyEnd::Done { verification, .. },
+                ..
+            }) => verification,
+            other => panic!("se esperaba una corrida completa y llegó {other:?}"),
+        };
+
+        let first = done(run(vec![cmd("Tests", "cargo test")], None));
+        assert_eq!(first.steps[0].run.as_deref(), Some("cargo test"));
+
         assert_eq!(
-            reusable_previous(Some(&passed), &mismos),
-            Some(passed.clone())
+            run(vec![cmd("Tests", "cargo test")], Some(first.clone())),
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::AlreadyPassed,
+            }]
         );
-        assert_eq!(reusable_previous(Some(&passed), &con_extra), None);
-        assert_eq!(reusable_previous(Some(&passed), &con_menos), None);
-        assert_eq!(reusable_previous(Some(&passed), &reordenados), None);
-        assert_eq!(reusable_previous(Some(&passed), &renombrado), None);
+
+        let second = done(run(vec![cmd("Tests", "cargo test --all")], Some(first)));
+        assert_eq!(second.steps[0].run.as_deref(), Some("cargo test --all"));
     }
 
     #[test]
@@ -2641,6 +2724,7 @@ mod tests {
     fn verification_log_to_open_elige_paso_primero_fallido_o_ultimo() {
         let paso = |name: &str, end| VerifyStep {
             name: name.into(),
+            run: None,
             end,
             code: None,
             secs: 1,

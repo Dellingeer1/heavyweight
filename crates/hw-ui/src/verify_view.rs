@@ -229,6 +229,7 @@ mod tests {
     fn step(name: &str, end: StepEnd, secs: u64) -> VerifyStep {
         VerifyStep {
             name: name.to_string(),
+            run: None,
             end,
             code: match end {
                 StepEnd::Passed => Some(0),

@@ -4821,6 +4821,23 @@ verificación falló y el agente no lo sabe: pídele que repita hw task done». 
 primer `done_` entrega el fallo guardado (`intento 1 de 3`, `seg` 0–1) y el
 segundo verifica otra vez (`intento 2 de 3`, `seg` ~2).
 
+### S27 Cambiar un comando obliga a verificar otra vez; cambiar su tiempo máximo, no
+Los cambios se hacen en `⌘,` → Proyectos, con las filas del estado «Aprobado» de
+S23. El comando elegido al abrir es Lint.
+```sh
+ajustes() { $H cli focus --pane $PP; sleep 0.3; $H cli key 'cmd+,'; sleep 0.5; }
+estado $T working; echo s27 >> $W/a.txt; git -C $W commit -qam "feat: s27"
+pasa 2; done_ $T; done_ $T
+ajustes; $H cli key cmd+down cmd+down; sleep 0.4; $H cli key down down down down down down down right; sleep 0.5; $H cli key escape; sleep 0.3
+grep -E '^(run|timeout)' $CFG/projects.toml; done_ $T
+ajustes; $H cli key down down down down down down enter; sleep 0.3; $H cli type "echo lint cambiado"; sleep 0.3; $H cli key enter; sleep 0.5; $H snapshot s27-comando >/dev/null; $H cli key escape escape; sleep 0.3
+grep -E '^(run|timeout)' $CFG/projects.toml; done_ $T; done_ $T
+```
+PASS: el primer `done_` tarda ~2 s y el segundo responde al momento. Con
+`timeout = 120` en Lint, `done_` sigue respondiendo al momento (`seg` 0–1). Con
+`run = "echo lint cambiado"`, el siguiente `done_` corre otra vez (`seg` ~2) y el
+último vuelve a responder al momento.
+
 ## Bloque T: Revisor de cada tarea (E6)
 
 Prueba la revisión automática por otro agente tras pasar la verificación: copia

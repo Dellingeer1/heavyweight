@@ -4865,6 +4865,7 @@ mod tests {
             finished: 100,
             steps: vec![VerifyStep {
                 name: "Tests".into(),
+                run: None,
                 end: StepEnd::Failed,
                 code: Some(1),
                 secs: 4,
@@ -4995,12 +4996,14 @@ mod tests {
             steps: vec![
                 VerifyStep {
                     name: "Tests".into(),
+                    run: None,
                     end: StepEnd::Passed,
                     code: Some(0),
                     secs: 12,
                 },
                 VerifyStep {
                     name: "Lint".into(),
+                    run: None,
                     end: StepEnd::Failed,
                     code: Some(1),
                     secs: 3,
@@ -5074,6 +5077,7 @@ mod tests {
             finished: 200,
             steps: vec![VerifyStep {
                 name: "Tests".into(),
+                run: None,
                 end: StepEnd::Passed,
                 code: Some(0),
                 secs: 5,
@@ -6029,6 +6033,7 @@ mod tests {
             finished: 90,
             steps: vec![VerifyStep {
                 name: "Tests".into(),
+                run: None,
                 end: StepEnd::Passed,
                 code: Some(0),
                 secs: 5,

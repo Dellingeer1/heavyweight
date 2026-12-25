@@ -867,7 +867,8 @@ sueltos, cuenta como fallo igual. Al tercer fallo (`[tasks] verify_attempts`,
 fallida, y eso no impide mergear. Los intentos vuelven a empezar cuando le
 escribes al agente, cuando la verificación pasa o cuando la omites. Si hay
 cambios sin commit, la entrega se rechaza sin gastar un intento; si el commit
-actual ya pasó con los mismos comandos, no se repite.
+actual ya pasó con los mismos comandos, no se repite (cambiar solo el tiempo
+máximo tampoco obliga a repetirla).
 
 `hw task done` espera hasta 90 s antes de pedir al agente que lo repita para
 seguir esperando. Si termina su turno sin esperar el resultado y la verificación

@@ -1157,8 +1157,9 @@ git y `command.timeout` en segundos para cada comando aprobado).
      `task.worktree.is_some()`), si la lectura falla termina en `Unreadable`, y
      si hay cambios sin commitear termina en `Dirty`; sin worktree propio, avanza
      igualmente con `head = None` si falló o está sucio (y conserva `head` si
-     está limpio). Si la verificación previa de la tarea (`Task.verification`)
-     ya cubre ese `TreeState`, termina sin correr comandos (`AlreadyPassed`).
+     está limpio). Si la verificación previa reutilizable de la tarea
+     (`reusable_previous` en `hw-ui/src/verify.rs`) ya cubre ese `TreeState`,
+     termina sin correr comandos (`AlreadyPassed`).
   2. **Cola** (`Queued`): si ya hay `config.tasks.verify_parallel` tareas en
      ejecución o confirmando (configurable en `[tasks]` entre `1` y `8`, `1`
      por defecto; la máquina de estados exige al menos `1`), la tarea espera en
@@ -1180,10 +1181,11 @@ git y `command.timeout` en segundos para cada comando aprobado).
      agente recibe la salida). Si esa segunda lectura falla, conserva el
      resultado obtenido. Sin worktree propio termina al acabar el último paso.
   5. **Resultado** (`Finished`): al completarse sin cambios externos, guarda en
-     `Task.verification` (`Verification { outcome, head, finished, steps }`) con
-     `VerifyOutcome::Passed` si todos los pasos terminaron en `StepEnd::Passed`,
-     o `VerifyOutcome::Failed` si alguno falló o venció (`VerifyOutcome::Skipped`
-     queda reservado en `hw_core::verify`).
+     `Task.verification` (`Verification { outcome, head, finished, steps }`,
+     donde cada `VerifyStep` guarda el campo opcional `run` con el comando que
+     corrió) con `VerifyOutcome::Passed` si todos los pasos terminaron en
+     `StepEnd::Passed`, o `VerifyOutcome::Failed` si alguno falló o venció
+     (`VerifyOutcome::Skipped` queda reservado en `hw_core::verify`).
 - **Finales posibles (`VerifyEnd`)**: `AlreadyPassed` (la verificación previa ya
   cubría el commit limpio actual, no reescribe nada), `Dirty` (cambios sin
   commitear antes de empezar, solo con worktree propio), `Unreadable` (fallo al
@@ -1195,7 +1197,11 @@ git y `command.timeout` en segundos para cada comando aprobado).
   `outcome == VerifyOutcome::Passed`, `!tree.dirty`, `head.is_some()` y
   `self.head == tree.head`. Si cambia `HEAD`, hay cambios sin commitear o no hay
   `head` (como en un repo sin commit inicial o en carpeta compartida sucia), la
-  verificación previa no cubre el estado actual.
+  verificación previa no cubre el estado actual. Además, `reusable_previous`
+  (`hw-ui/src/verify.rs`) solo reutiliza un resultado que pasó si sus pasos
+  tienen el mismo nombre y el mismo comando (`VerifyStep.run`) en el mismo
+  orden: cambiar el tiempo máximo no obliga a repetir, y un resultado guardado
+  por una versión anterior sin `run` no se reutiliza.
 - **Verificación manual (`VerifyOps.manual`)**: `rerun_verification` (`t` o el
   botón de la ficha) llama a `start_verification_job(id, true)`. No reutiliza el
   resultado previo (`previous = None`, así que siempre corre los comandos) y, si
