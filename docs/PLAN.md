@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-23): E0 a E4 hechas. **Siguiente: E5.7** (Backlog).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6** (Verificación y revisión).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -133,7 +133,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E2 | Cerrar lo abierto | Lo que quedó pendiente de decidir o probar en E0 | hecha |
 | E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | hecha |
 | E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | hecha |
-| E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | en curso |
+| E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | hecha |
 | E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | pendiente |
 | E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
 | E8 | Atención y continuidad | Atajo «siguiente que necesita atención», Dock que cuenta todo, reanudar mejor, reiniciar en reposo, el Mac no se duerme | pendiente |
@@ -226,7 +226,7 @@ seguir.
 - [x] **E5.4** Orden manual: `⌥↑` y `⌥↓` mueven las pendientes, que van en una sección aparte de las que están en curso. Las nuevas entran al final; las que están en curso siguen ordenadas por urgencia
 - [x] **E5.5** Prueba del refinador: comprobar con agentes reales, en un proyecto temporal, que pueden leer el proyecto, preguntar y entregar el resultado sin modificar nada
 - [x] **E5.6** Refinar: desde una pendiente, un agente trabaja en una tab de la tarea, en la carpeta del proyecto y sin worktree, y entrega qué hacer, cómo y los criterios de aceptación. Su perfil se elige en `⌘,` como rol «refinador»
-- [ ] **E5.7** Bloque de pruebas nuevo (R) en `docs/TEST_PLAN.md`, bloques de regresión que correspondan e instalación
+- [x] **E5.7** Bloque de pruebas nuevo (R) en `docs/TEST_PLAN.md`, bloques de regresión que correspondan e instalación
 
 ## 5. Arquitectura en breve
 

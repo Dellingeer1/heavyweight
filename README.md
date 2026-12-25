@@ -729,7 +729,8 @@ y con el perfil con que se usó. Si ya está abierta (`abierta`), te lleva a su
 tab. Se ven las 5 más recientes y se guardan hasta 50 por tarea; en una tarea
 terminada quedan solo como registro.
 
-Las del refinador (ver [Refinar](#refinar)) se retoman en solo lectura, en la tab
+Las del refinador (ver [Refinar](#refinar)) llevan `· refinador` al final (por
+ejemplo, `Claude · refi · refinador`) y se retoman en solo lectura, en la tab
 del refinador de la tarea. Si ya hay una abierta, te lleva a ella: avisa
 `Ya hay un refinador abierto`.
 
