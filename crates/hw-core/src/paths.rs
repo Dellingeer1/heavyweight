@@ -116,6 +116,10 @@ pub fn tasks_file() -> PathBuf {
     config_dir().join("tasks.json")
 }
 
+pub fn projects_file() -> PathBuf {
+    config_dir().join("projects.toml")
+}
+
 pub fn update_file() -> PathBuf {
     config_dir().join("update.json")
 }
@@ -129,8 +133,16 @@ pub fn agents_dir() -> PathBuf {
     config_dir().join("agents")
 }
 
+pub fn recipes_dir() -> PathBuf {
+    config_dir().join("recipes")
+}
+
 pub fn integrations_dir() -> PathBuf {
     config_dir().join("integrations")
+}
+
+pub fn verify_dir() -> PathBuf {
+    config_dir().join("verify")
 }
 
 /// Socket IPC. Se puede forzar con `HEAVYWEIGHT_SOCKET` (o `VORD_SOCKET`).
@@ -297,6 +309,21 @@ mod tests {
     #[test]
     fn integrations_dir_vive_dentro_de_config_dir() {
         assert_eq!(integrations_dir(), config_dir().join("integrations"));
+    }
+
+    #[test]
+    fn recipes_dir_vive_dentro_de_config_dir() {
+        assert_eq!(recipes_dir(), config_dir().join("recipes"));
+    }
+
+    #[test]
+    fn verify_dir_vive_dentro_de_config_dir() {
+        assert_eq!(verify_dir(), config_dir().join("verify"));
+    }
+
+    #[test]
+    fn projects_file_vive_dentro_de_config_dir() {
+        assert_eq!(projects_file(), config_dir().join("projects.toml"));
     }
 
     #[test]

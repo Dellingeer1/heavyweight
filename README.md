@@ -357,7 +357,8 @@ historial `⌘←`/`⌘→`).
 
 Cada fila muestra el punto de estado, el tipo (en su propia columna, antes del
 título), el título, la etiqueta (`necesita input`,
-`para revisar`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
+`verificando`, `para revisar`, `para revisar · sin verificar`,
+`verificación fallida`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
 `mergeado`, `listo`, `trabajando`, `en reposo`, `con PR`, `PR cerrado`,
 `falta el worktree` o `pendiente`; con `de un agente` junto al estado si la creó
 un agente, y `creada por un agente` en la ficha), la rama (`en el proyecto` si
@@ -419,16 +420,23 @@ abierto) y `Terminar` (`c`), o `Relanzar` (`l`) si falta la carpeta del worktree
 En tareas abiertas con worktree, la ficha muestra también su ruta (con `~`); si
 la tarea tiene tabs abiertas, no ofrece `Iniciar agente` y `l`/`a` no hacen nada
 (`v`, `c` y `o` siguen funcionando, y `Esc` vuelve a la terminal). Si la tarea
-tiene un enlace, su ficha incluye el botón `Abrir enlace`. Si el texto de la ficha
-no cabe, se desplaza con `↑`/`↓` o `k`/`j`, `RePág`/`AvPág` o la rueda del mouse.
+tiene un enlace, su ficha incluye el botón `Abrir enlace`. En tareas con
+carpeta, la ficha también muestra los botones de verificación: `Verificar` (o
+`Verificar otra vez`) con `t`, `Omitir verificación` con `s`, `Ver registro`
+con `g` y `Configurar verificación`. Ver [Verificación por
+proyecto](#verificación-por-proyecto). En la ficha, `t` verifica; en la lista,
+`t` filtra por tipo. Si el texto de la ficha no cabe, se desplaza con `↑`/`↓` o
+`k`/`j`, `RePág`/`AvPág` o la rueda del mouse.
 
 ### Todas las tareas
 
 La fila `Todas las tareas` encima de `PROYECTOS` (con el número de tareas
 abiertas) y `⌘⇧L` (`dashboard` en `[keys]`) abren la vista global con las
 tareas de todos los proyectos agrupadas por proyecto y un resumen arriba (que
-cuenta también `para revisar`, `PR con problemas` y `mergeadas`: p. ej.
-`1 necesita input · 1 PR con problemas · 2 listas · 3 trabajando`). Dentro de
+cuenta también `para revisar`, `con verificación fallida`, `PR con problemas` y
+`mergeadas`: p. ej.
+`1 necesita input · 1 PR con problemas · 2 listas · 3 trabajando`; una
+verificación en curso cuenta como `trabajando`). Dentro de
 cada proyecto, la sección «Pendientes» aparece solo si el proyecto también tiene
 tareas en curso. Pulsando `⌘⇧L` otra vez vuelves al proyecto.
 
@@ -694,8 +702,10 @@ eso: van al inicio del prompt, así que no las recibe si lanzas sin prompt.
    tiene PR, solo sube los commits nuevos). Si el PR no se puede abrir, igual
    marca la tarea `para revisar` y el motivo va en el resumen; no se abre el
    navegador.
-3. Ejecute `hw task done --summary "…"`, que marca la tarea como `para revisar`
-   (justo después de `necesita input` en la lista, y contada en «Todas las
+3. Ejecute `hw task done --summary "…"`, que corre las verificaciones aprobadas
+   del proyecto (ver [Verificación por proyecto](#verificación-por-proyecto)),
+   marca la tarea como `para revisar` cuando pasa (o al agotar los intentos;
+   justo después de `necesita input` en la lista, y contada en «Todas las
    tareas») y guarda un resumen de hasta 2000 caracteres visible al pie de la
    columna de archivos del visor y en la ficha de la tarea (también en el
    historial).
@@ -752,9 +762,10 @@ pane (`--pane` es opcional dentro de Heavyweight):
   opción, es `idea`.
 - `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
   `wait` espera sin polling hasta que la tarea queda para revisar, necesita
-  input, pasa a reposo tras haber trabajado o termina (código `3` si vence el
-  plazo, 24 h por defecto). Todos aceptan `--json`. `list` y `show` muestran el
-  tipo; en `--json` es el campo `kind`.
+  input, pasa a reposo tras haber trabajado (salvo que siga verificándose o
+  tenga un fallo pendiente de entregar al agente) o termina (código `3` si
+  vence el plazo, 24 h por defecto). Todos aceptan `--json`. `list` y `show`
+  muestran el tipo; en `--json` es el campo `kind`.
 
 Las tareas creadas por un agente aparecen en la lista como las demás y nunca
 cambian tu vista actual. Por defecto no hay límite para las tareas que lanzan;
@@ -809,6 +820,105 @@ agente a crear y lanzar otros agentes por su cuenta.
   `x`) la rama local se conserva; tras un squash merge sin estado de PR,
   bórrala a mano con `git branch -D <rama>`.
 
+### Verificación por proyecto
+
+Heavyweight inspecciona la carpeta de cada proyecto abierto (sin ejecutar nada)
+para detectar comandos de tests, linter, formateador y archivos de CI en Rust,
+Node, Go, Python y `Makefile`. Cuando un proyecto aún no tiene decisión
+guardada y se detectan comandos, la cabecera de su lista de tareas muestra el
+botón `N comandos detectados · Revisar` (o `1 comando detectado · Revisar`), que
+abre `⌘,` en la sección **Proyectos**.
+
+Nada corre hasta que lo apruebes una vez por proyecto con **Aprobar**. Los
+comandos aprobados correrán con tu usuario y sin sandbox (igual que en tu
+terminal), dentro de la carpeta de la tarea con `sh`.
+
+Cuando un agente entrega con `hw task done`, corren todos los comandos aprobados
+en orden (una tarea a la vez por defecto; las demás esperan en cola,
+configurable con `[tasks] verify_parallel`). Si pasan, la tarea queda
+`para revisar`; si alguno falla o supera su tiempo máximo, el agente recibe el
+final de su salida y la ruta del registro en `~/.config/heavyweight/verify/<id>/`
+para corregirlo y repetir la entrega. Al tercer fallo (`[tasks] verify_attempts`,
+`3` por defecto), la tarea te llega igual como `para revisar` con la verificación
+fallida, y eso no impide mergear. Los intentos vuelven a empezar cuando le
+escribes al agente, cuando la verificación pasa o cuando la omites. Si hay
+cambios sin commit, la entrega se rechaza sin gastar un intento; si el commit
+actual ya pasó con los mismos comandos, no se repite.
+
+`hw task done` espera hasta 90 s antes de pedir al agente que lo repita para
+seguir esperando. Si termina su turno sin esperar el resultado y la verificación
+falla (antes del último intento), el fallo se escribe en su terminal cuando quede
+en reposo; si tienes un mensaje sin enviar ahí, no se escribe y la app te avisa
+(si lo envías, ese fallo se descarta, los intentos vuelven a cero y la próxima
+entrega verifica de nuevo).
+
+En la ficha de la tarea (`⌘I`), la sección **Verificación** muestra el resultado
+con su commit y cada comando con su tiempo (`✓` o `✗`). Si el código cambió
+después (cambios sin commitear u otro commit), la línea añade
+`desactualizada: hay cambios posteriores`. Se revisa al abrir la ficha y al
+volver a la app, y solo si la tarea ya tiene un resultado; sin commit guardado,
+nunca se marca. Sin resultado, la sección dice `Sin verificar` si la tarea está
+lista y el proyecto tiene comandos aprobados, o `Sin verificar: el proyecto no
+tiene comandos aprobados` si no los tiene.
+
+Los botones de verificación de la ficha dependen del estado:
+
+- `Verificar` (`t`) aparece con comandos aprobados y sin verificación en curso.
+  Si ya hay un resultado, dice `Verificar otra vez`.
+- `Omitir verificación` (`s`) aparece mientras la verificación se prepara, está
+  en cola o corre, y después de un fallo que todavía no agota los intentos.
+- `Ver registro` (`g`) aparece si el último resultado tiene pasos. Abre el
+  registro del primer paso que falló, o del último si todos pasaron.
+- Sin comandos aprobados, en lugar de `Verificar` aparece
+  `Configurar verificación`, que abre **Proyectos** en `⌘,`.
+
+Ninguno aparece mientras la tarea se lanza, se cierra, crea su PR o se mergea,
+ni en tareas pendientes, terminadas o sin carpeta.
+
+Lo que pides con `t` solo cambia el resultado que ves. Si falla, no gasta
+intentos, no le escribe al agente y la tarea sigue `para revisar`, aunque la
+fila y el resumen pasen a `verificación fallida`. Si pasa, reinicia los
+intentos y descarta el fallo que estaba pendiente de entregar al agente. Con
+worktree propio y cambios sin commitear, avisa y no guarda nada.
+
+`Omitir verificación` detiene la que corre, deja la tarea `para revisar` sin
+verificar (la fila dice `para revisar · sin verificar`), vuelve a cero los
+intentos, descarta el fallo pendiente de entregar al agente y responde `ok` al
+agente que esperaba la entrega.
+
+En `⌘,` → **Proyectos** puedes elegir el proyecto y:
+
+- **Editar, agregar o quitar comandos**: elige un comando en **Comando** para
+  cambiar su **Nombre**, **Qué ejecuta** y **Tiempo máximo** (en minutos, de `1`
+  a `120`; pasarse cuenta como fallo), selecciona **Nuevo comando…** para
+  agregar otro (hasta 20 por proyecto) o pulsa **Quitar** dos veces para
+  sacarlo. Antes de aprobar (o tras **Detectar**), los cambios esperan en
+  borrador hasta pulsar **Aprobar**; en un proyecto ya decidido, los cambios
+  válidos se guardan al momento.
+- **No verificar**: guarda el proyecto sin comandos para no verificarlo y
+  oculta el aviso de la lista.
+- **Volver a detectar**: vuelve a revisar la carpeta y muestra lo detectado sin
+  cambiar los comandos aprobados hasta que vuelvas a aprobar.
+
+Las decisiones se guardan por ruta del proyecto en
+`~/.config/heavyweight/projects.toml`, en este equipo y no en el repositorio
+(sigue funcionando aunque `config.toml` tenga algún error).
+
+Para sumar o reemplazar detectores propios, agrega archivos `*.toml` en
+`~/.config/heavyweight/recipes/` (se cargan en orden alfabético después de las
+recetas incluidas; un `name` repetido reemplaza a la anterior; el formato
+completo está en
+[Diagnóstico del proyecto](docs/ARCHITECTURE.md#diagnóstico-del-proyecto)):
+
+```toml
+name = "Just"
+markers = ["justfile"]
+
+[[check]]
+kind = "tests"
+command = "just test"
+```
+
 ### Notas
 
 - Cada worktree es una copia del árbol de trabajo (en proyectos Rust, también su
@@ -828,7 +938,7 @@ agente a crear y lanzar otros agentes por su cuenta.
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
 "Configuración…"): una tarjeta de hasta 760×520 puntos con una columna de
-secciones a la izquierda (**Agentes**, **Tareas**, **Apariencia**, **Avisos**,
+secciones a la izquierda (**Agentes**, **Tareas**, **Proyectos**, **Apariencia**, **Avisos**,
 **Atajos** y **General**, con el botón "Abrir config.toml" al pie) y las opciones de la
 sección a la derecha, con scroll si no caben. Se cierra con `Esc`, `⌘,` o un
 clic fuera, y se abre en la última sección vista mientras siga abierta la app.
@@ -836,7 +946,8 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 | Sección | Opciones |
 |---|---|
 | **Agentes** | Perfil de las tareas (`[roles] task`), Perfil del refinador (`[roles] refiner`, si hay más de uno que pueda refinar), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
-| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`) |
+| **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`), Verificaciones a la vez (`[tasks] verify_parallel`), Intentos del agente (`[tasks] verify_attempts`) |
+| **Proyectos** | Proyecto, Verificación, Aprobar estos comandos, No verificar este proyecto, Volver a detectar, Comando, Nombre, Qué ejecuta, Tiempo máximo y Quitar comando (se guarda en `projects.toml`; ver [Verificación por proyecto](#verificación-por-proyecto)) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
 | **Atajos** | Solo lectura: los mismos grupos de `⌘?` y, al final, «Solo con <agente>» con las traducciones de `[agent_keys]` (de fábrica, Claude). Se cambian en `config.toml`, en `[keys]` y `[agent_keys]` |
@@ -933,6 +1044,12 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
   - `allow_task_commands = true`: preautoriza `hw task pr`, `done`, `list`, `show` y `wait` al lanzar, relanzar o
     reanudar una tarea (`hw task new` sigue pidiendo permiso; también editable
     desde `⌘,` como «Comandos hw task sin permiso»).
+  - `verify_parallel = 1`: verificaciones que corren a la vez, de `1` a `8`;
+    las demás esperan su turno (también editable desde `⌘,` como
+    «Verificaciones a la vez»).
+  - `verify_attempts = 3`: cuántas veces se devuelve un fallo al agente antes
+    de avisarte, de `1` a `10` (también editable desde `⌘,` como «Intentos del
+    agente»).
 
 ### Perfiles de agentes
 
@@ -1069,7 +1186,7 @@ hw new-tab --cwd ~/Proyectos/x --command claude
 hw send --pane 12 "npm test"
 hw rename-tab "API"                       # renombra el tab del pane actual (sin nombre: automático)
 hw task pr --title "Arreglar foco" --body "Qué cambia y cómo se verificó"   # abre el PR en borrador (solo sube si ya existe; también --body-file ARCHIVO o -)
-hw task done --summary "Arreglé el foco y pasaron los tests"                # marca la tarea «para revisar» (deduce la tarea del pane, o --pane N)
+hw task done --summary "Arreglé el foco y pasaron los tests"                # corre las verificaciones aprobadas (espera hasta 90 s; si siguen en marcha, repetir) y marca la tarea «para revisar» si pasan (deduce la tarea del pane, o --pane N)
 hw task propose --what TEXTO [--how TEXTO] [--criterion TEXTO]… [--pane N]
                                           # entrega la propuesta del refinador (solo desde su tab, en una tarea pendiente)
 hw task new --title "…" [--type idea|feature|fix] [--description "…" | --description-file F] [--launch] [--worktree | --no-worktree] [--link URL] [--profile NOMBRE] [--pane N] [--json]

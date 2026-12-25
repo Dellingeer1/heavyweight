@@ -7,6 +7,7 @@ use crate::model::{Tab, TabId, WorkspaceId};
 use crate::note::{MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NoteSide, ReviewNote};
 use crate::pr::PrNeed;
 use crate::resume::ResumeInfo;
+use crate::verify::Verification;
 
 pub const DEFAULT_BASE: &str = "origin/main";
 pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
@@ -170,6 +171,10 @@ fn default_use_worktree() -> bool {
     true
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,
@@ -227,6 +232,10 @@ pub struct Task {
     pub original: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refine_tab: Option<TabId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub verify_failures: u32,
 }
 
 impl Task {
@@ -260,6 +269,8 @@ impl Task {
             proposal: None,
             original: None,
             refine_tab: None,
+            verification: None,
+            verify_failures: 0,
         }
     }
 
@@ -353,15 +364,29 @@ impl Task {
         }
     }
 
+    pub fn set_summary(&mut self, summary: Option<&str>) -> bool {
+        let Some(trimmed) = summary.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let next: String = trimmed.chars().take(MAX_SUMMARY_CHARS).collect();
+        if self.summary.as_deref() == Some(next.as_str()) {
+            return false;
+        }
+        self.summary = Some(next);
+        true
+    }
+
     pub fn mark_ready(&mut self, summary: Option<&str>, at: u64) {
         self.ready = Some(at);
-        if let Some(trimmed) = summary.map(str::trim).filter(|s| !s.is_empty()) {
-            self.summary = Some(trimmed.chars().take(MAX_SUMMARY_CHARS).collect());
-        }
+        self.set_summary(summary);
     }
 
     pub fn clear_ready(&mut self) -> bool {
         self.ready.take().is_some()
+    }
+
+    pub fn clear_verify_failures(&mut self) -> bool {
+        std::mem::take(&mut self.verify_failures) != 0
     }
 
     pub fn refine_description(&mut self, text: String) {
@@ -1618,5 +1643,68 @@ mod tests {
 
         t.record_conversation(&make_resume("claude", "s2", "/tmp/a"), None, 4, true);
         assert!(t.conversations[1].refine);
+    }
+
+    #[test]
+    fn verificacion_y_fallos_son_opcionales_y_se_limpian() {
+        use crate::verify::{StepEnd, VerifyOutcome, VerifyStep};
+
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.verification, None);
+        assert_eq!(old.verify_failures, 0);
+        let old_json = serde_json::to_string(&old).unwrap();
+        assert!(!old_json.contains("verification"));
+        assert!(!old_json.contains("verify_failures"));
+
+        let mut t = old;
+        assert!(!t.clear_verify_failures());
+        t.verify_failures = 2;
+        t.verification = Some(Verification {
+            outcome: VerifyOutcome::Failed,
+            head: Some("abc123".into()),
+            finished: 500,
+            steps: vec![VerifyStep {
+                name: "Tests".into(),
+                end: StepEnd::Failed,
+                code: Some(101),
+                secs: 12,
+            }],
+        });
+
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""verification""#));
+        assert!(json.contains(r#""verify_failures":2"#));
+        assert!(json.contains(r#""outcome":"failed""#));
+        assert!(json.contains(r#""end":"failed""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
+
+        assert!(t.clear_verify_failures());
+        assert_eq!(t.verify_failures, 0);
+        assert!(!t.clear_verify_failures());
+    }
+
+    #[test]
+    fn set_summary_recorta_sin_marcar_lista_y_respeta_resumen_previo() {
+        let mut t = make_task(1, TaskStatus::Active, 10);
+        assert!(!t.set_summary(None));
+        assert!(!t.set_summary(Some("   \n\t ")));
+        assert_eq!(t.summary, None);
+        assert_eq!(t.ready, None);
+
+        assert!(t.set_summary(Some("  hecho  ")));
+        assert_eq!(t.summary.as_deref(), Some("hecho"));
+        assert_eq!(t.ready, None);
+
+        assert!(!t.set_summary(Some("hecho")));
+        assert!(!t.set_summary(Some("   ")));
+        assert_eq!(t.summary.as_deref(), Some("hecho"));
+
+        let largo = "á".repeat(MAX_SUMMARY_CHARS + 50);
+        assert!(t.set_summary(Some(&largo)));
+        assert_eq!(
+            t.summary.as_deref().map(|s| s.chars().count()),
+            Some(MAX_SUMMARY_CHARS)
+        );
+        assert_eq!(t.ready, None);
     }
 }

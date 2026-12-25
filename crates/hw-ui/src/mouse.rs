@@ -745,11 +745,20 @@ impl App {
             Some(Hit::TaskOpenLink(id)) => self.open_task_link(id),
             Some(Hit::TaskMerge(id)) => self.request_merge(id, REPEAT_CLICK),
             Some(Hit::TaskReview(id)) => self.open_review(id),
+            Some(Hit::TaskVerify(id)) => self.rerun_verification(id),
+            Some(Hit::TaskVerifySkip(id)) => self.skip_verification(id),
+            Some(Hit::TaskVerifyLog(id)) => self.open_verification_log(id, None),
+            Some(Hit::TaskVerifyConfigure(id)) => {
+                if let Some(root) = self.task_project_root(id) {
+                    self.open_project_settings(root);
+                }
+            }
             Some(Hit::TaskCard(_)) => {
                 self.open_task_card();
             }
             Some(Hit::TaskListMode) => self.toggle_finished_tasks(),
             Some(Hit::TaskKindFilter) => self.cycle_task_kind_filter(),
+            Some(Hit::ProjectChecks) => self.open_active_project_settings(),
             Some(Hit::BackToList) => self.toggle_task_list(),
             Some(Hit::Dashboard) => self.open_dashboard(),
             Some(Hit::DashboardProject(i)) => self.open_dashboard_project(i),

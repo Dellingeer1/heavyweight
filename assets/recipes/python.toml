@@ -1,0 +1,50 @@
+name = "Python"
+markers = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"]
+
+[[runner]]
+when = ["file:uv.lock"]
+value = "uv run"
+
+[[runner]]
+when = ["file:poetry.lock"]
+value = "poetry run"
+
+[[check]]
+kind = "format"
+command = "{run} ruff format --check ."
+when = [
+    "file:ruff.toml",
+    "file:.ruff.toml",
+    "key:pyproject.toml:tool.ruff",
+]
+
+[[check]]
+kind = "format"
+command = "{run} black --check ."
+when = ["key:pyproject.toml:tool.black"]
+
+[[check]]
+kind = "lint"
+command = "{run} ruff check ."
+when = [
+    "file:ruff.toml",
+    "file:.ruff.toml",
+    "key:pyproject.toml:tool.ruff",
+]
+
+[[check]]
+kind = "lint"
+command = "{run} flake8"
+when = ["file:.flake8"]
+
+[[check]]
+kind = "tests"
+command = "{run} pytest"
+when = [
+    "file:pytest.ini",
+    "file:conftest.py",
+    "file:tests/test_*.py",
+    "file:tests/conftest.py",
+    "file:test_*.py",
+    "key:pyproject.toml:tool.pytest",
+]

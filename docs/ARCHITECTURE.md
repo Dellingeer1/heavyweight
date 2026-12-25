@@ -148,28 +148,39 @@ un tema:
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
   `focus`, `scroll`, `max_scroll`, `reveal`, `error` y `menu` (`ChoiceMenu`),
-  más `profile`, `agent_memory` y `delete_armed` para el perfil que se edita, y
+  más `profile`, `agent_memory` y `armed` para el perfil que se edita y
+  `project`, `draft` y `command` para el proyecto, además de
   `App::settings_section` para conservar la última sección), secciones
-  `Section` (`Agentes`, `Tareas`, `Apariencia`, `Avisos`, `Atajos`, `General`),
-  tabla `SETTINGS` de las 34 opciones —10 interruptores, 5 números, 7 textos, 7
-  listas, 1 límite, 3 colores y 1 botón— (`Setting`, `Control::Toggle`, `Control::Number`
+  `Section` (`Agentes`, `Tareas`, `Proyectos`, `Apariencia`, `Avisos`, `Atajos`,
+  `General`),
+  tabla `SETTINGS` de las 47 opciones —10 interruptores, 8 números, 9 textos, 10
+  listas, 1 límite, 3 colores, 5 botones y 1 bloque informativo— (`Setting`,
+  `Control::Toggle`, `Control::Number`
   con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
   `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
-  (`Fixed`, `Profiles`, `Agents`, `Efforts`, `Fonts`), `Control::Limit` con
-  `LimitSpec`, `Control::Color` con `ColorSpec` y `Control::Button`, incluidos
+  (`Fixed`, `Profiles`, `RefinerProfiles`, `Agents`, `Efforts`, `Fonts`,
+  `Projects`, `Commands`), `Control::Limit` con
+  `LimitSpec`, `Control::Color` con `ColorSpec`, `Control::Button` y
+  `Control::Info` con `InfoSpec`, que `view/settings.rs` ajusta al ancho con
+  `wrap_info_lines` y recorta al desplazarse con `visible_info`, incluidos
   `[roles] task`, `[tasks] allow_task_commands`, `[tasks] worktree`,
   `[tasks] worktrees_dir`, `[tasks] base`,
   `[tasks] remote`, `[tasks] max_agent_tasks`, `[colors] background`,
-  `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd` y
-  `option_as_alt`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
+  `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd`,
+  `option_as_alt` y las filas de `PROJECT_TABLE`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
   que es de solo lectura y `draw_settings_shortcuts` en `view/settings.rs` arma
   sus grupos con `shortcuts::sections` y `shortcuts::agent_key_sections`),
-  `SettingsView` (la configuración guardada más el perfil que se edita y los
-  esfuerzos de su agente; de ella leen todas las filas, y las de tabla
-  `PROFILE_TABLE` cambian ese perfil con `save_profile_setting`),
+  `SettingsView` (la configuración guardada más el perfil que se edita, los
+  esfuerzos de su agente y `project: Option<ProjectView>` vía
+  `project_settings_view`; de ella leen todas las filas, las de tabla
+  `PROFILE_TABLE` cambian ese perfil con `save_profile_setting`, y las de
+  `PROJECT_TABLE` actúan sobre el proyecto elegido con `save_project_setting` y
+  `press_project_button` para guardar en `projects.toml` y no quedan bloqueadas
+  si `config.toml` es inválido según `setting_blocked_by_config_error`),
   campo en edición (`FieldEdit`, sobre `LineEdit`),
   `section_items` (las filas visibles: el nombre, el esfuerzo y el borrado
-  dependen del perfil, y `keep_focus` conserva el foco cuando cambian),
+  dependen del perfil, las de `PROJECT_TABLE` dependen de `ProjectView`, y
+  `keep_focus` conserva el foco cuando cambian),
   `config_error_summary`, guardado atómico en `config.toml` con
   `save_setting` (relee con `update_config_file`, escribe con `config::set_value_in` o `remove_key_in`, y
   aplica con `App::apply_config`, que comparte con `reload_config` para rehacer
@@ -184,6 +195,56 @@ un tema:
   los altos del modal crecen con `ui_font_size` (`ui_factor`), y
   `section_row_height` reparte el alto de las secciones para que quepan con la
   letra grande.
+- `projects` (`projects.rs`): almacén `Projects` (cargado al arrancar en `App`
+  con `Projects::load(paths::projects_file(), paths::recipes_dir())`), que guarda
+  en memoria `ProjectsFile` (`projects.toml`), su `mtime`, posible `error`, la
+  caché de recetas `recipes` (`load_recipes` en el primer `diagnose`) y el
+  mapa `diagnoses` por raíz de proyecto. `Projects::detected` cuenta las
+  sugerencias solo cuando no hay error ni decisión guardada (`commands(root)` es
+  `None`), para mostrar `Hit::ProjectChecks` en `view/task_list.rs`.
+  `ProjectView` (`ProjectState`: `Undecided | Redetected | Verified |
+  NotVerified`, donde `pending()` es cierto en `Undecided` y `Redetected`) y
+  `Draft` (`SettingsModal.draft`) separan qué espera aprobación y qué se guarda
+  al momento: mientras `pending()` sea cierto (proyecto sin decidir o tras
+  pulsar «Detectar» vía `redetected`), `with_field`, `with_new_command` y
+  `without_current` quedan en `Draft` (`DraftOutcome::Keep`, `needs_approval:
+  true`) hasta que `approve` valida los comandos y guarda en `projects.toml`; en
+  un proyecto ya decidido (`!pending()`), `with_field` y `without_current`
+  devuelven `DraftOutcome::Save` y guardan al momento si todos los comandos son
+  válidos (un comando nuevo vacío o un campo inválido quedan en `Draft` con
+  `needs_approval: false` hasta completarse o quitarse), mientras que
+  «No verificar» (`skip`) guarda `[]` al momento y «Aprobar» (`approve`) guarda
+  la lista validada y limpia el borrador. El disco se lee al arrancar
+  (`Projects::load`), al ganar el foco (`WindowEvent::Focused(true)` en `app.rs`
+  llama a `check_projects_changed` → `reload_if_changed`, y a
+  `refresh_active_diagnosis`), antes de guardar (`save_commands` llama a
+  `reload_if_changed`), al cambiar de vista en la lista (`after_layout_change`
+  en `panes.rs` llama a `refresh_active_diagnosis`, solo en lista de proyecto
+  sin `dashboard`, sin error y sin decisión guardada) y al abrir la sección
+  «Proyectos», cambiar de proyecto o pulsar «Detectar» (`open_settings_in`,
+  `select_settings_section`, `save_project_setting` `"edit"` y
+  `press_project_button` `"detect"`); nunca se lee el disco ni se diagnostica
+  al dibujar.
+- `verify` (`verify.rs`): estado y ejecución asíncrona de las verificaciones de
+  una tarea (`VerifyOps` en `App`, `Verifications`, `start_verification`,
+  `verification_ended`, `deliver_held`, `cancel_verification` y
+  `forget_verification`), apoyado en `hw_core::verify`,
+  `Reactor::run_command` / `run_command_tail` y registros en `verify/<id>/`
+  (ver **Verificación de una tarea**).
+- `verify_gate` (`verify_gate.rs`): puerta de `hw task done` (`Gate`,
+  `DONE_WAIT` de 90 s, `Delivery` y `delivery`), que guarda los clientes en
+  espera diferida por el socket, retiene los fallos que no pudieron responderse
+  para escribirlos en la terminal del agente (`deliver_held` en `verify.rs`) y
+  distingue si un turno nuevo lo empezó el fallo escrito o la persona
+  (`apply_new_work` en `panes.rs`).
+- `verify_view` (`verify_view.rs`): lo que la fila y la ficha muestran de una
+  verificación. Son funciones puras sin estado: `verify_badge` (`VerifyBadge`:
+  `Running`, `Failed`, `Unverified`; un `Passed` no añade etiqueta),
+  `verify_lines` (`VerifyLine` con `VerifyTone`) y `verify_actions`
+  (`VerifyActions`: `run`, `skip`, `log`, `configure`). `view/task_list.rs` las
+  usa para la fila y la ficha; `App::task_verify_actions` (`task_list.rs`) las
+  alimenta con la fase, el resultado, el `TreeState` y los comandos del
+  proyecto, y las teclas `t`, `s` y `g` solo actúan si su botón está disponible.
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -257,8 +318,10 @@ un tema:
   `hint_labels`, `Hints`, `adjacent`), `shortcuts` (`sections`,
   `agent_key_sections`), `view/settings` (`layout_rows`, `menu_rect`,
   `section_row_height`, `swatch_color` y `ui_factor`, funciones puras del
-  dibujo) y `view/shortcuts`
-  (`columns_for`, `distribute`).
+  dibujo), `view/shortcuts`
+  (`columns_for`, `distribute`) y `verify` (`Verifications`, `VerifyRequest`,
+  `VerifyAction`, `VerifyPhase`, `VerifyEnd`, `step_spec`, `approved_commands`
+  y `verify_log_path`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
 `App::open_folders` actualiza antes los directorios reales de los panes vivos
@@ -369,6 +432,21 @@ trayendo la ventana al frente (`raise_window`).
   cancelled }` por el outbox con el mismo waker coalescido (UTF-8 con pérdida;
   `code: None` si lo mató una señal o si falló el lanzamiento, con el error en
   `stderr`).
+- `Reactor::run_command_tail(id, CommandSpec)` (`Command::RunCommand` con
+  `tail: true`, usado por las verificaciones) se diferencia de `run_command` en
+  dos puntos:
+  - **Guarda el final**: en `drain_cmd_pipe`, en lugar de conservar el primer
+    1 MiB y descartar el resto, acumula la salida; al alcanzar `2 *
+    MAX_COMMAND_OUTPUT` suelta el prefijo excedente, y al concluir en
+    `maybe_finish_command` recorta a los últimos `MAX_COMMAND_OUTPUT` (1 MiB)
+    marcando `truncated = true`. Así, en tests o compilaciones largas no se
+    pierden los errores ni el resumen final.
+  - **Termina con el proceso principal y avisa al grupo**: en
+    `maybe_finish_command`, apenas sale el hijo principal (`exited`), drena una
+    vez `stdout` y `stderr`, quita ambos pipes del poller sin esperar `EOF` y,
+    si no había vencido ni se canceló, envía `SIGTERM` al grupo de procesos
+    (`-pid`). Evita quedar colgado hasta el timeout si un comando dejó un
+    subproceso en segundo plano con los pipes abiertos.
 
 ### Lanzar una tarea
 
@@ -952,6 +1030,211 @@ El nombre de un tab es el que le puso el usuario o, si no hay, el título de
 chat que emite el agente por OSC 0/2 (sin spinners, sufijos del harness, rutas
 ni comandos), el nombre del agente o la carpeta del pane.
 
+## Diagnóstico del proyecto
+
+`hw_core::recipe` (`crates/hw-core/src/recipe.rs`) detecta verificaciones en
+una carpeta sin ejecutar nada. Una receta TOML define `name`, `markers` (vacío
+aplica siempre), `fallback`, `[[runner]]` y `[[check]]` (`kind`: `format`,
+`lint`, `tests` o `ci`; `name`, `command` salvo en `ci`, `when`, `unless`):
+
+```toml
+name = "Rust"
+markers = ["Cargo.toml"]
+
+[[check]]
+kind = "format"
+command = "cargo fmt --all --check"
+
+[[check]]
+kind = "lint"
+command = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[[check]]
+kind = "tests"
+command = "cargo test --workspace"
+```
+
+`when` (basta una condición) y `unless` (cualquiera descarta el check) usan
+rutas relativas sin `..`: `file:<patrón>` (hasta un `*` al final, eligiendo el
+menor lexicográficamente), `key:<archivo>:<ruta>` (clave no nula ni vacía en
+JSON o TOML de hasta 1 MiB), `value:<archivo>:<ruta>=<texto>` (subcadena) y
+`target:<objetivo>` (en `GNUmakefile`, `makefile` o `Makefile`). El primer
+`[[runner]]` coincidente sustituye `{run}` en `command`. `diagnose` evalúa
+antes las recetas sin `fallback`, y las `fallback = true` solo cubren los
+`kind` faltantes. Dentro de una receta gana el primer `(kind, name)`; si dos
+recetas distintas dan el mismo nombre a un check no `ci` (por ejemplo, `Tests`
+en Rust y en Node), cada uno pasa a llevar su ecosistema (`Tests (Rust)` y
+`Tests (Node)`). `load_recipes(paths::recipes_dir())` carga las incluidas en
+orden fijo (Rust, Node, Go, Python, Make y CI) y después las de
+`~/.config/heavyweight/recipes/*.toml` en orden alfabético: un `name` igual
+reemplaza a la anterior, y una receta inválida registra un `WARN`.
+
+## Verificación de una tarea
+
+El motor (`Verifications` en `crates/hw-ui/src/verify.rs`) es una máquina de
+estados pura sin hilos ni timers propios, apoyada en los tipos y utilidades de
+`hw_core::verify` (`crates/hw-core/src/verify.rs`). `VerifyOps` en `App`
+traduce sus acciones (`VerifyAction`) a comandos en segundo plano del reactor,
+y es el reactor quien vigila el tiempo máximo (`15 s` para leer el estado de
+git y `command.timeout` en segundos para cada comando aprobado).
+
+- **Recorrido**:
+  1. **Leer el árbol** (`Checking`): ejecuta `git status --porcelain=v2 --branch
+     --untracked-files=normal` (`tree_state_args`, parseado a `TreeState { head,
+     dirty }`). Con worktree propio (`own_worktree`, es decir,
+     `task.worktree.is_some()`), si la lectura falla termina en `Unreadable`, y
+     si hay cambios sin commitear termina en `Dirty`; sin worktree propio, avanza
+     igualmente con `head = None` si falló o está sucio (y conserva `head` si
+     está limpio). Si la verificación previa de la tarea (`Task.verification`)
+     ya cubre ese `TreeState`, termina sin correr comandos (`AlreadyPassed`).
+  2. **Cola** (`Queued`): si ya hay `config.tasks.verify_parallel` tareas en
+     ejecución o confirmando (configurable en `[tasks]` entre `1` y `8`, `1`
+     por defecto; la máquina de estados exige al menos `1`), la tarea espera en
+     orden de llegada hasta que otra termine o se cancele.
+  3. **Comandos en orden** (`Running`): antes del primer paso (`index == 0`)
+     vacía la carpeta de registros de la tarea (`verify/<id>/`), y luego corre
+     cada `VerifyCommand` aprobado en secuencia con `/bin/sh -c "exec 2>&1\n<run>"`
+     (`CI=true`, `NO_COLOR=1`) mediante `Reactor::run_command_tail`. Aunque un
+     paso falle (`StepEnd::Failed`) o supere su tiempo máximo
+     (`StepEnd::TimedOut`), ejecuta los siguientes hasta completar la lista y
+     guarda cada salida limpia en su archivo `.log`.
+  4. **Confirmación del árbol** (`Confirming`): solo con worktree propio, al
+     terminar el último paso vuelve a leer el árbol (manteniendo ocupado su
+     lugar en `verify_parallel`). Si ahora está sucio o cambió de `HEAD`,
+     termina en `Changed`; si esa segunda lectura falla, conserva el resultado
+     obtenido. Sin worktree propio termina al acabar el último paso.
+  5. **Resultado** (`Finished`): al completarse sin cambios externos, guarda en
+     `Task.verification` (`Verification { outcome, head, finished, steps }`) con
+     `VerifyOutcome::Passed` si todos los pasos terminaron en `StepEnd::Passed`,
+     o `VerifyOutcome::Failed` si alguno falló o venció (`VerifyOutcome::Skipped`
+     queda reservado en `hw_core::verify`).
+- **Finales posibles (`VerifyEnd`)**: `AlreadyPassed` (la verificación previa ya
+  cubría el commit limpio actual, no reescribe nada), `Dirty` (cambios sin
+  commitear antes de empezar, solo con worktree propio), `Unreadable` (fallo al
+  leer git con worktree propio, o la carpeta de la tarea dejó de existir), `Changed` (el árbol cambió o quedó sucio
+  durante los comandos, solo con worktree propio) y `Done` (corrieron todos los
+  comandos y se guarda `Task.verification`).
+- **Ligado a un commit**: `Verification::covers(&tree)` solo devuelve `true` si
+  `outcome == VerifyOutcome::Passed`, `!tree.dirty`, `head.is_some()` y
+  `self.head == tree.head`. Si cambia `HEAD`, hay cambios sin commitear o no hay
+  `head` (como en un repo sin commit inicial o en carpeta compartida sucia), la
+  verificación previa no cubre el estado actual.
+- **Verificación manual (`VerifyOps.manual`)**: `rerun_verification` (`t` o el
+  botón de la ficha) llama a `start_verification_job(id, true)`. No reutiliza el
+  resultado previo (`previous = None`, así que siempre corre los comandos) y, si
+  arranca, marca la tarea en `VerifyOps.manual`. Al terminar, `verification_ended`
+  no responde a clientes ni cambia `ready`: `resolve_manual_end` guarda cualquier
+  `Done` con `save_manual_verification(task, &mut Gate, …)`. Un fallo no cambia
+  `verify_failures` ni la puerta; un pase pone `verify_failures` en `0` y
+  descarta el fallo retenido (`Gate::take_held`). Avisa con un toast en `Dirty`,
+  `Changed` y `Unreadable`.
+  `wait_for_agent` (`verify.rs`, llamada desde `App::task_done` en `ipc.rs`)
+  quita la marca cuando un agente entrega mientras corre: ese final se resuelve
+  como entrega (intentos, `ready` y `Gate::hold`). `stop_verification` también la
+  quita al cancelar, omitir u olvidar.
+- **Resultado desactualizado**: `verify_view::is_outdated` compara
+  `Verification.head` con el `TreeState` guardado en `VerifyOps.trees`. Esa
+  lectura es `git status` en segundo plano (`refresh_task_tree`, con
+  `VerifyCommandKind::CheckTree`) y solo se pide para tareas con un resultado
+  previo: al cambiar la tarea que muestra la ficha o una pantalla sin tabs
+  (`sync_card`, desde `prune_task_list` en `after_layout_change`) y al ganar el
+  foco la ventana (`refresh_open_task_tree`, en `app.rs`). Nunca se pide al
+  dibujar ni con un timer. Si la lectura falla, se quita el estado y no se marca.
+- **Omitir (`skip_verification`, `s` o el botón)**: `stop_verification` detiene la
+  corrida y la saca de la cola. Guarda `Verification` con
+  `VerifyOutcome::Skipped` (sin `head` ni pasos), marca la tarea lista con
+  `mark_ready`, pone `verify_failures` en `0` y `Gate::forget` olvida lo guardado
+  en la puerta (mensaje retenido y marca `written`). Responde `Response::ok()` a
+  los clientes en espera y llama a `check_task_waiters`.
+
+- **Puerta de `hw task done` (`verify_gate.rs`, `verify.rs`, `ipc.rs` y `panes.rs`)**:
+  - **Respuesta diferida por el socket**: `App::task_done` comprueba que el
+    pane pertenezca a una tarea abierta y lanzada y guarda `summary` si llegó.
+    Si no hay comandos aprobados, limpia `Task.verification`, marca `ready` y
+    responde `Response::ok()` en el acto. Si hay comandos aprobados, consume
+    primero cualquier mensaje retenido (`Gate::take_held`) y lo devuelve como
+    `Response::error` sin relanzar; si no había ninguno, llama a
+    `start_verification`, registra al cliente con `Gate::wait` y devuelve
+    `None` para responder después por `Reactor::ipc_reply` (el CLI espera
+    hasta `100 s` en el socket). El formato IPC no cambia: un fallo devuelve
+    `Response::Error` con el texto para el agente.
+  - **Plazo de 90 s**: `Gate::wait` fija el vencimiento en `DONE_WAIT` (`90 s`).
+    En `App::about_to_wait` (`app.rs`), `Gate::next_deadline` solo devuelve un
+    instante cuando hay clientes esperando; si la lista está vacía devuelve
+    `None` y no despierta la app (`ControlFlow::Wait`). Al vencer,
+    `Gate::expired` saca a esos clientes y les responde `Response::error` con
+    `waiting_message(&progress)` (`phase_progress`) sin detener la verificación.
+  - **Resolución de cada final (`verification_ended` y `resolve_verify_end`)**:
+    `AlreadyPassed` y `Done` con `VerifyOutcome::Passed` dejan
+    `verify_failures = 0`, marcan `ready` y responden `Response::ok()` a todos
+    los clientes en espera (`take_clients`). `Dirty`, `Changed` y `Unreadable`
+    conservan `verify_failures` sin gastar intento, no marcan `ready` y
+    responden `Response::error` con su aviso. `Done` con
+    `VerifyOutcome::Failed` guarda `Task.verification`, incrementa
+    `verify_failures` sin pasar de `verify_attempts.max(1)`, arma
+    `failure_message` (con hasta `40` líneas / `3000` caracteres por paso no
+    aprobado, `9000` en total y la ruta del `.log`), marca `ready` si
+    `verify_failures >= verify_attempts.max(1)` y responde
+    `Response::error` a los clientes en espera. Al final llama a
+    `check_task_waiters` (mientras la verificación esté activa o `Gate::holds`
+    tenga un mensaje retenido, `wait_settled` en `task_ipc.rs` no resuelve).
+    `cancel_verification` detiene la ejecución y responde a los clientes
+    `"La verificación se canceló. Vuelve a ejecutar hw task done."`;
+    `forget_verification` detiene, limpia esperas, mensaje retenido y marca
+    `written` vía `Gate::forget` (responde `"la tarea ya no está en curso"`) y
+    borra `verify/<id>/`.
+  - **Mensajes guardados y escritura en la terminal**: con `Some(message)`,
+    `should_hold_failure` retiene el fallo (`Gate::hold`) solo si `!ready` y
+    además no había clientes esperando (`!has_waiters`) o el agente ya está en
+    `AgentState::Idle` reportado por hooks (`Delivery::Write`). `deliver_held`
+    evalúa `delivery(task_agent_pane)`: con `Delivery::Lost` descarta el
+    mensaje (`take_held`); con `Delivery::Later` (`Working`, `Blocked` o sin
+    `reported`) o sin proceso en primer plano ni `TermMode::BRACKETED_PASTE`,
+    lo conserva (`HeldDelivery::Keep`). Si está en `Idle` reportado con
+    proceso y pegado entre corchetes pero `pu.draft` es `true`
+    (`HeldDelivery::Draft`), no escribe en la terminal, conserva el mensaje y
+    avisa una sola vez por mensaje con un toast (`notify_draft`). Cuando
+    `!pu.draft` (`HeldDelivery::Write`), consume el mensaje, baja el scroll al
+    final, lo escribe con `paste_and_submit` y llama a `Gate::mark_written`. Si
+    la persona borra el texto sin enviar con `Ctrl+C` (`\x03`) o `Ctrl+U`
+    (`\x15`), `update_pane_draft` y `finish_pane_input` (`panes.rs`, con
+    `draft_after_input`, donde fuera de un pegado manda lo que haya después del
+    último Enter, `Ctrl+C` o `Ctrl+U`) activan `cleared_by_cancel` y llaman de
+    inmediato a `deliver_held`, que entonces sí escribe el fallo; si en cambio
+    lo envía (`\r`), `cleared_by_cancel` es `false` y el fallo guardado se
+    descarta al empezar el turno en `apply_new_work` (de modo que la próxima
+    entrega vuelve a verificar desde cero). `deliver_held` también vuelve a
+    intentarse al cambiar el estado del agente o cerrarse un pane (`panes.rs`).
+    Cuando el reactor avisa `ReactorEvent::ClientGone { client }` (`panes.rs`),
+    `Gate::leave` marca ese waiter como ido (`gone = true`) sin quitarlo:
+    `Gate::has_waiters` deja de contarlo, pero `Gate::take_clients` lo conserva
+    para que un cliente que solo cerró su escritura (`SHUT_WR`) igual reciba su
+    respuesta. Así, si el agente interrumpe `hw task done` (y queda en `Idle`),
+    el fallo se guarda para su terminal en vez de quedar solo para una conexión
+    cerrada, y si la persona le da trabajo nuevo mientras corre la
+    verificación, ésta se cancela.
+  - **Quién empezó el turno (`apply_new_work` en `panes.rs`)**: cuando el
+    agente de la tab relevante pasa de `Idle` a `Working` (`starts_new_work`
+    y `clears_ready`), `apply_new_work` quita `ready` y consume
+    `Gate::take_written(task.id)`. Si devuelve `true`, el turno lo inició el
+    fallo escrito por Heavyweight y se conserva `verify_failures`; si devuelve
+    `false`, el turno lo empezó la persona, así que vuelve `verify_failures` a
+    `0`, descarta cualquier fallo guardado (`take_held`) y, si sigue corriendo
+    una verificación de una entrega anterior sin clientes esperando
+    (`!has_waiters`), activa `cancel_verify` para que `panes.rs` la cancele con
+    `cancel_verification`.
+  - **Por qué el último intento nunca se escribe en la terminal**: al llegar a
+    `verify_attempts`, `resolve_verify_end` devuelve `ready = true` y la tarea
+    pasa a `para revisar`; como `should_hold_failure` exige `!ready`, ese
+    mensaje nunca entra en `Gate::hold` ni se escribe en la terminal (si el
+    agente seguía esperando por el socket, recibe ahí el `Response::Error`).
+  - **Vías que descartan un fallo guardado**: `apply_new_work` al empezar un
+    turno que no escribió Heavyweight (`take_held`); `deliver_held` con
+    `Delivery::Lost`; `save_manual_verification` cuando una verificación manual
+    pasa; `skip_verification` y `forget_verification` (con `Gate::forget`). Una
+    verificación manual que falla no lo descarta, y `App::task_done` solo lo
+    consume para devolverlo como `Response::error` al agente.
+
 ## IPC
 
 - JSON por líneas sobre un socket Unix (`hw_core::ipc`). El reactor responde
@@ -961,14 +1244,19 @@ ni comandos), el nombre del agente o la carpeta del pane.
   anterior responde "petición inválida").
   También atiende peticiones de tareas (`crates/heavyweight/src/task_cli.rs`
   y `task_delegate.rs`, que tampoco usan los hooks):
-  - `task_done` (`Request::TaskDone { pane, summary }`): se responde en el acto
-    en `App::ipc` (`hw-ui/src/ipc.rs`), marcando la tarea del pane como
-    lista para revisar (`Task::mark_ready`) si está lanzada y abierta, y
-    llamando después a `check_task_waiters`.
+  - `task_done` (`Request::TaskDone { pane, summary }`): atendido por
+    `App::task_done` (`hw-ui/src/ipc.rs`). El formato IPC no cambia: pasa o sin
+    comandos aprobados responde `Response::Ok`, y un fallo, espera vencida o
+    cancelación es `Response::Error` con el texto para el agente. Responde en
+    el acto si no hay comandos aprobados (marcando `ready`) o si ya había un
+    fallo retenido en `verify_gate`; con comandos aprobados devuelve `None`
+    para responder de forma diferida por `Reactor::ipc_reply` (ver
+    **Verificación de una tarea**), llamando a `check_task_waiters` cuando
+    responde en el acto.
   - `task_pr` (`Request::TaskPr { pane, title, body }`): `App::ipc` inicia
     `App::request_pr` y devuelve `None` para responder de forma diferida por
     `Reactor::ipc_reply` al terminar el flujo (el CLI espera hasta 300 s en
-    `task_pr`, frente a 5 s en `task_done`).
+    `task_pr`, frente a 100 s en `task_done` y 5 s en `task_propose`).
   - `task_propose` (`Request::TaskPropose { pane, what, how, criteria }`, con
     `how` y `criteria` opcionales): `App::ipc` lo responde en el acto con
     `App::task_propose` (`hw-ui/src/ipc.rs`), que guarda `Task.proposal` solo si
@@ -984,19 +1272,21 @@ ni comandos), el nombre del agente o la carpeta del pane.
     antes de crear la tarea. Marca
     `by_agent = true` y muestra un toast si se creó.
   - `task_wait` (`Request::TaskWait { id }`, `hw-ui/src/task_ipc.rs`): `App::task_wait`
-    evalúa `wait_settled(task, live, launching, worked, seen_agent)` (`seen_agent`
-    arranca en `live.is_some()`): responde de inmediato con `Response::Task` si
-    `task.is_closed()`, o si `!launching` y (`live == Blocked`, `task.ready.is_some()`
-    sin `Working`, `Idle | DoneUnseen` con `main_agent_worked`, o `live == None`
-    cuando `seen_agent || task.status == Pending`). Si no resolvió todavía, guarda
+    evalúa `wait_settled(task, live, busy, verifying, worked, seen_agent)` (`seen_agent`
+    arranca en `live.is_some()`, `busy` cubre lanzamiento, cierre o merge y
+    `verifying` es `verify.runs.is_active(id) || verify_gate.holds(id)`): responde de inmediato con `Response::Task` si
+    `task.is_closed()`, o si `!busy` y (`live == Blocked`, o `!verifying` y
+    `task.ready.is_some()` sin `Working`, `Idle | DoneUnseen` con
+    `main_agent_worked`, o `live == None` cuando
+    `seen_agent || task.status == Pending`). Si no resolvió todavía, guarda
     `TaskWaiter { client, id, seen_agent }` en `self.task_waiters` (tope
     `MAX_TASK_WAITERS = 32`) y devuelve `None` para mantener la conexión sin
     polling ni timers (el CLI espera 86 400 s por defecto o `--timeout` y sale
     con código `3` si vence). `App::check_task_waiters` reevalúa cada espera,
-    actualiza `seen_agent` y responde por `Reactor::ipc_reply`; se llama en tres
-    sitios: `App::ipc` tras `Request::TaskDone` (`hw-ui/src/ipc.rs`),
-    `App::drain_reactor` al final de procesar eventos y `App::after_layout_change`
-    (`hw-ui/src/panes.rs`).
+    actualiza `seen_agent` y responde por `Reactor::ipc_reply`; se llama en
+    `App::ipc` tras `Request::TaskDone` cuando responde en el acto (`hw-ui/src/ipc.rs`),
+    en `verification_ended` (`hw-ui/src/verify.rs`), en `App::drain_reactor` al
+    final de procesar eventos y en `App::after_layout_change` (`hw-ui/src/panes.rs`).
   - `Response::Pr { ok, number, url, updated }`, `Response::Task { ok, task }` y
     `Response::Tasks { ok, tasks }`: van antes de `Response::Ok` y
     `Response::Error` en `Response` (`#[serde(untagged)]`) para que no las
@@ -1014,7 +1304,10 @@ ni comandos), el nombre del agente o la carpeta del pane.
     reporta cuántos intentos adicionales se omitieron.
 - Las respuestas nunca bloquean: cada cliente tiene un buffer de salida y el
   socket se escribe solo cuando acepta datos. Un cliente que cierra su
-  escritura (`SHUT_WR`) sigue registrado hasta recibir sus respuestas.
+  escritura (`SHUT_WR`) sigue registrado hasta recibir sus respuestas. Cuando un
+  cliente con respuestas pendientes (`pending_replies > 0`) cierra la lectura o
+  se desconecta (`drop_client`), el reactor emite una sola vez
+  `ReactorEvent::ClientGone { client }` hacia la UI.
 - Contrapresión por cliente (constantes en `hw-term/src/reactor.rs`): con
   `MAX_IN_FLIGHT` (32) peticiones reenviadas a la UI sin respuesta, o con
   `OUT_HIGH_WATER` (1 MiB) sin escribir, el reactor deja de procesar sus
@@ -1063,8 +1356,10 @@ persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `#[serde(default, skip_serializing_if = "std::ops::Not::not")]`),
 `conversations` (abajo), `link` (`Option<String>`), `proposal`
 (`Option<Proposal>`: `what`, `how`, `criteria` y `created`), `original`
-(`Option<String>`) y `refine_tab` (`Option<TabId>`, la tab del refinador; si ya no
-existe, `Session::sanitize` la quita). Todos son opcionales con
+(`Option<String>`), `refine_tab` (`Option<TabId>`, la tab del refinador; si ya no
+existe, `Session::sanitize` la quita), `verification` (`Option<Verification>`:
+`outcome`, `head`, `finished` y `steps` con `name`, `end`, `code` y `secs`) y
+`verify_failures` (`u32`, omitido si es `0`). Todos son opcionales con
 `#[serde(default)]`, de modo que una versión anterior sigue leyendo
 `tasks.json`. Mientras `dashboard`,
 `review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve
@@ -1131,6 +1426,34 @@ avisen hasta el primer mensaje. Si el agente no arranca, no se guarda. El perfil
 sale de `conversation_profile`: el guardado si todavía existe y es del mismo
 agente, si no el de la tarea, y si tampoco, solo el agente. Al abrir la app, los
 panes de una tarea usan la misma regla.
+
+`ProjectsFile` guarda en `~/.config/heavyweight/projects.toml`
+(`paths::projects_file()`, `config::write_atomic`) cada `[[project]]` con su
+`root` (ruta absoluta) y hasta 20 `[[project.command]]` (`name`, `run` y
+`timeout` en segundos: 600 si falta, 7200 como máximo). Un proyecto que no
+está en el archivo todavía no tiene una decisión; uno que está sin comandos es
+un proyecto que la persona decidió no verificar; y un archivo inválido devuelve
+un error y no se modifica ni se borra:
+
+```toml
+[[project]]
+root = "/Users/persona/repo"
+[[project.command]]
+name = "Tests"
+run = "cargo test --workspace"
+timeout = 600
+```
+
+Los registros de verificación se guardan aparte en
+`~/.config/heavyweight/verify/<id de la tarea>/` (`paths::verify_dir()`).
+`write_verify_log` (`hw-ui/src/verify.rs`) crea y mantiene la carpeta de cada
+tarea con permisos `0700` y cada archivo `<índice + 1>-<slug>.log` (o
+`<índice + 1>.log` si el nombre no tiene caracteres ASCII alfanuméricos, vía
+`log_file_name`) con permisos `0600` y la salida limpia (`clean_output`). La
+carpeta de la tarea se vacía al empezar el primer comando (`index == 0`) de una
+nueva verificación y se borra completa (`forget_verification`) al terminar o
+descartar la tarea (`finish_close`), al borrarla (`task_list`) o al cerrar el
+proyecto (`Action::CloseProject`).
 
 Migración desde Vord (y GerTerm): en el primer arranque, antes de abrir el
 log, si no existe `~/.config/heavyweight` pero sí `~/.config/vord` (o

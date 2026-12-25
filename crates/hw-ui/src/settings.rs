@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hw_core::config::{self, Config, ConfigValue, NewTabCwd, OptionAsAlt};
 use hw_core::profile::profile_name_error;
+use hw_core::project::{MAX_COMMAND_CHARS, MAX_COMMANDS, VerifyCommand};
 use hw_core::theme::{Color, Theme};
 use hw_core::{DEFAULT_PROFILE, LaunchSpec, LaunchSpecs, Profile, Rect, Session, paths};
 use winit::event_loop::ActiveEventLoop;
@@ -15,6 +16,10 @@ use crate::App;
 use crate::keys::{self, Action, Keymap};
 use crate::line_edit::{EditKey, EditOutcome, LineEdit};
 use crate::macos;
+use crate::projects::{
+    CommandField, Draft, DraftOutcome, InfoLine, ProjectState, ProjectView, check_command_name,
+    check_command_run,
+};
 use crate::session_io::mtime;
 use crate::shortcuts::SCROLL_STEP_PT;
 use crate::task_launch::resolve_profile;
@@ -24,6 +29,7 @@ pub enum Section {
     #[default]
     Agents,
     Tasks,
+    Projects,
     Appearance,
     Alerts,
     Shortcuts,
@@ -31,9 +37,10 @@ pub enum Section {
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 6] = [
+    pub(crate) const ALL: [Section; 7] = [
         Section::Agents,
         Section::Tasks,
+        Section::Projects,
         Section::Appearance,
         Section::Alerts,
         Section::Shortcuts,
@@ -44,6 +51,7 @@ impl Section {
         match self {
             Section::Agents => "Agentes",
             Section::Tasks => "Tareas",
+            Section::Projects => "Proyectos",
             Section::Appearance => "Apariencia",
             Section::Alerts => "Avisos",
             Section::Shortcuts => "Atajos",
@@ -61,6 +69,9 @@ impl Section {
 const PROFILE_TABLE: &str = "profiles";
 const NEW_PROFILE_VALUE: &str = "\u{0}nuevo";
 const NEW_PROFILE_LABEL: &str = "Nuevo perfil…";
+const PROJECT_TABLE: &str = "projects";
+const NEW_COMMAND_VALUE: &str = "\u{0}nuevo";
+const NEW_COMMAND_LABEL: &str = "Nuevo comando…";
 
 pub(crate) struct SettingsView {
     config: Config,
@@ -70,6 +81,7 @@ pub(crate) struct SettingsView {
     pub refiner_profiles: Vec<String>,
     refiner_profile: String,
     warning: String,
+    pub project: Option<ProjectView>,
 }
 
 impl std::ops::Deref for SettingsView {
@@ -106,7 +118,13 @@ impl SettingsView {
             refiner_profiles,
             refiner_profile,
             warning,
+            project: None,
         }
+    }
+
+    pub(crate) fn with_project(mut self, project: Option<ProjectView>) -> Self {
+        self.project = project;
+        self
     }
 
     pub(crate) fn warning_for(&self, setting: &Setting) -> Option<&str> {
@@ -147,6 +165,8 @@ pub(crate) enum ChoiceOptions {
     Agents,
     Efforts,
     Fonts,
+    Projects,
+    Commands,
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +181,12 @@ pub(crate) struct ColorSpec {
     pub default: fn(&Theme) -> Color,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct InfoSpec {
+    pub status: fn(&SettingsView) -> String,
+    pub lines: fn(&SettingsView) -> Vec<InfoLine>,
+}
+
 pub(crate) enum Control {
     Toggle {
         get: fn(&SettingsView) -> bool,
@@ -172,8 +198,9 @@ pub(crate) enum Control {
     Color(ColorSpec),
     Button {
         label: &'static str,
-        armed: &'static str,
+        armed: Option<&'static str>,
     },
+    Info(InfoSpec),
 }
 
 pub(crate) struct Setting {
@@ -252,7 +279,7 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 35] = [
+pub(crate) const SETTINGS: [Setting; 47] = [
     Setting {
         section: Section::Agents,
         table: Some("roles"),
@@ -352,7 +379,7 @@ pub(crate) const SETTINGS: [Setting; 35] = [
         help: "Las tareas que lo usan pasan al perfil de las tareas",
         control: Control::Button {
             label: "Borrar",
-            armed: "Borrar de verdad",
+            armed: Some("Borrar de verdad"),
         },
     },
     Setting {
@@ -443,6 +470,182 @@ pub(crate) const SETTINGS: [Setting; 35] = [
             min: 0,
             max: 99,
         }),
+    },
+    Setting {
+        section: Section::Tasks,
+        table: Some("tasks"),
+        key: "verify_parallel",
+        label: "Verificaciones a la vez",
+        help: "Las demás esperan su turno",
+        control: Control::Number(NumberSpec {
+            get: |c| c.tasks.verify_parallel as f32,
+            min: 1.0,
+            max: 8.0,
+            step: 1.0,
+            integer: true,
+        }),
+    },
+    Setting {
+        section: Section::Tasks,
+        table: Some("tasks"),
+        key: "verify_attempts",
+        label: "Intentos del agente",
+        help: "Cuántas veces se le devuelve un fallo antes de avisarte",
+        control: Control::Number(NumberSpec {
+            get: |c| c.tasks.verify_attempts as f32,
+            min: 1.0,
+            max: 10.0,
+            step: 1.0,
+            integer: true,
+        }),
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "edit",
+        label: "Proyecto",
+        help: "Las opciones de abajo son de este proyecto",
+        control: Control::Choice(ChoiceSpec {
+            get: |v| {
+                v.project
+                    .as_ref()
+                    .map(|p| p.root.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            },
+            options: ChoiceOptions::Projects,
+        }),
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "checks",
+        label: "Verificación",
+        help: "",
+        control: Control::Info(InfoSpec {
+            status: |v| match &v.project {
+                Some(p) => p.status_text().to_string(),
+                None => "No hay proyectos abiertos".to_string(),
+            },
+            lines: |v| match &v.project {
+                Some(p) => p.info_lines(),
+                None => Vec::new(),
+            },
+        }),
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "approve",
+        label: "Aprobar estos comandos",
+        help: "Corren con tu usuario y sin sandbox, igual que en tu terminal",
+        control: Control::Button {
+            label: "Aprobar",
+            armed: None,
+        },
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "skip",
+        label: "No verificar este proyecto",
+        help: "Sus tareas llegan como sin verificar",
+        control: Control::Button {
+            label: "No verificar",
+            armed: None,
+        },
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "detect",
+        label: "Volver a detectar",
+        help: "Busca otra vez en la carpeta; no cambia nada hasta que apruebes",
+        control: Control::Button {
+            label: "Detectar",
+            armed: None,
+        },
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "command",
+        label: "Comando",
+        help: "Las opciones de abajo cambian este comando",
+        control: Control::Choice(ChoiceSpec {
+            get: |v| {
+                v.project
+                    .as_ref()
+                    .and_then(|p| p.current().map(|_| p.selected.to_string()))
+                    .unwrap_or_default()
+            },
+            options: ChoiceOptions::Commands,
+        }),
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "name",
+        label: "Nombre",
+        help: "Cómo se ve en la tarea",
+        control: Control::Text(TextSpec {
+            get: |v| {
+                v.project
+                    .as_ref()
+                    .and_then(ProjectView::current)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default()
+            },
+            check: check_command_name,
+            placeholder: "",
+        }),
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "run",
+        label: "Qué ejecuta",
+        help: "En la carpeta de la tarea, con sh",
+        control: Control::Text(TextSpec {
+            get: |v| {
+                v.project
+                    .as_ref()
+                    .and_then(ProjectView::current)
+                    .map(|c| c.run.clone())
+                    .unwrap_or_default()
+            },
+            check: check_command_run,
+            placeholder: "cargo test",
+        }),
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "timeout",
+        label: "Tiempo máximo",
+        help: "En minutos; pasarse cuenta como fallo",
+        control: Control::Number(NumberSpec {
+            get: |v| {
+                v.project
+                    .as_ref()
+                    .and_then(ProjectView::current)
+                    .map_or(1.0, |c| c.timeout.div_ceil(60).max(1) as f32)
+            },
+            min: 1.0,
+            max: 120.0,
+            step: 1.0,
+            integer: true,
+        }),
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "remove",
+        label: "Quitar comando",
+        help: "Deja de correr en este proyecto",
+        control: Control::Button {
+            label: "Quitar",
+            armed: Some("Quitar de verdad"),
+        },
     },
     Setting {
         section: Section::Appearance,
@@ -689,7 +892,8 @@ pub(crate) fn number_spec(control: &Control, view: &SettingsView) -> Option<(Num
         | Control::Text(_)
         | Control::Choice(_)
         | Control::Color(_)
-        | Control::Button { .. } => None,
+        | Control::Button { .. }
+        | Control::Info(_) => None,
     }
 }
 
@@ -772,7 +976,22 @@ fn effort_label(value: &str) -> String {
     }
 }
 
-pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str) -> String {
+fn command_label(value: &str, view: &SettingsView) -> String {
+    let Some(project) = view.project.as_ref() else {
+        return "Ninguno".to_string();
+    };
+    if project.commands.is_empty() {
+        return "Ninguno".to_string();
+    }
+    value
+        .parse::<usize>()
+        .ok()
+        .and_then(|idx| project.commands.get(idx))
+        .map(|cmd| cmd.name.clone())
+        .unwrap_or_else(|| value.to_string())
+}
+
+pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str, view: &SettingsView) -> String {
     match spec.options {
         ChoiceOptions::Fixed(pairs) => pairs
             .iter()
@@ -783,7 +1002,51 @@ pub(crate) fn choice_label(spec: &ChoiceSpec, value: &str) -> String {
         ChoiceOptions::Agents => hw_core::agent::display_name(value),
         ChoiceOptions::Efforts => effort_label(value),
         ChoiceOptions::Fonts => value.to_string(),
+        ChoiceOptions::Projects => view
+            .project
+            .as_ref()
+            .and_then(|p| {
+                p.roots
+                    .iter()
+                    .find(|(root, _)| root.to_string_lossy() == value)
+                    .map(|(_, name)| name.clone())
+            })
+            .unwrap_or_else(|| value.to_string()),
+        ChoiceOptions::Commands => command_label(value, view),
     }
+}
+
+fn project_choice_options(view: &SettingsView) -> Vec<(String, String)> {
+    view.project
+        .as_ref()
+        .map(|p| {
+            p.roots
+                .iter()
+                .map(|(root, name)| (root.to_string_lossy().into_owned(), name.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn command_choice_options(view: &SettingsView) -> Vec<(String, String)> {
+    view.project
+        .as_ref()
+        .map(|p| {
+            p.commands
+                .iter()
+                .enumerate()
+                .map(|(idx, cmd)| (idx.to_string(), cmd.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn command_menu_options(view: &SettingsView) -> Vec<(String, String)> {
+    let mut options = command_choice_options(view);
+    if options.len() < MAX_COMMANDS {
+        options.push((NEW_COMMAND_VALUE.to_string(), NEW_COMMAND_LABEL.to_string()));
+    }
+    options
 }
 
 fn profile_choice_options(view: &SettingsView) -> Vec<(String, String)> {
@@ -823,10 +1086,14 @@ fn keep_focus(focused_setting: Option<usize>, items: &[usize]) -> usize {
     if let Some(pos) = items.iter().position(|&idx| idx == setting) {
         return pos;
     }
-    items
-        .iter()
-        .position(|&idx| SETTINGS[idx].table == Some(PROFILE_TABLE) && SETTINGS[idx].key == "edit")
-        .unwrap_or(0)
+    let table = SETTINGS.get(setting).and_then(|s| s.table);
+    if matches!(table, Some(PROFILE_TABLE | PROJECT_TABLE)) {
+        return items
+            .iter()
+            .position(|&idx| SETTINGS[idx].table == table && SETTINGS[idx].key == "edit")
+            .unwrap_or(0);
+    }
+    0
 }
 
 fn replace_task_profile(session: &mut Session, old: &str, new: Option<&str>) -> usize {
@@ -930,8 +1197,28 @@ fn setting_visible(setting: &Setting, view: &SettingsView) -> bool {
         (Some(PROFILE_TABLE), "effort") => {
             !view.efforts.is_empty() || !view.profile.effort.is_empty()
         }
+        (Some(PROJECT_TABLE), key) => {
+            let Some(project) = view.project.as_ref() else {
+                return key == "checks";
+            };
+            if project.error.is_some() {
+                return matches!(key, "edit" | "checks");
+            }
+            match key {
+                "edit" | "checks" | "command" => true,
+                "approve" => project.pending() && !project.commands.is_empty(),
+                "skip" => project.state != ProjectState::NotVerified,
+                "detect" => !project.pending(),
+                "name" | "run" | "timeout" | "remove" => project.current().is_some(),
+                _ => true,
+            }
+        }
         _ => true,
     }
+}
+
+pub(crate) fn setting_blocked_by_config_error(setting: &Setting, has_config_error: bool) -> bool {
+    has_config_error && setting.table != Some(PROJECT_TABLE)
 }
 
 pub(crate) fn section_items(section: Section, view: &SettingsView) -> Vec<usize> {
@@ -1088,8 +1375,11 @@ pub(crate) struct FieldEdit {
 pub(crate) struct SettingsModal {
     pub section: Section,
     pub profile: Option<String>,
+    pub project: Option<PathBuf>,
+    pub draft: Option<Draft>,
+    pub command: usize,
     pub agent_memory: BTreeMap<String, Profile>,
-    pub delete_armed: bool,
+    pub armed: Option<usize>,
     pub focus: usize,
     pub scroll: f32,
     pub max_scroll: f32,
@@ -1105,7 +1395,7 @@ impl SettingsModal {
     fn set_focus(&mut self, focus: usize) -> bool {
         if self.focus != focus {
             self.focus = focus;
-            self.delete_armed = false;
+            self.armed = None;
             true
         } else {
             false
@@ -1123,22 +1413,34 @@ impl SettingsModal {
         self.reveal = false;
         self.edit = None;
         self.menu = None;
-        self.delete_armed = false;
+        self.armed = None;
         true
     }
 
     fn select_profile(&mut self, profile: Option<String>) {
         self.profile = profile;
         self.agent_memory.clear();
-        self.delete_armed = false;
+        self.armed = None;
     }
 
-    fn arm_or_confirm_delete(&mut self) -> bool {
-        if self.delete_armed {
-            self.delete_armed = false;
+    fn select_project(&mut self, root: PathBuf) {
+        self.project = Some(root);
+        self.draft = None;
+        self.command = 0;
+        self.armed = None;
+    }
+
+    fn select_command(&mut self, command: usize) {
+        self.command = command;
+        self.armed = None;
+    }
+
+    fn arm_or_confirm(&mut self, setting: usize) -> bool {
+        if self.armed == Some(setting) {
+            self.armed = None;
             true
         } else {
-            self.delete_armed = true;
+            self.armed = Some(setting);
             false
         }
     }
@@ -1279,20 +1581,24 @@ fn decide_shortcuts_section_input(
 }
 
 impl App {
-    pub(crate) fn open_settings(&mut self) {
+    fn open_settings_in(&mut self, section: Section, project: Option<PathBuf>) {
         self.press = None;
         self.link_hover = None;
         self.preedit = None;
         self.nav = None;
         self.shortcuts = None;
+        self.settings_section = section;
         let error = Config::load(&paths::config_file())
             .err()
             .map(|e| config_error_summary(&e));
         self.settings = Some(SettingsModal {
-            section: self.settings_section,
+            section,
             profile: None,
+            project,
+            draft: None,
+            command: 0,
             agent_memory: BTreeMap::new(),
-            delete_armed: false,
+            armed: None,
             focus: 0,
             scroll: 0.0,
             max_scroll: 0.0,
@@ -1303,7 +1609,24 @@ impl App {
             menu_anchor: None,
             fonts: None,
         });
+        if section == Section::Projects {
+            self.diagnose_selected_project();
+        }
         self.needs_redraw = true;
+    }
+
+    pub(crate) fn open_settings(&mut self) {
+        self.open_settings_in(self.settings_section, None);
+    }
+
+    pub(crate) fn open_project_settings(&mut self, root: PathBuf) {
+        self.open_settings_in(Section::Projects, Some(root));
+    }
+
+    pub(crate) fn open_active_project_settings(&mut self) {
+        if let Some(root) = self.session.active_workspace().map(|w| w.root.clone()) {
+            self.open_project_settings(root);
+        }
     }
 
     pub(crate) fn close_settings(&mut self) {
@@ -1316,6 +1639,9 @@ impl App {
         if let Some(m) = &mut self.settings
             && m.select_section(section)
         {
+            if section == Section::Projects {
+                self.diagnose_selected_project();
+            }
             self.needs_redraw = true;
         }
     }
@@ -1378,9 +1704,41 @@ impl App {
         cfg
     }
 
+    fn project_settings_view(&self) -> Option<ProjectView> {
+        let roots: Vec<(PathBuf, String)> = self
+            .session
+            .workspaces
+            .iter()
+            .map(|ws| (ws.root.clone(), ws.name.clone()))
+            .collect();
+        if roots.is_empty() {
+            return None;
+        }
+        let chosen = self
+            .settings
+            .as_ref()
+            .and_then(|m| m.project.as_ref())
+            .filter(|root| roots.iter().any(|(r, _)| r == *root));
+        let stale = self.settings.as_ref().is_some_and(|m| m.project.is_some()) && chosen.is_none();
+        let root = chosen
+            .or_else(|| self.session.active_workspace().map(|ws| &ws.root))
+            .or_else(|| roots.first().map(|(r, _)| r))?
+            .clone();
+        let (draft, command) = if stale {
+            (None, 0)
+        } else {
+            self.settings
+                .as_ref()
+                .map(|m| (m.draft.as_ref(), m.command))
+                .unwrap_or((None, 0))
+        };
+        Some(self.projects.view(roots, &root, draft, command))
+    }
+
     pub(crate) fn settings_view(&self) -> SettingsView {
         let editing = self.settings.as_ref().and_then(|m| m.profile.as_deref());
         SettingsView::new(self.saved_config(), &self.launch_specs, editing)
+            .with_project(self.project_settings_view())
     }
 
     fn update_config_file(
@@ -1435,7 +1793,7 @@ impl App {
             self.update_config_file(|texto| config::rename_profile_in(texto, &old, value))?;
             if let Some(m) = &mut self.settings {
                 m.profile = Some(value.to_string());
-                m.delete_armed = false;
+                m.armed = None;
             }
             if replace_task_profile(&mut self.session, &old, Some(value)) > 0 {
                 self.schedule_save();
@@ -1460,12 +1818,192 @@ impl App {
         self.update_config_file(|texto| set_profile_setting_in(texto, &view, key, value))
     }
 
+    fn diagnose_selected_project(&mut self) {
+        let Some(root) = self.project_settings_view().map(|p| p.root) else {
+            return;
+        };
+        self.projects.diagnose(&root);
+    }
+
+    fn focus_project_setting(&mut self, key: &str) -> Option<usize> {
+        let view = self.settings_view();
+        let items = section_items(Section::Projects, &view);
+        let pos = items.iter().position(|&idx| {
+            SETTINGS[idx].table == Some(PROJECT_TABLE) && SETTINGS[idx].key == key
+        })?;
+        let setting_idx = items[pos];
+        if let Some(m) = &mut self.settings {
+            m.focus = pos;
+            m.reveal = true;
+            m.armed = None;
+        }
+        Some(setting_idx)
+    }
+
+    fn save_project_commands(&mut self, root: &Path, commands: Vec<VerifyCommand>) -> bool {
+        match self.projects.save_commands(root, commands) {
+            Ok(()) => {
+                if let Some(m) = &mut self.settings {
+                    m.draft = None;
+                }
+                self.needs_redraw = true;
+                true
+            }
+            Err(msg) => {
+                self.toast(msg);
+                false
+            }
+        }
+    }
+
+    fn apply_project_draft(&mut self, root: &Path, outcome: DraftOutcome) -> bool {
+        match outcome {
+            DraftOutcome::Keep(draft) => {
+                if let Some(m) = &mut self.settings {
+                    m.draft = Some(draft);
+                }
+                self.needs_redraw = true;
+                true
+            }
+            DraftOutcome::Save(commands) => self.save_project_commands(root, commands),
+        }
+    }
+
+    fn save_project_setting(
+        &mut self,
+        key: &str,
+        value: Option<ConfigValue>,
+    ) -> Result<(), String> {
+        match key {
+            "edit" => {
+                let Some(ConfigValue::Text(path)) = value else {
+                    return Err("valor de proyecto inválido".into());
+                };
+                let root = PathBuf::from(path);
+                if let Some(m) = &mut self.settings {
+                    m.select_project(root.clone());
+                }
+                self.projects.diagnose(&root);
+                self.needs_redraw = true;
+                Ok(())
+            }
+            "command" => {
+                let Some(ConfigValue::Text(index)) = value else {
+                    return Err("valor de comando inválido".into());
+                };
+                let Ok(idx) = index.parse::<usize>() else {
+                    return Err("índice de comando inválido".into());
+                };
+                if let Some(m) = &mut self.settings {
+                    m.select_command(idx);
+                }
+                self.needs_redraw = true;
+                Ok(())
+            }
+            "name" | "run" | "timeout" => {
+                let Some(project) = self.project_settings_view() else {
+                    return Ok(());
+                };
+                let (field, raw) = match (key, value) {
+                    ("name", Some(ConfigValue::Text(text))) => (CommandField::Name, text),
+                    ("run", Some(ConfigValue::Text(text))) => (CommandField::Run, text),
+                    ("timeout", Some(ConfigValue::Integer(minutes))) => {
+                        (CommandField::Timeout, minutes.to_string())
+                    }
+                    _ => return Err("valor de comando inválido".into()),
+                };
+                let outcome = project.with_field(field, &raw);
+                self.apply_project_draft(&project.root, outcome);
+                Ok(())
+            }
+            _ => Err("opción de proyecto inválida".into()),
+        }
+    }
+
+    fn create_project_command(&mut self) {
+        let Some(project) = self.project_settings_view() else {
+            return;
+        };
+        let (draft, idx) = project.with_new_command();
+        if let Some(m) = &mut self.settings {
+            m.draft = Some(draft);
+            m.select_command(idx);
+        }
+        if let Some(run_idx) = self.focus_project_setting("run") {
+            self.start_settings_edit(run_idx, None);
+        }
+        self.needs_redraw = true;
+    }
+
+    fn press_project_button(&mut self, key: &str) {
+        let Some(project) = self.project_settings_view() else {
+            return;
+        };
+        let focused_setting = self.focused_setting_idx();
+        match key {
+            "approve" => match project.approve() {
+                Ok(commands) => {
+                    if self.save_project_commands(&project.root, commands) {
+                        self.sync_settings_focus(focused_setting);
+                    }
+                }
+                Err((index, msg)) => {
+                    if let Some(m) = &mut self.settings {
+                        m.select_command(index);
+                    }
+                    self.focus_project_setting("run");
+                    self.toast(msg);
+                    self.needs_redraw = true;
+                }
+            },
+            "skip" => {
+                if self.save_project_commands(&project.root, Vec::new()) {
+                    if let Some(m) = &mut self.settings {
+                        m.command = 0;
+                    }
+                    self.sync_settings_focus(focused_setting);
+                }
+            }
+            "detect" => {
+                self.projects.diagnose(&project.root);
+                let Some(updated) = self.project_settings_view() else {
+                    return;
+                };
+                let draft = updated.redetected();
+                if let Some(m) = &mut self.settings {
+                    m.draft = Some(draft);
+                    m.command = 0;
+                    m.armed = None;
+                }
+                self.sync_settings_focus(focused_setting);
+                self.needs_redraw = true;
+            }
+            "remove" => {
+                let outcome = project.without_current();
+                let remaining = match &outcome {
+                    DraftOutcome::Keep(draft) => draft.commands.len(),
+                    DraftOutcome::Save(commands) => commands.len(),
+                };
+                if self.apply_project_draft(&project.root, outcome) {
+                    if let Some(m) = &mut self.settings {
+                        m.command = m.command.min(remaining.saturating_sub(1));
+                    }
+                    self.sync_settings_focus(focused_setting);
+                    self.needs_redraw = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn save_setting(&mut self, i: usize, value: Option<ConfigValue>) -> Result<(), String> {
         let Some(setting) = SETTINGS.get(i) else {
             return Err("opción de configuración inválida".into());
         };
         let focused_setting = self.focused_setting_idx();
-        let result = if setting.table == Some(PROFILE_TABLE) {
+        let result = if setting.table == Some(PROJECT_TABLE) {
+            self.save_project_setting(setting.key, value)
+        } else if setting.table == Some(PROFILE_TABLE) {
             let Some(ConfigValue::Text(text)) = value else {
                 return Err("valor de perfil inválido".into());
             };
@@ -1517,21 +2055,32 @@ impl App {
     }
 
     pub(crate) fn press_setting_button(&mut self, i: usize) {
-        if self.settings.as_ref().is_none_or(|m| m.error.is_some()) {
-            return;
-        }
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
-        if setting.table != Some(PROFILE_TABLE) || setting.key != "delete" {
+        let Some(has_config_error) = self.settings.as_ref().map(|m| m.error.is_some()) else {
+            return;
+        };
+        if setting_blocked_by_config_error(setting, has_config_error) {
             return;
         }
-        let confirmed = self
-            .settings
-            .as_mut()
-            .is_some_and(SettingsModal::arm_or_confirm_delete);
-        if !confirmed {
-            self.needs_redraw = true;
+        let Control::Button { armed, .. } = setting.control else {
+            return;
+        };
+        if armed.is_some() {
+            let confirmed = self.settings.as_mut().is_some_and(|m| m.arm_or_confirm(i));
+            if !confirmed {
+                self.needs_redraw = true;
+                return;
+            }
+        } else if let Some(m) = &mut self.settings {
+            m.armed = None;
+        }
+        if setting.table == Some(PROJECT_TABLE) {
+            self.press_project_button(setting.key);
+            return;
+        }
+        if setting.table != Some(PROFILE_TABLE) || setting.key != "delete" {
             return;
         }
         let focused_setting = self.focused_setting_idx();
@@ -1604,6 +2153,8 @@ impl App {
                     None => load_fonts(),
                 }
             }
+            ChoiceOptions::Projects => project_choice_options(&view),
+            ChoiceOptions::Commands => return command_choice_options(&view),
         };
         with_current_option(base, &current)
     }
@@ -1630,7 +2181,10 @@ impl App {
             return;
         };
         if let Err(msg) = self.save_setting(i, Some(next_value))
-            && self.settings.as_ref().is_none_or(|m| m.error.is_none())
+            && self
+                .settings
+                .as_ref()
+                .is_none_or(|m| !setting_blocked_by_config_error(setting, m.error.is_some()))
         {
             self.toast(msg);
         }
@@ -1643,17 +2197,24 @@ impl App {
         match setting.control {
             Control::Toggle { .. } | Control::Limit(_) => self.toggle_setting(i),
             Control::Choice(_) => self.open_choice_menu(i),
-            Control::Number(_) | Control::Text(_) | Control::Color(_) | Control::Button { .. } => {}
+            Control::Number(_)
+            | Control::Text(_)
+            | Control::Color(_)
+            | Control::Button { .. }
+            | Control::Info(_) => {}
         }
     }
 
     pub(crate) fn open_choice_menu(&mut self, i: usize) {
-        if self.settings.as_ref().is_none_or(|m| m.error.is_some()) {
-            return;
-        }
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
+        let Some(has_config_error) = self.settings.as_ref().map(|m| m.error.is_some()) else {
+            return;
+        };
+        if setting_blocked_by_config_error(setting, has_config_error) {
+            return;
+        }
         let Control::Choice(spec) = setting.control else {
             return;
         };
@@ -1661,6 +2222,8 @@ impl App {
         let current_value = (spec.get)(&view);
         let options = if setting.table == Some(PROFILE_TABLE) && setting.key == "edit" {
             profile_edit_menu_options(&view)
+        } else if setting.table == Some(PROJECT_TABLE) && setting.key == "command" {
+            command_menu_options(&view)
         } else {
             self.choice_options(i)
         };
@@ -1710,11 +2273,21 @@ impl App {
             self.create_profile();
             return;
         }
+        if SETTINGS.get(setting).is_some_and(|s| {
+            s.table == Some(PROJECT_TABLE) && s.key == "command" && value == NEW_COMMAND_VALUE
+        }) {
+            self.create_project_command();
+            return;
+        }
         if unchanged {
             return;
         }
         if let Err(msg) = self.save_setting(setting, Some(ConfigValue::Text(value)))
-            && self.settings.as_ref().is_none_or(|m| m.error.is_none())
+            && self.settings.as_ref().is_none_or(|m| {
+                SETTINGS
+                    .get(setting)
+                    .is_none_or(|s| !setting_blocked_by_config_error(s, m.error.is_some()))
+            })
         {
             self.toast(msg);
         }
@@ -1732,12 +2305,15 @@ impl App {
     }
 
     pub(crate) fn start_settings_edit(&mut self, i: usize, typed: Option<&str>) {
-        if self.settings.as_ref().is_none_or(|m| m.error.is_some()) {
-            return;
-        }
         let Some(setting) = SETTINGS.get(i) else {
             return;
         };
+        let Some(has_config_error) = self.settings.as_ref().map(|m| m.error.is_some()) else {
+            return;
+        };
+        if setting_blocked_by_config_error(setting, has_config_error) {
+            return;
+        }
         let view = self.settings_view();
         let current = if let Some((spec, value)) = number_spec(&setting.control, &view) {
             format_number(value, spec.integer)
@@ -1748,7 +2324,12 @@ impl App {
         } else {
             return;
         };
-        let mut line = LineEdit::new(&current, 400);
+        let max_len = if setting.table == Some(PROJECT_TABLE) && setting.key == "run" {
+            MAX_COMMAND_CHARS
+        } else {
+            400
+        };
+        let mut line = LineEdit::new(&current, max_len);
         if let Some(t) = typed {
             line.insert(t);
         }
@@ -2112,7 +2693,8 @@ mod tests {
     #[test]
     fn section_step_da_la_vuelta_en_ambos_extremos() {
         assert_eq!(Section::Agents.step(1), Section::Tasks);
-        assert_eq!(Section::Tasks.step(1), Section::Appearance);
+        assert_eq!(Section::Tasks.step(1), Section::Projects);
+        assert_eq!(Section::Projects.step(1), Section::Appearance);
         assert_eq!(Section::Appearance.step(1), Section::Alerts);
         assert_eq!(Section::Alerts.step(1), Section::Shortcuts);
         assert_eq!(Section::Shortcuts.step(1), Section::General);
@@ -2120,6 +2702,9 @@ mod tests {
         assert_eq!(Section::Agents.step(-1), Section::General);
         assert_eq!(Section::General.step(-1), Section::Shortcuts);
         assert_eq!(Section::Shortcuts.step(-1), Section::Alerts);
+        assert_eq!(Section::Appearance.step(-1), Section::Projects);
+        assert_eq!(Section::Projects.step(-1), Section::Tasks);
+        assert_eq!(Section::Projects.title(), "Proyectos");
         assert_eq!(Section::Shortcuts.title(), "Atajos");
     }
 
@@ -2145,6 +2730,9 @@ mod tests {
             }
         }
         for (idx, count) in counts.into_iter().enumerate() {
+            if SETTINGS[idx].table == Some(PROJECT_TABLE) {
+                continue;
+            }
             assert_eq!(
                 count, 1,
                 "la opción {} apareció {count} veces",
@@ -2369,6 +2957,9 @@ mod tests {
     #[test]
     fn numeros_van_y_vuelven_y_respetan_limites_de_config_parse() {
         for s in &SETTINGS {
+            if s.table == Some(PROJECT_TABLE) {
+                continue;
+            }
             let Control::Number(spec) = s.control else {
                 continue;
             };
@@ -2636,7 +3227,7 @@ mod tests {
     fn textos_van_y_vuelven_por_template_y_get() {
         let mut count = 0usize;
         for s in &SETTINGS {
-            if s.table == Some(PROFILE_TABLE) {
+            if matches!(s.table, Some(PROFILE_TABLE | PROJECT_TABLE)) {
                 continue;
             }
             let Control::Text(spec) = s.control else {
@@ -2743,26 +3334,27 @@ mod tests {
 
     #[test]
     fn choice_label_resuelve_sin_disco() {
+        let view = SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
         let fixed = ChoiceSpec {
             get: |_| String::new(),
             options: ChoiceOptions::Fixed(&[("none", "No"), ("both", "Las dos")]),
         };
-        assert_eq!(choice_label(&fixed, "none"), "No");
-        assert_eq!(choice_label(&fixed, "both"), "Las dos");
-        assert_eq!(choice_label(&fixed, "otro"), "otro");
+        assert_eq!(choice_label(&fixed, "none", &view), "No");
+        assert_eq!(choice_label(&fixed, "both", &view), "Las dos");
+        assert_eq!(choice_label(&fixed, "otro", &view), "otro");
 
         let agents = ChoiceSpec {
             get: |_| String::new(),
             options: ChoiceOptions::Agents,
         };
-        assert_eq!(choice_label(&agents, "claude"), "Claude");
-        assert_eq!(choice_label(&agents, "mi-agente"), "Mi-agente");
+        assert_eq!(choice_label(&agents, "claude", &view), "Claude");
+        assert_eq!(choice_label(&agents, "mi-agente", &view), "Mi-agente");
 
         let fonts = ChoiceSpec {
             get: |_| String::new(),
             options: ChoiceOptions::Fonts,
         };
-        assert_eq!(choice_label(&fonts, "Menlo"), "Menlo");
+        assert_eq!(choice_label(&fonts, "Menlo", &view), "Menlo");
     }
 
     #[test]
@@ -2925,9 +3517,11 @@ mod tests {
     fn limit_setting() -> (&'static Setting, LimitSpec) {
         let view = SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
         let items = section_items(Section::Tasks, &view);
-        let &last = items.last().expect("Tasks sin opciones");
-        let setting = &SETTINGS[last];
-        assert_eq!(setting.key, "max_agent_tasks");
+        let idx = items
+            .into_iter()
+            .find(|&i| SETTINGS[i].key == "max_agent_tasks")
+            .expect("max_agent_tasks en Tasks");
+        let setting = &SETTINGS[idx];
         assert_eq!(setting.table, Some("tasks"));
         let Control::Limit(spec) = setting.control else {
             panic!("max_agent_tasks no es Control::Limit");
@@ -3204,29 +3798,30 @@ mod tests {
 
     #[test]
     fn etiquetas_y_opciones_de_profiles_y_efforts() {
-        let profiles_spec = ChoiceSpec {
-            get: |_| String::new(),
-            options: ChoiceOptions::Profiles,
-        };
-        assert_eq!(
-            choice_label(&profiles_spec, DEFAULT_PROFILE),
-            "Predeterminado"
-        );
-        assert_eq!(choice_label(&profiles_spec, "rapido"), "rapido");
-
-        let efforts_spec = ChoiceSpec {
-            get: |_| String::new(),
-            options: ChoiceOptions::Efforts,
-        };
-        assert_eq!(choice_label(&efforts_spec, ""), "El del agente");
-        assert_eq!(choice_label(&efforts_spec, "xhigh"), "xhigh");
-
         let specs = hw_term::agents::Registry::bundled().launch_specs();
         let cfg = Config::parse(
             "[profiles.zeta]\nagent = \"claude\"\n\n[profiles.alfa]\nagent = \"claude\"\n",
         )
         .unwrap();
         let view = SettingsView::new(cfg, &specs, None);
+
+        let profiles_spec = ChoiceSpec {
+            get: |_| String::new(),
+            options: ChoiceOptions::Profiles,
+        };
+        assert_eq!(
+            choice_label(&profiles_spec, DEFAULT_PROFILE, &view),
+            "Predeterminado"
+        );
+        assert_eq!(choice_label(&profiles_spec, "rapido", &view), "rapido");
+
+        let efforts_spec = ChoiceSpec {
+            get: |_| String::new(),
+            options: ChoiceOptions::Efforts,
+        };
+        assert_eq!(choice_label(&efforts_spec, "", &view), "El del agente");
+        assert_eq!(choice_label(&efforts_spec, "xhigh", &view), "xhigh");
+
         assert_eq!(
             profile_choice_options(&view),
             vec![
@@ -3302,7 +3897,7 @@ mod tests {
                     s.control,
                     Control::Button {
                         label: "Borrar",
-                        armed: "Borrar de verdad",
+                        armed: Some("Borrar de verdad"),
                     }
                 ));
                 continue;
@@ -3510,12 +4105,15 @@ mod tests {
     }
 
     #[test]
-    fn delete_armed_se_arma_se_confirma_y_se_desarma() {
+    fn armed_se_arma_se_confirma_y_se_desarma() {
         let mut modal = SettingsModal {
             section: Section::Agents,
             profile: Some("rapido".to_string()),
+            project: None,
+            draft: None,
+            command: 0,
             agent_memory: BTreeMap::new(),
-            delete_armed: false,
+            armed: None,
             focus: 7,
             scroll: 0.0,
             max_scroll: 0.0,
@@ -3527,27 +4125,36 @@ mod tests {
             fonts: None,
         };
 
-        assert!(!modal.arm_or_confirm_delete());
-        assert!(modal.delete_armed);
+        assert!(!modal.arm_or_confirm(8));
+        assert_eq!(modal.armed, Some(8));
         assert!(!modal.set_focus(7));
-        assert!(modal.delete_armed);
-        assert!(modal.arm_or_confirm_delete());
-        assert!(!modal.delete_armed);
+        assert_eq!(modal.armed, Some(8));
+        assert!(modal.arm_or_confirm(8));
+        assert_eq!(modal.armed, None);
 
-        assert!(!modal.arm_or_confirm_delete());
-        assert!(modal.delete_armed);
+        assert!(!modal.arm_or_confirm(8));
+        assert_eq!(modal.armed, Some(8));
+        assert!(!modal.arm_or_confirm(12));
+        assert_eq!(modal.armed, Some(12));
+        assert!(!modal.arm_or_confirm(8));
+        assert_eq!(modal.armed, Some(8));
+        assert!(modal.arm_or_confirm(8));
+        assert_eq!(modal.armed, None);
+
+        assert!(!modal.arm_or_confirm(8));
+        assert_eq!(modal.armed, Some(8));
         assert!(modal.set_focus(1));
-        assert!(!modal.delete_armed);
+        assert_eq!(modal.armed, None);
 
-        assert!(!modal.arm_or_confirm_delete());
-        assert!(modal.delete_armed);
+        assert!(!modal.arm_or_confirm(8));
+        assert_eq!(modal.armed, Some(8));
         assert!(modal.select_section(Section::Tasks));
-        assert!(!modal.delete_armed);
+        assert_eq!(modal.armed, None);
 
-        assert!(!modal.arm_or_confirm_delete());
-        assert!(modal.delete_armed);
+        assert!(!modal.arm_or_confirm(8));
+        assert_eq!(modal.armed, Some(8));
         modal.select_profile(Some(DEFAULT_PROFILE.to_string()));
-        assert!(!modal.delete_armed);
+        assert_eq!(modal.armed, None);
     }
 
     #[test]
@@ -3693,7 +4300,7 @@ mod tests {
                 ("rapido".to_string(), "rapido".to_string()),
             ]
         );
-        assert_eq!(choice_label(&spec, DEFAULT_PROFILE), "Predeterminado");
+        assert_eq!(choice_label(&spec, DEFAULT_PROFILE, &dos), "Predeterminado");
 
         let ninguno = view("[tasks]\nagent = \"codex\"\n");
         assert!(ninguno.refiner_profiles.is_empty());
@@ -3711,6 +4318,377 @@ mod tests {
         assert_eq!(value_to_save(task, text("rapido")), text("rapido"));
         for name in [DEFAULT_PROFILE, "rapido"] {
             assert_eq!(value_to_save(refiner_setting(), text(name)), text(name));
+        }
+    }
+
+    fn make_project_view(
+        state: ProjectState,
+        commands: Vec<hw_core::project::VerifyCommand>,
+        selected: usize,
+        error: Option<String>,
+    ) -> ProjectView {
+        ProjectView {
+            roots: vec![
+                (PathBuf::from("/tmp/alpha"), "alpha".to_string()),
+                (PathBuf::from("/tmp/beta"), "beta".to_string()),
+            ],
+            root: PathBuf::from("/tmp/alpha"),
+            state,
+            commands,
+            selected,
+            diagnosis: hw_core::recipe::Diagnosis::default(),
+            error,
+        }
+    }
+
+    fn project_setting(key: &str) -> &'static Setting {
+        SETTINGS
+            .iter()
+            .find(|s| s.table == Some(PROJECT_TABLE) && s.key == key)
+            .unwrap()
+    }
+
+    #[test]
+    fn visibilidad_de_proyectos_sin_proyecto_con_error_y_en_los_cuatro_estados() {
+        use hw_core::project::VerifyCommand;
+
+        let keys_of = |view: &SettingsView| -> Vec<&'static str> {
+            section_items(Section::Projects, view)
+                .into_iter()
+                .map(|i| SETTINGS[i].key)
+                .collect()
+        };
+        let base = || SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
+        let cmd = VerifyCommand::new("Tests", "cargo test", 600).unwrap();
+
+        let sin_proyecto = base();
+        assert_eq!(keys_of(&sin_proyecto), vec!["checks"]);
+        let Control::Info(checks_spec) = project_setting("checks").control else {
+            panic!("checks debe ser Info");
+        };
+        assert_eq!(
+            (checks_spec.status)(&sin_proyecto),
+            "No hay proyectos abiertos"
+        );
+        assert!((checks_spec.lines)(&sin_proyecto).is_empty());
+
+        let con_error = base().with_project(Some(make_project_view(
+            ProjectState::Undecided,
+            vec![cmd.clone()],
+            0,
+            Some("TOML inválido".to_string()),
+        )));
+        assert_eq!(keys_of(&con_error), vec!["edit", "checks"]);
+        assert_eq!((checks_spec.lines)(&con_error).len(), 1);
+
+        let undecided_con = base().with_project(Some(make_project_view(
+            ProjectState::Undecided,
+            vec![cmd.clone()],
+            0,
+            None,
+        )));
+        assert_eq!(
+            keys_of(&undecided_con),
+            vec![
+                "edit", "checks", "approve", "skip", "command", "name", "run", "timeout", "remove",
+            ]
+        );
+
+        let undecided_sin = base().with_project(Some(make_project_view(
+            ProjectState::Undecided,
+            Vec::new(),
+            0,
+            None,
+        )));
+        assert_eq!(
+            keys_of(&undecided_sin),
+            vec!["edit", "checks", "skip", "command"]
+        );
+
+        let redetected_con = base().with_project(Some(make_project_view(
+            ProjectState::Redetected,
+            vec![cmd.clone()],
+            0,
+            None,
+        )));
+        assert_eq!(
+            keys_of(&redetected_con),
+            vec![
+                "edit", "checks", "approve", "skip", "command", "name", "run", "timeout", "remove",
+            ]
+        );
+
+        let redetected_sin = base().with_project(Some(make_project_view(
+            ProjectState::Redetected,
+            Vec::new(),
+            0,
+            None,
+        )));
+        assert_eq!(
+            keys_of(&redetected_sin),
+            vec!["edit", "checks", "skip", "command"]
+        );
+
+        let verified = base().with_project(Some(make_project_view(
+            ProjectState::Verified,
+            vec![cmd.clone()],
+            0,
+            None,
+        )));
+        assert_eq!(
+            keys_of(&verified),
+            vec![
+                "edit", "checks", "skip", "detect", "command", "name", "run", "timeout", "remove",
+            ]
+        );
+
+        let not_verified_sin = base().with_project(Some(make_project_view(
+            ProjectState::NotVerified,
+            Vec::new(),
+            0,
+            None,
+        )));
+        assert_eq!(
+            keys_of(&not_verified_sin),
+            vec!["edit", "checks", "detect", "command"]
+        );
+
+        let not_verified_con = base().with_project(Some(make_project_view(
+            ProjectState::NotVerified,
+            vec![cmd],
+            0,
+            None,
+        )));
+        assert_eq!(
+            keys_of(&not_verified_con),
+            vec![
+                "edit", "checks", "detect", "command", "name", "run", "timeout", "remove",
+            ]
+        );
+    }
+
+    #[test]
+    fn etiquetas_y_opciones_de_proyectos_y_comandos() {
+        use hw_core::project::VerifyCommand;
+
+        let base = || SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
+        let cmd_a = VerifyCommand::new("Tests", "cargo test", 61).unwrap();
+        let cmd_b = VerifyCommand::new("Lint", "cargo clippy", 600).unwrap();
+
+        let view = base().with_project(Some(make_project_view(
+            ProjectState::Verified,
+            vec![cmd_a, cmd_b],
+            1,
+            None,
+        )));
+
+        let Control::Choice(edit_spec) = project_setting("edit").control else {
+            panic!("edit debe ser Choice");
+        };
+        assert_eq!((edit_spec.get)(&view), "/tmp/alpha");
+        assert_eq!(choice_label(&edit_spec, "/tmp/alpha", &view), "alpha");
+        assert_eq!(choice_label(&edit_spec, "/tmp/beta", &view), "beta");
+        assert_eq!(choice_label(&edit_spec, "/tmp/otro", &view), "/tmp/otro");
+        assert_eq!(
+            project_choice_options(&view),
+            vec![
+                ("/tmp/alpha".to_string(), "alpha".to_string()),
+                ("/tmp/beta".to_string(), "beta".to_string()),
+            ]
+        );
+
+        let Control::Choice(cmd_spec) = project_setting("command").control else {
+            panic!("command debe ser Choice");
+        };
+        assert_eq!((cmd_spec.get)(&view), "1");
+        assert_eq!(choice_label(&cmd_spec, "0", &view), "Tests");
+        assert_eq!(choice_label(&cmd_spec, "1", &view), "Lint");
+        assert_eq!(choice_label(&cmd_spec, "9", &view), "9");
+        assert_eq!(
+            command_menu_options(&view),
+            vec![
+                ("0".to_string(), "Tests".to_string()),
+                ("1".to_string(), "Lint".to_string()),
+                (NEW_COMMAND_VALUE.to_string(), NEW_COMMAND_LABEL.to_string()),
+            ]
+        );
+
+        let sin_comandos = base().with_project(Some(make_project_view(
+            ProjectState::NotVerified,
+            Vec::new(),
+            0,
+            None,
+        )));
+        assert_eq!((cmd_spec.get)(&sin_comandos), "");
+        assert_eq!(choice_label(&cmd_spec, "", &sin_comandos), "Ninguno");
+        assert_eq!(choice_label(&cmd_spec, "", &base()), "Ninguno");
+        assert_eq!(
+            command_menu_options(&sin_comandos),
+            vec![(NEW_COMMAND_VALUE.to_string(), NEW_COMMAND_LABEL.to_string())]
+        );
+
+        let llenos: Vec<VerifyCommand> = (0..MAX_COMMANDS)
+            .map(|i| VerifyCommand::new(&format!("cmd {i}"), "true", 60).unwrap())
+            .collect();
+        let al_limite = base().with_project(Some(make_project_view(
+            ProjectState::Verified,
+            llenos,
+            0,
+            None,
+        )));
+        let menu_limite = command_menu_options(&al_limite);
+        assert_eq!(menu_limite.len(), MAX_COMMANDS);
+        assert!(!menu_limite.iter().any(|(v, _)| v == NEW_COMMAND_VALUE));
+
+        let Control::Number(timeout_spec) = project_setting("timeout").control else {
+            panic!("timeout debe ser Number");
+        };
+        for (secs, mins) in [(1, 1.0), (60, 1.0), (61, 2.0), (600, 10.0), (7200, 120.0)] {
+            let v = base().with_project(Some(make_project_view(
+                ProjectState::Verified,
+                vec![VerifyCommand::new("Tests", "cargo test", secs).unwrap()],
+                0,
+                None,
+            )));
+            assert_eq!((timeout_spec.get)(&v), mins);
+        }
+    }
+
+    #[test]
+    fn keep_focus_en_tabla_de_proyectos() {
+        use hw_core::project::VerifyCommand;
+
+        let base = || SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
+        let cmd = VerifyCommand::new("Tests", "cargo test", 600).unwrap();
+
+        let antes = section_items(
+            Section::Projects,
+            &base().with_project(Some(make_project_view(
+                ProjectState::Undecided,
+                vec![cmd.clone()],
+                0,
+                None,
+            ))),
+        );
+        let despues_aprobar = section_items(
+            Section::Projects,
+            &base().with_project(Some(make_project_view(
+                ProjectState::Verified,
+                vec![cmd],
+                0,
+                None,
+            ))),
+        );
+        let sin_proyecto = section_items(Section::Projects, &base());
+
+        let idx_of = |key: &str| {
+            SETTINGS
+                .iter()
+                .position(|s| s.table == Some(PROJECT_TABLE) && s.key == key)
+                .unwrap()
+        };
+        let edit_idx = idx_of("edit");
+        let approve_idx = idx_of("approve");
+        let command_idx = idx_of("command");
+
+        assert!(antes.contains(&approve_idx));
+        assert!(!despues_aprobar.contains(&approve_idx));
+        assert_eq!(
+            keep_focus(Some(approve_idx), &despues_aprobar),
+            despues_aprobar.iter().position(|&i| i == edit_idx).unwrap()
+        );
+        assert_eq!(
+            keep_focus(Some(command_idx), &despues_aprobar),
+            despues_aprobar
+                .iter()
+                .position(|&i| i == command_idx)
+                .unwrap()
+        );
+        assert_eq!(keep_focus(Some(approve_idx), &sin_proyecto), 0);
+        assert_eq!(keep_focus(None, &despues_aprobar), despues_aprobar.len());
+    }
+
+    #[test]
+    fn elegir_proyecto_limpia_borrador_comando_y_boton_armado() {
+        let draft = Draft {
+            commands: vec![VerifyCommand::new("Tests", "cargo test", 600).unwrap()],
+            needs_approval: true,
+        };
+        let mut modal = SettingsModal {
+            section: Section::Projects,
+            profile: None,
+            project: Some(PathBuf::from("/tmp/alpha")),
+            draft: Some(draft),
+            command: 2,
+            agent_memory: BTreeMap::new(),
+            armed: Some(26),
+            focus: 0,
+            scroll: 0.0,
+            max_scroll: 0.0,
+            reveal: false,
+            error: None,
+            edit: None,
+            menu: None,
+            menu_anchor: None,
+            fonts: None,
+        };
+
+        modal.select_project(PathBuf::from("/tmp/beta"));
+
+        assert_eq!(modal.project, Some(PathBuf::from("/tmp/beta")));
+        assert_eq!(modal.draft, None);
+        assert_eq!(modal.command, 0);
+        assert_eq!(modal.armed, None);
+    }
+
+    #[test]
+    fn elegir_comando_mantiene_borrador_y_desarma_boton() {
+        let draft = Draft {
+            commands: vec![
+                VerifyCommand::new("Tests", "cargo test", 600).unwrap(),
+                VerifyCommand::new("Lint", "cargo clippy", 600).unwrap(),
+            ],
+            needs_approval: true,
+        };
+        let mut modal = SettingsModal {
+            section: Section::Projects,
+            profile: None,
+            project: Some(PathBuf::from("/tmp/alpha")),
+            draft: Some(draft.clone()),
+            command: 0,
+            agent_memory: BTreeMap::new(),
+            armed: Some(26),
+            focus: 0,
+            scroll: 0.0,
+            max_scroll: 0.0,
+            reveal: false,
+            error: None,
+            edit: None,
+            menu: None,
+            menu_anchor: None,
+            fonts: None,
+        };
+
+        modal.select_command(1);
+
+        assert_eq!(modal.project, Some(PathBuf::from("/tmp/alpha")));
+        assert_eq!(modal.draft, Some(draft));
+        assert_eq!(modal.command, 1);
+        assert_eq!(modal.armed, None);
+    }
+
+    #[test]
+    fn config_invalido_no_bloquea_opciones_de_proyecto_y_si_las_demas() {
+        for setting in &SETTINGS {
+            assert!(!setting_blocked_by_config_error(setting, false));
+            let expected = setting.table != Some(PROJECT_TABLE);
+            assert_eq!(
+                setting_blocked_by_config_error(setting, true),
+                expected,
+                "clave {:?}.{}",
+                setting.table,
+                setting.key
+            );
         }
     }
 }

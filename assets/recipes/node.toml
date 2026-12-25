@@ -1,0 +1,66 @@
+name = "Node"
+markers = ["package.json"]
+
+[[runner]]
+when = ["file:pnpm-lock.yaml"]
+value = "pnpm"
+
+[[runner]]
+when = ["file:yarn.lock"]
+value = "yarn"
+
+[[runner]]
+when = ["file:bun.lock", "file:bun.lockb"]
+value = "bun"
+
+[[runner]]
+value = "npm"
+
+[[check]]
+kind = "format"
+command = "{run} run format:check"
+when = ["key:package.json:scripts.format:check"]
+
+[[check]]
+kind = "format"
+command = "{run} run check:format"
+when = ["key:package.json:scripts.check:format"]
+
+[[check]]
+kind = "format"
+command = "{run} run prettier:check"
+when = ["key:package.json:scripts.prettier:check"]
+
+[[check]]
+kind = "format"
+command = "{run} run fmt:check"
+when = ["key:package.json:scripts.fmt:check"]
+
+[[check]]
+kind = "lint"
+command = "{run} run lint"
+when = ["key:package.json:scripts.lint"]
+
+[[check]]
+kind = "lint"
+name = "Tipos"
+command = "{run} run typecheck"
+when = ["key:package.json:scripts.typecheck"]
+
+[[check]]
+kind = "lint"
+name = "Tipos"
+command = "{run} run type-check"
+when = ["key:package.json:scripts.type-check"]
+
+[[check]]
+kind = "lint"
+name = "Tipos"
+command = "{run} run check-types"
+when = ["key:package.json:scripts.check-types"]
+
+[[check]]
+kind = "tests"
+command = "{run} run test"
+when = ["key:package.json:scripts.test"]
+unless = ["value:package.json:scripts.test=no test specified"]

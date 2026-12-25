@@ -2,17 +2,20 @@
 //! interruptores booleanos y botón para abrir `config.toml`.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use hw_core::Rect;
 use hw_core::theme::{Color, Theme};
 use hw_render::{FontStyle, Layer};
 
 use super::overlays::slice_around_cursor;
+use super::task_list::wrap_words;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
+use crate::projects::{InfoLine, InfoTone};
 use crate::settings::{
     Control, MENU_ROWS, SETTINGS, Section, Setting, SettingsView, choice_label, color_value,
-    format_number, section_items,
+    format_number, section_items, setting_blocked_by_config_error,
 };
 use crate::shortcuts;
 
@@ -32,6 +35,9 @@ const SECTION_TITLE_GAP: f32 = 10.0;
 const ROW_INNER_PAD: f32 = 8.0;
 const ROW_H: f32 = 46.0;
 const TEXT_ROW_H: f32 = 82.0;
+const INFO_LABEL_W: f32 = 110.0;
+const INFO_LINE_H: f32 = 20.0;
+const INFO_PAD_BOTTOM: f32 = 6.0;
 const FIELD_ERROR_H: f32 = 18.0;
 const ROW_GAP: f32 = 2.0;
 const ROW_VISIBILITY_EPS: f32 = 0.5;
@@ -274,13 +280,33 @@ impl App {
             let row_gap = ROW_GAP * s;
             let row_inner = ROW_INNER_PAD * s;
             let view_h = (rows_bottom - rows_top).max(0.0);
-            let heights: Vec<f32> = items
-                .iter()
-                .map(|&i| {
+            let inner_w = (content_w - 2.0 * row_inner).max(0.0);
+            let info_label_col_w = (INFO_LABEL_W * u).round().min(inner_w);
+            let info_label_max_w = (info_label_col_w - 8.0 * s).max(0.0);
+            let info_value_w = (inner_w - info_label_col_w).max(0.0);
+            let info_header_h = ROW_H * u;
+            let info_line_h = INFO_LINE_H * u;
+            let mut prepared_infos: Vec<Option<PreparedInfo>> = Vec::with_capacity(items.len());
+            let mut heights: Vec<f32> = Vec::with_capacity(items.len());
+            for &i in &items {
+                let setting = &SETTINGS[i];
+                if let Control::Info(spec) = setting.control {
+                    let status = (spec.status)(&view);
+                    let raw_lines = (spec.lines)(&view);
+                    let rows = {
+                        let ts = self.ts();
+                        wrap_info_lines(&raw_lines, info_value_w, |text| {
+                            ts.measure(text, FontStyle::UiSmall)
+                        })
+                    };
+                    heights.push(info_row_height(rows.len()) * u);
+                    prepared_infos.push(Some(PreparedInfo { status, rows }));
+                } else {
                     let has_field_error = edit_error.as_ref().is_some_and(|(idx, _)| *idx == i);
-                    row_height(&SETTINGS[i], has_field_error) * u
-                })
-                .collect();
+                    heights.push(row_height(setting, has_field_error) * u);
+                    prepared_infos.push(None);
+                }
+            }
             let reveal = (modal_reveal && focus < items.len()).then_some(focus);
             let layout = layout_rows(&heights, row_gap, view_h, scroll, reveal);
             if let Some(m) = &mut self.settings {
@@ -293,10 +319,127 @@ impl App {
             for (row_idx, &setting_idx) in items.iter().enumerate() {
                 let offset = layout.offsets[row_idx];
                 let row_h = heights[row_idx];
+                let setting = &SETTINGS[setting_idx];
+                let dimmed = setting_blocked_by_config_error(setting, has_error);
+                if let Some(info) = prepared_infos[row_idx].as_ref() {
+                    let Some(vis) = visible_info(
+                        offset,
+                        row_h,
+                        info_header_h,
+                        info_line_h,
+                        info.rows.len(),
+                        view_h,
+                    ) else {
+                        continue;
+                    };
+                    let vis_top = (rows_top + vis.clip_top).round();
+                    let vis_bottom = (rows_top + vis.clip_bottom).round();
+                    let visible_row = Rect::new(
+                        content_x,
+                        vis_top,
+                        content_w,
+                        (vis_bottom - vis_top).max(0.0),
+                    );
+                    let is_focused = focus == row_idx;
+                    let is_hover = self.hovered(visible_row);
+                    if is_focused {
+                        l.bordered(
+                            visible_row.x,
+                            visible_row.y,
+                            visible_row.w,
+                            visible_row.h,
+                            8.0 * s,
+                            c(t.hover_bg),
+                            1.0 * s,
+                            ca(t.accent, 0.6),
+                        );
+                    } else if is_hover && !dimmed {
+                        l.rounded(
+                            visible_row.x,
+                            visible_row.y,
+                            visible_row.w,
+                            visible_row.h,
+                            8.0 * s,
+                            c(t.hover_bg),
+                        );
+                    }
+                    hits.push(HitBox {
+                        rect: visible_row,
+                        hit: Hit::SettingsRow(setting_idx),
+                        tooltip: None,
+                    });
+
+                    let text_x = content_x + row_inner;
+                    let ts = self.ts();
+                    if vis.show_header {
+                        let header_y = (rows_top + offset).round();
+                        let text_gap = 2.0 * s;
+                        let block_h = ui_lh + text_gap + small_lh;
+                        let top_y = header_y + (info_header_h - block_h) / 2.0;
+                        let label_color = if dimmed {
+                            c(t.text_dim)
+                        } else {
+                            c(t.text_bright)
+                        };
+                        l.text(
+                            ts,
+                            setting.label,
+                            text_x,
+                            (top_y + ui_a).round(),
+                            FontStyle::Ui,
+                            label_color,
+                            inner_w,
+                        );
+                        l.text(
+                            ts,
+                            &info.status,
+                            text_x,
+                            (top_y + ui_lh + text_gap + small_a).round(),
+                            FontStyle::UiSmall,
+                            c(t.text_dim),
+                            inner_w,
+                        );
+                    }
+
+                    let value_x = text_x + info_label_col_w;
+                    for line_idx in vis.lines {
+                        let line = &info.rows[line_idx];
+                        let line_y =
+                            rows_top + offset + info_header_h + line_idx as f32 * info_line_h;
+                        let baseline = (line_y + (info_line_h - small_lh) / 2.0 + small_a).round();
+                        if let Some(label) = line.label.as_deref() {
+                            l.text(
+                                ts,
+                                label,
+                                text_x,
+                                baseline,
+                                FontStyle::UiSmall,
+                                c(t.text_dim),
+                                info_label_max_w,
+                            );
+                        }
+                        if !line.text.is_empty() && info_value_w > 0.0 {
+                            let color = match line.tone {
+                                InfoTone::Normal => c(t.text_bright),
+                                InfoTone::Dim => c(t.text_dim),
+                                InfoTone::Alert => c(t.blocked),
+                            };
+                            l.text(
+                                ts,
+                                &line.text,
+                                value_x,
+                                baseline,
+                                FontStyle::UiSmall,
+                                color,
+                                info_value_w + 1.0,
+                            );
+                        }
+                    }
+                    continue;
+                }
                 if offset < -ROW_VISIBILITY_EPS || offset + row_h > view_h + ROW_VISIBILITY_EPS {
                     continue;
                 }
-                let setting = &SETTINGS[setting_idx];
                 let field_error = edit_error
                     .as_ref()
                     .filter(|(idx, _)| *idx == setting_idx)
@@ -316,7 +459,7 @@ impl App {
                         1.0 * s,
                         ca(t.accent, 0.6),
                     );
-                } else if is_hover && !has_error {
+                } else if is_hover && !dimmed {
                     l.rounded(row.x, row.y, row.w, row.h, 8.0 * s, c(t.hover_bg));
                 }
 
@@ -333,7 +476,7 @@ impl App {
                     setting,
                     setting_idx,
                     content_row,
-                    has_error,
+                    dimmed,
                 );
 
                 let text_x = content_row.x + row_inner;
@@ -345,7 +488,7 @@ impl App {
                 let text_gap = 2.0 * s;
                 let block_h = ui_lh + text_gap + small_lh;
                 let top_y = content_row.y + (ROW_H * u - block_h) / 2.0;
-                let label_color = if has_error {
+                let label_color = if dimmed {
                     c(t.text_dim)
                 } else {
                     c(t.text_bright)
@@ -360,7 +503,7 @@ impl App {
                     text_max_w,
                 );
                 let (help, help_color) = match view.warning_for(setting) {
-                    Some(warning) if !has_error => (warning, c(t.blocked)),
+                    Some(warning) if !dimmed => (warning, c(t.blocked)),
                     _ => (setting.help, c(t.text_dim)),
                 };
                 l.text(
@@ -787,7 +930,7 @@ impl App {
                 );
 
                 let value = (spec.get)(settings_view);
-                let label = choice_label(&spec, &value);
+                let label = choice_label(&spec, &value, settings_view);
                 let pad_x = 8.0 * s;
                 let chevron_gap = 6.0 * s;
                 let label_color = if dimmed {
@@ -912,8 +1055,15 @@ impl App {
             Control::Button { label, armed } => {
                 let u = s * ui_factor(self.config.ui_font_size);
                 let h = (NUM_H * u).round();
-                let is_armed = !dimmed && self.settings.as_ref().is_some_and(|m| m.delete_armed);
-                let text = if is_armed { armed } else { label };
+                let armed_label = armed.filter(|_| {
+                    !dimmed
+                        && self
+                            .settings
+                            .as_ref()
+                            .is_some_and(|m| m.armed == Some(setting_idx))
+                });
+                let is_armed = armed_label.is_some();
+                let text = armed_label.unwrap_or(label);
                 let pad_x = 12.0 * s;
                 let (ui_a, ui_lh, text_w) = {
                     let ts = self.ts();
@@ -922,7 +1072,7 @@ impl App {
                     (ua, ulh, tw)
                 };
                 let max_w = (row.w - 2.0 * row_inner).max(0.0);
-                let w = (text_w + 2.0 * pad_x).min(max_w).round();
+                let w = button_width(text_w, pad_x, max_w);
                 let x = (right_x - w).round();
                 let y = (row.y + (row.h - h) / 2.0).round();
                 let rect = Rect::new(x, y, w, h);
@@ -962,6 +1112,7 @@ impl App {
                 });
                 Some(x)
             }
+            Control::Info(_) => None,
         }
     }
 
@@ -1328,6 +1479,10 @@ fn ui_factor(ui_font_size: f32) -> f32 {
     (ui_font_size / 13.0).max(1.0)
 }
 
+fn button_width(text_w: f32, pad_x: f32, max_w: f32) -> f32 {
+    (text_w + 2.0 * pad_x).ceil().min(max_w.floor().max(0.0))
+}
+
 fn format_hex(color: Color) -> String {
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     format!(
@@ -1355,6 +1510,103 @@ fn section_row_height(preferred: f32, gap: f32, count: usize, available: f32) ->
     preferred.max(0.0).min(distributed)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WrappedInfoLine {
+    label: Option<String>,
+    text: String,
+    tone: InfoTone,
+}
+
+struct PreparedInfo {
+    status: String,
+    rows: Vec<WrappedInfoLine>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct VisibleInfo {
+    clip_top: f32,
+    clip_bottom: f32,
+    show_header: bool,
+    lines: Range<usize>,
+}
+
+fn wrap_info_lines(
+    lines: &[InfoLine],
+    max_w: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> Vec<WrappedInfoLine> {
+    let mut out = Vec::new();
+    for line in lines {
+        let wrapped = wrap_words(&line.text, max_w, &mut measure);
+        if wrapped.is_empty() {
+            out.push(WrappedInfoLine {
+                label: (!line.label.is_empty()).then(|| line.label.clone()),
+                text: String::new(),
+                tone: line.tone,
+            });
+        } else {
+            for (idx, text) in wrapped.into_iter().enumerate() {
+                out.push(WrappedInfoLine {
+                    label: (idx == 0 && !line.label.is_empty()).then(|| line.label.clone()),
+                    text,
+                    tone: line.tone,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn info_row_height(line_count: usize) -> f32 {
+    if line_count == 0 {
+        ROW_H
+    } else {
+        ROW_H + line_count as f32 * INFO_LINE_H + INFO_PAD_BOTTOM
+    }
+}
+
+fn visible_info(
+    offset: f32,
+    row_h: f32,
+    header_h: f32,
+    line_h: f32,
+    line_count: usize,
+    view_h: f32,
+) -> Option<VisibleInfo> {
+    if view_h <= 0.0 {
+        return None;
+    }
+    let clip_top = offset.max(0.0);
+    let clip_bottom = (offset + row_h).min(view_h);
+    if clip_bottom <= clip_top {
+        return None;
+    }
+    let show_header =
+        offset >= -ROW_VISIBILITY_EPS && offset + header_h <= view_h + ROW_VISIBILITY_EPS;
+    let mut first = line_count;
+    let mut end = 0;
+    for i in 0..line_count {
+        let top = offset + header_h + i as f32 * line_h;
+        let bottom = top + line_h;
+        if top >= -ROW_VISIBILITY_EPS && bottom <= view_h + ROW_VISIBILITY_EPS {
+            if first == line_count {
+                first = i;
+            }
+            end = i + 1;
+        }
+    }
+    let lines = if first < end { first..end } else { 0..0 };
+    if !show_header && lines.is_empty() {
+        return None;
+    }
+    Some(VisibleInfo {
+        clip_top,
+        clip_bottom,
+        show_header,
+        lines,
+    })
+}
+
 fn row_height(setting: &Setting, with_error: bool) -> f32 {
     let base = match setting.control {
         Control::Toggle { .. }
@@ -1362,7 +1614,8 @@ fn row_height(setting: &Setting, with_error: bool) -> f32 {
         | Control::Limit(_)
         | Control::Choice(_)
         | Control::Color(_)
-        | Control::Button { .. } => ROW_H,
+        | Control::Button { .. }
+        | Control::Info(_) => ROW_H,
         Control::Text(_) => TEXT_ROW_H,
     };
     if with_error {
@@ -1413,8 +1666,9 @@ fn layout_rows(
     if let Some(i) = reveal
         && let Some(&start) = starts.get(i)
     {
-        let end = start + heights[i];
-        if start < scroll {
+        let h = heights[i];
+        let end = start + h;
+        if h > view_h || start < scroll {
             scroll = start;
         } else if end > scroll + view_h {
             scroll = end - view_h;
@@ -1462,10 +1716,12 @@ mod tests {
     use hw_core::theme::Color;
 
     use super::{
-        FIELD_ERROR_H, ROW_H, RowsLayout, TEXT_ROW_H, format_hex, layout_rows, menu_rect,
+        FIELD_ERROR_H, INFO_LINE_H, INFO_PAD_BOTTOM, ROW_H, RowsLayout, TEXT_ROW_H, VisibleInfo,
+        WrappedInfoLine, button_width, format_hex, info_row_height, layout_rows, menu_rect,
         row_height, scrollbar_thumb, section_row_height, settings_card_rect, swatch_color,
-        ui_factor,
+        ui_factor, visible_info, wrap_info_lines,
     };
+    use crate::projects::{InfoLine, InfoTone};
     use crate::settings::{Control, SETTINGS};
 
     #[test]
@@ -1592,7 +1848,8 @@ mod tests {
                 | Control::Limit(_)
                 | Control::Choice(_)
                 | Control::Color(_)
-                | Control::Button { .. } => {
+                | Control::Button { .. }
+                | Control::Info(_) => {
                     saw_other = true;
                     ROW_H
                 }
@@ -1711,5 +1968,181 @@ mod tests {
         assert_eq!(section_row_height(75.0, 2.0, 6, 310.0), 50.0);
         assert_eq!(section_row_height(30.0, 2.0, 0, 300.0), 0.0);
         assert_eq!(section_row_height(30.0, 5.0, 6, 10.0), 0.0);
+    }
+
+    #[test]
+    fn layout_rows_reveal_de_fila_mas_alta_que_la_vista_muestra_el_principio() {
+        let from_top = layout_rows(&[40.0, 200.0, 40.0], 10.0, 100.0, 0.0, Some(1));
+        assert_eq!(
+            from_top,
+            RowsLayout {
+                offsets: vec![-50.0, 0.0, 210.0],
+                scroll: 50.0,
+                max_scroll: 200.0,
+            }
+        );
+
+        let from_bottom = layout_rows(&[40.0, 200.0, 40.0], 10.0, 100.0, 180.0, Some(1));
+        assert_eq!(from_bottom, from_top);
+
+        let already_scrolled_inside = layout_rows(&[40.0, 200.0, 40.0], 10.0, 100.0, 90.0, Some(1));
+        assert_eq!(already_scrolled_inside, from_top);
+    }
+
+    #[test]
+    fn info_row_height_segun_renglones() {
+        assert_eq!(info_row_height(0), ROW_H);
+        assert_eq!(info_row_height(1), ROW_H + INFO_LINE_H + INFO_PAD_BOTTOM);
+        assert_eq!(
+            info_row_height(4),
+            ROW_H + 4.0 * INFO_LINE_H + INFO_PAD_BOTTOM
+        );
+    }
+
+    #[test]
+    fn wrap_info_lines_parte_lineas_y_palabras_largas_sin_perder_texto() {
+        let mono = |s: &str| s.chars().count() as f32 * 10.0;
+        let lines = vec![
+            InfoLine {
+                label: "Tests".to_string(),
+                text: "cargo test --workspace".to_string(),
+                tone: InfoTone::Normal,
+            },
+            InfoLine {
+                label: "CI".to_string(),
+                text: "superlargapalabra".to_string(),
+                tone: InfoTone::Dim,
+            },
+            InfoLine {
+                label: "Vacío".to_string(),
+                text: String::new(),
+                tone: InfoTone::Alert,
+            },
+        ];
+
+        let wrapped = wrap_info_lines(&lines, 100.0, mono);
+        assert_eq!(
+            wrapped,
+            vec![
+                WrappedInfoLine {
+                    label: Some("Tests".to_string()),
+                    text: "cargo test".to_string(),
+                    tone: InfoTone::Normal,
+                },
+                WrappedInfoLine {
+                    label: None,
+                    text: "--workspac".to_string(),
+                    tone: InfoTone::Normal,
+                },
+                WrappedInfoLine {
+                    label: None,
+                    text: "e".to_string(),
+                    tone: InfoTone::Normal,
+                },
+                WrappedInfoLine {
+                    label: Some("CI".to_string()),
+                    text: "superlarga".to_string(),
+                    tone: InfoTone::Dim,
+                },
+                WrappedInfoLine {
+                    label: None,
+                    text: "palabra".to_string(),
+                    tone: InfoTone::Dim,
+                },
+                WrappedInfoLine {
+                    label: Some("Vacío".to_string()),
+                    text: String::new(),
+                    tone: InfoTone::Alert,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn visible_info_recorta_segun_desplazamiento() {
+        let header_h = 46.0;
+        let line_h = 20.0;
+        let line_count = 6;
+        let row_h = info_row_height(line_count);
+        let view_h = 100.0;
+
+        assert_eq!(
+            visible_info(0.0, row_h, header_h, line_h, line_count, view_h),
+            Some(VisibleInfo {
+                clip_top: 0.0,
+                clip_bottom: 100.0,
+                show_header: true,
+                lines: 0..2,
+            })
+        );
+
+        assert_eq!(
+            visible_info(-20.0, row_h, header_h, line_h, line_count, view_h),
+            Some(VisibleInfo {
+                clip_top: 0.0,
+                clip_bottom: 100.0,
+                show_header: false,
+                lines: 0..3,
+            })
+        );
+
+        assert_eq!(
+            visible_info(-50.0, row_h, header_h, line_h, line_count, view_h),
+            Some(VisibleInfo {
+                clip_top: 0.0,
+                clip_bottom: 100.0,
+                show_header: false,
+                lines: 1..5,
+            })
+        );
+
+        assert_eq!(
+            visible_info(-72.0, row_h, header_h, line_h, line_count, view_h),
+            Some(VisibleInfo {
+                clip_top: 0.0,
+                clip_bottom: 100.0,
+                show_header: false,
+                lines: 2..6,
+            })
+        );
+
+        assert_eq!(
+            visible_info(60.0, row_h, header_h, line_h, line_count, view_h),
+            None
+        );
+
+        assert_eq!(
+            visible_info(40.0, row_h, header_h, line_h, line_count, view_h),
+            Some(VisibleInfo {
+                clip_top: 40.0,
+                clip_bottom: 100.0,
+                show_header: true,
+                lines: 0..0,
+            })
+        );
+
+        assert_eq!(
+            visible_info(120.0, row_h, header_h, line_h, line_count, view_h),
+            None
+        );
+        assert_eq!(
+            visible_info(-row_h, row_h, header_h, line_h, line_count, view_h),
+            None
+        );
+    }
+
+    #[test]
+    fn button_width_no_recorta_texto_con_decimales() {
+        let pad_x = 12.0;
+        let text_w = 72.3;
+        let w = button_width(text_w, pad_x, 300.0);
+        assert_eq!(w, 97.0);
+        assert!(w - 2.0 * pad_x >= text_w);
+
+        let w_frac_pad = button_width(72.1, 12.3, 300.0);
+        assert_eq!(w_frac_pad, 97.0);
+        assert!(w_frac_pad - 2.0 * 12.3 >= 72.1);
+
+        assert_eq!(button_width(200.4, pad_x, 100.0), 100.0);
     }
 }

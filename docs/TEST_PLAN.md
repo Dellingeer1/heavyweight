@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–Q). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–S). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -590,7 +590,7 @@ Cada cambio en el modal escribe `config.toml` al instante conservando el resto y
 ```sh
 $H start; sleep 2
 C=/tmp/hw-test-$USER/cfg/heavyweight/config.toml
-$H cli key 'cmd+,' down space cmd+up down down down down down space; sleep 0.5; $H snapshot E4.9-modal
+$H cli key 'cmd+,' down down down down down space cmd+up down down down down down space; sleep 0.5; $H snapshot E4.9-modal
 grep -nE '^(resume_agents|confirm_quit)' "$C"
 $H cli key space; sleep 0.5; grep -nE '^confirm_quit' "$C"
 
@@ -912,6 +912,7 @@ contrapresión era 58 → 80 MB), ping ≤ 0,4 ms; E6.5 aislado 58 → 54 MB.
 
 ### E6.6 Cliente que cierra su escritura (half-close)
 ```sh
+$H start; sleep 2; $H raise
 python3 -I - <<'PY'
 import socket, os, json
 path = f"/tmp/hw-test-{os.environ['USER']}/gt.sock"
@@ -1021,6 +1022,7 @@ PASS: `ls -l` muestra permisos `srw-------` (`0600`) pertenecientes al usuario a
 
 ### E7.1 `exit` cierra el pane; el proyecto queda sin terminales
 ```sh
+$H start; sleep 2; $H raise
 P=$($H first-pane); $H run $P 'exit'; sleep 1; $H cli panes; $H snapshot e7-vacio
 $H cli key cmd+t; sleep 1; $H cli panes
 ```
@@ -3462,12 +3464,12 @@ PASS: la instancia arranca en limpio y `p0-marca.txt` registra los 4
 comentarios, `clave_desconocida = "valor_p0"`, `[keys]` y `"cmd+k" = "none"`.
 
 ### P1 Número
-Continúa desde P0 en `Agentes`. Baja dos secciones a `Apariencia` y pasa a
+Continúa desde P0 en `Agentes`. Baja tres secciones a `Apariencia` y pasa a
 `Tamaño de la fuente` (`font_size`, fila 1: 1 `down`). Prueba `←`/`→`, escritura
 con coma decimal, valor fuera de rango y conservación del zoom `⌘+` al cambiar
 `Tamaño de la interfaz` (`ui_font_size`, fila 3: 3 `down`).
 ```sh
-$H cli key 'cmd+,' cmd+down cmd+down down; sleep 0.3
+$H cli key 'cmd+,' cmd+down cmd+down cmd+down down; sleep 0.3
 $H cli key right; sleep 0.3; grep -E '^font_size' "$C"
 $H cli key left; sleep 0.3; grep -E '^font_size' "$C"
 
@@ -3487,7 +3489,7 @@ $H cli key escape; sleep 0.2
 $H cli stats | grep -E '"cell_h"'
 $H cli key "cmd+= cmd+="; sleep 0.3
 $H cli stats | grep -E '"cell_h"'
-$H cli key 'cmd+,' down down down right left cmd+up cmd+up escape; sleep 0.3
+$H cli key 'cmd+,' down down down right left cmd+up cmd+up cmd+up escape; sleep 0.3
 $H cli stats | grep -E '"cell_h"'
 grep -E '^(font_size|ui_font_size)' "$C"
 $H cli key cmd+0; sleep 0.3
@@ -3542,13 +3544,13 @@ intacto; `p2-shell-error` muestra `No es la ruta de un programa ejecutable` sin
 agregar `shell` a `$C`.
 
 ### P3 Lista
-Continúa desde P2 en `Agentes`. En `Apariencia` (`cmd+down cmd+down`), abre la
+Continúa desde P2 en `Agentes`. En `Apariencia` (`cmd+down` tres veces), abre la
 lista de `Fuente de la terminal` (`font_family`, fila 0), elige otra fuente con
 una letra (`m` vía `cli key`) y `↩`, comprueba la fuente nueva en el log y prueba
-`Esc` sin cambiar; luego vuelve a `Agentes` (`cmd+up cmd+up`) y prueba el
+`Esc` sin cambiar; luego vuelve a `Agentes` (`cmd+up` tres veces) y prueba el
 `Agente` del perfil predeterminado (fila 1) y `Esc` sin cambiar.
 ```sh
-$H cli key 'cmd+,' cmd+down cmd+down; sleep 0.3
+$H cli key 'cmd+,' cmd+down cmd+down cmd+down; sleep 0.3
 $H cli key space m enter; sleep 0.5
 grep -E '^font_family' "$C"
 $H log 30 | grep 'celda .* fuente'
@@ -3558,7 +3560,7 @@ $H cli key space down escape; sleep 0.3
 grep -E '^font_family' "$C"
 
 # Agente del perfil predeterminado (Agentes, fila 1) y Esc sin cambiar
-$H cli key cmd+up cmd+up down; sleep 0.3
+$H cli key cmd+up cmd+up cmd+up down; sleep 0.3
 $H cli key space down enter; sleep 0.3
 grep -E '^agent =' "$C"
 $H cli key space down escape; sleep 0.3
@@ -3602,11 +3604,11 @@ sin crear la tarea en `task list`; al apagar, `max_agent_tasks` desaparece de
 `$C` y `# comentario en tasks` se conserva.
 
 ### P5 Color
-Continúa desde P4 en `Agentes`. Ve a `Apariencia` (`cmd+down cmd+down`) y baja
+Continúa desde P4 en `Agentes`. Ve a `Apariencia` (`cmd+down` tres veces) y baja
 7 filas hasta `Color de acento` (`accent`, fila 7). Prueba un hex válido sin
 `#`, uno inválido y dejarlo vacío para quitar la clave.
 ```sh
-$H cli key 'cmd+,' cmd+down cmd+down down down down down down down down; sleep 0.3
+$H cli key 'cmd+,' cmd+down cmd+down cmd+down down down down down down down down; sleep 0.3
 
 # Válido sin #
 $H cli key enter cmd+a backspace; $H cli type 'ff5500'; $H cli key enter; sleep 0.3
@@ -3623,7 +3625,7 @@ $H cli key escape; sleep 0.2
 $H cli key enter cmd+a backspace enter; sleep 0.3
 grep -E '^accent' "$C" || true
 $H snapshot p5-color-vacio
-$H cli key cmd+up cmd+up escape; sleep 0.2
+$H cli key cmd+up cmd+up cmd+up escape; sleep 0.2
 ```
 PASS: `ff5500` guarda `accent = "#ff5500"` bajo `[colors]` y se refleja en
 `p5-color-valido`; `12345` muestra `Escribe un color como #61afef` en
@@ -3668,7 +3670,7 @@ diff -u "$C.err" "$C"
 mv "$C.ok" "$C" && rm -f "$C.err"
 $H cli key escape 'cmd+,'; sleep 0.5
 $H snapshot p7-recuperado
-$H cli key down space; sleep 0.3; grep -E '^resume_agents' "$C"
+$H cli key down down down down down space; sleep 0.3; grep -E '^resume_agents' "$C"
 $H cli key space escape; sleep 0.2
 ```
 PASS: `p7-error` muestra la franja `config.toml: error en la línea …`; las
@@ -3704,13 +3706,13 @@ PASS (mediana en los tres estados): `frames == 0`, `cpu_pct <= 0.5`,
 `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`.
 
 ### P9 Letra grande
-Continúa desde P8 en `Agentes`. En `Apariencia` (`cmd+down cmd+down`), cambia
+Continúa desde P8 en `Agentes`. En `Apariencia` (`cmd+down` tres veces), cambia
 `Tamaño de la interfaz` (`ui_font_size`, fila 3: 3 `down`) a `32`, toma una
 captura para verificar que ningún texto se pisa y vuelve a `13` desde el modal;
 por último comprueba que los comentarios, la clave desconocida y `[keys]` de P0
 siguen idénticos en `$C`.
 ```sh
-$H cli key 'cmd+,' cmd+down cmd+down down down down; sleep 0.3
+$H cli key 'cmd+,' cmd+down cmd+down cmd+down down down down; sleep 0.3
 $H cli key enter cmd+a backspace; $H cli type '32'; $H cli key enter; sleep 0.5
 grep -E '^ui_font_size' "$C"
 $H snapshot p9-letra-grande
@@ -4292,6 +4294,471 @@ encima del aviso y, con la ficha abierta, `frames == 0`, `cpu_pct <= 0.5` y
 `Ningún perfil usa un agente que pueda refinar (sirven: Claude)` y no abre
 ninguna tab.
 
+## Bloque S: Puerta de verificación de `hw task done` (E6)
+
+Prueba la puerta de verificación en `hw task done`: comandos aprobados, rechazo
+por cambios sin commit o durante la corrida, 3 intentos y reinicio por trabajo
+nuevo, espera por tramos de 90 s, entrega diferida del fallo al quedar en
+reposo o con borrador sin enviar, cancelación, cola entre tareas, `hw task wait`,
+la fila y la ficha de la tarea con `t`, `s` y `g`, la falta de comandos aprobados,
+cierre limpio, reposo y la aprobación desde `⌘,` → Proyectos (S23, que es
+autónomo).
+
+**Reglas:** las del §0. Cada caso empieza donde dejó el anterior: se copia su
+bloque `sh` en `zsh` después de los anteriores. La app no se reinicia a mitad del
+bloque porque el agente simulado no vuelve a arrancar: solo se reinicia al final
+(S20 la detiene, S21 la reinicia sin `projects.toml`, S22 la reinicia para el
+reposo y S23 empieza de cero con `$H start`, que borra `$D`). Los comandos aprobados se escriben en `projects.toml` con la app
+detenida en S0. Si el commit no cambió y el último resultado pasó, `hw task done`
+responde al momento: los casos que necesitan una corrida hacen un commit antes.
+Para simular cliente desconectado, `nadie` cierra al arnés y también a su hijo
+(`heavyweight`): si solo se cierra `hw-test.sh`, el cliente sigue vivo y la
+prueba no prueba nada. Para escribir en
+la terminal del agente se usa `cli send`, porque `cli type` y `cli key` no
+llegan a la terminal.
+
+### S0 Preparación
+Prepara los auxiliares en `test-results/input/s` y `/tmp/hw-test-$USER`, un
+agente `claude` simulado que activa bracketed paste y guarda lo recibido en
+`recibido.log`, un repositorio `proj` con `origin` local y los comandos
+aprobados `Lint` y `Tests` en `projects.toml` con la app detenida:
+
+- `tarea`: muestra en JSON el estado de verificación (`id`, `ready`, `fallos`, `resultado`, `head`, `pasos` y `resumen`) de la tarea indicada.
+- `pane_t`: devuelve el ID del pane cuya tarea coincide con el nombre indicado.
+- `wt`: devuelve la ruta del worktree de la tarea indicada.
+- `pasa`: configura el comando simulado `Tests` para salir con código 0 tras los segundos indicados (0 por defecto).
+- `falla`: configura el comando simulado `Tests` para salir con código 1 tras los segundos indicados (0 por defecto).
+- `done_`: ejecuta `hw task done` en el pane indicado e imprime el código de salida y los segundos transcurridos.
+- `estado`: envía `hw report --agent claude` para simular el estado `working` o `idle` del agente.
+- `nadie`: lanza `hw task done` en segundo plano y a los 0,8 s mata tanto al arnés como a su hijo `heavyweight` para dejar la verificación sin cliente esperando.
+- `ficha`: enfoca el pane indicado y abre su ficha (`⌘I`); enfocar cierra la ficha anterior, así que sirve aunque ya esté abierta.
+
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=$PWD/test-results/input/s; CTL=$FK/ctl; CFG=$D/cfg/heavyweight
+tarea() { python3 -I - "$CFG/tasks.json" "$1" <<'PY'
+import json,sys
+def w(o):
+    if isinstance(o,dict):
+        if "title" in o and "status" in o: yield o
+        else:
+            for v in o.values(): yield from w(v)
+    elif isinstance(o,list):
+        for v in o: yield from w(v)
+for t in w(json.load(open(sys.argv[1]))):
+    if t["title"].startswith(sys.argv[2]):
+        v=t.get("verification") or {}
+        print(json.dumps({"id":t["id"],"ready":bool(t.get("ready")),"fallos":t.get("verify_failures",0),"resultado":v.get("outcome"),"head":(v.get("head") or "")[:7],"pasos":[(s["name"],s["end"],s["secs"]) for s in v.get("steps",[])],"resumen":t.get("summary")},ensure_ascii=False))
+PY
+}
+pane_t() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if (p.get("task") or "")==sys.argv[1]][0])' "$1"; }
+wt() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["worktree"] for t in json.load(sys.stdin) if t["title"]==sys.argv[1]][0])' "$1"; }
+pasa() { echo 0 > $CTL/code; echo "${1:-0}" > $CTL/seg; }
+falla() { echo 1 > $CTL/code; echo "${1:-0}" > $CTL/seg; }
+done_() { local t0=$(date +%s); $H cli task done --pane $1 --summary "${2:-Listo}"; echo "codigo=$? seg=$(($(date +%s)-t0))"; }
+estado() { $H cli report --pane $1 --state $2 --agent claude; }
+nadie() { $H cli task done --pane ${1:-$T} >/dev/null 2>&1 & local p=$!; sleep 0.8; local h=$(pgrep -P $p | tr '\n' ' '); kill $p ${=h} 2>/dev/null; sleep 0.3; }
+ficha() { $H cli focus --pane $1; sleep 0.3; $H cli key cmd+i; sleep 0.8; }
+
+$H stop; rm -rf "$FK"; mkdir -p "$CTL"
+cat > "$FK/claude" <<FIN
+#!/usr/bin/python3 -I
+import os,sys,termios,tty
+sys.stdout.write("\x1b[?2004hagente de prueba\r\n"); sys.stdout.flush()
+tty.setraw(0)
+log=open("$FK/recibido.log","ab",buffering=0)
+while True:
+    b=os.read(0,65536)
+    if not b: break
+    log.write(b)
+FIN
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK" > "$FK/zsh"
+chmod +x "$FK/claude" "$FK/zsh"
+printf 'notify_sound = false\nnotify_bounce = false\nconfirm_quit = false\nconfirm_close_working = false\ncheck_updates = false\nshell = "%s/zsh"\n\n[tasks]\nagent = "claude"\nworktrees_dir = "%s/wt"\n' "$FK" "$D" > "$FK/config.toml"
+pasa
+$H start --config "$FK/config.toml"; sleep 1.5
+mkdir -p $D/fx; P=$D/fx/proj
+git init -q -b main $P; printf 'uno\n' > $P/a.txt
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git; git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
+$H cli open $P; sleep 1
+ROOT=$(cd $P && pwd -P)
+cat > "$CFG/projects.toml" <<FIN
+[[project]]
+root = "$ROOT"
+
+[[project.command]]
+name = "Lint"
+run = "echo lint en orden; pwd"
+timeout = 60
+
+[[project.command]]
+name = "Tests"
+run = "echo corriendo; sleep \$(cat '$CTL/seg'); echo 'resultado final' >&2; exit \$(cat '$CTL/code')"
+timeout = 600
+FIN
+cat "$CFG/projects.toml"
+$H stop >/dev/null; $H start --keep-session --config "$FK/config.toml"; sleep 1.5
+$H cli panes
+```
+PASS: la instancia arranca con `proj` abierto y `$CFG/projects.toml` tiene
+`Lint` y `Tests` aprobados.
+
+### S1 Pasa, guarda registros y repite en el mismo commit
+```sh
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+$H cli task new --pane $PP --title "Uno" --description "d" --launch; sleep 3
+T=$(pane_t Uno); W=$(wt Uno); R=$FK/recibido.log; estado $T working
+pasa 1; done_ $T "Primera"; sleep 3; tarea Uno
+ls -l $CFG/verify/*/
+cat $CFG/verify/*/*.log
+done_ $T
+```
+PASS: `done_` imprime `Tarea entregada para revisar` con `codigo=0`; `tarea Uno`
+muestra `"ready": true`, `"fallos": 0`, `"resultado": "passed"` y los dos pasos
+`Lint` y `Tests`; `$CFG/verify/<id>/` tiene un registro por comando
+(`1-lint.log` y `2-tests.log`) con permisos `-rw-------`; repetir `done_ $T` en
+el mismo commit responde al momento (`seg` 0–1) con `Tarea entregada para
+revisar` y `codigo=0`.
+
+### S2 Cambios sin commit y cambios durante la verificación
+```sh
+echo dos >> $W/a.txt; done_ $T; sleep 3; tarea Uno
+git -C $W commit -qam "feat: dos"
+pasa 3; (sleep 1.5; echo tres > $W/nuevo.txt) & done_ $T; sleep 2.5; tarea Uno; rm $W/nuevo.txt
+```
+PASS: en ambos casos `done_` se rechaza con `codigo=1` (`hw: Hay cambios sin
+commit…` y `hw: El código cambió mientras se verificaba…`) sin gastar ningún
+intento (`"fallos": 0` y `"ready": false`).
+
+### S3 Falla 3 veces y trabajo nuevo reinicia los intentos
+```sh
+falla; done_ $T; sleep 2.5; tarea Uno
+done_ $T; sleep 2.5; tarea Uno
+done_ $T; sleep 2.5; tarea Uno
+estado $T idle; sleep 0.5; estado $T working; sleep 2.5; tarea Uno
+```
+PASS: las tres entregas salen con `codigo=1` y muestran `intento 1 de 3`,
+`intento 2 de 3` e `intento 3 de 3`; en la tercera, `tarea Uno` queda con
+`"ready": true` y `"fallos": 3`; tras simular trabajo nuevo de la persona
+(`idle` → `working`), `"ready"` vuelve a `false` y `"fallos"` vuelve a `0`.
+
+### S4 Volver a entregar y fallar en el mismo turno quita la marca de lista
+```sh
+pasa; done_ $T
+echo cuatro >> $W/a.txt; git -C $W commit -qam "feat: cuatro"
+falla; done_ $T; sleep 2.5; tarea Uno
+```
+PASS: la primera entrega deja `"ready": true`; la segunda entrega falla en el
+mismo turno (`codigo=1`, `intento 1 de 3`) y `tarea Uno` pierde la marca de
+lista (`"ready": false`, `"fallos": 1`, `"resultado": "failed"`).
+
+### S5 Tarda 100 s: espera por tramos de 90 s
+```sh
+pasa 100; done_ $T "Larga"; done_ $T "Larga"; sleep 2.5; tarea Uno
+```
+PASS: la primera llamada sale a los ~90 s con `codigo=1` y
+`hw: La verificación sigue en marcha (2 de 2, Tests). Vuelve a ejecutar hw task done para esperar el resultado: no empieza de nuevo. La tarea todavía no está entregada.`;
+al repetir, espera solo el resto (~10 s, sin reiniciar la corrida) y termina con
+`Tarea entregada para revisar`, `codigo=0`, `"ready": true`, `"fallos": 0` y
+`"resumen": "Larga"`.
+
+### S6 El agente ya no espera: en reposo, trabajando y conservación de intentos
+```sh
+echo x >> $W/a.txt; git -C $W commit -qam "feat: x"
+falla 3; estado $T working; nadie; estado $T idle; : > $R; sleep 4
+cat -v $R; echo; sleep 2.5; tarea Uno
+estado $T working; sleep 2.5; tarea Uno
+falla 3; nadie; : > $R; sleep 4
+echo "trabajando: [$(cat -v $R | head -1)]"
+estado $T idle; sleep 1; cat -v $R | head -1; sleep 2.5; tarea Uno
+estado $T working; sleep 2.5; tarea Uno
+```
+PASS: en reposo (`idle`), el fallo llega directo a `$R` con `intento 1 de 3`;
+al pasar a `working` por ese mensaje, `"fallos"` sigue en `1`. Con el agente
+trabajando, `$R` queda vacío (`trabajando: []`) y al quedar en reposo (`idle`)
+llega `intento 2 de 3` a `$R`; el turno `working` que empieza por ese mensaje
+conserva `"fallos": 2`.
+
+### S7 Mensaje de la persona sin enviar: aviso, Ctrl+U y Enter
+Para escribir en la terminal se usa `cli send`, ya que `cli type` y `cli key`
+no llegan a ella.
+```sh
+estado $T idle; sleep 0.3; estado $T working
+$H cli raise; $H cli focus --pane $T; sleep 0.5
+falla 3; nadie; estado $T idle; : > $R; $H cli send --pane $T "hola a medias"; sleep 4
+cat -v $R; echo; $H snapshot s7-borrador >/dev/null
+$H cli send --pane $T $'\x15'; sleep 0.7; cat -v $R | head -3; sleep 2.5; tarea Uno
+estado $T working; sleep 0.3; falla 3; nadie; estado $T idle; : > $R
+$H cli send --pane $T "sigue con otra cosa"; sleep 4
+$H cli send --pane $T $'\r'; sleep 0.2; estado $T working; sleep 0.3; estado $T idle; sleep 2.5
+cat -v $R; echo; tarea Uno
+```
+PASS: con el borrador sin enviar, `$R` solo muestra `hola a medias` y
+`s7-borrador.jpg` muestra el aviso `La verificación falló y el agente no lo sabe:
+hay un mensaje sin enviar en su terminal`; con Ctrl+U (`$'\x15'`), el fallo
+llega a `$R` (`intento 1 de 3`); con Enter (`$'\r'`), el fallo retenido se
+descarta al empezar turno nuevo (no aparece en `$R`) y `"fallos"` vuelve a `0`.
+
+### S8 El cliente se fue y la persona da trabajo nuevo
+```sh
+pasa 88; estado $T working; nadie
+pgrep -f "sleep 88" >/dev/null && echo corriendo
+estado $T idle; sleep 0.3; estado $T working; sleep 0.7
+pgrep -f "sleep 88" >/dev/null && echo "sigue corriendo" || echo cancelada
+```
+PASS: mientras no hay trabajo nuevo, la verificación sigue (`corriendo`); tras
+`idle` → `working`, la verificación se cancela y no queda ningún proceso
+(`cancelada`).
+
+### S9 Dos tareas a la vez: la segunda espera su turno
+```sh
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+$H cli task new --pane $PP --title "Dos" --description "d" --launch >/dev/null; sleep 3
+T2=$(pane_t Dos); estado $T working; estado $T2 working
+pasa 5
+(done_ $T A > $FK/a.txt) & (sleep 0.3; done_ $T2 B > $FK/b.txt) & wait
+cat $FK/a.txt $FK/b.txt
+```
+PASS: ambas entregas terminan con `Tarea entregada para revisar` y `codigo=0`;
+la primera tarda ~5 s y la segunda espera su turno (con `verify_parallel = 1`)
+y tarda ~10 s.
+
+### S10 `hw task wait` espera la verificación
+```sh
+echo z >> $W/a.txt; git -C $W commit -qam "feat: z"
+pasa 4; estado $T working
+(sleep 0.3; done_ $T >/dev/null; estado $T idle) &
+t0=$(date +%s)
+$H cli task wait $(tarea Uno | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])') | head -3
+echo "seg=$(($(date +%s)-t0))"
+```
+PASS: `hw task wait` bloquea hasta que termina la verificación (`seg >= 4`) y
+muestra la tarea en estado `para revisar`.
+
+### S11 Fila de la tarea: para revisar, verificación fallida y verificando
+Uno queda para revisar (pasó en S10), Dos falla tres veces con un commit nuevo y
+Tres queda verificando. Tres corre 8 s; el `sleep 7` final espera a que termine
+para no dejar la cola ocupada en S12. La captura se lee en `s11-lista` (lista del
+proyecto) y `s11-todas` (vista global).
+```sh
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+$H cli task new --pane $PP --title "Tres" --description "Tarea de prueba" --launch >/dev/null; sleep 3
+T3=$(pane_t Tres); W2=$(wt Dos); $H cli raise; sleep 0.5; estado $T3 working
+estado $T idle
+echo x >> $W2/a.txt; git -C $W2 commit -qam "feat: x"
+falla; for i in 1 2 3; do done_ $T2 "No pasó" >/dev/null; done; estado $T2 idle
+pasa 8; nadie $T3; sleep 0.5
+$H cli focus --pane $PP; sleep 0.3; $H cli key cmd+l; sleep 0.8; $H snapshot s11-lista >/dev/null
+$H cli key cmd+shift+l; sleep 0.8; $H snapshot s11-todas >/dev/null
+sleep 7; tarea Uno; tarea Dos; tarea Tres
+```
+PASS: `s11-lista` y `s11-todas` muestran Uno «para revisar», Dos «verificación
+fallida» y Tres «verificando»; `tarea Dos` da `"fallos": 3`, `"ready": true` y
+`"resultado": "failed"`; `tarea Uno` da `"ready": true` y `"resultado": "passed"`;
+al final, `tarea Tres` da `"ready": true`, `"fallos": 0` y `"resultado": "passed"`.
+
+### S12 Ficha: resultado, commit y cada comando
+Uno conserva la verificación de S10. La ficha muestra el resultado, el commit y
+cada paso; con un commit posterior, al reabrirla avisa que está desactualizada.
+```sh
+ficha $T; sleep 0.5; $H snapshot s12-ficha >/dev/null
+echo mas >> $W/a.txt; git -C $W commit -qam "feat: mas"
+$H cli key cmd+i; sleep 0.4; $H cli key cmd+i; sleep 1.2; $H snapshot s12-desactualizada >/dev/null
+```
+PASS: `s12-ficha` muestra «Pasó · commit» seguido de los siete caracteres del
+commit de «feat: z» (S10), y debajo «✓ Lint · N s» y «✓ Tests · N s». Tras el
+commit «feat: mas», `s12-desactualizada` muestra la misma línea terminada en
+«· desactualizada: hay cambios posteriores».
+
+### S13 `t`: falla sin gastar intentos, pasa a cero y cambios sin commit
+Dos sigue con tres fallos (S11): la manual pasa y los intentos vuelven a 0. Uno
+falla a mano: no gasta intentos, no quita la marca de lista y no escribe en la
+terminal. Con cambios sin commit, `t` no corre nada.
+```sh
+ficha $T2; pasa; $H cli key t; sleep 3.5; tarea Dos
+ficha $T; : > $FK/recibido.log; falla; $H cli key t; sleep 3.5; tarea Uno; echo "terminal: [$(cat -v $FK/recibido.log)]"; $H snapshot s13-manual-falla >/dev/null
+echo suelto >> $W/a.txt; $H cli key t; sleep 1.2; $H snapshot s13-sucia >/dev/null; git -C $W checkout -q a.txt; sleep 2; tarea Uno
+```
+PASS: `tarea Dos` da `"resultado": "passed"`, `"fallos": 0` y `"ready": true`.
+Con la manual fallida, `tarea Uno` da `"resultado": "failed"`, `"fallos": 0` y
+`"ready": true`; `terminal: []`; `s13-manual-falla` muestra «Falló · commit» sin
+«intento» y la fila de Uno pasa a «verificación fallida», porque la marca de
+lista sigue y el resultado guardado es fallido. `s13-sucia` muestra el aviso «No se verificó: hay
+cambios sin commit»; tras el `checkout`, `tarea Uno` no cambia.
+
+### S14 La pide la persona, el agente se engancha y se va
+La persona pulsa `t` con el agente trabajando; el cliente del agente se corta
+(`nadie`). El fallo queda retenido y llega a la terminal al pasar a reposo; suma
+un intento y `fds` no crece.
+```sh
+fds() { $H metrics 1 | python3 -I -c 'import json,sys; print("fds", json.load(sys.stdin)["fds"])'; }
+R=$FK/recibido.log; estado $T working; fds; falla 4; ficha $T; $H cli key t; sleep 1; nadie; : > $R; sleep 4
+echo "trabajando: [$(head -c 80 $R | cat -v)]"; estado $T idle; sleep 1; cat -v $R | head -1; sleep 2.5; tarea Uno; fds
+```
+PASS: `trabajando: []`; al pasar a `idle`, la primera línea de `$R` contiene
+«La verificación del commit … falló (intento 1 de 3).»; `tarea Uno` da
+`"fallos": 1`, `"ready": false` y `"resultado": "failed"`; el segundo `fds` no es
+mayor que el primero.
+
+### S15 Insistir después del último intento
+Uno tiene un fallo (S14). Tres entregas seguidas: desde el intento 3 el contador
+no sube.
+```sh
+estado $T working; falla; for i in 1 2 3; do done_ $T 2>&1 | head -1; done; sleep 2.5; tarea Uno
+```
+PASS: la primera entrega muestra «… falló (intento 2 de 3).»; la segunda y la
+tercera muestran «… falló (intento 3 de 3).», y la de intento 3 dice «Era el último
+intento»; `tarea Uno` da `"fallos": 3` y `"ready": true`.
+
+### S16 Un fallo guardado y la manual que pasa lo descarta: no se escribe en la terminal
+La persona repite la manual después del último intento y pasa: los intentos
+vuelven a 0. Luego un commit nuevo produce un fallo que queda guardado (intento 1
+de 3) con el agente trabajando, sin escribir nada. Una manual que pasa descarta ese
+fallo retenido, así que al quedar en reposo la terminal sigue vacía.
+```sh
+ficha $T; pasa; $H cli key t; sleep 3.5; tarea Uno
+echo b >> $W/a.txt; git -C $W commit -qam "feat: b"
+R=$FK/recibido.log; : > $R; falla 1; nadie; sleep 2; tarea Uno; echo "con el fallo guardado: [$(cat -v $R)]"
+pasa; ficha $T; $H cli key t; sleep 2
+: > $R; estado $T idle; sleep 1.5; echo "terminal: [$(head -c 80 $R | cat -v)]"; sleep 2; tarea Uno
+```
+PASS: tras la manual del primer paso, `tarea Uno` da `"fallos": 0`,
+`"resultado": "passed"` y `"ready": true`. Control antes de la manual de
+recuperación: tras `nadie`, `tarea Uno` da `"fallos": 1`, `"resultado": "failed"` y
+`"ready": false`, y `con el fallo guardado: []` (nada escrito todavía). Al final,
+`terminal: []`, y `tarea Uno` da `"resultado": "passed"`, `"fallos": 0` y
+`"ready": false`: la marca de lista se quitó al entregar con comandos aprobados
+(`apply_task_done`) y la manual no la devuelve.
+
+### S17 Un turno nuevo del agente no cancela la verificación manual
+La manual de `t` sigue aunque el agente empiece un turno (`working`). S16 ya dejó
+la tarea sin marca de lista (`ready` en `false`), así que aquí ese valor no lo
+demuestra el turno.
+```sh
+ficha $T; pasa 6; $H cli key t; sleep 1; estado $T working; sleep 1
+pgrep -f "sleep 6" >/dev/null && echo "sigue corriendo"; sleep 7; tarea Uno
+```
+PASS: imprime `sigue corriendo`; `tarea Uno` da `"resultado": "passed"`,
+`"fallos": 0` y `"ready": false`.
+
+### S18 `s` con una en marcha: entrega sin verificar
+Uno tiene un commit nuevo, un `hw task done` en marcha y el agente esperando.
+`s` omite la verificación: el cliente recibe la entrega, no quedan procesos y la
+ficha dice «Omitida».
+```sh
+echo c >> $W/a.txt; git -C $W commit -qam "feat: c"
+ficha $T; pasa 50; estado $T working; (done_ $T "Con omisión" > $FK/c.txt 2>&1) & sleep 2.5; pgrep -f "sleep 50" >/dev/null && echo corriendo
+$H cli key s; sleep 1; cat $FK/c.txt; pgrep -f "sleep 50" >/dev/null && echo "sigue corriendo" || echo "sin procesos"
+estado $T idle; sleep 2.5; tarea Uno; $H snapshot s18-omitida >/dev/null
+```
+PASS: imprime `corriendo` y `sin procesos`; `c.txt` contiene «Tarea entregada
+para revisar» con `codigo=0`; `tarea Uno` da `"resultado": "skipped"`,
+`"ready": true` y `"fallos": 0`; `s18-omitida` muestra en la ficha «Omitida» y
+«para revisar · sin verificar».
+
+### S19 `g` con el registro borrado
+Dos tiene su manual de S13 con pasos, pero sus registros ya no están.
+```sh
+ficha $T2; rm -rf $CFG/verify/*; $H cli key g; sleep 0.6; $H snapshot s19-sin-registro >/dev/null
+```
+PASS: aparece el aviso «El registro ya no está» (`s19-sin-registro`) y no se abre
+ningún archivo.
+
+### S20 Detener la app con una verificación en marcha
+```sh
+echo y >> $W/a.txt; git -C $W commit -qam "feat: y"
+pasa 77; estado $T working
+($H cli task done --pane $T >/dev/null 2>&1 &)
+sleep 2; pgrep -fl "sleep 77"
+$H stop; sleep 1
+pgrep -fl "sleep 77" || echo "sin procesos"
+```
+PASS: antes de `$H stop`, `sleep 77` aparece corriendo; tras `$H stop`, no
+queda ningún proceso hijo en marcha (`sin procesos`).
+
+### S21 Sin comandos aprobados
+Reinicia la app sin `projects.toml`, así que va después de S20 (que necesita los
+comandos) y antes de S22 (que borra `$FK`). En `s21-hints` se lee la letra del
+hint de «Configurar verificación»: no es fija y depende de lo que hay en pantalla.
+```sh
+$H stop >/dev/null; rm $CFG/projects.toml; $H start --keep-session --config $FK/config.toml >/dev/null; sleep 2; $H cli raise; sleep 0.5
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+$H cli task new --pane $PP --title "Cuatro" --description "Sin comandos" --launch >/dev/null; sleep 3
+T4=$(pane_t Cuatro); estado $T4 working; done_ $T4 "Sin verificar"; estado $T4 idle; sleep 2.5
+ficha $T4; $H snapshot s21-sin-comandos >/dev/null; $H cli key t; sleep 0.5; tarea Cuatro
+$H cli key cmd+j; sleep 0.3; $H cli key f; sleep 0.4; $H snapshot s21-hints >/dev/null
+# Leer en s21-hints la letra de «Configurar verificación» y asignarla antes: LETRA=<letra>
+$H cli key ${LETRA:?falta LETRA: leer la letra en s21-hints}; sleep 1; $H snapshot s21-configurar >/dev/null
+$H cli key escape; $H cli key escape
+$H stop
+```
+PASS: `done_` responde «Tarea entregada para revisar» con `codigo=0` sin esperar
+una verificación; `s21-sin-comandos` muestra en la ficha «Sin verificar: el
+proyecto no tiene comandos aprobados»; `tarea Cuatro` da `"resultado": null` y
+`"ready": true`, y `t` no lanza nada; `s21-configurar` muestra el modal de
+configuración abierto en la sección «Proyectos».
+
+### S22 Reposo con la tarea verificada y nadie esperando
+```sh
+$H start --keep-session --config "$FK/config.toml"; sleep 2; $H raise; sleep 4
+for i in 1 2 3; do $H metrics 10; done
+$H stop; rm -rf "$FK"
+```
+PASS (mediana): `frames == 0`, `cpu_pct <= 0.5`, `idle_wakeups_per_s <= 2`,
+`threads <= 8`, `zombies == 0` y `occluded == false` (umbrales de E1.1 en el
+bloque A).
+
+### S23 Aprobar, cambiar el tiempo y omitir desde ⌘, → Proyectos
+Instancia propia: no depende de S22, que detiene la app y borra `$FK`. El repo
+`web` tiene `package.json` con los scripts `test` y `lint` y no lleva lockfile: la
+receta de Node (`assets/recipes/node.toml`) usa `npm` por defecto y no lo exige.
+La detección solo lee archivos; no ejecuta nada ni necesita `node`. El modal se
+abre en el paso 2, sigue abierto para aprobar en el 3 y se cierra y reabre antes de
+los pasos 4 y 5, así que la fila de partida de esos pasos es la 0. Las filas
+salen de `section_items` y `setting_visible` (`crates/hw-ui/src/settings.rs`):
+
+| Estado | Filas (0, 1, …) |
+|---|---|
+| Sin decidir | 0 Proyecto, 1 Verificación, 2 Aprobar estos comandos, 3 No verificar este proyecto, 4 Comando, 5 Nombre, 6 Qué ejecuta, 7 Tiempo máximo, 8 Quitar comando |
+| Aprobado | 0 Proyecto, 1 Verificación, 2 No verificar este proyecto, 3 Volver a detectar, 4 Comando, 5 Nombre, 6 Qué ejecuta, 7 Tiempo máximo, 8 Quitar comando |
+
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; CFG=$D/cfg/heavyweight; W=$D/fx/web
+$H start; sleep 1.5
+mkdir -p $W && printf '%s\n' '{"name":"web","scripts":{"test":"echo test","lint":"echo lint"}}' > $W/package.json
+git -C $W init -q -b main; git -C $W config user.name qa; git -C $W config user.email qa@example.invalid
+git -C $W add .; git -C $W commit -q -m "chore: inicio"; ROOT=$(cd $W && pwd -P)
+
+$H cli open $W; sleep 1; $H cli raise; sleep 0.5
+$H cli key cmd+l; sleep 0.8; $H snapshot s23-aviso >/dev/null
+ls $CFG/projects.toml 2>/dev/null || echo "sin projects.toml"
+
+$H cli key 'cmd+,' cmd+down cmd+down; sleep 0.5; $H snapshot s23-proyectos >/dev/null
+ls $CFG/projects.toml 2>/dev/null || echo "sin projects.toml"
+
+$H cli key down down enter; sleep 0.5
+grep -nE '^(\[\[project|root|name|run|timeout)' $CFG/projects.toml
+stat -f '%Sp %N' $CFG/projects.toml
+$H cli key escape; sleep 0.3
+
+$H cli key 'cmd+,'; sleep 0.5; $H cli key down down down down down down down right; sleep 0.5
+grep -E '^timeout' $CFG/projects.toml
+$H cli key escape; sleep 0.3
+
+$H cli key 'cmd+,'; sleep 0.5; $H cli key down down enter; sleep 0.5
+grep -c 'project.command' $CFG/projects.toml || true
+$H cli key escape; sleep 0.8; $H snapshot s23-lista >/dev/null
+
+$H stop
+```
+PASS:
+- Paso 1 (`cmd+l`, `s23-aviso`): la cabecera de la lista muestra «2 comandos detectados · Revisar» (Lint y Tests); `sin projects.toml`.
+- Paso 2 (`cmd+,` y dos `cmd+down`, `s23-proyectos`): sección Proyectos con «Proyecto» en el repo `web`, «Aprobar estos comandos» con `npm run lint` y `npm run test`, sin «Volver a detectar»; `sin projects.toml`: nada se guarda antes de aprobar.
+- Paso 3 (`down down enter` = «Aprobar»): `projects.toml` contiene `root = "$ROOT"`, dos `[[project.command]]` (`Lint` con `npm run lint`, `Tests` con `npm run test`) y `timeout = 600` en ambos. `stat` muestra el modo, pero no se exige `-rw-------`: `write_atomic` (`crates/hw-core/src/config.rs`) crea el archivo sin fijar modo.
+- Paso 4 (`cmd+,`, siete `down` hasta «Tiempo máximo» y `right`): `timeout = 660` en Lint (el comando 0, seleccionado al abrir) y `timeout = 600` en Tests; se guarda al momento porque el proyecto ya está aprobado.
+- Paso 5 (`cmd+,`, dos `down` hasta «No verificar» y `enter`): `grep -c` da 0 (sin `[[project.command]]`) y `s23-lista` no muestra «2 comandos detectados · Revisar».
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -4365,6 +4832,7 @@ ejecutar; explicar por qué) y **OBS**.
 | P | Modal de configuración (E3): preservación de `config.toml`, números y zoom, texto, listas, límite de agentes, colores, atajos, errores, reposo y letra grande | ~15 min |
 | Q | Perfiles, agentes y conversaciones (E4): `--profile`, modal, `⌘,`, comando de cada agente, retomar desde la ficha, permisos, estados de pantalla, agentes reales y reposo | ~25 min |
 | R | Backlog: captura, tipo, orden y refinar (E5): captura rápida, edición, tipo, filtro, orden, `tasks.json` anterior, refinador simulado y real, ficha larga y reposo | ~15 min |
+| S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio y reposo | ~6 min hasta S20; S21 a S23 suman ~2 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".

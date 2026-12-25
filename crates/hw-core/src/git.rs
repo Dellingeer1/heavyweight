@@ -194,13 +194,13 @@ const TASK_INSTRUCTIONS_OWN_BRANCH: &str = concat!(
     "Cuando el trabajo esté terminado y verificado, en este orden:\n",
     "1. Haz commit de todo, sin dejar cambios sueltos.\n",
     "2. Ejecuta `hw task pr --title '<título>' --body '<qué cambia, por qué y cómo lo verificaste>'`. Sube la rama y abre el PR en borrador; si ya existe, solo sube los commits nuevos. Si falla por algo que puedes corregir, corrígelo y repítelo; si no puedes (por ejemplo, el remoto no es de GitHub), sigue con el paso 3 y di el motivo en el resumen.\n",
-    "3. Ejecuta `hw task done --summary '<resumen de una a tres frases>'`.\n\n",
+    "3. Ejecuta `hw task done --summary '<resumen de una a tres frases>'`. Si el proyecto tiene verificaciones, este comando las corre y espera el resultado: si avisa que siguen en marcha, repítelo; si fallan, corrige lo que indique y vuelve a entregar.\n\n",
     "Si después te piden cambios, repite los tres pasos al terminar. Si el trabajo en sí quedó incompleto o necesitas una decisión, pregunta en lugar de usar `hw task done`. No quites el borrador, no mergees el PR y no borres la rama ni el worktree: eso lo hace la persona.",
 );
 
 const TASK_INSTRUCTIONS_NO_BRANCH: &str = concat!(
     "Trabajas en una tarea de Heavyweight, la app desde la que la persona lanza agentes y revisa su trabajo. Trabajas en la carpeta del proyecto, sin rama propia, así que `hw task pr` no está disponible.\n\n",
-    "Cuando el trabajo esté terminado y verificado, ejecuta `hw task done --summary '<resumen de una a tres frases>'`. Si después te piden cambios, vuelve a ejecutarlo al terminar. Si quedó algo sin resolver o necesitas una decisión, pregunta en lugar de usarlo.",
+    "Cuando el trabajo esté terminado y verificado, ejecuta `hw task done --summary '<resumen de una a tres frases>'`. Si el proyecto tiene verificaciones, este comando las corre y espera el resultado: si avisa que siguen en marcha, repítelo; si fallan, corrige lo que indique y vuelve a entregar. Si después te piden cambios, vuelve a ejecutarlo al terminar. Si quedó algo sin resolver o necesitas una decisión, pregunta en lugar de usarlo.",
 );
 
 pub fn task_instructions(own_branch: bool, kind: Option<TaskKind>) -> String {
@@ -886,9 +886,11 @@ mod tests {
         assert!(con_rama.contains("hw task pr"));
         assert!(con_rama.contains("hw task done"));
         assert!(con_rama.contains("di el motivo en el resumen"));
+        assert!(con_rama.contains("Si el proyecto tiene verificaciones, este comando las corre"));
 
         let sin_rama = task_instructions(false, None);
         assert!(sin_rama.contains("hw task done"));
+        assert!(sin_rama.contains("Si el proyecto tiene verificaciones, este comando las corre"));
     }
 
     #[test]

@@ -25,6 +25,7 @@ mod places;
 mod png;
 mod pr_merge;
 mod pr_status;
+mod projects;
 mod refine;
 mod review;
 mod review_rows;
@@ -42,6 +43,9 @@ mod term_view;
 #[allow(dead_code)]
 mod text_area;
 mod update;
+mod verify;
+mod verify_gate;
+mod verify_view;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -75,6 +79,7 @@ use crate::note_editor::NoteEditor;
 use crate::places::Places;
 use crate::pr_merge::MergeOps;
 use crate::pr_status::PrStates;
+use crate::projects::Projects;
 use crate::review::{ReviewState, SeenFiles};
 use crate::session_io::mtime;
 use crate::settings::{Section, SettingsModal};
@@ -86,6 +91,8 @@ use crate::task_ipc::TaskWaiter;
 use crate::task_launch::Launches;
 use crate::task_list::TaskListState;
 use crate::task_modal::TaskModal;
+use crate::verify::VerifyOps;
+use crate::verify_gate::Gate;
 use crate::view::{Hit, HitBox};
 
 #[derive(Debug)]
@@ -132,6 +139,7 @@ pub struct PaneUi {
     pub size: WindowSize,
     pub cache: term_view::PaneCache,
     pub dirty: bool,
+    pub draft: bool,
     scroll_acc: f32,
     /// Límite de la historia con que se lanzó (`config.scrollback` de ese
     /// momento), para `find::content_shift`.
@@ -210,8 +218,11 @@ pub struct App {
     pub(crate) launches: Launches,
     pub(crate) pr_ops: PrOps,
     pub(crate) pr_states: PrStates,
+    pub(crate) projects: Projects,
     pub(crate) merge_ops: MergeOps,
     pub(crate) close_ops: CloseOps,
+    pub(crate) verify: VerifyOps,
+    pub(crate) verify_gate: Gate,
     pub(crate) task_waiters: Vec<TaskWaiter>,
     pub(crate) review: Option<ReviewState>,
     pub(crate) review_seen: HashMap<TaskId, SeenFiles>,
@@ -344,8 +355,11 @@ pub fn run(
         launches: Launches::default(),
         pr_ops: PrOps::default(),
         pr_states: PrStates::default(),
+        projects: Projects::load(paths::projects_file(), paths::recipes_dir()),
         merge_ops: MergeOps::default(),
         close_ops: CloseOps::default(),
+        verify: VerifyOps::default(),
+        verify_gate: Gate::default(),
         task_waiters: Vec::new(),
         review: None,
         review_seen: HashMap::new(),

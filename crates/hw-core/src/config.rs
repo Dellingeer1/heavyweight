@@ -41,6 +41,8 @@ pub struct TasksConfig {
     pub remote: String,
     pub max_agent_tasks: Option<usize>,
     pub allow_task_commands: bool,
+    pub verify_parallel: usize,
+    pub verify_attempts: usize,
 }
 
 impl Default for TasksConfig {
@@ -54,6 +56,8 @@ impl Default for TasksConfig {
             remote: "origin".into(),
             max_agent_tasks: None,
             allow_task_commands: true,
+            verify_parallel: 1,
+            verify_attempts: 3,
         }
     }
 }
@@ -160,6 +164,8 @@ impl Config {
         c.line_height = c.line_height.clamp(-4.0, 20.0);
         c.sidebar_width = c.sidebar_width.clamp(160.0, 480.0);
         c.scrollback = c.scrollback.min(200_000);
+        c.tasks.verify_parallel = c.tasks.verify_parallel.clamp(1, 8);
+        c.tasks.verify_attempts = c.tasks.verify_attempts.clamp(1, 10);
         // Las traducciones por defecto se mantienen salvo que el usuario las pise.
         for (agent, defaults) in default_agent_keys() {
             let entry = c.agent_keys.entry(agent).or_default();
@@ -280,6 +286,8 @@ base = "origin/main"                       # rama base del worktree; el fetch us
 remote = "origin"                          # remoto para el push del PR y para detectar GitHub
 # max_agent_tasks = 5                      # límite de tareas abiertas lanzadas por agentes con «hw task new»; sin esta línea no hay límite
 allow_task_commands = true                 # los agentes de las tareas usan hw task pr, done, list, show y wait sin pedir permiso
+verify_parallel = 1                        # verificaciones que corren a la vez; las demás esperan su turno
+verify_attempts = 3                        # veces que un fallo vuelve al agente antes de avisarte
 
 # Perfiles de agente reutilizables.
 # [profiles.rapido]
@@ -866,6 +874,8 @@ mod tests {
         assert_eq!(c.tasks.remote, "origin");
         assert_eq!(c.tasks.max_agent_tasks, None);
         assert!(c.tasks.allow_task_commands);
+        assert_eq!(c.tasks.verify_parallel, 1);
+        assert_eq!(c.tasks.verify_attempts, 3);
     }
 
     #[test]
@@ -938,6 +948,21 @@ mod tests {
         assert_eq!(c.tasks.agent, "claude");
         assert_eq!(c.tasks.max_agent_tasks, None);
         assert!(c.tasks.worktree);
+    }
+
+    #[test]
+    fn tasks_config_ajusta_verify_parallel_y_verify_attempts_al_rango() {
+        let bajos = Config::parse("[tasks]\nverify_parallel = 0\nverify_attempts = 0").unwrap();
+        assert_eq!(bajos.tasks.verify_parallel, 1);
+        assert_eq!(bajos.tasks.verify_attempts, 1);
+
+        let altos = Config::parse("[tasks]\nverify_parallel = 9\nverify_attempts = 11").unwrap();
+        assert_eq!(altos.tasks.verify_parallel, 8);
+        assert_eq!(altos.tasks.verify_attempts, 10);
+
+        let en_rango = Config::parse("[tasks]\nverify_parallel = 4\nverify_attempts = 6").unwrap();
+        assert_eq!(en_rango.tasks.verify_parallel, 4);
+        assert_eq!(en_rango.tasks.verify_attempts, 6);
     }
 
     #[test]

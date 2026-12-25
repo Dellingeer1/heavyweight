@@ -1,0 +1,16 @@
+name = "CI"
+
+[[check]]
+kind = "ci"
+name = "GitHub Actions"
+when = ["file:.github/workflows/*.yml", "file:.github/workflows/*.yaml"]
+
+[[check]]
+kind = "ci"
+name = "GitLab CI"
+when = ["file:.gitlab-ci.yml"]
+
+[[check]]
+kind = "ci"
+name = "CircleCI"
+when = ["file:.circleci/config.yml"]

@@ -1,0 +1,14 @@
+name = "Rust"
+markers = ["Cargo.toml"]
+
+[[check]]
+kind = "format"
+command = "cargo fmt --all --check"
+
+[[check]]
+kind = "lint"
+command = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[[check]]
+kind = "tests"
+command = "cargo test --workspace"
