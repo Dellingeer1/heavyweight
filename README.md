@@ -357,7 +357,8 @@ historial `⌘←`/`⌘→`).
 
 Cada fila muestra el punto de estado, el tipo (en su propia columna, antes del
 título), el título, la etiqueta (`necesita input`,
-`para revisar`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
+`verificando`, `para revisar`, `para revisar · sin verificar`,
+`verificación fallida`, `fallan los checks`, `cambios pedidos`, `con conflictos`,
 `mergeado`, `listo`, `trabajando`, `en reposo`, `con PR`, `PR cerrado`,
 `falta el worktree` o `pendiente`; con `de un agente` junto al estado si la creó
 un agente, y `creada por un agente` en la ficha), la rama (`en el proyecto` si
@@ -419,16 +420,23 @@ abierto) y `Terminar` (`c`), o `Relanzar` (`l`) si falta la carpeta del worktree
 En tareas abiertas con worktree, la ficha muestra también su ruta (con `~`); si
 la tarea tiene tabs abiertas, no ofrece `Iniciar agente` y `l`/`a` no hacen nada
 (`v`, `c` y `o` siguen funcionando, y `Esc` vuelve a la terminal). Si la tarea
-tiene un enlace, su ficha incluye el botón `Abrir enlace`. Si el texto de la ficha
-no cabe, se desplaza con `↑`/`↓` o `k`/`j`, `RePág`/`AvPág` o la rueda del mouse.
+tiene un enlace, su ficha incluye el botón `Abrir enlace`. En tareas con
+carpeta, la ficha también muestra los botones de verificación: `Verificar` (o
+`Verificar otra vez`) con `t`, `Omitir verificación` con `s`, `Ver registro`
+con `g` y `Configurar verificación`. Ver [Verificación por
+proyecto](#verificación-por-proyecto). En la ficha, `t` verifica; en la lista,
+`t` filtra por tipo. Si el texto de la ficha no cabe, se desplaza con `↑`/`↓` o
+`k`/`j`, `RePág`/`AvPág` o la rueda del mouse.
 
 ### Todas las tareas
 
 La fila `Todas las tareas` encima de `PROYECTOS` (con el número de tareas
 abiertas) y `⌘⇧L` (`dashboard` en `[keys]`) abren la vista global con las
 tareas de todos los proyectos agrupadas por proyecto y un resumen arriba (que
-cuenta también `para revisar`, `PR con problemas` y `mergeadas`: p. ej.
-`1 necesita input · 1 PR con problemas · 2 listas · 3 trabajando`). Dentro de
+cuenta también `para revisar`, `con verificación fallida`, `PR con problemas` y
+`mergeadas`: p. ej.
+`1 necesita input · 1 PR con problemas · 2 listas · 3 trabajando`; una
+verificación en curso cuenta como `trabajando`). Dentro de
 cada proyecto, la sección «Pendientes» aparece solo si el proyecto también tiene
 tareas en curso. Pulsando `⌘⇧L` otra vez vuelves al proyecto.
 
@@ -833,9 +841,9 @@ final de su salida y la ruta del registro en `~/.config/heavyweight/verify/<id>/
 para corregirlo y repetir la entrega. Al tercer fallo (`[tasks] verify_attempts`,
 `3` por defecto), la tarea te llega igual como `para revisar` con la verificación
 fallida, y eso no impide mergear. Los intentos vuelven a empezar cuando le
-escribes al agente o cuando la verificación pasa. Si hay cambios sin commit, la
-entrega se rechaza sin gastar un intento; si el commit actual ya pasó con los
-mismos comandos, no se repite.
+escribes al agente, cuando la verificación pasa o cuando la omites. Si hay
+cambios sin commit, la entrega se rechaza sin gastar un intento; si el commit
+actual ya pasó con los mismos comandos, no se repite.
 
 `hw task done` espera hasta 90 s antes de pedir al agente que lo repita para
 seguir esperando. Si termina su turno sin esperar el resultado y la verificación
@@ -843,6 +851,40 @@ falla (antes del último intento), el fallo se escribe en su terminal cuando que
 en reposo; si tienes un mensaje sin enviar ahí, no se escribe y la app te avisa
 (si lo envías, ese fallo se descarta, los intentos vuelven a cero y la próxima
 entrega verifica de nuevo).
+
+En la ficha de la tarea (`⌘I`), la sección **Verificación** muestra el resultado
+con su commit y cada comando con su tiempo (`✓` o `✗`). Si el código cambió
+después (cambios sin commitear u otro commit), la línea añade
+`desactualizada: hay cambios posteriores`. Se revisa al abrir la ficha y al
+volver a la app, y solo si la tarea ya tiene un resultado; sin commit guardado,
+nunca se marca. Sin resultado, la sección dice `Sin verificar` si la tarea está
+lista y el proyecto tiene comandos aprobados, o `Sin verificar: el proyecto no
+tiene comandos aprobados` si no los tiene.
+
+Los botones de verificación de la ficha dependen del estado:
+
+- `Verificar` (`t`) aparece con comandos aprobados y sin verificación en curso.
+  Si ya hay un resultado, dice `Verificar otra vez`.
+- `Omitir verificación` (`s`) aparece mientras la verificación se prepara, está
+  en cola o corre, y después de un fallo que todavía no agota los intentos.
+- `Ver registro` (`g`) aparece si el último resultado tiene pasos. Abre el
+  registro del primer paso que falló, o del último si todos pasaron.
+- Sin comandos aprobados, en lugar de `Verificar` aparece
+  `Configurar verificación`, que abre **Proyectos** en `⌘,`.
+
+Ninguno aparece mientras la tarea se lanza, se cierra, crea su PR o se mergea,
+ni en tareas pendientes, terminadas o sin carpeta.
+
+Lo que pides con `t` solo cambia el resultado que ves. Si falla, no gasta
+intentos, no le escribe al agente y la tarea sigue `para revisar`, aunque la
+fila y el resumen pasen a `verificación fallida`. Si pasa, reinicia los
+intentos y descarta el fallo que estaba pendiente de entregar al agente. Con
+worktree propio y cambios sin commitear, avisa y no guarda nada.
+
+`Omitir verificación` detiene la que corre, deja la tarea `para revisar` sin
+verificar (la fila dice `para revisar · sin verificar`), vuelve a cero los
+intentos, descarta el fallo pendiente de entregar al agente y responde `ok` al
+agente que esperaba la entrega.
 
 En `⌘,` → **Proyectos** puedes elegir el proyecto y:
 

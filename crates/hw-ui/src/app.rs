@@ -168,6 +168,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.refresh_review();
                     self.refresh_pr_states();
                     self.refresh_active_diagnosis();
+                    self.refresh_open_task_tree();
                     self.maybe_auto_check_updates(AutoCheckTrigger::Focus);
                 } else {
                     // Al irse a otra app con ⌘ apretado puede no llegar el

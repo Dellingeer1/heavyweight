@@ -348,10 +348,6 @@ pub fn changed_message() -> &'static str {
     "El código cambió mientras se verificaba, así que el resultado no sirve. Revisa git status: si los cambios son tuyos, haz commit; si los dejó uno de los comandos (un archivo generado, por ejemplo), agrégalo al commit o a .gitignore, según corresponda. Después vuelve a ejecutar hw task done. Este aviso no gasta un intento."
 }
 
-pub fn skipped_message() -> &'static str {
-    "La persona omitió la verificación: la tarea queda entregada."
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,7 +724,7 @@ Corrige los fallos, haz commit y repite los pasos de entrega: hw task pr si corr
     }
 
     #[test]
-    fn mensajes_de_espera_cambios_y_omision() {
+    fn mensajes_de_espera_y_cambios() {
         assert_eq!(
             waiting_message("2 de 3, Tests"),
             "La verificación sigue en marcha (2 de 3, Tests). Vuelve a ejecutar hw task done para esperar el resultado: no empieza de nuevo. La tarea todavía no está entregada."
@@ -740,10 +736,6 @@ Corrige los fallos, haz commit y repite los pasos de entrega: hw task pr si corr
         assert_eq!(
             changed_message(),
             "El código cambió mientras se verificaba, así que el resultado no sirve. Revisa git status: si los cambios son tuyos, haz commit; si los dejó uno de los comandos (un archivo generado, por ejemplo), agrégalo al commit o a .gitignore, según corresponda. Después vuelve a ejecutar hw task done. Este aviso no gasta un intento."
-        );
-        assert_eq!(
-            skipped_message(),
-            "La persona omitió la verificación: la tarea queda entregada."
         );
     }
 }

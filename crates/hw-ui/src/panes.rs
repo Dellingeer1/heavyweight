@@ -127,13 +127,13 @@ pub(crate) struct NewWorkEffect {
     pub cancel_verify: bool,
 }
 
-pub(crate) fn apply_new_work(task: &mut Task, gate: &mut Gate) -> NewWorkEffect {
+pub(crate) fn apply_new_work(task: &mut Task, gate: &mut Gate, manual: bool) -> NewWorkEffect {
     let mut save = task.clear_ready();
     let mut cancel_verify = false;
     if !gate.take_written(task.id) {
         save |= task.clear_verify_failures();
         gate.take_held(task.id);
-        cancel_verify = !gate.has_waiters(task.id);
+        cancel_verify = !manual && !gate.has_waiters(task.id);
     }
     NewWorkEffect {
         save,
@@ -681,7 +681,8 @@ impl App {
             && let Some(task) = self.session.workspaces[l.workspace].tasks.get_mut(i)
             && clears_ready(task, l.tab)
         {
-            new_work = Some((task.id, apply_new_work(task, &mut self.verify_gate)));
+            let manual = self.verify.is_manual(task.id);
+            new_work = Some((task.id, apply_new_work(task, &mut self.verify_gate, manual)));
         }
         if let Some((task_id, effect)) = new_work {
             if effect.save {
@@ -933,7 +934,7 @@ mod tests {
         gate.mark_written(task.id);
 
         assert_eq!(
-            apply_new_work(&mut task, &mut gate),
+            apply_new_work(&mut task, &mut gate, false),
             NewWorkEffect {
                 save: false,
                 cancel_verify: false,
@@ -944,7 +945,7 @@ mod tests {
         task.mark_ready(None, 10);
         gate.mark_written(task.id);
         assert_eq!(
-            apply_new_work(&mut task, &mut gate),
+            apply_new_work(&mut task, &mut gate, false),
             NewWorkEffect {
                 save: true,
                 cancel_verify: false,
@@ -963,7 +964,7 @@ mod tests {
         gate.wait(99, TaskId(3), Instant::now());
 
         assert_eq!(
-            apply_new_work(&mut task, &mut gate),
+            apply_new_work(&mut task, &mut gate, false),
             NewWorkEffect {
                 save: true,
                 cancel_verify: true,
@@ -972,7 +973,7 @@ mod tests {
         assert_eq!(task.verify_failures, 0);
         assert!(!gate.holds(task.id));
         assert_eq!(
-            apply_new_work(&mut task, &mut gate),
+            apply_new_work(&mut task, &mut gate, false),
             NewWorkEffect {
                 save: false,
                 cancel_verify: true,
@@ -984,7 +985,7 @@ mod tests {
         gate.hold(task.id, "otro fallo".into());
         gate.wait(10, task.id, Instant::now());
         assert_eq!(
-            apply_new_work(&mut task, &mut gate),
+            apply_new_work(&mut task, &mut gate, false),
             NewWorkEffect {
                 save: true,
                 cancel_verify: false,
@@ -996,12 +997,32 @@ mod tests {
 
         gate.leave(10);
         assert_eq!(
-            apply_new_work(&mut task, &mut gate),
+            apply_new_work(&mut task, &mut gate, false),
             NewWorkEffect {
                 save: false,
                 cancel_verify: true,
             }
         );
+    }
+
+    #[test]
+    fn apply_new_work_no_cancela_verificacion_pedida_por_la_persona() {
+        let mut task = Task::new(TaskId(4), "t".into(), String::new(), 0);
+        task.verify_failures = 2;
+        task.mark_ready(None, 30);
+        let mut gate = Gate::default();
+        gate.hold(task.id, "fallo pendiente".into());
+
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate, true),
+            NewWorkEffect {
+                save: true,
+                cancel_verify: false,
+            }
+        );
+        assert_eq!(task.ready, None);
+        assert_eq!(task.verify_failures, 0);
+        assert!(!gate.holds(task.id));
     }
 
     #[test]

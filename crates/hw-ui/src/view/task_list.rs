@@ -16,6 +16,9 @@ use crate::pr_merge::{MERGE_LABEL, MERGE_TIP, offers_merge};
 use crate::task_launch::has_agent_tabs;
 use crate::task_list::can_relaunch;
 use crate::task_modal::unix_now;
+use crate::verify_view::{
+    VerifyActions, VerifyBadge, VerifyInput, VerifyTone, verify_actions, verify_badge, verify_lines,
+};
 
 const HEADER_TITLE: &str = "Tareas";
 const ALL_TASKS_TITLE: &str = "Todas las tareas";
@@ -42,11 +45,15 @@ const BY_AGENT_ROW_LABEL: &str = "de un agente";
 const BY_AGENT_DETAIL_LABEL: &str = "creada por un agente";
 const DISCARDED_LABEL: &str = "descartada";
 const READY_LABEL: &str = "para revisar";
+const READY_UNVERIFIED_LABEL: &str = "para revisar · sin verificar";
+const VERIFYING_LABEL: &str = "verificando";
+const VERIFY_FAILED_LABEL: &str = "verificación fallida";
 const NEEDS_INPUT_LABEL: &str = "necesita input";
 const PROPOSAL_READY_LABEL: &str = "propuesta lista";
 const REFINING_LABEL: &str = "refinando";
 const REFINER_IDLE_LABEL: &str = "refinador en espera";
 const SUMMARY_LABEL: &str = "Resumen del agente";
+const VERIFICATION_LABEL: &str = "Verificación";
 const PROPOSAL_LABEL: &str = "Propuesta del refinador";
 const DESCRIPTION_LABEL: &str = "Descripción actual";
 const ORIGINAL_LABEL: &str = "Texto original";
@@ -93,6 +100,15 @@ const OPEN_AGENT_TIP: &str = "Iniciar el agente sin prompt (a)";
 const NEW_TERMINAL_LABEL: &str = "Nueva terminal";
 const REVIEW_LABEL: &str = "Ver cambios";
 const REVIEW_TIP: &str = "Ver los cambios de la tarea (v)";
+const VERIFY_LABEL: &str = "Verificar";
+const VERIFY_AGAIN_LABEL: &str = "Verificar otra vez";
+const VERIFY_TIP: &str = "Ejecutar los comandos de verificación (t)";
+const VERIFY_SKIP_LABEL: &str = "Omitir verificación";
+const VERIFY_SKIP_TIP: &str = "Omitir la verificación y dejar la tarea para revisar (s)";
+const VERIFY_LOG_LABEL: &str = "Ver registro";
+const VERIFY_LOG_TIP: &str = "Abrir el registro de la verificación (g)";
+const VERIFY_CONFIGURE_LABEL: &str = "Configurar verificación";
+const VERIFY_CONFIGURE_TIP: &str = "Configurar los comandos de verificación del proyecto";
 const LAUNCHING_DETAIL_TEXT: &str = "Preparando el worktree…";
 
 pub(crate) fn task_new_tab_tooltip(keymap: &Keymap) -> String {
@@ -123,18 +139,27 @@ pub(crate) fn task_status_badge(
     ready: bool,
     need: Option<PrNeed>,
     pr_closed: bool,
+    verify: Option<VerifyBadge>,
     theme: &Theme,
 ) -> (&'static str, Color) {
     if status == TaskStatus::Closed {
         return ("terminada", theme.done);
     }
-    match live {
-        Some(AgentStatus::Blocked) => return (NEEDS_INPUT_LABEL, theme.blocked),
-        Some(AgentStatus::Working) => return ("trabajando", theme.working),
-        _ => {}
+    if live == Some(AgentStatus::Blocked) {
+        return (NEEDS_INPUT_LABEL, theme.blocked);
+    }
+    if verify == Some(VerifyBadge::Running) {
+        return (VERIFYING_LABEL, theme.working);
+    }
+    if live == Some(AgentStatus::Working) {
+        return ("trabajando", theme.working);
     }
     if ready {
-        return (READY_LABEL, theme.done);
+        return match verify {
+            Some(VerifyBadge::Failed) => (VERIFY_FAILED_LABEL, theme.blocked),
+            Some(VerifyBadge::Unverified) => (READY_UNVERIFIED_LABEL, theme.done),
+            _ => (READY_LABEL, theme.done),
+        };
     }
     if let Some(need) = need {
         return match need {
@@ -202,6 +227,7 @@ pub(crate) struct RowStatusFlags {
     pub pr_closed: bool,
     pub subagents: usize,
     pub proposal: bool,
+    pub verify: Option<VerifyBadge>,
 }
 
 pub(crate) fn task_row_pitch(scale: f32) -> f32 {
@@ -293,6 +319,7 @@ pub(crate) fn task_row_status(
             flags.ready,
             flags.need,
             flags.pr_closed,
+            flags.verify,
             theme,
         )
     };
@@ -414,6 +441,7 @@ pub(crate) fn task_detail_buttons(
     busy: bool,
     finish_armed: bool,
     offers_merge: bool,
+    verify: VerifyActions,
     keymap: &Keymap,
 ) -> Vec<DetailButton> {
     if busy {
@@ -469,6 +497,35 @@ pub(crate) fn task_detail_buttons(
             REVIEW_TIP,
             Hit::TaskReview(id),
         ));
+        if verify.run {
+            let label = if task.verification.is_some() {
+                VERIFY_AGAIN_LABEL
+            } else {
+                VERIFY_LABEL
+            };
+            buttons.push(DetailButton::new(label, VERIFY_TIP, Hit::TaskVerify(id)));
+        }
+        if verify.skip {
+            buttons.push(DetailButton::new(
+                VERIFY_SKIP_LABEL,
+                VERIFY_SKIP_TIP,
+                Hit::TaskVerifySkip(id),
+            ));
+        }
+        if verify.log {
+            buttons.push(DetailButton::new(
+                VERIFY_LOG_LABEL,
+                VERIFY_LOG_TIP,
+                Hit::TaskVerifyLog(id),
+            ));
+        }
+        if verify.configure {
+            buttons.push(DetailButton::new(
+                VERIFY_CONFIGURE_LABEL,
+                VERIFY_CONFIGURE_TIP,
+                Hit::TaskVerifyConfigure(id),
+            ));
+        }
         if offers_merge {
             buttons.push(DetailButton::new(
                 MERGE_LABEL,
@@ -689,6 +746,8 @@ enum DetailLineKind {
     Label,
     Body,
     Dim,
+    Good,
+    Bad,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -700,16 +759,26 @@ struct DetailLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DetailSection {
     label: Option<&'static str>,
-    text: String,
-    kind: DetailLineKind,
+    lines: Vec<DetailLine>,
 }
 
-fn detail_sections(task: &Task) -> Vec<DetailSection> {
+fn verify_tone_kind(tone: VerifyTone) -> DetailLineKind {
+    match tone {
+        VerifyTone::Normal => DetailLineKind::Body,
+        VerifyTone::Good => DetailLineKind::Good,
+        VerifyTone::Bad => DetailLineKind::Bad,
+        VerifyTone::Dim => DetailLineKind::Dim,
+    }
+}
+
+fn detail_sections(task: &Task, verify: Option<&VerifyInput<'_>>) -> Vec<DetailSection> {
     let section = |label, text: &str, kind| {
         (!text.trim().is_empty()).then(|| DetailSection {
             label,
-            text: text.to_string(),
-            kind,
+            lines: vec![DetailLine {
+                text: text.to_string(),
+                kind,
+            }],
         })
     };
     let proposal = task.proposal.as_ref().map(|p| p.text());
@@ -718,6 +787,21 @@ fn detail_sections(task: &Task) -> Vec<DetailSection> {
         .as_deref()
         .filter(|_| task.status == TaskStatus::Pending);
     let description_label = proposal.is_some().then_some(DESCRIPTION_LABEL);
+    let verify_section = (task.is_launched() || (task.is_closed() && task.verification.is_some()))
+        .then_some(verify)
+        .flatten()
+        .map(verify_lines)
+        .filter(|lines| !lines.is_empty())
+        .map(|lines| DetailSection {
+            label: Some(VERIFICATION_LABEL),
+            lines: lines
+                .into_iter()
+                .map(|line| DetailLine {
+                    text: line.text,
+                    kind: verify_tone_kind(line.tone),
+                })
+                .collect(),
+        });
     [
         section(
             Some(PROPOSAL_LABEL),
@@ -735,6 +819,7 @@ fn detail_sections(task: &Task) -> Vec<DetailSection> {
             task.summary.as_deref().unwrap_or_default(),
             DetailLineKind::Body,
         ),
+        verify_section,
     ]
     .into_iter()
     .flatten()
@@ -760,14 +845,16 @@ fn detail_text(
                 kind: DetailLineKind::Label,
             });
         }
-        lines.extend(
-            wrap_words(&section.text, max_w, &mut measure)
-                .into_iter()
-                .map(|text| DetailLine {
-                    text,
-                    kind: section.kind,
-                }),
-        );
+        for line in &section.lines {
+            lines.extend(
+                wrap_words(&line.text, max_w, &mut measure)
+                    .into_iter()
+                    .map(|text| DetailLine {
+                        text,
+                        kind: line.kind,
+                    }),
+            );
+        }
     }
     lines
 }
@@ -854,9 +941,19 @@ struct DetailConversation {
 }
 
 fn dashboard_summary(
-    tasks: impl IntoIterator<Item = (TaskStatus, Option<AgentStatus>, bool, Option<PrNeed>, bool)>,
+    tasks: impl IntoIterator<
+        Item = (
+            TaskStatus,
+            Option<AgentStatus>,
+            bool,
+            Option<PrNeed>,
+            bool,
+            Option<VerifyBadge>,
+        ),
+    >,
 ) -> Option<String> {
     let mut blocked = 0usize;
+    let mut verify_failed = 0usize;
     let mut proposals = 0usize;
     let mut ready_count = 0usize;
     let mut pr_issues = 0usize;
@@ -864,7 +961,7 @@ fn dashboard_summary(
     let mut done = 0usize;
     let mut working = 0usize;
     let mut pending = 0usize;
-    for (status, live, ready, need, proposal) in tasks {
+    for (status, live, ready, need, proposal, verify) in tasks {
         if status == TaskStatus::Closed {
             continue;
         }
@@ -876,7 +973,9 @@ fn dashboard_summary(
         match live {
             Some(AgentStatus::Blocked) => blocked += 1,
             Some(AgentStatus::DoneUnseen) if refining => blocked += 1,
+            _ if verify == Some(VerifyBadge::Running) => working += 1,
             Some(AgentStatus::Working) => working += 1,
+            _ if ready && verify == Some(VerifyBadge::Failed) => verify_failed += 1,
             _ if ready => ready_count += 1,
             _ if matches!(
                 need,
@@ -899,6 +998,9 @@ fn dashboard_summary(
         parts.push("1 necesita input".to_string());
     } else if blocked > 1 {
         parts.push(format!("{blocked} necesitan input"));
+    }
+    if verify_failed > 0 {
+        parts.push(format!("{verify_failed} con verificación fallida"));
     }
     if proposals == 1 {
         parts.push("1 propuesta lista".to_string());
@@ -1098,6 +1200,18 @@ impl App {
                         let branch = row_place(task).to_string();
                         let pr_status = self.pr_states.get(task.id);
                         let pr = task.pr.as_ref().map(|p| pr_column(p.number, pr_status, &t));
+                        let verify_phase = (!task.is_closed())
+                            .then(|| self.verify.runs.phase(task.id))
+                            .flatten();
+                        let verify = verify_badge(&VerifyInput {
+                            phase: verify_phase.as_ref(),
+                            verification: task.verification.as_ref(),
+                            tree: None,
+                            commands: None,
+                            ready: task.ready.is_some(),
+                            failures: 0,
+                            attempts: 0,
+                        });
                         TaskRowView {
                             id: task.id,
                             title: task.title.clone(),
@@ -1117,6 +1231,7 @@ impl App {
                                 pr_closed: pr_status.is_some_and(|p| p.phase == PrPhase::Closed),
                                 subagents: self.task_subagents(task),
                                 proposal: task.proposal.is_some(),
+                                verify,
                             },
                             branch,
                             pr,
@@ -1136,7 +1251,14 @@ impl App {
                 dashboard_summary(groups.iter().flat_map(|(_, _, tasks)| {
                     tasks.iter().map(|r| {
                         let flags = &r.flags;
-                        (r.status, r.live, flags.ready, flags.need, flags.proposal)
+                        (
+                            r.status,
+                            r.live,
+                            flags.ready,
+                            flags.need,
+                            flags.proposal,
+                            flags.verify,
+                        )
                     })
                 }))
             }
@@ -1565,6 +1687,9 @@ impl App {
         let pr_status = self.pr_states.get(id);
         let need = pr_status.and_then(PrStatus::need);
         let pr_closed = pr_status.is_some_and(|p| p.phase == PrPhase::Closed);
+        let verify_phase = self.verify.runs.phase(id);
+        let verify_tree = self.tree_state(id);
+        let verify_attempts = self.config.tasks.verify_attempts as u32;
         let Some((
             title,
             sections,
@@ -1574,14 +1699,32 @@ impl App {
             ready,
             subagents,
             proposal,
+            verify,
             meta,
             conversations,
             buttons,
         )) = self
             .session
             .active_workspace()
-            .and_then(|ws| ws.tasks.iter().find(|task| task.id == id))
-            .map(|task| {
+            .and_then(|ws| {
+                let commands = self.projects.commands(&ws.root).map(<[_]>::len);
+                ws.tasks
+                    .iter()
+                    .find(|task| task.id == id)
+                    .map(|task| (task, commands))
+            })
+            .map(|(task, commands)| {
+                let verify_input = VerifyInput {
+                    phase: (!task.is_closed())
+                        .then_some(verify_phase.as_ref())
+                        .flatten(),
+                    verification: task.verification.as_ref(),
+                    tree: (!task.is_closed()).then_some(verify_tree).flatten(),
+                    commands,
+                    ready: task.ready.is_some(),
+                    failures: task.verify_failures,
+                    attempts: verify_attempts,
+                };
                 let conversations = task
                     .recent_conversations()
                     .into_iter()
@@ -1602,13 +1745,14 @@ impl App {
                     .collect::<Vec<_>>();
                 (
                     task.title.clone(),
-                    detail_sections(task),
+                    detail_sections(task, Some(&verify_input)),
                     task.status,
                     self.task_live_status(task),
                     is_discarded(task),
                     task.ready.is_some(),
                     self.task_subagents(task),
                     task.proposal.as_ref().map(|p| p.created),
+                    verify_badge(&verify_input),
                     detail_meta(task, pr_status, now, &t),
                     conversations,
                     task_detail_buttons(
@@ -1617,6 +1761,7 @@ impl App {
                         busy,
                         finish_armed,
                         offers_merge(task, pr_status, merging),
+                        verify_actions(&verify_input),
                         &self.keymap,
                     ),
                 )
@@ -1641,6 +1786,7 @@ impl App {
                 pr_closed,
                 subagents,
                 proposal: proposal.is_some(),
+                verify,
             },
             &t,
         );
@@ -1829,6 +1975,8 @@ impl App {
                     ),
                     DetailLineKind::Body => (FontStyle::Ui, t.text, ui_a),
                     DetailLineKind::Dim => (FontStyle::Ui, t.text_dim, ui_a),
+                    DetailLineKind::Good => (FontStyle::Ui, t.done, ui_a),
+                    DetailLineKind::Bad => (FontStyle::Ui, t.blocked, ui_a),
                 };
                 l.text(
                     ts,
@@ -2068,7 +2216,16 @@ mod tests {
         task_status_badge, wrap_words,
     };
     use crate::keys::Keymap;
+    use crate::verify::VerifyPhase;
+    use crate::verify_view::{VerifyActions, VerifyBadge, VerifyInput, verify_badge};
     use crate::view::overlays::toast_reserve;
+
+    const NO_VERIFY: VerifyActions = VerifyActions {
+        run: false,
+        skip: false,
+        log: false,
+        configure: false,
+    };
 
     #[test]
     fn antiguedad_cubre_todos_los_cortes_y_futuro() {
@@ -2097,6 +2254,7 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("necesita input", theme.blocked)
@@ -2108,6 +2266,7 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("listo", theme.done)
@@ -2119,6 +2278,7 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("trabajando", theme.working)
@@ -2130,12 +2290,13 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("en reposo", theme.idle)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Active, None, false, None, false, &theme),
+            task_status_badge(TaskStatus::Active, None, false, None, false, None, &theme),
             ("en reposo", theme.idle)
         );
         assert_eq!(
@@ -2145,12 +2306,13 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("con PR", theme.accent)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::WithPr, None, false, None, false, &theme),
+            task_status_badge(TaskStatus::WithPr, None, false, None, false, None, &theme),
             ("con PR", theme.accent)
         );
         assert_eq!(
@@ -2160,12 +2322,13 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("pendiente", theme.text_dim)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Pending, None, false, None, false, &theme),
+            task_status_badge(TaskStatus::Pending, None, false, None, false, None, &theme),
             ("pendiente", theme.text_dim)
         );
 
@@ -2176,6 +2339,7 @@ mod tests {
                 true,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("necesita input", theme.blocked)
@@ -2187,6 +2351,7 @@ mod tests {
                 true,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("trabajando", theme.working)
@@ -2198,6 +2363,7 @@ mod tests {
                 true,
                 None,
                 false,
+                None,
                 &theme
             ),
             (READY_LABEL, theme.done)
@@ -2209,20 +2375,21 @@ mod tests {
                 true,
                 None,
                 false,
+                None,
                 &theme
             ),
             (READY_LABEL, theme.done)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Active, None, true, None, false, &theme),
+            task_status_badge(TaskStatus::Active, None, true, None, false, None, &theme),
             (READY_LABEL, theme.done)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::WithPr, None, true, None, false, &theme),
+            task_status_badge(TaskStatus::WithPr, None, true, None, false, None, &theme),
             (READY_LABEL, theme.done)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Closed, None, true, None, false, &theme),
+            task_status_badge(TaskStatus::Closed, None, true, None, false, None, &theme),
             ("terminada", theme.done)
         );
         assert_eq!(
@@ -2232,6 +2399,7 @@ mod tests {
                 true,
                 None,
                 false,
+                None,
                 &theme
             ),
             ("terminada", theme.done)
@@ -2473,7 +2641,7 @@ mod tests {
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         assert_eq!(
             labels_and_hits(task_detail_buttons(
-                &pending, false, false, false, false, &km
+                &pending, false, false, false, false, NO_VERIFY, &km
             )),
             expected([
                 (
@@ -2495,12 +2663,14 @@ mod tests {
                 ("Terminar", Hit::TaskFinish(TaskId(1))),
             ])
         );
-        assert!(task_detail_buttons(&pending, false, true, false, false, &km).is_empty());
+        assert!(
+            task_detail_buttons(&pending, false, true, false, false, NO_VERIFY, &km).is_empty()
+        );
 
         let active = launched_task(2, TaskStatus::Active);
         assert_eq!(
             labels_and_hits(task_detail_buttons(
-                &active, false, false, false, false, &km
+                &active, false, false, false, false, NO_VERIFY, &km
             )),
             expected([
                 ("Iniciar agente", Hit::TaskOpenAgent(TaskId(2))),
@@ -2510,7 +2680,9 @@ mod tests {
             ])
         );
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&active, false, false, false, true, &km)),
+            labels_and_hits(task_detail_buttons(
+                &active, false, false, false, true, NO_VERIFY, &km
+            )),
             expected([
                 ("Iniciar agente", Hit::TaskOpenAgent(TaskId(2))),
                 ("Nueva terminal", Hit::NewTab),
@@ -2519,7 +2691,7 @@ mod tests {
                 ("Terminar", Hit::TaskFinish(TaskId(2))),
             ])
         );
-        assert!(task_detail_buttons(&active, true, true, false, false, &km).is_empty());
+        assert!(task_detail_buttons(&active, true, true, false, false, NO_VERIFY, &km).is_empty());
 
         for status in [TaskStatus::Active, TaskStatus::WithPr] {
             assert_eq!(
@@ -2529,6 +2701,7 @@ mod tests {
                     false,
                     false,
                     true,
+                    NO_VERIFY,
                     &km
                 )),
                 expected([
@@ -2538,20 +2711,22 @@ mod tests {
             );
         }
         assert_eq!(
-            task_detail_buttons(&active, false, false, true, false, &km)
+            task_detail_buttons(&active, false, false, true, false, NO_VERIFY, &km)
                 .last()
                 .map(|b| b.label.as_str()),
             Some("¿Terminar?")
         );
 
         let mut closed = launched_task(2, TaskStatus::Closed);
-        assert!(task_detail_buttons(&closed, true, false, false, false, &km).is_empty());
+        assert!(task_detail_buttons(&closed, true, false, false, false, NO_VERIFY, &km).is_empty());
         closed.pr = Some(PrInfo {
             number: 12,
             url: "https://example.invalid/pr/12".into(),
         });
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&closed, false, false, false, true, &km)),
+            labels_and_hits(task_detail_buttons(
+                &closed, false, false, false, true, NO_VERIFY, &km
+            )),
             expected([("Abrir PR", Hit::TaskOpenPr(TaskId(2)))])
         );
     }
@@ -2814,50 +2989,55 @@ mod tests {
         assert_eq!(dashboard_summary([]), None);
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Active, None, false, None, false),
+                (TaskStatus::Active, None, false, None, false, None),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Idle),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
-                (TaskStatus::WithPr, None, false, None, false),
-                (TaskStatus::Closed, None, false, None, false),
+                (TaskStatus::WithPr, None, false, None, false, None),
+                (TaskStatus::Closed, None, false, None, false, None),
                 (
                     TaskStatus::Closed,
                     Some(AgentStatus::Working),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
-                (TaskStatus::Closed, None, true, None, false),
+                (TaskStatus::Closed, None, true, None, false, None),
             ]),
             None
         );
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Pending, None, false, None, false),
+                (TaskStatus::Pending, None, false, None, false, None),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Working),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::DoneUnseen),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Blocked),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
             ])
             .as_deref(),
@@ -2870,60 +3050,68 @@ mod tests {
                     Some(AgentStatus::Blocked),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::WithPr,
                     Some(AgentStatus::Blocked),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::DoneUnseen),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::DoneUnseen),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Working),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Working),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Working),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
-                (TaskStatus::Pending, None, false, None, false),
+                (TaskStatus::Pending, None, false, None, false, None),
                 (
                     TaskStatus::Pending,
                     Some(AgentStatus::Idle),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
-                (TaskStatus::Pending, None, false, None, false),
-                (TaskStatus::Pending, None, false, None, false),
+                (TaskStatus::Pending, None, false, None, false, None),
+                (TaskStatus::Pending, None, false, None, false, None),
             ])
             .as_deref(),
             Some("2 necesitan input · 2 listas · 3 trabajando · 4 pendientes")
@@ -2935,9 +3123,10 @@ mod tests {
                     Some(AgentStatus::Blocked),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
-                (TaskStatus::Pending, None, false, None, false),
+                (TaskStatus::Pending, None, false, None, false, None),
             ])
             .as_deref(),
             Some("1 necesita input · 1 pendiente")
@@ -2949,14 +3138,16 @@ mod tests {
                     Some(AgentStatus::Working),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Working),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
             ])
             .as_deref(),
@@ -2969,28 +3160,32 @@ mod tests {
                     Some(AgentStatus::Blocked),
                     true,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::DoneUnseen),
                     true,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::DoneUnseen),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Working),
                     true,
                     None,
-                    false
+                    false,
+                    None
                 ),
             ])
             .as_deref(),
@@ -2998,14 +3193,15 @@ mod tests {
         );
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Active, None, true, None, false),
-                (TaskStatus::Pending, None, true, None, false),
+                (TaskStatus::Active, None, true, None, false, None),
+                (TaskStatus::Pending, None, true, None, false, None),
                 (
                     TaskStatus::WithPr,
                     Some(AgentStatus::DoneUnseen),
                     true,
                     None,
-                    false
+                    false,
+                    None
                 ),
             ])
             .as_deref(),
@@ -3014,7 +3210,7 @@ mod tests {
     }
 
     fn detail_lines(task: &Task) -> Vec<(String, DetailLineKind)> {
-        detail_text(&detail_sections(task), 12.0, |text| {
+        detail_text(&detail_sections(task, None), 12.0, |text| {
             text.chars().count() as f32
         })
         .into_iter()
@@ -3176,14 +3372,16 @@ mod tests {
         assert_eq!(row_place(&task), "sin lanzar");
         assert_eq!(task_place(&task), Some("en el proyecto"));
         assert_eq!(
-            task_detail_buttons(&task, false, false, false, false, &km)[0].label,
+            task_detail_buttons(&task, false, false, false, false, NO_VERIFY, &km)[0].label,
             "Lanzar"
         );
 
         task.status = TaskStatus::Active;
         assert_eq!(row_place(&task), "en el proyecto");
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&task, false, false, false, false, &km)),
+            labels_and_hits(task_detail_buttons(
+                &task, false, false, false, false, NO_VERIFY, &km
+            )),
             expected([
                 ("Iniciar agente", Hit::TaskOpenAgent(TaskId(3))),
                 ("Nueva terminal", Hit::NewTab),
@@ -3204,6 +3402,12 @@ mod tests {
         let km = Keymap::new(&BTreeMap::new());
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         let active = launched_task(2, TaskStatus::Active);
+        let all_verify = VerifyActions {
+            run: true,
+            skip: true,
+            log: true,
+            configure: true,
+        };
         let mut buttons = Vec::new();
         for group in [
             list_header_buttons(false, false, 1, 1, 1, None, 0),
@@ -3212,17 +3416,23 @@ mod tests {
             list_header_buttons(false, true, 1, 1, 1, None, 0),
             list_header_buttons(true, false, 1, 1, 1, None, 0),
             list_header_buttons(true, true, 1, 1, 1, None, 0),
-            task_detail_buttons(&pending, false, false, false, false, &km),
-            task_detail_buttons(&active, false, false, false, false, &km),
-            task_detail_buttons(&active, false, false, false, true, &km),
-            task_detail_buttons(&active, true, false, false, false, &km),
+            task_detail_buttons(&pending, false, false, false, false, NO_VERIFY, &km),
+            task_detail_buttons(&active, false, false, false, false, all_verify, &km),
+            task_detail_buttons(&active, false, false, false, true, NO_VERIFY, &km),
+            task_detail_buttons(&active, true, false, false, false, NO_VERIFY, &km),
         ] {
             buttons.extend(group);
         }
         for button in buttons {
             assert!(!button.label.contains("  "), "{}", button.label);
-            if button.hit == Hit::ProjectChecks {
+            if matches!(button.hit, Hit::ProjectChecks | Hit::TaskVerifyConfigure(_)) {
                 assert!(!button.tooltip.is_empty(), "{}", button.label);
+                assert!(
+                    !button.tooltip.ends_with(')'),
+                    "{}: {}",
+                    button.label,
+                    button.tooltip
+                );
             } else {
                 assert!(
                     button.tooltip.ends_with(')') && button.tooltip.contains(" ("),
@@ -3288,6 +3498,10 @@ mod tests {
         assert!(Hit::TaskOpenLink(TaskId(1)).is_button());
         assert!(Hit::TaskMerge(TaskId(1)).is_button());
         assert!(Hit::TaskReview(TaskId(1)).is_button());
+        assert!(Hit::TaskVerify(TaskId(1)).is_button());
+        assert!(Hit::TaskVerifySkip(TaskId(1)).is_button());
+        assert!(Hit::TaskVerifyLog(TaskId(1)).is_button());
+        assert!(Hit::TaskVerifyConfigure(TaskId(1)).is_button());
         assert!(Hit::BackToList.is_button());
     }
 
@@ -3362,6 +3576,7 @@ mod tests {
                 false,
                 Some(PrNeed::ChecksFailed),
                 false,
+                None,
                 &theme
             ),
             ("fallan los checks", theme.blocked)
@@ -3373,6 +3588,7 @@ mod tests {
                 false,
                 Some(PrNeed::ChangesRequested),
                 false,
+                None,
                 &theme
             ),
             ("cambios pedidos", theme.blocked)
@@ -3384,6 +3600,7 @@ mod tests {
                 false,
                 Some(PrNeed::Conflict),
                 false,
+                None,
                 &theme
             ),
             ("con conflictos", theme.blocked)
@@ -3395,12 +3612,13 @@ mod tests {
                 false,
                 Some(PrNeed::Merged),
                 false,
+                None,
                 &theme
             ),
             ("mergeado", theme.done)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::WithPr, None, false, None, true, &theme),
+            task_status_badge(TaskStatus::WithPr, None, false, None, true, None, &theme),
             ("PR cerrado", theme.text_dim)
         );
 
@@ -3417,6 +3635,7 @@ mod tests {
                     false,
                     Some(need),
                     false,
+                    None,
                     &theme
                 ),
                 ("necesita input", theme.blocked)
@@ -3428,12 +3647,21 @@ mod tests {
                     false,
                     Some(need),
                     false,
+                    None,
                     &theme
                 ),
                 ("trabajando", theme.working)
             );
             assert_eq!(
-                task_status_badge(TaskStatus::WithPr, None, true, Some(need), false, &theme),
+                task_status_badge(
+                    TaskStatus::WithPr,
+                    None,
+                    true,
+                    Some(need),
+                    false,
+                    None,
+                    &theme
+                ),
                 (READY_LABEL, theme.done)
             );
         }
@@ -3445,6 +3673,7 @@ mod tests {
                 false,
                 Some(PrNeed::ChecksFailed),
                 false,
+                None,
                 &theme
             ),
             ("fallan los checks", theme.blocked)
@@ -3456,6 +3685,7 @@ mod tests {
                 false,
                 Some(PrNeed::Merged),
                 false,
+                None,
                 &theme
             ),
             ("mergeado", theme.done)
@@ -3467,6 +3697,7 @@ mod tests {
                 false,
                 None,
                 true,
+                None,
                 &theme
             ),
             ("listo", theme.done)
@@ -3479,6 +3710,7 @@ mod tests {
                 true,
                 Some(PrNeed::ChecksFailed),
                 true,
+                None,
                 &theme
             ),
             ("terminada", theme.done)
@@ -3490,12 +3722,13 @@ mod tests {
                 false,
                 Some(PrNeed::Merged),
                 false,
+                None,
                 &theme
             ),
             ("terminada", theme.done)
         );
         assert_eq!(
-            task_status_badge(TaskStatus::Closed, None, false, None, true, &theme),
+            task_status_badge(TaskStatus::Closed, None, false, None, true, None, &theme),
             ("terminada", theme.done)
         );
 
@@ -3637,7 +3870,8 @@ mod tests {
                 None,
                 false,
                 Some(PrNeed::ChecksFailed),
-                false
+                false,
+                None
             )])
             .as_deref(),
             Some("1 PR con problemas")
@@ -3649,28 +3883,51 @@ mod tests {
                     None,
                     false,
                     Some(PrNeed::ChangesRequested),
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::WithPr,
                     None,
                     false,
                     Some(PrNeed::Conflict),
-                    false
+                    false,
+                    None
                 ),
             ])
             .as_deref(),
             Some("2 PR con problemas")
         );
         assert_eq!(
-            dashboard_summary([(TaskStatus::WithPr, None, false, Some(PrNeed::Merged), false)])
-                .as_deref(),
+            dashboard_summary([(
+                TaskStatus::WithPr,
+                None,
+                false,
+                Some(PrNeed::Merged),
+                false,
+                None
+            )])
+            .as_deref(),
             Some("1 mergeada")
         );
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::WithPr, None, false, Some(PrNeed::Merged), false),
-                (TaskStatus::WithPr, None, false, Some(PrNeed::Merged), false),
+                (
+                    TaskStatus::WithPr,
+                    None,
+                    false,
+                    Some(PrNeed::Merged),
+                    false,
+                    None
+                ),
+                (
+                    TaskStatus::WithPr,
+                    None,
+                    false,
+                    Some(PrNeed::Merged),
+                    false,
+                    None
+                ),
             ])
             .as_deref(),
             Some("2 mergeadas")
@@ -3678,36 +3935,47 @@ mod tests {
 
         assert_eq!(
             dashboard_summary([
-                (TaskStatus::Pending, None, false, None, false),
+                (TaskStatus::Pending, None, false, None, false, None),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Working),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::DoneUnseen),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
-                (TaskStatus::WithPr, None, false, Some(PrNeed::Merged), false),
+                (
+                    TaskStatus::WithPr,
+                    None,
+                    false,
+                    Some(PrNeed::Merged),
+                    false,
+                    None
+                ),
                 (
                     TaskStatus::WithPr,
                     None,
                     false,
                     Some(PrNeed::ChecksFailed),
-                    false
+                    false,
+                    None
                 ),
-                (TaskStatus::Active, None, true, None, false),
+                (TaskStatus::Active, None, true, None, false, None),
                 (
                     TaskStatus::Active,
                     Some(AgentStatus::Blocked),
                     false,
                     None,
-                    false
+                    false,
+                    None
                 ),
             ])
             .as_deref(),
@@ -3723,51 +3991,65 @@ mod tests {
                     Some(AgentStatus::Blocked),
                     true,
                     Some(PrNeed::ChecksFailed),
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::WithPr,
                     Some(AgentStatus::Working),
                     true,
                     Some(PrNeed::Conflict),
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::WithPr,
                     Some(AgentStatus::DoneUnseen),
                     true,
                     Some(PrNeed::ChangesRequested),
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::WithPr,
                     Some(AgentStatus::DoneUnseen),
                     false,
                     Some(PrNeed::ChecksFailed),
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::WithPr,
                     Some(AgentStatus::DoneUnseen),
                     false,
                     Some(PrNeed::Merged),
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Pending,
                     None,
                     false,
                     Some(PrNeed::Merged),
-                    false
+                    false,
+                    None
                 ),
                 (
                     TaskStatus::Closed,
                     None,
                     false,
                     Some(PrNeed::ChecksFailed),
-                    false
+                    false,
+                    None
                 ),
-                (TaskStatus::Closed, None, false, Some(PrNeed::Merged), false),
+                (
+                    TaskStatus::Closed,
+                    None,
+                    false,
+                    Some(PrNeed::Merged),
+                    false,
+                    None
+                ),
             ])
             .as_deref(),
             Some(
@@ -3896,7 +4178,7 @@ mod tests {
 
     fn detail_labels(task: &Task, busy: bool) -> Vec<String> {
         let km = Keymap::new(&BTreeMap::new());
-        task_detail_buttons(task, false, busy, false, false, &km)
+        task_detail_buttons(task, false, busy, false, false, NO_VERIFY, &km)
             .into_iter()
             .map(|b| b.label)
             .collect()
@@ -3911,7 +4193,9 @@ mod tests {
         task.original = Some("antes".into());
         let buttons = |task: &Task, refine: &str| {
             assert_eq!(
-                labels_and_hits(task_detail_buttons(task, false, false, false, false, &km)),
+                labels_and_hits(task_detail_buttons(
+                    task, false, false, false, false, NO_VERIFY, &km
+                )),
                 expected([
                     ("Aceptar", Hit::TaskProposalAccept(id)),
                     ("Ajustar", Hit::TaskEdit(id)),
@@ -4018,7 +4302,8 @@ mod tests {
                 ("propuesta lista".to_string(), theme.done)
             );
             for status in [TaskStatus::Active, TaskStatus::WithPr, TaskStatus::Closed] {
-                let (text, color) = task_status_badge(status, live, false, None, false, &theme);
+                let (text, color) =
+                    task_status_badge(status, live, false, None, false, None, &theme);
                 for flags in [none, ready] {
                     assert_eq!(label(status, live, flags), (text.to_string(), color));
                 }
@@ -4049,7 +4334,7 @@ mod tests {
 
     #[test]
     fn resumen_global_cuenta_las_propuestas_aparte_de_las_listas() {
-        let pending = |live, proposal| (TaskStatus::Pending, live, false, None, proposal);
+        let pending = |live, proposal| (TaskStatus::Pending, live, false, None, proposal, None);
         let done = Some(AgentStatus::DoneUnseen);
         assert_eq!(
             dashboard_summary([pending(done, true)]).as_deref(),
@@ -4061,8 +4346,8 @@ mod tests {
                 pending(None, true),
                 pending(done, false),
                 pending(None, false),
-                (TaskStatus::Active, done, false, None, true),
-                (TaskStatus::Active, None, true, None, false),
+                (TaskStatus::Active, done, false, None, true, None),
+                (TaskStatus::Active, None, true, None, false, None),
             ])
             .as_deref(),
             Some("1 necesita input · 2 propuestas listas · 1 para revisar · 1 lista · 1 pendiente")
@@ -4076,13 +4361,14 @@ mod tests {
 
         let mut pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
         assert!(
-            task_detail_buttons(&pending, false, false, false, false, &km)
+            task_detail_buttons(&pending, false, false, false, false, NO_VERIFY, &km)
                 .iter()
                 .all(|b| b.hit != Hit::TaskOpenLink(TaskId(1)))
         );
 
         pending.link = Some(url.into());
-        let pending_buttons = task_detail_buttons(&pending, false, false, false, false, &km);
+        let pending_buttons =
+            task_detail_buttons(&pending, false, false, false, false, NO_VERIFY, &km);
         assert_eq!(
             labels_and_hits(pending_buttons.clone()),
             expected([
@@ -4110,7 +4396,8 @@ mod tests {
 
         let mut active = launched_task(2, TaskStatus::Active);
         active.link = Some(url.into());
-        let active_buttons = task_detail_buttons(&active, false, false, false, false, &km);
+        let active_buttons =
+            task_detail_buttons(&active, false, false, false, false, NO_VERIFY, &km);
         assert_eq!(
             labels_and_hits(active_buttons.clone()),
             expected([
@@ -4124,10 +4411,13 @@ mod tests {
         assert_eq!(active_buttons[3].tooltip, url);
 
         let mut closed = launched_task(3, TaskStatus::Closed);
-        assert!(task_detail_buttons(&closed, false, false, false, false, &km).is_empty());
+        assert!(
+            task_detail_buttons(&closed, false, false, false, false, NO_VERIFY, &km).is_empty()
+        );
 
         closed.link = Some(url.into());
-        let closed_only_link = task_detail_buttons(&closed, false, false, false, false, &km);
+        let closed_only_link =
+            task_detail_buttons(&closed, false, false, false, false, NO_VERIFY, &km);
         assert_eq!(
             labels_and_hits(closed_only_link.clone()),
             expected([("Abrir enlace", Hit::TaskOpenLink(TaskId(3)))])
@@ -4140,7 +4430,7 @@ mod tests {
         });
         assert_eq!(
             labels_and_hits(task_detail_buttons(
-                &closed, false, false, false, false, &km
+                &closed, false, false, false, false, NO_VERIFY, &km
             )),
             expected([
                 ("Abrir PR", Hit::TaskOpenPr(TaskId(3))),
@@ -4151,7 +4441,7 @@ mod tests {
         let mut invalid = Task::new(TaskId(4), "Invalido".into(), String::new(), 10);
         invalid.link = Some("javascript:alert(1)".into());
         assert!(
-            task_detail_buttons(&invalid, false, false, false, false, &km)
+            task_detail_buttons(&invalid, false, false, false, false, NO_VERIFY, &km)
                 .iter()
                 .all(|b| b.hit != Hit::TaskOpenLink(TaskId(4)))
         );
@@ -4167,7 +4457,8 @@ mod tests {
         };
 
         let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
-        let pending_buttons = task_detail_buttons(&pending, false, false, false, false, &km);
+        let pending_buttons =
+            task_detail_buttons(&pending, false, false, false, false, NO_VERIFY, &km);
         let edit_btn = pending_buttons
             .iter()
             .find(|b| b.hit == Hit::TaskEdit(TaskId(1)))
@@ -4176,20 +4467,20 @@ mod tests {
         assert_eq!(edit_btn.tooltip, "Editar la tarea (e)");
 
         assert!(!has_edit(task_detail_buttons(
-            &pending, false, true, false, false, &km
+            &pending, false, true, false, false, NO_VERIFY, &km
         )));
 
         let active = launched_task(2, TaskStatus::Active);
         assert!(!has_edit(task_detail_buttons(
-            &active, false, false, false, false, &km
+            &active, false, false, false, false, NO_VERIFY, &km
         )));
         assert!(!has_edit(task_detail_buttons(
-            &active, true, false, false, false, &km
+            &active, true, false, false, false, NO_VERIFY, &km
         )));
 
         let with_pr = launched_task(3, TaskStatus::WithPr);
         assert!(!has_edit(task_detail_buttons(
-            &with_pr, false, false, false, false, &km
+            &with_pr, false, false, false, false, NO_VERIFY, &km
         )));
 
         let mut in_project = Task::new(TaskId(4), "En el proyecto".into(), String::new(), 10);
@@ -4201,12 +4492,13 @@ mod tests {
             false,
             false,
             false,
+            NO_VERIFY,
             &km
         )));
 
         let closed = launched_task(5, TaskStatus::Closed);
         assert!(!has_edit(task_detail_buttons(
-            &closed, false, false, false, false, &km
+            &closed, false, false, false, false, NO_VERIFY, &km
         )));
     }
 
@@ -4247,7 +4539,7 @@ mod tests {
         let mut task = launched_task(10, TaskStatus::Active);
 
         assert!(
-            task_detail_buttons(&task, false, false, false, false, &km)
+            task_detail_buttons(&task, false, false, false, false, NO_VERIFY, &km)
                 .iter()
                 .any(|b| b.hit == Hit::TaskOpenAgent(TaskId(10)))
         );
@@ -4261,7 +4553,9 @@ mod tests {
             panes: BTreeMap::new(),
         });
         assert_eq!(
-            labels_and_hits(task_detail_buttons(&task, false, false, false, false, &km)),
+            labels_and_hits(task_detail_buttons(
+                &task, false, false, false, false, NO_VERIFY, &km
+            )),
             expected([
                 ("Nueva terminal", Hit::NewTab),
                 ("Ver cambios", Hit::TaskReview(TaskId(10))),
@@ -4367,5 +4661,745 @@ mod tests {
         assert_eq!(conversation_rows(8, 3), 3);
         assert_eq!(conversation_rows(8, 5), 5);
         assert_eq!(conversation_rows(8, 10), 5);
+    }
+
+    #[test]
+    fn botones_de_verificacion_segun_estado_y_tooltips() {
+        use std::time::Instant;
+
+        use hw_core::verify::{StepEnd, Verification, VerifyOutcome, VerifyStep};
+
+        use super::verify_actions;
+
+        let km = Keymap::new(&BTreeMap::new());
+        let id = TaskId(7);
+        let mut active = launched_task(7, TaskStatus::Active);
+
+        let unverified = VerifyInput {
+            phase: None,
+            verification: None,
+            tree: None,
+            commands: Some(2),
+            ready: false,
+            failures: 0,
+            attempts: 3,
+        };
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            false,
+            verify_actions(&unverified),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons.clone()),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Verificar", Hit::TaskVerify(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+        assert!(buttons[3].tooltip.ends_with(" (t)"));
+
+        let running = VerifyPhase::Running {
+            index: 0,
+            total: 2,
+            name: "Tests".into(),
+            started: Instant::now(),
+        };
+        let running_input = VerifyInput {
+            phase: Some(&running),
+            verification: None,
+            tree: None,
+            commands: Some(2),
+            ready: false,
+            failures: 0,
+            attempts: 3,
+        };
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            false,
+            verify_actions(&running_input),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons.clone()),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Omitir verificación", Hit::TaskVerifySkip(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+        assert!(buttons[3].tooltip.ends_with(" (s)"));
+
+        let failed = Verification {
+            outcome: VerifyOutcome::Failed,
+            head: Some("abc1234".into()),
+            finished: 100,
+            steps: vec![VerifyStep {
+                name: "Tests".into(),
+                end: StepEnd::Failed,
+                code: Some(1),
+                secs: 4,
+            }],
+        };
+        active.verification = Some(failed.clone());
+        let failed_input = VerifyInput {
+            phase: None,
+            verification: Some(&failed),
+            tree: None,
+            commands: Some(2),
+            ready: false,
+            failures: 1,
+            attempts: 3,
+        };
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            true,
+            verify_actions(&failed_input),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons.clone()),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Verificar otra vez", Hit::TaskVerify(id)),
+                ("Omitir verificación", Hit::TaskVerifySkip(id)),
+                ("Ver registro", Hit::TaskVerifyLog(id)),
+                ("Aprobar y mergear", Hit::TaskMerge(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+        assert!(buttons[3].tooltip.ends_with(" (t)"));
+        assert!(buttons[4].tooltip.ends_with(" (s)"));
+        assert!(buttons[5].tooltip.ends_with(" (g)"));
+
+        let no_commands = VerifyInput {
+            phase: None,
+            verification: None,
+            tree: None,
+            commands: None,
+            ready: false,
+            failures: 0,
+            attempts: 3,
+        };
+        active.verification = None;
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            false,
+            verify_actions(&no_commands),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons.clone()),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Configurar verificación", Hit::TaskVerifyConfigure(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
+        assert!(!buttons[3].tooltip.is_empty());
+        assert!(!buttons[3].tooltip.ends_with(')'));
+
+        let all = VerifyActions {
+            run: true,
+            skip: true,
+            log: true,
+            configure: true,
+        };
+        let pending = Task::new(TaskId(8), "Pendiente".into(), String::new(), 10);
+        assert!(
+            task_detail_buttons(&pending, false, false, false, false, all, &km)
+                .iter()
+                .all(|b| !matches!(
+                    b.hit,
+                    Hit::TaskVerify(_)
+                        | Hit::TaskVerifySkip(_)
+                        | Hit::TaskVerifyLog(_)
+                        | Hit::TaskVerifyConfigure(_)
+                ))
+        );
+        let closed = launched_task(9, TaskStatus::Closed);
+        assert!(task_detail_buttons(&closed, false, false, false, false, all, &km).is_empty());
+    }
+
+    #[test]
+    fn seccion_de_verificacion_en_la_ficha_segun_estado_y_tonos() {
+        use DetailLineKind::{Bad, Body, Dim, Good, Label};
+        use hw_core::verify::{StepEnd, Verification, VerifyOutcome, VerifyStep};
+
+        let render = |task: &Task, input: &VerifyInput<'_>| -> Vec<(String, DetailLineKind)> {
+            detail_text(&detail_sections(task, Some(input)), 120.0, |text| {
+                text.chars().count() as f32
+            })
+            .into_iter()
+            .map(|line| (line.text, line.kind))
+            .collect()
+        };
+
+        let pending = Task::new(TaskId(1), "Pendiente".into(), "desc".into(), 10);
+        let no_commands = VerifyInput {
+            phase: None,
+            verification: None,
+            tree: None,
+            commands: None,
+            ready: false,
+            failures: 0,
+            attempts: 3,
+        };
+        assert_eq!(render(&pending, &no_commands), lines([("desc", Dim)]));
+
+        let mut active = launched_task(2, TaskStatus::Active);
+        active.summary = Some("hecho".into());
+        let failed = Verification {
+            outcome: VerifyOutcome::Failed,
+            head: Some("abc123456".into()),
+            finished: 100,
+            steps: vec![
+                VerifyStep {
+                    name: "Tests".into(),
+                    end: StepEnd::Passed,
+                    code: Some(0),
+                    secs: 12,
+                },
+                VerifyStep {
+                    name: "Lint".into(),
+                    end: StepEnd::Failed,
+                    code: Some(1),
+                    secs: 3,
+                },
+            ],
+        };
+        active.verification = Some(failed.clone());
+        let failed_input = VerifyInput {
+            phase: None,
+            verification: Some(&failed),
+            tree: None,
+            commands: Some(2),
+            ready: true,
+            failures: 2,
+            attempts: 3,
+        };
+        assert_eq!(
+            render(&active, &failed_input),
+            lines([
+                ("Resumen del agente", Label),
+                ("hecho", Body),
+                ("", Dim),
+                ("Verificación", Label),
+                ("Falló (intento 2 de 3) · commit abc1234", Bad),
+                ("✓ Tests · 12 s", Good),
+                ("✗ Lint · 3 s", Bad),
+            ])
+        );
+
+        let running = VerifyPhase::Checking;
+        let running_input = VerifyInput {
+            phase: Some(&running),
+            verification: None,
+            tree: None,
+            commands: Some(2),
+            ready: false,
+            failures: 0,
+            attempts: 3,
+        };
+        assert_eq!(
+            render(&active, &running_input),
+            lines([
+                ("Resumen del agente", Label),
+                ("hecho", Body),
+                ("", Dim),
+                ("Verificación", Label),
+                ("Preparando la verificación…", Body),
+            ])
+        );
+
+        let quiet_input = VerifyInput {
+            phase: None,
+            verification: None,
+            tree: None,
+            commands: Some(2),
+            ready: false,
+            failures: 0,
+            attempts: 3,
+        };
+        assert_eq!(
+            render(&active, &quiet_input),
+            lines([("Resumen del agente", Label), ("hecho", Body)])
+        );
+
+        let mut closed = launched_task(3, TaskStatus::Closed);
+        assert!(render(&closed, &no_commands).is_empty());
+
+        let passed = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: Some("deadbeef".into()),
+            finished: 200,
+            steps: vec![VerifyStep {
+                name: "Tests".into(),
+                end: StepEnd::Passed,
+                code: Some(0),
+                secs: 5,
+            }],
+        };
+        closed.verification = Some(passed.clone());
+        let closed_input = VerifyInput {
+            phase: None,
+            verification: Some(&passed),
+            tree: None,
+            commands: None,
+            ready: true,
+            failures: 0,
+            attempts: 3,
+        };
+        assert_eq!(
+            render(&closed, &closed_input),
+            lines([
+                ("Verificación", Label),
+                ("Pasó · commit deadbee", Good),
+                ("✓ Tests · 5 s", Good),
+            ])
+        );
+    }
+
+    #[test]
+    fn etiqueta_de_verificacion_y_prioridad_en_estado_de_tarea() {
+        let theme = Theme::one_dark();
+
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                false,
+                None,
+                false,
+                Some(VerifyBadge::Running),
+                &theme
+            ),
+            ("verificando", theme.working)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                None,
+                true,
+                None,
+                false,
+                Some(VerifyBadge::Running),
+                &theme
+            ),
+            ("verificando", theme.working)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                Some(AgentStatus::Blocked),
+                false,
+                None,
+                false,
+                Some(VerifyBadge::Running),
+                &theme
+            ),
+            ("necesita input", theme.blocked)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Closed,
+                None,
+                true,
+                None,
+                false,
+                Some(VerifyBadge::Running),
+                &theme
+            ),
+            ("terminada", theme.done)
+        );
+
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                None,
+                true,
+                None,
+                false,
+                Some(VerifyBadge::Failed),
+                &theme
+            ),
+            ("verificación fallida", theme.blocked)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::WithPr,
+                Some(AgentStatus::Idle),
+                true,
+                Some(PrNeed::ChecksFailed),
+                false,
+                Some(VerifyBadge::Failed),
+                &theme
+            ),
+            ("verificación fallida", theme.blocked)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                None,
+                false,
+                None,
+                false,
+                Some(VerifyBadge::Failed),
+                &theme
+            ),
+            ("en reposo", theme.idle)
+        );
+
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                None,
+                true,
+                None,
+                false,
+                Some(VerifyBadge::Unverified),
+                &theme
+            ),
+            ("para revisar · sin verificar", theme.done)
+        );
+        assert_eq!(
+            task_status_badge(
+                TaskStatus::Active,
+                None,
+                false,
+                None,
+                false,
+                Some(VerifyBadge::Unverified),
+                &theme
+            ),
+            ("en reposo", theme.idle)
+        );
+
+        assert_eq!(
+            task_status_badge(TaskStatus::Active, None, true, None, false, None, &theme),
+            (READY_LABEL, theme.done)
+        );
+
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                RowStatusFlags {
+                    subagents: 2,
+                    verify: Some(VerifyBadge::Running),
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (theme.working, Cow::Borrowed("verificando"), theme.working)
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                None,
+                RowStatusFlags {
+                    ready: true,
+                    verify: Some(VerifyBadge::Failed),
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (
+                theme.blocked,
+                Cow::Borrowed("verificación fallida"),
+                theme.blocked
+            )
+        );
+        assert_eq!(
+            task_row_status(
+                TaskStatus::Active,
+                None,
+                RowStatusFlags {
+                    ready: true,
+                    verify: Some(VerifyBadge::Unverified),
+                    ..Default::default()
+                },
+                &theme
+            ),
+            (
+                theme.done,
+                Cow::Borrowed("para revisar · sin verificar"),
+                theme.done
+            )
+        );
+    }
+
+    #[test]
+    fn tareas_sin_verificacion_conservan_su_etiqueta_salvo_listas() {
+        use hw_core::verify::{Verification, VerifyOutcome};
+
+        let theme = Theme::one_dark();
+        let row = |status, live, ready, verification: Option<&Verification>, phase| {
+            let verify = verify_badge(&VerifyInput {
+                phase,
+                verification,
+                tree: None,
+                commands: None,
+                ready,
+                failures: 0,
+                attempts: 0,
+            });
+            task_row_status(
+                status,
+                live,
+                RowStatusFlags {
+                    ready,
+                    verify,
+                    ..Default::default()
+                },
+                &theme,
+            )
+        };
+
+        for (status, live) in [
+            (TaskStatus::Pending, None),
+            (TaskStatus::Active, None),
+            (TaskStatus::Active, Some(AgentStatus::Idle)),
+            (TaskStatus::Active, Some(AgentStatus::Working)),
+            (TaskStatus::Active, Some(AgentStatus::Blocked)),
+            (TaskStatus::Active, Some(AgentStatus::DoneUnseen)),
+            (TaskStatus::WithPr, None),
+            (TaskStatus::Closed, None),
+        ] {
+            let expected = task_row_status(status, live, RowStatusFlags::default(), &theme);
+            assert_eq!(row(status, live, false, None, None), expected);
+        }
+
+        assert_eq!(
+            row(TaskStatus::Active, None, true, None, None),
+            (
+                theme.done,
+                Cow::Borrowed("para revisar · sin verificar"),
+                theme.done
+            )
+        );
+        assert_eq!(
+            row(TaskStatus::Closed, None, true, None, None),
+            (theme.done, Cow::Borrowed("terminada"), theme.done)
+        );
+
+        let passed = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: None,
+            finished: 10,
+            steps: Vec::new(),
+        };
+        let failed = Verification {
+            outcome: VerifyOutcome::Failed,
+            head: None,
+            finished: 10,
+            steps: Vec::new(),
+        };
+        let checking = VerifyPhase::Checking;
+
+        assert_eq!(
+            row(TaskStatus::Active, None, true, Some(&passed), None),
+            (theme.done, Cow::Borrowed(READY_LABEL), theme.done)
+        );
+        assert_eq!(
+            row(TaskStatus::Active, None, true, Some(&failed), None),
+            (
+                theme.blocked,
+                Cow::Borrowed("verificación fallida"),
+                theme.blocked
+            )
+        );
+        assert_eq!(
+            row(
+                TaskStatus::Active,
+                Some(AgentStatus::Working),
+                false,
+                None,
+                Some(&checking)
+            ),
+            (theme.working, Cow::Borrowed("verificando"), theme.working)
+        );
+    }
+
+    #[test]
+    fn resumen_global_cuenta_verificacion_fallida_y_verificando() {
+        assert_eq!(
+            dashboard_summary([(
+                TaskStatus::Active,
+                None,
+                true,
+                None,
+                false,
+                Some(VerifyBadge::Failed)
+            )])
+            .as_deref(),
+            Some("1 con verificación fallida")
+        );
+        assert_eq!(
+            dashboard_summary([
+                (
+                    TaskStatus::Active,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Failed)
+                ),
+                (
+                    TaskStatus::WithPr,
+                    Some(AgentStatus::Idle),
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Failed)
+                ),
+            ])
+            .as_deref(),
+            Some("2 con verificación fallida")
+        );
+        assert_eq!(
+            dashboard_summary([
+                (
+                    TaskStatus::Active,
+                    Some(AgentStatus::Blocked),
+                    false,
+                    None,
+                    false,
+                    Some(VerifyBadge::Running)
+                ),
+                (
+                    TaskStatus::Active,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Failed)
+                ),
+                (TaskStatus::Pending, None, false, None, true, None),
+                (
+                    TaskStatus::Active,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Unverified)
+                ),
+                (
+                    TaskStatus::Active,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Running)
+                ),
+                (
+                    TaskStatus::Active,
+                    Some(AgentStatus::Idle),
+                    false,
+                    None,
+                    false,
+                    Some(VerifyBadge::Running)
+                ),
+                (
+                    TaskStatus::Active,
+                    Some(AgentStatus::Idle),
+                    false,
+                    None,
+                    false,
+                    Some(VerifyBadge::Failed)
+                ),
+                (
+                    TaskStatus::Closed,
+                    None,
+                    true,
+                    None,
+                    false,
+                    Some(VerifyBadge::Failed)
+                ),
+                (
+                    TaskStatus::Closed,
+                    None,
+                    false,
+                    None,
+                    false,
+                    Some(VerifyBadge::Running)
+                ),
+            ])
+            .as_deref(),
+            Some(
+                "1 necesita input · 1 con verificación fallida · 1 propuesta lista · 1 para revisar · 2 trabajando"
+            )
+        );
+    }
+
+    #[test]
+    fn orden_de_lista_mantiene_tarea_lista_con_verificacion_fallida_entre_las_que_esperan() {
+        use hw_core::verify::{Verification, VerifyOutcome};
+
+        let mut working = launched_task(1, TaskStatus::Active);
+        working.created = 30;
+        let mut ready_failed = launched_task(2, TaskStatus::Active);
+        ready_failed.created = 20;
+        ready_failed.ready = Some(100);
+        ready_failed.verification = Some(Verification {
+            outcome: VerifyOutcome::Failed,
+            head: None,
+            finished: 100,
+            steps: Vec::new(),
+        });
+        let mut ready_passed = launched_task(3, TaskStatus::Active);
+        ready_passed.created = 10;
+        ready_passed.ready = Some(90);
+        ready_passed.verification = Some(Verification {
+            outcome: VerifyOutcome::Passed,
+            head: None,
+            finished: 90,
+            steps: Vec::new(),
+        });
+
+        let mut ready_plain = ready_failed.clone();
+        ready_plain.verification = None;
+
+        let ordered_failed: Vec<TaskId> = hw_core::sort_for_list([
+            (&working, Some(AgentStatus::Working), None),
+            (&ready_failed, None, None),
+            (&ready_passed, None, None),
+        ])
+        .into_iter()
+        .map(|(t, _)| t.id)
+        .collect();
+
+        let ordered_plain: Vec<TaskId> = hw_core::sort_for_list([
+            (&working, Some(AgentStatus::Working), None),
+            (&ready_plain, None, None),
+            (&ready_passed, None, None),
+        ])
+        .into_iter()
+        .map(|(t, _)| t.id)
+        .collect();
+
+        assert_eq!(ordered_failed, ordered_plain);
+        assert_eq!(ordered_failed, vec![TaskId(3), TaskId(2), TaskId(1)]);
     }
 }

@@ -8,6 +8,7 @@ use hw_core::{
 };
 
 use crate::task_close::{ALREADY_FINISHED, CloseKind, close_block_reason, confirm_message};
+use crate::verify_view::{VerifyActions, VerifyInput, verify_actions};
 use crate::{App, keys, view};
 
 pub(crate) const TASK_LIST_KEYS: &[(&str, &str)] = &[
@@ -40,6 +41,9 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
     ("⌫  d", "Descartar la propuesta"),
     ("a", "Iniciar el agente sin prompt"),
     ("v", "Ver los cambios"),
+    ("t", "Verificar la tarea"),
+    ("s", "Omitir la verificación"),
+    ("g", "Ver el registro de la verificación"),
     ("c", "Terminar la tarea"),
     ("o", "Abrir el PR"),
     ("↑  ↓", "Desplazar el texto de la ficha"),
@@ -124,6 +128,9 @@ pub(crate) enum DetailKey {
     ScrollLines(isize),
     ScrollPages(isize),
     Review,
+    Verify,
+    VerifySkip,
+    VerifyLog,
     Finish,
     OpenPr,
     Close,
@@ -135,6 +142,23 @@ fn is_pending(task: &Task) -> bool {
 
 pub(crate) fn can_review_in_detail(task: &Task) -> bool {
     task.is_launched()
+}
+
+pub(crate) fn detail_verify_actions(
+    task: &Task,
+    missing_worktree: bool,
+    busy: bool,
+    input: &VerifyInput<'_>,
+) -> VerifyActions {
+    if busy || task.is_closed() || missing_worktree || !task.has_workdir() {
+        return VerifyActions {
+            run: false,
+            skip: false,
+            log: false,
+            configure: false,
+        };
+    }
+    verify_actions(input)
 }
 
 pub(crate) fn task_detail_key(
@@ -160,6 +184,9 @@ pub(crate) fn task_detail_key(
         Some("up" | "k") => Some(DetailKey::ScrollLines(-1)),
         Some("down" | "j") => Some(DetailKey::ScrollLines(1)),
         Some("v") => Some(DetailKey::Review),
+        Some("t") => Some(DetailKey::Verify),
+        Some("s") => Some(DetailKey::VerifySkip),
+        Some("g") => Some(DetailKey::VerifyLog),
         Some("c") => Some(DetailKey::Finish),
         Some("o") => Some(DetailKey::OpenPr),
         _ => None,
@@ -234,6 +261,7 @@ pub struct TaskListState {
     pub(crate) pending_close: Option<(TaskId, CloseKind)>,
     scope: Option<ListScope>,
     in_list: bool,
+    shown_card: Option<TaskId>,
     missing_worktrees: HashSet<TaskId>,
     show_finished: bool,
     kind_filter: Option<TaskKind>,
@@ -515,6 +543,14 @@ impl TaskListState {
         self.in_list = in_list;
         opened
     }
+
+    pub(crate) fn sync_card(&mut self, card: Option<TaskId>) -> Option<TaskId> {
+        if self.shown_card == card {
+            return None;
+        }
+        self.shown_card = card;
+        card
+    }
 }
 
 pub(crate) type VisibleTask<'a> = (&'a Task, Option<AgentStatus>);
@@ -676,6 +712,24 @@ impl App {
                 }
                 return;
             }
+            Some(DetailKey::Verify) => {
+                if self.task_verify_actions(id).run {
+                    self.rerun_verification(id);
+                }
+                return;
+            }
+            Some(DetailKey::VerifySkip) => {
+                if self.task_verify_actions(id).skip {
+                    self.skip_verification(id);
+                }
+                return;
+            }
+            Some(DetailKey::VerifyLog) => {
+                if self.task_verify_actions(id).log {
+                    self.open_verification_log(id, None);
+                }
+                return;
+            }
             Some(DetailKey::Finish) => {
                 self.request_finish_task(id, CloseKind::Close.repeat_key());
                 return;
@@ -722,6 +776,37 @@ impl App {
             }
             TaskDetailAction::Ignore => {}
         }
+    }
+
+    fn task_verify_actions(&self, id: TaskId) -> VerifyActions {
+        let Some(task) = self.session.task(id) else {
+            return VerifyActions {
+                run: false,
+                skip: false,
+                log: false,
+                configure: false,
+            };
+        };
+        let phase = self.verify.runs.phase(id);
+        let commands = self
+            .task_project_root(id)
+            .and_then(|root| self.projects.commands(&root))
+            .map(<[_]>::len);
+        let input = VerifyInput {
+            phase: phase.as_ref(),
+            verification: task.verification.as_ref(),
+            tree: self.tree_state(id),
+            commands,
+            ready: task.ready.is_some(),
+            failures: task.verify_failures,
+            attempts: self.config.tasks.verify_attempts as u32,
+        };
+        detail_verify_actions(
+            task,
+            self.task_list.is_missing(id),
+            self.task_busy(id),
+            &input,
+        )
     }
 
     pub(crate) fn scroll_task_detail(&mut self, id: TaskId, lines: f32) {
@@ -825,6 +910,9 @@ impl App {
             if next != self.task_list.selected {
                 self.task_list.select(next);
             }
+        }
+        if let Some(id) = self.task_list.sync_card(self.empty_task_view()) {
+            self.refresh_task_tree(id);
         }
     }
 
@@ -1837,6 +1925,18 @@ mod tests {
             Some(DetailKey::Review)
         );
         assert_eq!(
+            task_detail_key(0, Some("t"), Some("t")),
+            Some(DetailKey::Verify)
+        );
+        assert_eq!(
+            task_detail_key(0, Some("s"), Some("s")),
+            Some(DetailKey::VerifySkip)
+        );
+        assert_eq!(
+            task_detail_key(0, Some("g"), Some("g")),
+            Some(DetailKey::VerifyLog)
+        );
+        assert_eq!(
             task_detail_key(0, Some("c"), Some("c")),
             Some(DetailKey::Finish)
         );
@@ -1863,6 +1963,12 @@ mod tests {
             (keys::MOD_SHIFT, "r", Some("R")),
             (keys::MOD_CMD, "r", Some("r")),
             (keys::MOD_SHIFT, "v", Some("V")),
+            (keys::MOD_SHIFT, "t", Some("T")),
+            (keys::MOD_SHIFT, "s", Some("S")),
+            (keys::MOD_SHIFT, "g", Some("G")),
+            (keys::MOD_CMD, "t", Some("t")),
+            (keys::MOD_CMD, "s", Some("s")),
+            (keys::MOD_CMD, "g", Some("g")),
             (keys::MOD_CMD, "l", Some("l")),
             (keys::MOD_CMD, "e", Some("e")),
             (keys::MOD_CMD, "v", Some("v")),
@@ -1877,6 +1983,9 @@ mod tests {
         }
         assert!(TASK_DETAIL_KEYS.contains(&("e", "Editar la tarea pendiente")));
         assert!(TASK_DETAIL_KEYS.contains(&("v", "Ver los cambios")));
+        assert!(TASK_DETAIL_KEYS.contains(&("t", "Verificar la tarea")));
+        assert!(TASK_DETAIL_KEYS.contains(&("s", "Omitir la verificación")));
+        assert!(TASK_DETAIL_KEYS.contains(&("g", "Ver el registro de la verificación")));
         assert!(TASK_DETAIL_KEYS.contains(&("Esc", "Volver a la terminal desde la ficha")));
         assert!(TASK_DETAIL_KEYS.contains(&("r", "Refinar la tarea pendiente")));
         let refine = TASK_DETAIL_KEYS
@@ -1894,7 +2003,85 @@ mod tests {
             TASK_DETAIL_KEYS[TASK_DETAIL_KEYS.len() - 2],
             ("↑  ↓", "Desplazar el texto de la ficha")
         );
-        assert_eq!(TASK_DETAIL_KEYS.len(), 11);
+        assert_eq!(TASK_DETAIL_KEYS.len(), 14);
+    }
+
+    #[test]
+    fn teclas_de_verificacion_solo_actuan_cuando_su_boton_esta_disponible() {
+        use hw_core::verify::{StepEnd, Verification, VerifyOutcome, VerifyStep};
+
+        use crate::verify::VerifyPhase;
+
+        let failed = Verification {
+            outcome: VerifyOutcome::Failed,
+            head: Some("abc1234".into()),
+            finished: 50,
+            steps: vec![VerifyStep {
+                name: "Tests".into(),
+                end: StepEnd::Failed,
+                code: Some(1),
+                secs: 4,
+            }],
+        };
+        let input = VerifyInput {
+            phase: None,
+            verification: Some(&failed),
+            tree: None,
+            commands: Some(1),
+            ready: false,
+            failures: 1,
+            attempts: 3,
+        };
+        let none = VerifyActions {
+            run: false,
+            skip: false,
+            log: false,
+            configure: false,
+        };
+
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        let active = launched(2, "Activa", TaskStatus::Active);
+        let with_pr = launched(3, "Con PR", TaskStatus::WithPr);
+        let closed = launched(4, "Cerrada", TaskStatus::Closed);
+
+        assert_eq!(detail_verify_actions(&pending, false, false, &input), none);
+        assert_eq!(detail_verify_actions(&closed, false, false, &input), none);
+        assert_eq!(detail_verify_actions(&active, true, false, &input), none);
+        assert_eq!(detail_verify_actions(&active, false, true, &input), none);
+
+        let expected = VerifyActions {
+            run: true,
+            skip: true,
+            log: true,
+            configure: false,
+        };
+        assert_eq!(
+            detail_verify_actions(&active, false, false, &input),
+            expected
+        );
+        assert_eq!(
+            detail_verify_actions(&with_pr, false, false, &input),
+            expected
+        );
+
+        let running = VerifyInput {
+            phase: Some(&VerifyPhase::Checking),
+            verification: None,
+            tree: None,
+            commands: Some(1),
+            ready: false,
+            failures: 0,
+            attempts: 3,
+        };
+        assert_eq!(
+            detail_verify_actions(&active, false, false, &running),
+            VerifyActions {
+                run: false,
+                skip: true,
+                log: false,
+                configure: false,
+            }
+        );
     }
 
     #[test]
@@ -2470,5 +2657,17 @@ mod tests {
         assert_eq!(valid_selection(Some(TaskId(9)), &visible), Some(TaskId(1)));
         assert_eq!(valid_selection(None, &[]), None);
         assert_eq!(valid_selection(Some(TaskId(1)), &[]), None);
+    }
+
+    #[test]
+    fn sync_card_solo_dispara_al_abrir_o_cambiar_de_ficha() {
+        let mut st = TaskListState::default();
+        assert_eq!(st.sync_card(None), None);
+        assert_eq!(st.sync_card(Some(TaskId(1))), Some(TaskId(1)));
+        assert_eq!(st.sync_card(Some(TaskId(1))), None);
+        assert_eq!(st.sync_card(Some(TaskId(2))), Some(TaskId(2)));
+        assert_eq!(st.sync_card(Some(TaskId(2))), None);
+        assert_eq!(st.sync_card(None), None);
+        assert_eq!(st.sync_card(Some(TaskId(2))), Some(TaskId(2)));
     }
 }

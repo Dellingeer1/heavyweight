@@ -45,6 +45,7 @@ mod text_area;
 mod update;
 mod verify;
 mod verify_gate;
+mod verify_view;
 mod view;
 
 use std::collections::{HashMap, HashSet};

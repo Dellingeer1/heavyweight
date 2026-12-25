@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.5** (Verificación y revisión, PR 1 de 3).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.6** (Verificación y revisión, PR 1 de 3).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -240,7 +240,7 @@ Heavyweight, creada al mergear el anterior.
 - [x] **E6.2** Sección «Proyectos» en `⌘,`: diagnóstico, aprobar los comandos, formulario (nombre, comando y tiempo máximo) y aviso en la lista de tareas
 - [x] **E6.3** Correr la verificación: cola, tiempo máximo, registro de la salida y resultado por commit
 - [x] **E6.4** Puerta de `hw task done`: espera por tramos, rechazo con el resumen del error y 3 intentos
-- [ ] **E6.5** Verificación visible en la ficha y en la fila de la tarea, omitirla y volver a correrla
+- [x] **E6.5** Verificación visible en la ficha y en la fila de la tarea, omitirla y volver a correrla
 - [ ] **E6.6** Bloque de pruebas S en `docs/TEST_PLAN.md`, regresión e instalación
 
 **PR 2 · El revisor**

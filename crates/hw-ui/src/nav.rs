@@ -294,6 +294,10 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                             | Hit::TaskOpenAgent(_)
                             | Hit::TaskConversation { .. }
                             | Hit::TaskReview(_)
+                            | Hit::TaskVerify(_)
+                            | Hit::TaskVerifySkip(_)
+                            | Hit::TaskVerifyLog(_)
+                            | Hit::TaskVerifyConfigure(_)
                             | Hit::TaskMerge(_)
                             | Hit::TaskOpenPr(_)
                             | Hit::TaskOpenLink(_),
@@ -575,6 +579,14 @@ impl App {
             Hit::TaskOpenLink(id) => self.open_task_link(id),
             Hit::TaskMerge(id) => self.request_merge(id, REPEAT_CLICK),
             Hit::TaskReview(id) => self.open_review(id),
+            Hit::TaskVerify(id) => self.rerun_verification(id),
+            Hit::TaskVerifySkip(id) => self.skip_verification(id),
+            Hit::TaskVerifyLog(id) => self.open_verification_log(id, None),
+            Hit::TaskVerifyConfigure(id) => {
+                if let Some(root) = self.task_project_root(id) {
+                    self.open_project_settings(root);
+                }
+            }
             Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::TaskKindFilter => self.cycle_task_kind_filter(),
             Hit::ProjectChecks => self.open_active_project_settings(),
@@ -857,6 +869,32 @@ mod tests {
             Hit::TaskProposalDiscard(id),
             Hit::TaskRefine(id),
             Hit::TaskRestoreOriginal(id),
+            Hit::TaskFinish(id),
+        ];
+        let hits: Vec<HitBox> = buttons
+            .iter()
+            .map(|hit| HitBox {
+                rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+                hit: hit.clone(),
+                tooltip: None,
+            })
+            .collect();
+        assert!(buttons.iter().all(Hit::is_button));
+        assert_eq!(collect_hint_targets(&hits), buttons);
+    }
+
+    #[test]
+    fn los_botones_de_verificacion_tienen_hint_despues_de_ver_cambios() {
+        use hw_core::{Rect, TaskId};
+
+        let id = TaskId(3);
+        let buttons = [
+            Hit::TaskReview(id),
+            Hit::TaskVerify(id),
+            Hit::TaskVerifySkip(id),
+            Hit::TaskVerifyLog(id),
+            Hit::TaskVerifyConfigure(id),
+            Hit::TaskMerge(id),
             Hit::TaskFinish(id),
         ];
         let hits: Vec<HitBox> = buttons

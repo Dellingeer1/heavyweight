@@ -11,6 +11,7 @@ use crate::actions::viewed_task_tab_block;
 use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::task_modal::unix_now;
+use crate::verify::wait_for_agent;
 use crate::{App, UpdateStatus, keys, png};
 
 const MAX_SUBAGENTS: usize = 200;
@@ -357,7 +358,13 @@ impl App {
         if let Err(err) = self.start_verification(task_id) {
             return Some(Response::error(err));
         }
-        self.verify_gate.wait(client, task_id, Instant::now());
+        wait_for_agent(
+            &mut self.verify,
+            &mut self.verify_gate,
+            client,
+            task_id,
+            Instant::now(),
+        );
         None
     }
 
