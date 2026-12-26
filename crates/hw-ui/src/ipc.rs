@@ -85,7 +85,7 @@ enum DoneStep {
 }
 
 fn done_step(
-    task: &hw_core::Task,
+    task: &mut hw_core::Task,
     gate: &mut Gate,
     tree: Option<&Result<TreeState, String>>,
 ) -> DoneStep {
@@ -103,6 +103,9 @@ fn done_step(
         Err(reason) => return DoneStep::Reply(reason.clone()),
     };
     let same_commit = tree.head == failure.head && (task.worktree.is_some() || !tree.dirty);
+    if !same_commit && gate.asked_to_repeat(task.id) {
+        task.clear_verify_failures();
+    }
     match (same_commit, gate.take_failure(task.id)) {
         (true, Some(failure)) => DoneStep::Reply(failure.message),
         _ => DoneStep::Deliver,
@@ -455,7 +458,7 @@ impl App {
             .and_then(|root| self.projects.commands(&root))
             .is_some_and(|cmds| !cmds.is_empty());
         let needs_compare = (has_approved || self.projects.error().is_some())
-            && self.session.task(task_id).is_some_and(|task| {
+            && self.session.task_mut(task_id).is_some_and(|task| {
                 done_step(task, &mut self.verify_gate, None) == DoneStep::Compare
             });
         if needs_compare {
@@ -490,13 +493,14 @@ impl App {
         }
         let resp = match self
             .session
-            .task(task_id)
+            .task_mut(task_id)
             .filter(|t| !t.is_closed() && t.is_launched())
         {
             None => Some(Response::error("la tarea no está en curso")),
             Some(task) => match done_step(task, &mut self.verify_gate, Some(&tree)) {
                 DoneStep::Reply(message) => Some(Response::error(message)),
                 DoneStep::Deliver | DoneStep::Compare => {
+                    self.schedule_save();
                     let resp = self.deliver_task(task_id, None);
                     if resp.is_none() {
                         self.verify.claim(task_id);
@@ -779,20 +783,26 @@ mod tests {
 
         let same = test_tree(Some("abc1234"), false);
         assert_eq!(
-            done_step(&task, &mut gate, Some(&same)),
+            done_step(&mut task, &mut gate, Some(&same)),
             DoneStep::Reply("ultimo fallo".into())
         );
         assert_eq!(task.ready, Some(100));
         assert_eq!(task.verify_failures, 3);
         assert_eq!(task.verification, Some(ver));
-        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&same)),
+            DoneStep::Deliver
+        );
 
         gate.hold(task.id, test_failure("fallo retenido", Some("abc1234")));
         assert_eq!(
-            done_step(&task, &mut gate, Some(&same)),
+            done_step(&mut task, &mut gate, Some(&same)),
             DoneStep::Reply("fallo retenido".into())
         );
-        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&same)),
+            DoneStep::Deliver
+        );
     }
 
     #[test]
@@ -804,21 +814,52 @@ mod tests {
         let unborn = test_tree(None, false);
 
         gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
-        assert_eq!(done_step(&task, &mut gate, Some(&other)), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&other)),
+            DoneStep::Deliver
+        );
         assert_eq!(gate.take_last(task.id), None);
 
         gate.hold(task.id, test_failure("fallo retenido", Some("abc1234")));
-        assert_eq!(done_step(&task, &mut gate, Some(&other)), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&other)),
+            DoneStep::Deliver
+        );
         assert!(!gate.holds(task.id));
 
         gate.hold(task.id, test_failure("fallo retenido", Some("abc1234")));
         gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
         assert_eq!(
-            done_step(&task, &mut gate, Some(&unborn)),
+            done_step(&mut task, &mut gate, Some(&unborn)),
             DoneStep::Deliver
         );
         assert!(!gate.holds(task.id));
         assert_eq!(gate.take_last(task.id), None);
+    }
+
+    #[test]
+    fn done_step_reinicia_los_intentos_solo_si_la_app_pidio_repetir_y_cambio_el_commit() {
+        let same = test_tree(Some("abc1234"), false);
+        let other = test_tree(Some("def5678"), false);
+        for (asked, tree, step, failures) in [
+            (true, &same, DoneStep::Reply("fallo".into()), 2),
+            (true, &other, DoneStep::Deliver, 0),
+            (false, &same, DoneStep::Reply("fallo".into()), 2),
+            (false, &other, DoneStep::Deliver, 2),
+        ] {
+            let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+            task.verify_failures = 2;
+            let mut gate = Gate::default();
+            gate.hold(task.id, test_failure("fallo", Some("abc1234")));
+            if asked {
+                assert!(gate.ask_to_repeat(task.id));
+            }
+            assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Compare);
+            assert_eq!(task.verify_failures, 2);
+            assert_eq!(done_step(&mut task, &mut gate, Some(tree)), step);
+            assert_eq!(task.verify_failures, failures);
+            assert!(!gate.holds(task.id));
+        }
     }
 
     #[test]
@@ -831,19 +872,19 @@ mod tests {
         let unreadable: Result<TreeState, String> = Err("sin git".into());
 
         gate.keep_last(task.id, last.clone());
-        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Compare);
+        assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Compare);
         assert_eq!(gate.pending_failure(task.id, true), Some(&last));
         assert_eq!(
-            done_step(&task, &mut gate, Some(&unreadable)),
+            done_step(&mut task, &mut gate, Some(&unreadable)),
             DoneStep::Reply("sin git".into())
         );
         assert_eq!(gate.pending_failure(task.id, true), Some(&last));
 
         gate.hold(task.id, held.clone());
-        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Compare);
+        assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Compare);
         assert_eq!(gate.pending_failure(task.id, true), Some(&held));
         assert_eq!(
-            done_step(&task, &mut gate, Some(&unreadable)),
+            done_step(&mut task, &mut gate, Some(&unreadable)),
             DoneStep::Reply("sin git".into())
         );
         assert_eq!(gate.pending_failure(task.id, true), Some(&held));
@@ -856,19 +897,28 @@ mod tests {
         let same = test_tree(Some("abc1234"), false);
 
         gate.keep_last(task.id, test_failure("fallo vencido", Some("abc1234")));
-        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Deliver);
-        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&same)),
+            DoneStep::Deliver
+        );
 
         task.mark_ready(None, 100);
         let sin_head = test_failure("sin commit", None);
         gate.keep_last(task.id, sin_head.clone());
-        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Deliver);
-        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&same)),
+            DoneStep::Deliver
+        );
         assert_eq!(gate.pending_failure(task.id, true), Some(&sin_head));
 
         gate.hold(task.id, sin_head.clone());
-        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Deliver);
-        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&same)),
+            DoneStep::Deliver
+        );
         assert_eq!(
             gate.take_held(task.id),
             Some(HeldKind::Failure(sin_head.clone()))
@@ -885,7 +935,7 @@ mod tests {
 
         gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
         assert_eq!(
-            done_step(&task, &mut gate, Some(&dirty_same)),
+            done_step(&mut task, &mut gate, Some(&dirty_same)),
             DoneStep::Deliver
         );
         assert_eq!(gate.take_last(task.id), None);
@@ -893,7 +943,7 @@ mod tests {
         task.worktree = Some(PathBuf::from("/tmp/wt"));
         gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
         assert_eq!(
-            done_step(&task, &mut gate, Some(&dirty_same)),
+            done_step(&mut task, &mut gate, Some(&dirty_same)),
             DoneStep::Reply("ultimo fallo".into())
         );
         assert_eq!(gate.take_last(task.id), None);
@@ -907,20 +957,26 @@ mod tests {
         let other = test_tree(Some("def5678"), false);
 
         gate.hold_review(task.id);
-        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Deliver);
-        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&same)),
+            DoneStep::Deliver
+        );
         assert!(gate.holds_review(task.id));
 
         task.mark_ready(None, 100);
         gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
         assert_eq!(
-            done_step(&task, &mut gate, Some(&same)),
+            done_step(&mut task, &mut gate, Some(&same)),
             DoneStep::Reply("ultimo fallo".into())
         );
         assert!(gate.holds_review(task.id));
 
         gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
-        assert_eq!(done_step(&task, &mut gate, Some(&other)), DoneStep::Deliver);
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&other)),
+            DoneStep::Deliver
+        );
         assert!(gate.holds_review(task.id));
     }
 }

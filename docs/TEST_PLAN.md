@@ -4784,7 +4784,7 @@ commit) muestran «El código cambió mientras se verificaba», y `tarea Uno` si
 
 ### S25 El último intento falla sin nadie esperando: el siguiente `done` lo entrega una vez
 ```sh
-corrida() { stat -f '%m' $CFG/verify/$(tarea Uno | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')/2-tests.log; }
+corrida() { stat -f '%m' $CFG/verify/$(tarea "${1:-Uno}" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')/2-tests.log; }
 IDU=$(tarea Uno | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 estado $T idle; sleep 0.3; estado $T working; R=$FK/recibido.log; : > $R
 falla; done_ $T 2>&1 | head -1; done_ $T 2>&1 | head -1
@@ -4808,10 +4808,17 @@ fallo viejo: sale con `codigo=0`, dice `corrió otra vez` y `tarea Uno` da
 
 ### S26 `hw task wait` con un agente sin hooks y un fallo sin entregar
 La tarea nueva nunca recibe `estado`: su agente se detecta por `HEAVYWEIGHT_AGENT`
-y por la pantalla, así que su reposo no viene de un hook.
+y por la pantalla, así que su reposo no viene de un hook. Al recibir Enter escribe
+«esc to interrupt» y pasa a trabajando, como un agente real; con una `F` vuelve al
+reposo.
 ```sh
 PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
-cp $FK/zsh $FK/zsh.bien; sed -i '' 's/^PATH=/HEAVYWEIGHT_AGENT=claude PATH=/' $FK/zsh
+mkdir -p $FK/sh; { cat $FK/claude; cat <<'FIN'
+    if b"\r" in b: sys.stdout.write("\x1b[2J\x1b[Hpensando (esc to interrupt)\r\n"); sys.stdout.flush()
+    if b"F" in b: sys.stdout.write("\x1b[2J\x1b[Hagente de prueba\r\n"); sys.stdout.flush()
+FIN
+} > $FK/sh/claude; chmod +x $FK/sh/claude
+cp $FK/zsh $FK/zsh.bien; printf '#!/bin/sh\nHEAVYWEIGHT_AGENT=claude PATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK/sh" > $FK/zsh
 $H cli task new --pane $PP --title "Sin hooks" --description "d" --launch >/dev/null; sleep 3; mv $FK/zsh.bien $FK/zsh
 $H cli agents
 TH=$(pane_t "Sin hooks"); IDH=$(tarea "Sin hooks" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')
@@ -4821,15 +4828,22 @@ sleep 2; $H snapshot s26-aviso >/dev/null; sleep 6; head -3 $FK/wait.txt; grep c
 echo "terminal: [$(cat -v $R)]"; tarea "Sin hooks"
 $H cli focus --pane $T; sleep 0.5; $H cli focus --pane $TH; sleep 0.5
 echo "avisos: $($H log 2000 | grep -c 'aviso: La verificación falló y el agente no lo sabe')"
-done_ $TH 2>&1 | grep -E 'intento|codigo'
-done_ $TH 2>&1 | grep -E 'intento|codigo'
+repite() { $H cli send --pane $TH "repite hw task done"$'\r'; sleep 2.5; $H cli agents | grep "^ *$TH "; tarea "Sin hooks"; }
+C=$(corrida "Sin hooks"); repite
+done_ $TH 2>&1 | grep -E 'intento|codigo'; [ "$C" = "$(corrida "Sin hooks")" ] && echo "sin correr nada" || echo "corrió otra vez"
+$H cli send --pane $TH F; sleep 2.5; nadie $TH; sleep 4; tarea "Sin hooks"; C=$(corrida "Sin hooks"); repite
+WH=$(wt "Sin hooks"); echo s26 >> $WH/a.txt; git -C $WH commit -qam "fix: s26"
+done_ $TH 2>&1 | grep -E 'intento|codigo'; [ "$C" = "$(corrida "Sin hooks")" ] && echo "sin correr nada" || echo "corrió otra vez"
 ```
 PASS: `agents` muestra el pane nuevo en `idle`; `wait` termina con «en reposo» y
 `wait codigo=0`; `terminal: []`; `tarea "Sin hooks"` da `"fallos": 1` y
 `"ready": false`; `avisos: 1` aunque cambie el foco, y `s26-aviso` muestra «La
-verificación falló y el agente no lo sabe: pídele que repita hw task done». El
-primer `done_` entrega el fallo guardado (`intento 1 de 3`, `seg` 0–1) y el
-segundo verifica otra vez (`intento 2 de 3`, `seg` ~2).
+verificación falló y el agente no lo sabe: pídele que repita hw task done». Al
+escribirle, `agents` lo muestra en `working` y `tarea` sigue en `"fallos": 1`; el
+primer `done_` entrega el fallo guardado (`intento 1 de 3`, `seg` 0–1, `sin correr
+nada`). Otra entrega sin nadie esperando da `"fallos": 2`, y escribirle no lo
+cambia. Con un commit nuevo, el último `done_` verifica desde cero: `corrió otra
+vez`, `intento 1 de 3` y el commit nuevo.
 
 ### S27 Cambiar un comando obliga a verificar otra vez; cambiar su tiempo máximo, no
 Los cambios se hacen en `⌘,` → Proyectos, con las filas del estado «Aprobado» de

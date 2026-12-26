@@ -832,7 +832,7 @@ impl App {
                 }
             }
             HeldDelivery::Unreported => {
-                if self.verify_gate.holds_failure(task) && self.verify_gate.notify_once(task) {
+                if self.verify_gate.ask_to_repeat(task) {
                     self.toast(UNREPORTED_NOTICE);
                 }
             }

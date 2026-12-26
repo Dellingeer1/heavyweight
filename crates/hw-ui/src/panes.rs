@@ -134,13 +134,15 @@ pub(crate) fn apply_new_work(task: &mut Task, gate: &mut Gate, manual: bool) -> 
     let mut cancel_verify = false;
     let mut cancel_review = false;
     if !gate.take_written(task.id) {
-        save |= task.clear_verify_failures();
+        if !gate.asked_to_repeat(task.id) {
+            save |= task.clear_verify_failures();
+            gate.take_held(task.id);
+        }
         if task.review_used || task.review_pending {
             task.review_used = false;
             task.review_pending = false;
             save = true;
         }
-        gate.take_held(task.id);
         cancel_verify = !manual && !gate.has_waiters(task.id);
         cancel_review = true;
     }
@@ -1041,6 +1043,34 @@ mod tests {
                 cancel_review: true,
             }
         );
+    }
+
+    #[test]
+    fn apply_new_work_conserva_el_fallo_si_la_app_pidio_escribirle_al_agente() {
+        let mut task = Task::new(TaskId(7), "t".into(), String::new(), 0);
+        task.verify_failures = 1;
+        task.review_used = true;
+        let mut gate = Gate::default();
+        gate.hold(task.id, "fallo sin hooks".into());
+        assert!(gate.ask_to_repeat(task.id));
+
+        for save in [true, false] {
+            assert_eq!(
+                apply_new_work(&mut task, &mut gate, false),
+                NewWorkEffect {
+                    save,
+                    cancel_verify: true,
+                    cancel_review: true,
+                }
+            );
+            assert_eq!(task.verify_failures, 1);
+            assert!(!task.review_used);
+            assert!(gate.holds_failure(task.id));
+        }
+
+        assert_eq!(gate.take_failure(task.id), Some("fallo sin hooks".into()));
+        assert!(apply_new_work(&mut task, &mut gate, false).save);
+        assert_eq!(task.verify_failures, 0);
     }
 
     #[test]

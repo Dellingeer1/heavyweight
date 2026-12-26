@@ -1316,7 +1316,9 @@ git y `command.timeout` en segundos para cada comando aprobado).
     pantalla y no de un hook), nunca escribe: conserva el mensaje para el
     siguiente `hw task done` y, si es un fallo (`Gate::holds_failure`), muestra
     un toast una sola vez por mensaje («La verificación falló y el agente no lo
-    sabe: pídele que repita hw task done») mediante `notify_once`. Si está en
+    sabe: pídele que repita hw task done») mediante `ask_to_repeat`, que además
+    marca el fallo (`Held.asked`) para que el turno que empieza la persona al
+    seguir ese aviso no lo descarte. Si está en
     `Idle` reportado con proceso y pegado entre corchetes pero `pu.draft` es
     `true` (`HeldDelivery::Draft`), no escribe en la terminal, conserva el
     mensaje y avisa una sola vez por mensaje con un toast (`notify_once`). Cuando
@@ -1346,7 +1348,10 @@ git y `command.timeout` en segundos para cada comando aprobado).
     `Gate::take_written(task.id)`. Si devuelve `true`, el turno lo inició el
     fallo escrito por Heavyweight y se conserva `verify_failures`; si devuelve
     `false`, el turno lo empezó la persona, así que vuelve `verify_failures` a
-    `0`, descarta cualquier fallo guardado (`take_held`) y, si sigue corriendo
+    `0` y descarta cualquier fallo guardado (`take_held`), salvo que la app le
+    haya pedido escribirle al agente (`Gate::asked_to_repeat`): ahí conserva el
+    fallo y los intentos, y es `done_step` quien los pone en `0` si el commit ya
+    cambió al repetir `hw task done`. Si sigue corriendo
     una verificación de una entrega anterior sin clientes esperando
     (`!has_waiters`), activa `cancel_verify` para que `panes.rs` la cancele con
     `cancel_verification`.
@@ -1363,7 +1368,7 @@ git y `command.timeout` en segundos para cada comando aprobado).
     mismo.
   - **Vías que descartan un fallo guardado**: para un fallo retenido
     (`Gate::hold`), `apply_new_work` al empezar un turno que no escribió
-    Heavyweight (`take_held`), `deliver_held` con `Delivery::Lost`,
+    Heavyweight (`take_held`, salvo con `Gate::asked_to_repeat`), `deliver_held` con `Delivery::Lost`,
     `save_manual_verification` cuando una verificación manual pasa,
     `skip_verification` y `forget_verification` (con `Gate::forget`). Para el
     fallo del último intento (`Gate.last`), `apply_new_work` al empezar

@@ -877,7 +877,8 @@ en reposo; si tienes un mensaje sin enviar ahí, no se escribe y la app te avisa
 (si lo envías, ese fallo se descarta, los intentos vuelven a cero y la próxima
 entrega verifica de nuevo). Si el agente no reporta su estado con hooks,
 tampoco se escribe; la app avisa una vez y el agente lo recibe al repetir
-`hw task done`. Si el que falla es el último intento, no se escribe en la
+`hw task done`. Escribirle para pedírselo no descarta ese fallo ni reinicia los
+intentos, salvo que haya hecho otro commit. Si el que falla es el último intento, no se escribe en la
 terminal; lo recibe si repite `hw task done`. En cualquiera de los dos casos, si
 el agente ya hizo otro commit, ese fallo se descarta y la entrega se verifica.
 

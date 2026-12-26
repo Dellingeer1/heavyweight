@@ -37,6 +37,7 @@ pub(crate) enum HeldKind {
 struct Held {
     kind: HeldKind,
     notified: bool,
+    asked: bool,
 }
 
 #[derive(Default)]
@@ -128,6 +129,7 @@ impl Gate {
             Held {
                 kind: HeldKind::Failure(failure),
                 notified: false,
+                asked: false,
             },
         );
     }
@@ -138,6 +140,7 @@ impl Gate {
             Held {
                 kind: HeldKind::Review,
                 notified: false,
+                asked: false,
             },
         );
     }
@@ -189,6 +192,20 @@ impl Gate {
         }
         held.notified = true;
         true
+    }
+
+    pub(crate) fn ask_to_repeat(&mut self, task: TaskId) -> bool {
+        if !self.holds_failure(task) || !self.notify_once(task) {
+            return false;
+        }
+        if let Some(held) = self.held.get_mut(&task) {
+            held.asked = true;
+        }
+        true
+    }
+
+    pub(crate) fn asked_to_repeat(&self, task: TaskId) -> bool {
+        self.held.get(&task).is_some_and(|held| held.asked)
     }
 
     pub(crate) fn mark_written(&mut self, task: TaskId) {
@@ -452,6 +469,36 @@ mod tests {
             Some(HeldKind::Failure("segundo fallo".into()))
         );
         assert!(!gate.notify_once(TaskId(1)));
+    }
+
+    #[test]
+    fn ask_to_repeat_marca_solo_un_fallo_y_un_fallo_nuevo_vuelve_a_preguntar() {
+        let mut gate = Gate::default();
+        let task = TaskId(1);
+
+        assert!(!gate.ask_to_repeat(task));
+        assert!(!gate.asked_to_repeat(task));
+
+        gate.hold(task, "fallo".into());
+        assert!(!gate.asked_to_repeat(task));
+        assert!(gate.ask_to_repeat(task));
+        assert!(!gate.ask_to_repeat(task));
+        assert!(gate.asked_to_repeat(task));
+        assert!(!gate.asked_to_repeat(TaskId(2)));
+
+        gate.hold(task, "otro fallo".into());
+        assert!(!gate.asked_to_repeat(task));
+        assert!(gate.ask_to_repeat(task));
+        assert_eq!(gate.take_failure(task), Some("otro fallo".into()));
+        assert!(!gate.asked_to_repeat(task));
+
+        gate.hold(task, "con borrador".into());
+        assert!(gate.notify_once(task));
+        assert!(!gate.asked_to_repeat(task));
+
+        gate.hold_review(task);
+        assert!(!gate.ask_to_repeat(task));
+        assert!(!gate.asked_to_repeat(task));
     }
 
     #[test]

@@ -884,6 +884,12 @@ después en su tema:
   *Por qué:* si no, se verificaría algo distinto de lo que va en el PR.
 - **Los 3 intentos vuelven a empezar** cuando la persona le escribe al agente o
   cuando la verificación pasa.
+  *Excepción del 2026-12-25 (E6.16):* si la app avisó de que un agente sin hooks
+  no recibió el fallo, escribirle no lo descarta ni reinicia los intentos,
+  mientras el commit sea el mismo.
+  *Por qué:* ese mensaje lo pide la app, no es un encargo nuevo. Si lo
+  reiniciara, un agente que nunca espera el resultado no llegaría al tercer
+  intento y la tarea no se entregaría.
 - **El orden no cambia:** commit, PR en borrador y `hw task done`. El PR puede
   existir unos minutos con código que falla; la tarea llega «para revisar» solo
   después de la puerta.
