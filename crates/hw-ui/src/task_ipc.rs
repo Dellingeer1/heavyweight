@@ -295,11 +295,18 @@ impl App {
     fn wait_verifying(&self, id: TaskId, live: Option<AgentStatus>) -> bool {
         is_wait_verifying(
             self.verify.runs.is_active(id),
-            self.verify_gate.holds(id),
+            self.verify_gate.blocks_wait(id, self.task_agent_pane(id)),
             self.reviewer.is_active(id),
             self.verify_gate.is_written(id),
             live.is_some(),
         )
+    }
+
+    fn wait_worked(&self, task: &Task) -> bool {
+        self.main_agent_worked(task)
+            || self
+                .verify_gate
+                .failure_stuck(task.id, self.task_agent_pane(task.id))
     }
 
     pub(crate) fn task_wait(&mut self, client: u64, id: u64) -> Option<Response> {
@@ -310,7 +317,7 @@ impl App {
         let live = self.main_agent_status(task);
         let busy = self.wait_busy(task_id);
         let verifying = self.wait_verifying(task_id, live);
-        let worked = self.main_agent_worked(task);
+        let worked = self.wait_worked(task);
         let seen_agent = live.is_some();
         if wait_settled(task, live, busy, verifying, worked, seen_agent) {
             return Some(self.task_show(id));
@@ -343,7 +350,7 @@ impl App {
             }
             let busy = self.wait_busy(waiter.id);
             let verifying = self.wait_verifying(waiter.id, live);
-            let worked = self.main_agent_worked(task);
+            let worked = self.wait_worked(task);
             if wait_settled(task, live, busy, verifying, worked, waiter.seen_agent) {
                 replies.push((waiter.client, self.task_show(waiter.id.0)));
             } else {

@@ -21,22 +21,27 @@ use crate::reviewer::AfterVerified;
 use crate::task_close::error_detail;
 use crate::task_launch::{StepResult, git_env};
 use crate::task_modal::unix_now;
-use crate::verify_gate::{Delivery, Gate, HeldKind, delivery};
+use crate::verify_gate::{Delivery, Failure, Gate, HeldKind, delivery};
 
 const TREE_STATE_TIMEOUT: Duration = Duration::from_secs(15);
 const REVIEWING_MESSAGE: &str = "La verificación pasó y otro agente está revisando el cambio. Termina tu turno: si encuentra algo importante, te llegará como un mensaje nuevo.";
+const UNREPORTED_NOTICE: &str =
+    "La verificación falló y el agente no lo sabe: pídele que repita hw task done";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VerifyCommandKind {
     Tree(TaskId),
     Step(TaskId),
     CheckTree(TaskId),
+    Compare(TaskId),
 }
 
 impl VerifyCommandKind {
     fn task(self) -> TaskId {
         match self {
-            Self::Tree(task) | Self::Step(task) | Self::CheckTree(task) => task,
+            Self::Tree(task) | Self::Step(task) | Self::CheckTree(task) | Self::Compare(task) => {
+                task
+            }
         }
     }
 
@@ -63,6 +68,10 @@ impl VerifyOps {
         self.manual.contains(&task)
     }
 
+    pub(crate) fn claim(&mut self, task: TaskId) {
+        self.manual.remove(&task);
+    }
+
     fn defer_for_path(&mut self, action: VerifyAction) {
         self.waiting_path.push(action);
     }
@@ -79,6 +88,12 @@ impl VerifyOps {
         self.commands
             .values()
             .any(|kind| *kind == VerifyCommandKind::CheckTree(task))
+    }
+
+    fn is_comparing(&self, task: TaskId) -> bool {
+        self.commands
+            .values()
+            .any(|kind| *kind == VerifyCommandKind::Compare(task))
     }
 
     fn take_run_commands(&mut self, task: TaskId) -> Vec<u64> {
@@ -115,8 +130,27 @@ pub(crate) fn wait_for_agent(
     task: TaskId,
     now: Instant,
 ) {
-    ops.manual.remove(&task);
+    ops.claim(task);
     gate.wait(client, task, now);
+}
+
+fn tree_command_result(result: &StepResult) -> Result<TreeState, String> {
+    if result.ok() {
+        parse_tree_state(&result.stdout)
+            .ok_or_else(|| "No se pudo leer el estado de git".to_string())
+    } else {
+        Err(error_detail(result).to_string())
+    }
+}
+
+fn end_head(end: &VerifyEnd, tree: Option<&TreeState>) -> Option<String> {
+    match end {
+        VerifyEnd::Done { verification, .. } => verification.head.clone(),
+        VerifyEnd::AlreadyPassed
+        | VerifyEnd::Dirty
+        | VerifyEnd::Changed
+        | VerifyEnd::Unreadable(_) => tree.and_then(|t| t.head.clone()),
+    }
 }
 
 fn clean_step_output(result: &StepResult) -> String {
@@ -300,7 +334,11 @@ impl Verifications {
         let mut job = self.jobs.remove(pos);
         if matches!(job.stage, Stage::Confirming { .. }) {
             let changed = match tree {
-                Ok(state) => state.dirty || state.head != job.head,
+                Ok(state) => {
+                    state.head != job.head
+                        || state.edited
+                        || (state.dirty && all_passed(&job.steps))
+                }
                 Err(_) => false,
             };
             let end = if changed {
@@ -394,6 +432,7 @@ impl Verifications {
         };
         let step = VerifyStep {
             name: self.jobs[pos].request.commands[index].name.clone(),
+            run: Some(self.jobs[pos].request.commands[index].run.clone()),
             end,
             code: result.code,
             secs: now.saturating_duration_since(started).as_secs(),
@@ -515,8 +554,12 @@ impl Verifications {
     }
 }
 
+fn all_passed(steps: &[VerifyStep]) -> bool {
+    steps.iter().all(|step| step.end == StepEnd::Passed)
+}
+
 fn finish_done(job: Job, finished: u64) -> VerifyEnd {
-    let outcome = if job.steps.iter().all(|step| step.end == StepEnd::Passed) {
+    let outcome = if all_passed(&job.steps) {
         VerifyOutcome::Passed
     } else {
         VerifyOutcome::Failed
@@ -621,6 +664,7 @@ fn resolve_verify_end(
 enum HeldDelivery {
     Write(PaneId),
     Draft,
+    Unreported,
     Keep,
     Drop,
 }
@@ -640,6 +684,7 @@ fn held_delivery(
             }
         }
         Delivery::Write(_) | Delivery::Later => HeldDelivery::Keep,
+        Delivery::Unreported => HeldDelivery::Unreported,
         Delivery::Lost => HeldDelivery::Drop,
     }
 }
@@ -652,12 +697,29 @@ fn draft_notice(review: bool) -> &'static str {
     }
 }
 
-fn should_hold_failure(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureHold {
+    None,
+    Terminal,
+    NextDone,
+}
+
+fn failure_hold(
     ready: bool,
     has_waiters: bool,
     agent: Option<(PaneId, AgentState, bool)>,
-) -> bool {
-    !ready && (!has_waiters || matches!(delivery(agent), Delivery::Write(_)))
+) -> FailureHold {
+    if ready {
+        if has_waiters {
+            FailureHold::None
+        } else {
+            FailureHold::NextDone
+        }
+    } else if !has_waiters || matches!(delivery(agent), Delivery::Write(_)) {
+        FailureHold::Terminal
+    } else {
+        FailureHold::None
+    }
 }
 
 fn reusable_previous(
@@ -667,8 +729,10 @@ fn reusable_previous(
     let prev = previous?;
     prev.steps
         .iter()
-        .map(|step| step.name.as_str())
-        .eq(commands.iter().map(|command| command.name.as_str()))
+        .map(|step| (step.name.as_str(), step.run.as_deref()))
+        .eq(commands
+            .iter()
+            .map(|command| (command.name.as_str(), Some(command.run.as_str()))))
         .then(|| prev.clone())
 }
 
@@ -695,6 +759,7 @@ fn save_manual_verification(task: &mut Task, gate: &mut Gate, verification: Veri
     if verification.outcome == VerifyOutcome::Passed {
         task.clear_verify_failures();
         gate.take_held(task.id);
+        gate.take_last(task.id);
     }
     task.verification = Some(verification);
 }
@@ -751,13 +816,13 @@ impl App {
                     )
                 })
                 .unwrap_or((false, false, false)),
-            Delivery::Later | Delivery::Lost => (false, false, false),
+            Delivery::Later | Delivery::Unreported | Delivery::Lost => (false, false, false),
         };
         match held_delivery(step, has_foreground, bracketed, draft) {
             HeldDelivery::Write(pane) => match self.verify_gate.take_held(task) {
-                Some(HeldKind::Failure(message)) => {
+                Some(HeldKind::Failure(failure)) => {
                     self.scroll_to_bottom(pane);
-                    self.reactor.write(pane, paste_and_submit(&message));
+                    self.reactor.write(pane, paste_and_submit(&failure.message));
                     self.verify_gate.mark_written(task);
                 }
                 Some(HeldKind::Review) => {
@@ -766,8 +831,13 @@ impl App {
                 None => {}
             },
             HeldDelivery::Draft => {
-                if self.verify_gate.notify_draft(task) {
+                if self.verify_gate.notify_once(task) {
                     self.toast(draft_notice(self.verify_gate.holds_review(task)));
+                }
+            }
+            HeldDelivery::Unreported => {
+                if self.verify_gate.ask_to_repeat(task) {
+                    self.toast(UNREPORTED_NOTICE);
                 }
             }
             HeldDelivery::Keep => {}
@@ -825,6 +895,20 @@ impl App {
         if let Some(id) = self.empty_task_view() {
             self.refresh_task_tree(id);
         }
+    }
+
+    pub(crate) fn compare_failure(&mut self, id: TaskId) -> Result<(), String> {
+        if self.verify.is_comparing(id) {
+            return Ok(());
+        }
+        let cwd = self.task_active_workdir(id).map_err(str::to_string)?;
+        let cmd_id = self.next_command_id();
+        self.verify
+            .commands
+            .insert(cmd_id, VerifyCommandKind::Compare(id));
+        let spec = self.tree_state_spec(cwd);
+        self.reactor.run_command(cmd_id, spec);
+        Ok(())
     }
 
     pub(crate) fn start_verification(&mut self, id: TaskId) -> Result<(), String> {
@@ -1003,12 +1087,7 @@ impl App {
         let actions = match kind {
             VerifyCommandKind::Tree(task) => {
                 let prev_phase = self.verify.runs.phase(task);
-                let tree = if result.ok() {
-                    parse_tree_state(&result.stdout)
-                        .ok_or_else(|| "No se pudo leer el estado de git".to_string())
-                } else {
-                    Err(error_detail(&result).to_string())
-                };
+                let tree = tree_command_result(&result);
                 if let Ok(state) = &tree {
                     self.verify.trees.insert(task, state.clone());
                 }
@@ -1017,6 +1096,14 @@ impl App {
                     self.needs_redraw = true;
                 }
                 actions
+            }
+            VerifyCommandKind::Compare(task) => {
+                let tree = tree_command_result(&result);
+                if let Ok(state) = &tree {
+                    self.verify.trees.insert(task, state.clone());
+                }
+                self.failure_compared(task, tree);
+                Vec::new()
             }
             VerifyCommandKind::Step(task) => {
                 let prev_phase = self.verify.runs.phase(task);
@@ -1134,6 +1221,7 @@ impl App {
         let taken = self.verify_gate.take_clients(id);
         let max_attempts = self.config.tasks.verify_attempts as u32;
         let resolution = resolve_verify_end(id, &end, failures, max_attempts);
+        let head = end_head(&end, self.verify.trees.get(&id));
 
         let mut save = false;
         if let Some(task) = self.session.task_mut(id) {
@@ -1193,9 +1281,16 @@ impl App {
                     let agent = (!resolution.ready && taken.waiting)
                         .then(|| self.task_agent_pane(id))
                         .flatten();
-                    if should_hold_failure(resolution.ready, taken.waiting, agent) {
-                        self.verify_gate.hold(id, message);
-                        self.deliver_held(id);
+                    let failure = Failure { message, head };
+                    match failure_hold(resolution.ready, taken.waiting, agent) {
+                        FailureHold::Terminal => {
+                            self.verify_gate.hold(id, failure);
+                            self.deliver_held(id);
+                        }
+                        FailureHold::NextDone => {
+                            self.verify_gate.keep_last(id, failure);
+                        }
+                        FailureHold::None => {}
                     }
                 }
             }
@@ -1241,6 +1336,7 @@ mod tests {
         TreeState {
             head: Some(head.into()),
             dirty: false,
+            edited: false,
         }
     }
 
@@ -1248,6 +1344,14 @@ mod tests {
         TreeState {
             head: Some(head.into()),
             dirty: true,
+            edited: false,
+        }
+    }
+
+    fn edited_tree(head: &str) -> TreeState {
+        TreeState {
+            edited: true,
+            ..dirty_tree(head)
         }
     }
 
@@ -1613,12 +1717,14 @@ mod tests {
                         steps: vec![
                             VerifyStep {
                                 name: "Tests".into(),
+                                run: Some("cargo test".into()),
                                 end: StepEnd::Failed,
                                 code: Some(1),
                                 secs: 2,
                             },
                             VerifyStep {
                                 name: "Lint".into(),
+                                run: Some("cargo clippy".into()),
                                 end: StepEnd::Passed,
                                 code: Some(0),
                                 secs: 3,
@@ -1667,24 +1773,28 @@ mod tests {
                         steps: vec![
                             VerifyStep {
                                 name: "T".into(),
+                                run: Some("t".into()),
                                 end: StepEnd::TimedOut,
                                 code: Some(0),
                                 secs: 5,
                             },
                             VerifyStep {
                                 name: "P".into(),
+                                run: Some("p".into()),
                                 end: StepEnd::Passed,
                                 code: Some(0),
                                 secs: 2,
                             },
                             VerifyStep {
                                 name: "N".into(),
+                                run: Some("n".into()),
                                 end: StepEnd::Failed,
                                 code: None,
                                 secs: 7,
                             },
                             VerifyStep {
                                 name: "F".into(),
+                                run: Some("f".into()),
                                 end: StepEnd::Failed,
                                 code: Some(2),
                                 secs: 3,
@@ -1708,12 +1818,14 @@ mod tests {
                 steps: vec![
                     VerifyStep {
                         name: "Tests".into(),
+                        run: Some("cargo test".into()),
                         end: StepEnd::Passed,
                         code: Some(0),
                         secs: 0,
                     },
                     VerifyStep {
                         name: "Lint".into(),
+                        run: Some("cargo clippy".into()),
                         end: StepEnd::Passed,
                         code: Some(0),
                         secs: 0,
@@ -1753,6 +1865,50 @@ mod tests {
     }
 
     #[test]
+    fn confirmar_conserva_un_fallo_con_archivos_nuevos_pero_no_con_ediciones() {
+        let now = Instant::now();
+        let end = |codes: [i32; 2], tree: TreeState| {
+            let mut v = Verifications::default();
+            v.request(req(1, true, None));
+            v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 1, 1);
+            for code in codes {
+                v.step_done(
+                    TaskId(1),
+                    step_result(Some(code), "salida", false),
+                    now,
+                    2,
+                    1,
+                );
+            }
+            match v.tree_read(TaskId(1), Ok(tree), now, 3, 1).remove(0) {
+                VerifyAction::Finished { end, .. } => end,
+                other => panic!("se esperaba el final y llegó {other:?}"),
+            }
+        };
+
+        for codes in [[1, 0], [0, 1], [1, 1]] {
+            let VerifyEnd::Done {
+                verification,
+                outputs,
+            } = end(codes, dirty_tree("abc"))
+            else {
+                panic!("el fallo {codes:?} se perdió");
+            };
+            assert_eq!(verification.outcome, VerifyOutcome::Failed);
+            assert_eq!(verification.head.as_deref(), Some("abc"));
+            assert_eq!(outputs, vec!["salida", "salida"]);
+        }
+
+        assert_eq!(end([0, 0], dirty_tree("abc")), VerifyEnd::Changed);
+        assert_eq!(end([0, 0], clean_tree("def")), VerifyEnd::Changed);
+        assert_eq!(end([1, 0], clean_tree("def")), VerifyEnd::Changed);
+        assert_eq!(end([1, 0], dirty_tree("def")), VerifyEnd::Changed);
+        for codes in [[1, 0], [0, 1], [0, 0]] {
+            assert_eq!(end(codes, edited_tree("abc")), VerifyEnd::Changed);
+        }
+    }
+
+    #[test]
     fn sin_worktree_propio_termina_en_done_sin_otra_lectura() {
         let mut v = Verifications::default();
         let now = Instant::now();
@@ -1774,12 +1930,14 @@ mod tests {
                         steps: vec![
                             VerifyStep {
                                 name: "Tests".into(),
+                                run: Some("cargo test".into()),
                                 end: StepEnd::Passed,
                                 code: Some(0),
                                 secs: 0,
                             },
                             VerifyStep {
                                 name: "Lint".into(),
+                                run: Some("cargo clippy".into()),
                                 end: StepEnd::Passed,
                                 code: Some(0),
                                 secs: 0,
@@ -2176,6 +2334,7 @@ mod tests {
                 finished: 100,
                 steps: vec![VerifyStep {
                     name: "Tests".into(),
+                    run: None,
                     end: StepEnd::Passed,
                     code: Some(0),
                     secs: 2,
@@ -2198,6 +2357,7 @@ mod tests {
     fn resolve_verify_end_done_failed_antes_del_ultimo_intento() {
         let step = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(1),
             secs: 3,
@@ -2237,6 +2397,7 @@ mod tests {
     fn resolve_verify_end_done_failed_ultimo_intento() {
         let step = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(1),
             secs: 3,
@@ -2276,6 +2437,7 @@ mod tests {
     fn resolve_verify_end_done_failed_posterior_al_ultimo_intento() {
         let step = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(1),
             secs: 3,
@@ -2402,6 +2564,20 @@ mod tests {
     }
 
     #[test]
+    fn held_delivery_unreported_ignora_los_otros_argumentos() {
+        for has_foreground in [false, true] {
+            for bracketed_paste in [false, true] {
+                for draft in [false, true] {
+                    assert_eq!(
+                        held_delivery(Delivery::Unreported, has_foreground, bracketed_paste, draft),
+                        HeldDelivery::Unreported
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn draft_notice_distingue_fallo_de_revision() {
         assert_eq!(
             draft_notice(false),
@@ -2414,69 +2590,154 @@ mod tests {
     }
 
     #[test]
-    fn should_hold_failure_respeta_ultimo_intento_y_estado_del_agente() {
+    fn failure_hold_respeta_ultimo_intento_y_estado_del_agente() {
         let pane = PaneId(9);
         let idle_reported = Some((pane, AgentState::Idle, true));
         let idle_inferred = Some((pane, AgentState::Idle, false));
         let working = Some((pane, AgentState::Working, true));
         let blocked = Some((pane, AgentState::Blocked, true));
 
-        assert!(!should_hold_failure(true, false, idle_reported));
-        assert!(!should_hold_failure(true, true, idle_reported));
-        assert!(!should_hold_failure(true, false, working));
+        assert_eq!(
+            failure_hold(true, false, idle_reported),
+            FailureHold::NextDone
+        );
+        assert_eq!(failure_hold(true, false, working), FailureHold::NextDone);
+        assert_eq!(
+            failure_hold(true, false, idle_inferred),
+            FailureHold::NextDone
+        );
+        assert_eq!(failure_hold(true, false, None), FailureHold::NextDone);
+        assert_eq!(failure_hold(true, true, idle_reported), FailureHold::None);
+        assert_eq!(failure_hold(true, true, working), FailureHold::None);
+        assert_eq!(failure_hold(true, true, None), FailureHold::None);
 
-        assert!(should_hold_failure(false, false, working));
-        assert!(should_hold_failure(false, false, idle_reported));
-        assert!(should_hold_failure(false, false, idle_inferred));
-        assert!(should_hold_failure(false, false, None));
+        assert_eq!(failure_hold(false, false, working), FailureHold::Terminal);
+        assert_eq!(
+            failure_hold(false, false, idle_reported),
+            FailureHold::Terminal
+        );
+        assert_eq!(
+            failure_hold(false, false, idle_inferred),
+            FailureHold::Terminal
+        );
+        assert_eq!(failure_hold(false, false, None), FailureHold::Terminal);
 
-        assert!(should_hold_failure(false, true, idle_reported));
-        assert!(!should_hold_failure(false, true, idle_inferred));
-        assert!(!should_hold_failure(false, true, working));
-        assert!(!should_hold_failure(false, true, blocked));
-        assert!(!should_hold_failure(false, true, None));
+        assert_eq!(
+            failure_hold(false, true, idle_reported),
+            FailureHold::Terminal
+        );
+        assert_eq!(failure_hold(false, true, idle_inferred), FailureHold::None);
+        assert_eq!(failure_hold(false, true, working), FailureHold::None);
+        assert_eq!(failure_hold(false, true, blocked), FailureHold::None);
+        assert_eq!(failure_hold(false, true, None), FailureHold::None);
     }
 
     #[test]
-    fn reusable_previous_exige_mismos_nombres_en_orden() {
-        let passed = Verification {
+    fn reusable_previous_exige_mismos_nombres_y_comandos_en_orden() {
+        let step = |name: &str, run: Option<&str>| VerifyStep {
+            name: name.into(),
+            run: run.map(str::to_string),
+            end: StepEnd::Passed,
+            code: Some(0),
+            secs: 2,
+        };
+        let passed = |steps| Verification {
             outcome: VerifyOutcome::Passed,
             head: Some("abc1234".into()),
             finished: 100,
-            steps: vec![
-                VerifyStep {
-                    name: "Tests".into(),
-                    end: StepEnd::Passed,
-                    code: Some(0),
-                    secs: 2,
-                },
-                VerifyStep {
-                    name: "Lint".into(),
-                    end: StepEnd::Passed,
-                    code: Some(0),
-                    secs: 1,
-                },
-            ],
+            steps,
         };
+        let current = passed(vec![
+            step("Tests", Some("cargo test")),
+            step("Lint", Some("cargo clippy")),
+        ]);
         let mismos = vec![cmd("Tests", "cargo test"), cmd("Lint", "cargo clippy")];
-        let con_extra = vec![
-            cmd("Tests", "cargo test"),
+        let otro_tiempo = vec![
+            VerifyCommand::new("Tests", "cargo test", 600).unwrap(),
             cmd("Lint", "cargo clippy"),
-            cmd("Fmt", "cargo fmt --check"),
         ];
-        let con_menos = vec![cmd("Tests", "cargo test")];
-        let reordenados = vec![cmd("Lint", "cargo clippy"), cmd("Tests", "cargo test")];
-        let renombrado = vec![cmd("Tests", "cargo test"), cmd("Clippy", "cargo clippy")];
 
         assert_eq!(reusable_previous(None, &mismos), None);
+        for commands in [&mismos, &otro_tiempo] {
+            assert_eq!(
+                reusable_previous(Some(&current), commands),
+                Some(current.clone())
+            );
+        }
+
+        for (caso, commands) in [
+            (
+                "con uno más",
+                vec![
+                    cmd("Tests", "cargo test"),
+                    cmd("Lint", "cargo clippy"),
+                    cmd("Fmt", "cargo fmt --check"),
+                ],
+            ),
+            ("con uno menos", vec![cmd("Tests", "cargo test")]),
+            (
+                "en otro orden",
+                vec![cmd("Lint", "cargo clippy"), cmd("Tests", "cargo test")],
+            ),
+            (
+                "con otro nombre",
+                vec![cmd("Tests", "cargo test"), cmd("Clippy", "cargo clippy")],
+            ),
+            (
+                "con otro comando",
+                vec![
+                    cmd("Tests", "cargo test --workspace"),
+                    cmd("Lint", "cargo clippy"),
+                ],
+            ),
+        ] {
+            assert_eq!(reusable_previous(Some(&current), &commands), None, "{caso}");
+        }
+
+        let anterior = passed(vec![step("Tests", None), step("Lint", None)]);
+        assert_eq!(reusable_previous(Some(&anterior), &mismos), None);
+    }
+
+    #[test]
+    fn un_resultado_guarda_sus_comandos_y_solo_se_reutiliza_con_los_mismos() {
+        let now = Instant::now();
+        let run = |commands: Vec<VerifyCommand>, previous: Option<Verification>| {
+            let mut v = Verifications::default();
+            let previous = reusable_previous(previous.as_ref(), &commands);
+            v.request(VerifyRequest {
+                task: TaskId(1),
+                commands,
+                own_worktree: true,
+                previous,
+            });
+            let first = v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 1, 1);
+            if !matches!(first[..], [VerifyAction::RunStep { .. }]) {
+                return first;
+            }
+            v.step_done(TaskId(1), step_result(Some(0), "ok", false), now, 2, 1);
+            v.tree_read(TaskId(1), Ok(clean_tree("abc")), now, 3, 1)
+        };
+        let done = |actions: Vec<VerifyAction>| match actions.into_iter().next() {
+            Some(VerifyAction::Finished {
+                end: VerifyEnd::Done { verification, .. },
+                ..
+            }) => verification,
+            other => panic!("se esperaba una corrida completa y llegó {other:?}"),
+        };
+
+        let first = done(run(vec![cmd("Tests", "cargo test")], None));
+        assert_eq!(first.steps[0].run.as_deref(), Some("cargo test"));
+
         assert_eq!(
-            reusable_previous(Some(&passed), &mismos),
-            Some(passed.clone())
+            run(vec![cmd("Tests", "cargo test")], Some(first.clone())),
+            vec![VerifyAction::Finished {
+                task: TaskId(1),
+                end: VerifyEnd::AlreadyPassed,
+            }]
         );
-        assert_eq!(reusable_previous(Some(&passed), &con_extra), None);
-        assert_eq!(reusable_previous(Some(&passed), &con_menos), None);
-        assert_eq!(reusable_previous(Some(&passed), &reordenados), None);
-        assert_eq!(reusable_previous(Some(&passed), &renombrado), None);
+
+        let second = done(run(vec![cmd("Tests", "cargo test --all")], Some(first)));
+        assert_eq!(second.steps[0].run.as_deref(), Some("cargo test --all"));
     }
 
     #[test]
@@ -2530,6 +2791,7 @@ mod tests {
     fn verification_log_to_open_elige_paso_primero_fallido_o_ultimo() {
         let paso = |name: &str, end| VerifyStep {
             name: name.into(),
+            run: None,
             end,
             code: None,
             secs: 1,
@@ -2646,12 +2908,17 @@ mod tests {
             finished: 10,
             steps: Vec::new(),
         };
-        for (outcome, failures, held) in [
-            (VerifyOutcome::Passed, 0, None),
+        let failure = |message: &str, head: Option<&str>| Failure {
+            message: message.into(),
+            head: head.map(str::to_string),
+        };
+        for (outcome, failures, held, last) in [
+            (VerifyOutcome::Passed, 0, None, None),
             (
                 VerifyOutcome::Failed,
                 2,
-                Some(HeldKind::Failure("fallo uno".into())),
+                Some(HeldKind::Failure(failure("fallo uno", Some("aaa")))),
+                Some(failure("ultimo fallo", Some("bbb"))),
             ),
         ] {
             for ready in [None, Some(5)] {
@@ -2659,8 +2926,10 @@ mod tests {
                 task.verify_failures = 2;
                 task.ready = ready;
                 let mut gate = Gate::default();
-                gate.hold(TaskId(1), "fallo uno".into());
-                gate.hold(TaskId(2), "fallo dos".into());
+                gate.hold(TaskId(1), failure("fallo uno", Some("aaa")));
+                gate.hold(TaskId(2), failure("fallo dos", Some("ccc")));
+                gate.keep_last(TaskId(1), failure("ultimo fallo", Some("bbb")));
+                gate.keep_last(TaskId(2), failure("ultimo dos", Some("ddd")));
 
                 save_manual_verification(&mut task, &mut gate, result(outcome));
 
@@ -2669,8 +2938,88 @@ mod tests {
                 assert_eq!(task.verification, Some(result(outcome)));
                 assert_eq!(gate.take_held(TaskId(1)), held);
                 assert!(gate.holds(TaskId(2)));
+                assert_eq!(gate.take_last(TaskId(1)), last);
+                assert_eq!(
+                    gate.take_last(TaskId(2)),
+                    Some(failure("ultimo dos", Some("ddd")))
+                );
             }
         }
+    }
+
+    #[test]
+    fn end_head_usa_el_commit_de_done_y_el_arbol_para_otros_finales() {
+        let tree_with_head = clean_tree("tree123");
+        let tree_without_head = TreeState {
+            head: None,
+            dirty: false,
+            edited: false,
+        };
+        let done_with_head = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Failed,
+                head: Some("done456".into()),
+                finished: 10,
+                steps: Vec::new(),
+            },
+            outputs: Vec::new(),
+        };
+        let done_without_head = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Failed,
+                head: None,
+                finished: 10,
+                steps: Vec::new(),
+            },
+            outputs: Vec::new(),
+        };
+
+        assert_eq!(
+            end_head(&done_with_head, Some(&tree_with_head)).as_deref(),
+            Some("done456")
+        );
+        assert_eq!(end_head(&done_with_head, None).as_deref(), Some("done456"));
+        assert_eq!(end_head(&done_without_head, Some(&tree_with_head)), None);
+
+        for other in [
+            VerifyEnd::AlreadyPassed,
+            VerifyEnd::Dirty,
+            VerifyEnd::Changed,
+            VerifyEnd::Unreadable("sin git".into()),
+        ] {
+            assert_eq!(
+                end_head(&other, Some(&tree_with_head)).as_deref(),
+                Some("tree123")
+            );
+            assert_eq!(end_head(&other, Some(&tree_without_head)), None);
+            assert_eq!(end_head(&other, None), None);
+        }
+    }
+
+    #[test]
+    fn verify_ops_compare_no_se_cancela_con_take_run_commands_pero_si_con_take_commands() {
+        let mut ops = VerifyOps::default();
+        ops.commands.insert(1, VerifyCommandKind::Tree(TaskId(10)));
+        ops.commands.insert(2, VerifyCommandKind::Step(TaskId(10)));
+        ops.commands
+            .insert(3, VerifyCommandKind::Compare(TaskId(10)));
+        ops.commands
+            .insert(4, VerifyCommandKind::Compare(TaskId(20)));
+
+        assert!(ops.is_comparing(TaskId(10)));
+        assert!(ops.is_comparing(TaskId(20)));
+        assert!(!ops.is_comparing(TaskId(30)));
+
+        let mut run = ops.take_run_commands(TaskId(10));
+        run.sort_unstable();
+        assert_eq!(run, vec![1, 2]);
+        assert!(ops.has_command(3));
+        assert!(ops.is_comparing(TaskId(10)));
+
+        assert_eq!(ops.take_commands(TaskId(10)), vec![3]);
+        assert!(!ops.has_command(3));
+        assert!(!ops.is_comparing(TaskId(10)));
+        assert!(ops.is_comparing(TaskId(20)));
     }
 
     #[test]

@@ -784,9 +784,11 @@ pane (`--pane` es opcional dentro de Heavyweight):
 - `hw task list [--all]`, `hw task show ID` y `hw task wait ID [--timeout SEG]`:
   `wait` espera sin polling hasta que la tarea queda para revisar, necesita
   input, pasa a reposo tras haber trabajado (salvo que siga verificándose, en
-  revisión o con un fallo pendiente de entregar al agente) o termina (código
-  `3` si vence el plazo, 24 h por defecto). Todos aceptan `--json`. `list` y
-  `show` muestran el tipo; en `--json` es el campo `kind`.
+  revisión o con un fallo pendiente que pueda entregarse en su terminal; si el
+  agente no reporta su estado con hooks, ese fallo no frena la espera y devuelve
+  el estado real, p. ej. «en reposo») o termina (código `3` si vence el plazo,
+  24 h por defecto). Todos aceptan `--json`. `list` y `show` muestran el tipo;
+  en `--json` es el campo `kind`.
 
 Las tareas creadas por un agente aparecen en la lista como las demás y nunca
 cambian tu vista actual. Por defecto no hay límite para las tareas que lanzan;
@@ -859,19 +861,27 @@ en orden (una tarea a la vez por defecto; las demás esperan en cola,
 configurable con `[tasks] verify_parallel`). Si pasan, la tarea queda
 `para revisar`; si alguno falla o supera su tiempo máximo, el agente recibe el
 final de su salida y la ruta del registro en `~/.config/heavyweight/verify/<id>/`
-para corregirlo y repetir la entrega. Al tercer fallo (`[tasks] verify_attempts`,
+para corregirlo y repetir la entrega. Si un comando falla y además deja archivos
+nuevos sin commit, cuenta como fallo igual; si mientras tanto cambió un archivo
+versionado, el resultado no sirve y no gasta un intento. Al tercer fallo (`[tasks] verify_attempts`,
 `3` por defecto), la tarea te llega igual como `para revisar` con la verificación
 fallida, y eso no impide mergear. Los intentos vuelven a empezar cuando le
 escribes al agente, cuando la verificación pasa o cuando la omites. Si hay
 cambios sin commit, la entrega se rechaza sin gastar un intento; si el commit
-actual ya pasó con los mismos comandos, no se repite.
+actual ya pasó con los mismos comandos, no se repite (cambiar solo el tiempo
+máximo tampoco obliga a repetirla).
 
 `hw task done` espera hasta 90 s antes de pedir al agente que lo repita para
 seguir esperando. Si termina su turno sin esperar el resultado y la verificación
 falla (antes del último intento), el fallo se escribe en su terminal cuando quede
 en reposo; si tienes un mensaje sin enviar ahí, no se escribe y la app te avisa
 (si lo envías, ese fallo se descarta, los intentos vuelven a cero y la próxima
-entrega verifica de nuevo).
+entrega verifica de nuevo). Si el agente no reporta su estado con hooks,
+tampoco se escribe; la app avisa una vez y el agente lo recibe al repetir
+`hw task done`. Escribirle para pedírselo no descarta ese fallo ni reinicia los
+intentos, salvo que haya hecho otro commit. Si el que falla es el último intento, no se escribe en la
+terminal; lo recibe si repite `hw task done`. En cualquiera de los dos casos, si
+el agente ya hizo otro commit, ese fallo se descarta y la entrega se verifica.
 
 En la ficha de la tarea (`⌘I`), la sección **Verificación** muestra el resultado
 con su commit y cada comando con su tiempo (`✓` o `✗`). Si el código cambió
@@ -879,7 +889,8 @@ después (cambios sin commitear u otro commit), la línea añade
 `desactualizada: hay cambios posteriores`. Se revisa al abrir la ficha y al
 volver a la app, y solo si la tarea ya tiene un resultado; sin commit guardado,
 nunca se marca. Sin resultado, la sección dice `Sin verificar` si la tarea está
-lista y el proyecto tiene comandos aprobados, o `Sin verificar: el proyecto no
+lista y el proyecto tiene comandos aprobados, `Sin verificar: projects.toml
+tiene un error` si el archivo es inválido, o `Sin verificar: el proyecto no
 tiene comandos aprobados` si no los tiene.
 
 Los botones de verificación de la ficha dependen del estado:
@@ -890,8 +901,8 @@ Los botones de verificación de la ficha dependen del estado:
   en cola o corre, y después de un fallo que todavía no agota los intentos.
 - `Ver registro` (`g`) aparece si el último resultado tiene pasos. Abre el
   registro del primer paso que falló, o del último si todos pasaron.
-- Sin comandos aprobados, en lugar de `Verificar` aparece
-  `Configurar verificación`, que abre **Proyectos** en `⌘,`.
+- Sin comandos aprobados (y sin error en `projects.toml`), en lugar de
+  `Verificar` aparece `Configurar verificación`, que abre **Proyectos** en `⌘,`.
 
 Ninguno aparece mientras la tarea se lanza, se cierra, crea su PR o se mergea,
 ni en tareas pendientes, terminadas o sin carpeta.
@@ -923,7 +934,11 @@ En `⌘,` → **Proyectos** puedes elegir el proyecto y:
 
 Las decisiones se guardan por ruta del proyecto en
 `~/.config/heavyweight/projects.toml`, en este equipo y no en el repositorio
-(sigue funcionando aunque `config.toml` tenga algún error).
+(sigue funcionando aunque `config.toml` tenga algún error). Si `projects.toml`
+tiene un error, la app muestra un aviso al arrancar, al volver a la ventana si
+cambió y al llegar cada tarea (el error completo está en `⌘,` → **Proyectos**),
+la ficha muestra `Sin verificar: projects.toml tiene un error` y las entregas
+nuevas llegan sin verificar hasta que se corrija.
 
 Para sumar o reemplazar detectores propios, agrega archivos `*.toml` en
 `~/.config/heavyweight/recipes/` (se cargan en orden alfabético después de las

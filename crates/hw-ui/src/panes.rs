@@ -130,16 +130,19 @@ pub(crate) struct NewWorkEffect {
 
 pub(crate) fn apply_new_work(task: &mut Task, gate: &mut Gate, manual: bool) -> NewWorkEffect {
     let mut save = task.clear_ready();
+    gate.take_last(task.id);
     let mut cancel_verify = false;
     let mut cancel_review = false;
     if !gate.take_written(task.id) {
-        save |= task.clear_verify_failures();
+        if !gate.asked_to_repeat(task.id) {
+            save |= task.clear_verify_failures();
+            gate.take_held(task.id);
+        }
         if task.review_used || task.review_pending {
             task.review_used = false;
             task.review_pending = false;
             save = true;
         }
-        gate.take_held(task.id);
         cancel_verify = !manual && !gate.has_waiters(task.id);
         cancel_review = true;
     }
@@ -1043,6 +1046,34 @@ mod tests {
     }
 
     #[test]
+    fn apply_new_work_conserva_el_fallo_si_la_app_pidio_escribirle_al_agente() {
+        let mut task = Task::new(TaskId(7), "t".into(), String::new(), 0);
+        task.verify_failures = 1;
+        task.review_used = true;
+        let mut gate = Gate::default();
+        gate.hold(task.id, "fallo sin hooks".into());
+        assert!(gate.ask_to_repeat(task.id));
+
+        for save in [true, false] {
+            assert_eq!(
+                apply_new_work(&mut task, &mut gate, false),
+                NewWorkEffect {
+                    save,
+                    cancel_verify: true,
+                    cancel_review: true,
+                }
+            );
+            assert_eq!(task.verify_failures, 1);
+            assert!(!task.review_used);
+            assert!(gate.holds_failure(task.id));
+        }
+
+        assert_eq!(gate.take_failure(task.id), Some("fallo sin hooks".into()));
+        assert!(apply_new_work(&mut task, &mut gate, false).save);
+        assert_eq!(task.verify_failures, 0);
+    }
+
+    #[test]
     fn apply_new_work_de_la_persona_limpia_estado_de_revision() {
         let mut task = Task::new(TaskId(5), "t".into(), String::new(), 0);
         task.review_used = true;
@@ -1091,6 +1122,26 @@ mod tests {
         assert_eq!(task.ready, None);
         assert_eq!(task.verify_failures, 0);
         assert!(!gate.holds(task.id));
+    }
+
+    #[test]
+    fn apply_new_work_descarta_el_ultimo_fallo_de_la_app_y_de_la_persona() {
+        let mut task = Task::new(TaskId(6), "t".into(), String::new(), 0);
+        let mut gate = Gate::default();
+        gate.keep_last(task.id, "fallo de app".into());
+        gate.keep_last(TaskId(99), "otra tarea".into());
+        gate.mark_written(task.id);
+
+        apply_new_work(&mut task, &mut gate, false);
+        assert_eq!(gate.take_last(task.id), None);
+        assert_eq!(gate.take_last(TaskId(99)), Some("otra tarea".into()));
+
+        gate.keep_last(task.id, "fallo de persona".into());
+        gate.keep_last(TaskId(99), "otra tarea".into());
+
+        apply_new_work(&mut task, &mut gate, false);
+        assert_eq!(gate.take_last(task.id), None);
+        assert_eq!(gate.take_last(TaskId(99)), Some("otra tarea".into()));
     }
 
     #[test]

@@ -1157,8 +1157,9 @@ git y `command.timeout` en segundos para cada comando aprobado).
      `task.worktree.is_some()`), si la lectura falla termina en `Unreadable`, y
      si hay cambios sin commitear termina en `Dirty`; sin worktree propio, avanza
      igualmente con `head = None` si falló o está sucio (y conserva `head` si
-     está limpio). Si la verificación previa de la tarea (`Task.verification`)
-     ya cubre ese `TreeState`, termina sin correr comandos (`AlreadyPassed`).
+     está limpio). Si la verificación previa reutilizable de la tarea
+     (`reusable_previous` en `hw-ui/src/verify.rs`) ya cubre ese `TreeState`,
+     termina sin correr comandos (`AlreadyPassed`).
   2. **Cola** (`Queued`): si ya hay `config.tasks.verify_parallel` tareas en
      ejecución o confirmando (configurable en `[tasks]` entre `1` y `8`, `1`
      por defecto; la máquina de estados exige al menos `1`), la tarea espera en
@@ -1172,25 +1173,36 @@ git y `command.timeout` en segundos para cada comando aprobado).
      guarda cada salida limpia en su archivo `.log`.
   4. **Confirmación del árbol** (`Confirming`): solo con worktree propio, al
      terminar el último paso vuelve a leer el árbol (manteniendo ocupado su
-     lugar en `verify_parallel`). Si ahora está sucio o cambió de `HEAD`,
-     termina en `Changed`; si esa segunda lectura falla, conserva el resultado
-     obtenido. Sin worktree propio termina al acabar el último paso.
+     lugar en `verify_parallel`). En `Verifications::tree_read`, termina en
+     `VerifyEnd::Changed` si cambió el commit, si hay cambios en archivos
+     versionados (`TreeState.edited`: no se sabe si los hizo un comando o si es
+     una edición a medias), o si todos los pasos pasaron (`all_passed`) pero
+     quedaron archivos nuevos sin commitear; si algún paso falló, el commit es
+     el mismo y solo hay archivos nuevos, sale como un `VerifyEnd::Done` fallido
+     normal (se guarda, gasta un intento y el agente recibe la salida). Si esa segunda lectura falla, conserva el
+     resultado obtenido. Sin worktree propio termina al acabar el último paso.
   5. **Resultado** (`Finished`): al completarse sin cambios externos, guarda en
-     `Task.verification` (`Verification { outcome, head, finished, steps }`) con
-     `VerifyOutcome::Passed` si todos los pasos terminaron en `StepEnd::Passed`,
-     o `VerifyOutcome::Failed` si alguno falló o venció (`VerifyOutcome::Skipped`
-     queda reservado en `hw_core::verify`).
+     `Task.verification` (`Verification { outcome, head, finished, steps }`,
+     donde cada `VerifyStep` guarda el campo opcional `run` con el comando que
+     corrió) con `VerifyOutcome::Passed` si todos los pasos terminaron en
+     `StepEnd::Passed`, o `VerifyOutcome::Failed` si alguno falló o venció
+     (`VerifyOutcome::Skipped` queda reservado en `hw_core::verify`).
 - **Finales posibles (`VerifyEnd`)**: `AlreadyPassed` (la verificación previa ya
   cubría el commit limpio actual, no reescribe nada), `Dirty` (cambios sin
   commitear antes de empezar, solo con worktree propio), `Unreadable` (fallo al
-  leer git con worktree propio, o la carpeta de la tarea dejó de existir), `Changed` (el árbol cambió o quedó sucio
-  durante los comandos, solo con worktree propio) y `Done` (corrieron todos los
+  leer git con worktree propio, o la carpeta de la tarea dejó de existir),
+  `Changed` (cambió el commit o un archivo versionado durante los comandos, o
+  pasaron todos pero el árbol quedó sucio, solo con worktree propio) y `Done` (corrieron todos los
   comandos y se guarda `Task.verification`).
 - **Ligado a un commit**: `Verification::covers(&tree)` solo devuelve `true` si
   `outcome == VerifyOutcome::Passed`, `!tree.dirty`, `head.is_some()` y
   `self.head == tree.head`. Si cambia `HEAD`, hay cambios sin commitear o no hay
   `head` (como en un repo sin commit inicial o en carpeta compartida sucia), la
-  verificación previa no cubre el estado actual.
+  verificación previa no cubre el estado actual. Además, `reusable_previous`
+  (`hw-ui/src/verify.rs`) solo reutiliza un resultado que pasó si sus pasos
+  tienen el mismo nombre y el mismo comando (`VerifyStep.run`) en el mismo
+  orden: cambiar el tiempo máximo no obliga a repetir, y un resultado guardado
+  por una versión anterior sin `run` no se reutiliza.
 - **Verificación manual (`VerifyOps.manual`)**: `rerun_verification` (`t` o el
   botón de la ficha) llama a `start_verification_job(id, true)`. No reutiliza el
   resultado previo (`previous = None`, así que siempre corre los comandos) y, si
@@ -1198,11 +1210,11 @@ git y `command.timeout` en segundos para cada comando aprobado).
   no responde a clientes ni cambia `ready`: `resolve_manual_end` guarda cualquier
   `Done` con `save_manual_verification(task, &mut Gate, …)`. Un fallo no cambia
   `verify_failures` ni la puerta; un pase pone `verify_failures` en `0` y
-  descarta el fallo retenido (`Gate::take_held`). Avisa con un toast en `Dirty`,
-  `Changed` y `Unreadable`.
+  descarta el fallo retenido (`Gate::take_held`) y el del último intento
+  (`Gate::take_last`). Avisa con un toast en `Dirty`, `Changed` y `Unreadable`.
   `wait_for_agent` (`verify.rs`, llamada desde `App::task_done` en `ipc.rs`)
   quita la marca cuando un agente entrega mientras corre: ese final se resuelve
-  como entrega (intentos, `ready` y `Gate::hold`). `stop_verification` también la
+  como entrega (intentos, `ready` y `failure_hold`). `stop_verification` también la
   quita al cancelar, omitir u olvidar.
 - **Resultado desactualizado**: `verify_view::is_outdated` compara
   `Verification.head` con el `TreeState` guardado en `VerifyOps.trees`. Esa
@@ -1217,20 +1229,50 @@ git y `command.timeout` en segundos para cada comando aprobado).
   corrida y la saca de la cola. Guarda `Verification` con
   `VerifyOutcome::Skipped` (sin `head` ni pasos), marca la tarea lista con
   `mark_ready`, pone `verify_failures` en `0` y `Gate::forget` olvida lo guardado
-  en la puerta (mensaje retenido y marca `written`). Responde `Response::ok()` a
-  los clientes en espera y llama a `check_task_waiters`.
+  en la puerta (mensaje retenido, fallo en `Gate.last` y marca `written`).
+  Responde `Response::ok()` a los clientes en espera y llama a `check_task_waiters`.
+- **`projects.toml` con un error**: cuando el archivo es inválido,
+  `Projects::commands` devuelve `None` y la tarea llega sin verificar porque el
+  agente no puede arreglarlo. La ficha dice `Sin verificar: projects.toml tiene
+  un error` (`VerifyInput.projects_error`) y no ofrece `Configurar
+  verificación`. La persona recibe un toast al arrancar (`startup_notice` en
+  `projects.rs`), al volver a la ventana si el archivo cambió
+  (`check_projects_changed`) y al llegar cada tarea (`App::deliver_task`); los tres
+  usan `Projects::error_notice`, que resume el error (p. ej. «projects.toml
+  inválido: error en la línea 12»).
 
 - **Puerta de `hw task done` (`verify_gate.rs`, `verify.rs`, `ipc.rs` y `panes.rs`)**:
   - **Respuesta diferida por el socket**: `App::task_done` comprueba que el
-    pane pertenezca a una tarea abierta y lanzada y guarda `summary` si llegó.
-    Si no hay comandos aprobados, limpia `Task.verification`, marca `ready` y
-    responde `Response::ok()` en el acto. Si hay comandos aprobados, consume
-    primero cualquier mensaje retenido (`Gate::take_held`) y lo devuelve como
-    `Response::error` sin relanzar; si no había ninguno, llama a
-    `start_verification`, registra al cliente con `Gate::wait` y devuelve
-    `None` para responder después por `Reactor::ipc_reply` (el CLI espera
-    hasta `100 s` en el socket). El formato IPC no cambia: un fallo devuelve
-    `Response::Error` con el texto para el agente.
+    pane pertenezca a una tarea abierta y lanzada. Si `projects.toml` tenía un
+    error, lo vuelve a leer antes (así una corrección hecha en segundo plano
+    sirve para la entrega siguiente) y, si sigue inválido, muestra el toast de
+    `Projects::error_notice`. Si hay un fallo guardado
+    (`Gate::pending_failure`: el retenido o, con `ready`, el del último intento),
+    primero mira si sigue valiendo: cada `Failure` lleva el commit que falló.
+    `done_step` pide `Compare`, `compare_failure` lee `git status` en segundo
+    plano (`VerifyCommandKind::Compare`, una sola lectura aunque lleguen dos
+    `done`), el cliente queda en `Gate::wait` y `failure_compared` decide. Con el
+    mismo commit devuelve el fallo una vez como `Response::error`, sin correr
+    nada ni quitar `ready` (el `hw task done` siguiente verifica otra vez). Con
+    otro commit lo descarta (`Gate::take_failure`) y sigue como una entrega
+    normal en `deliver_task`; en una tarea sin worktree propio, los cambios sin
+    commit también lo descartan. Si git no se puede leer, responde el motivo y
+    conserva el fallo; si el agente cortó el comando, no hace nada. Un fallo sin
+    commit conocido no se compara: el retenido se entrega y el del último intento
+    se descarta. Si ya había una verificación de esa tarea en marcha o un fallo
+    del mismo commit, manda ese resultado aunque `projects.toml` se haya roto
+    después. En `deliver_task`, `apply_task_done` guarda
+    `summary` si llegó y, si no hay comandos aprobados (incluido el caso de
+    `projects.toml` inválido, donde `Projects::commands` devuelve `None`),
+    limpia `Task.verification`, marca `ready` y responde `Response::ok()` en el
+    acto. Si hay comandos aprobados, consume primero lo que siga retenido (una
+    revisión o un fallo sin commit conocido, con `Gate::take_held`) y lo devuelve
+    como `Response::error` sin relanzar; si no
+    había ninguno, llama a `start_verification`, registra al cliente con
+    `Gate::wait` y devuelve `None` para responder después por
+    `Reactor::ipc_reply` (el CLI espera hasta `100 s` en el socket). El formato
+    IPC no cambia: un fallo devuelve `Response::Error` con el texto para el
+    agente.
   - **Plazo de 90 s**: `Gate::wait` fija el vencimiento en `DONE_WAIT` (`90 s`).
     En `App::about_to_wait` (`app.rs`), `Gate::next_deadline` solo devuelve un
     instante cuando hay clientes esperando; si la lista está vacía devuelve
@@ -1249,24 +1291,38 @@ git y `command.timeout` en segundos para cada comando aprobado).
     aprobado, `9000` en total y la ruta del `.log`), marca `ready` si
     `verify_failures >= verify_attempts.max(1)` y responde
     `Response::error` a los clientes en espera. Al final llama a
-    `check_task_waiters` (mientras la verificación esté activa o `Gate::holds`
-    tenga un mensaje retenido, `wait_settled` en `task_ipc.rs` no resuelve).
+    `check_task_waiters` (mientras la verificación esté activa o
+    `Gate::blocks_wait` sea cierto —una revisión guardada o un fallo que no
+    esté atascado sin hooks—, `wait_settled` en `task_ipc.rs` no resuelve).
     `cancel_verification` detiene la ejecución y responde a los clientes
     `"La verificación se canceló. Vuelve a ejecutar hw task done."`;
-    `forget_verification` detiene, limpia esperas, mensaje retenido y marca
-    `written` vía `Gate::forget` (responde `"la tarea ya no está en curso"`) y
+    `forget_verification` detiene, limpia esperas, mensaje retenido, fallo en
+    `Gate.last` y marca `written` vía `Gate::forget` (responde `"la tarea ya no está en curso"`) y
     borra `verify/<id>/`.
   - **Mensajes guardados y escritura en la terminal**: con `Some(message)`,
-    `should_hold_failure` retiene el fallo (`Gate::hold`) solo si `!ready` y
-    además no había clientes esperando (`!has_waiters`) o el agente ya está en
-    `AgentState::Idle` reportado por hooks (`Delivery::Write`). `deliver_held`
+    `failure_hold(ready, has_waiters, agent)` devuelve `FailureHold`:
+    `Terminal` (solo si `!ready` y además `!has_waiters` o el agente ya está en
+    `AgentState::Idle` reportado por hooks, es decir `Delivery::Write`) retiene
+    el fallo con `Gate::hold` para entregarlo vía `deliver_held`; `NextDone`
+    (último intento con `ready` y sin clientes esperando, `!has_waiters`)
+    guarda el mensaje con `Gate::keep_last` en un mapa aparte (`Gate.last`) que
+    no cuenta para `Gate::holds`, así que no se escribe en la terminal ni frena
+    a `hw task wait`; y `None` no guarda nada.
+    El commit que acompaña al mensaje sale de `end_head`: el de la verificación
+    si terminó y, si se rechazó antes, el último leído. `deliver_held`
     evalúa `delivery(task_agent_pane)`: con `Delivery::Lost` descarta el
-    mensaje (`take_held`); con `Delivery::Later` (`Working`, `Blocked` o sin
-    `reported`) o sin proceso en primer plano ni `TermMode::BRACKETED_PASTE`,
-    lo conserva (`HeldDelivery::Keep`). Si está en `Idle` reportado con
-    proceso y pegado entre corchetes pero `pu.draft` es `true`
-    (`HeldDelivery::Draft`), no escribe en la terminal, conserva el mensaje y
-    avisa una sola vez por mensaje con un toast (`notify_draft`). Cuando
+    mensaje (`take_held`); con `Delivery::Later` (`Working` o `Blocked`) o sin
+    proceso en primer plano ni `TermMode::BRACKETED_PASTE`, lo conserva
+    (`HeldDelivery::Keep`). Con `Delivery::Unreported` (`Idle` salido de la
+    pantalla y no de un hook), nunca escribe: conserva el mensaje para el
+    siguiente `hw task done` y, si es un fallo (`Gate::holds_failure`), muestra
+    un toast una sola vez por mensaje («La verificación falló y el agente no lo
+    sabe: pídele que repita hw task done») mediante `ask_to_repeat`, que además
+    marca el fallo (`Held.asked`) para que el turno que empieza la persona al
+    seguir ese aviso no lo descarte. Si está en
+    `Idle` reportado con proceso y pegado entre corchetes pero `pu.draft` es
+    `true` (`HeldDelivery::Draft`), no escribe en la terminal, conserva el
+    mensaje y avisa una sola vez por mensaje con un toast (`notify_once`). Cuando
     `!pu.draft` (`HeldDelivery::Write`), consume el mensaje, baja el scroll al
     final, lo escribe con `paste_and_submit` y llama a `Gate::mark_written`. Si
     la persona borra el texto sin enviar con `Ctrl+C` (`\x03`) o `Ctrl+U`
@@ -1288,25 +1344,41 @@ git y `command.timeout` en segundos para cada comando aprobado).
     verificación, ésta se cancela.
   - **Quién empezó el turno (`apply_new_work` en `panes.rs`)**: cuando el
     agente de la tab relevante pasa de `Idle` a `Working` (`starts_new_work`
-    y `clears_ready`), `apply_new_work` quita `ready` y consume
+    y `clears_ready`), `apply_new_work` quita `ready`, descarta cualquier fallo
+    del último intento (`Gate::take_last`) y consume
     `Gate::take_written(task.id)`. Si devuelve `true`, el turno lo inició el
     fallo escrito por Heavyweight y se conserva `verify_failures`; si devuelve
     `false`, el turno lo empezó la persona, así que vuelve `verify_failures` a
-    `0`, descarta cualquier fallo guardado (`take_held`) y, si sigue corriendo
+    `0` y descarta cualquier fallo guardado (`take_held`), salvo que la app le
+    haya pedido escribirle al agente (`Gate::asked_to_repeat`): ahí conserva el
+    fallo y los intentos, y es `done_step` quien los pone en `0` si el commit ya
+    cambió al repetir `hw task done`. Si sigue corriendo
     una verificación de una entrega anterior sin clientes esperando
     (`!has_waiters`), activa `cancel_verify` para que `panes.rs` la cancele con
     `cancel_verification`.
   - **Por qué el último intento nunca se escribe en la terminal**: al llegar a
     `verify_attempts`, `resolve_verify_end` devuelve `ready = true` y la tarea
-    pasa a `para revisar`; como `should_hold_failure` exige `!ready`, ese
-    mensaje nunca entra en `Gate::hold` ni se escribe en la terminal (si el
-    agente seguía esperando por el socket, recibe ahí el `Response::Error`).
-  - **Vías que descartan un fallo guardado**: `apply_new_work` al empezar un
-    turno que no escribió Heavyweight (`take_held`); `deliver_held` con
-    `Delivery::Lost`; `save_manual_verification` cuando una verificación manual
-    pasa; `skip_verification` y `forget_verification` (con `Gate::forget`). Una
-    verificación manual que falla no lo descarta, y `App::task_done` solo lo
-    consume para devolverlo como `Response::error` al agente.
+    pasa a `para revisar`; como `failure_hold` solo devuelve
+    `FailureHold::Terminal` cuando `!ready`, ese mensaje nunca entra en
+    `Gate::hold` ni se escribe en la terminal. Si el agente seguía esperando por
+    el socket, recibe ahí el `Response::Error`; si no había clientes esperando,
+    `failure_hold` devuelve `FailureHold::NextDone` y `Gate::keep_last` lo
+    guarda en `Gate.last` (que no cuenta para `Gate::holds` ni bloquea
+    `hw task wait`) para devolverlo una vez como `Response::error` si el agente
+    repite `hw task done` mientras la tarea siga `ready` y el commit sea el
+    mismo.
+  - **Vías que descartan un fallo guardado**: para un fallo retenido
+    (`Gate::hold`), `apply_new_work` al empezar un turno que no escribió
+    Heavyweight (`take_held`, salvo con `Gate::asked_to_repeat`), `deliver_held` con `Delivery::Lost`,
+    `save_manual_verification` cuando una verificación manual pasa,
+    `skip_verification` y `forget_verification` (con `Gate::forget`). Para el
+    fallo del último intento (`Gate.last`), `apply_new_work` al empezar
+    cualquier turno nuevo del agente (`Gate::take_last`, ya que siempre quita
+    `ready`), `save_manual_verification` cuando una verificación manual pasa y
+    `Gate::forget` (`skip_verification` y `forget_verification`). En ambos
+    casos, una verificación manual que falla no lo descarta, y un `hw task done`
+    lo consume: lo devuelve una vez como `Response::error` si el commit es el
+    mismo o lo descarta y verifica si es otro (`done_step`).
 
 ## Revisión por otro agente
 
@@ -1551,12 +1623,18 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
     comandos aprobados responde `Response::Ok`, si tras pasar la verificación
     empieza una revisión (`AfterVerified::Reviewing` en `verification_ended`)
     responde `Response::ok_with(REVIEWING_MESSAGE)`, y un fallo, espera vencida o
-    cancelación es `Response::Error` con el texto para el agente. Responde en
-    el acto si no hay comandos aprobados (marcando `ready`) o si ya había un
-    fallo retenido en `verify_gate`; con comandos aprobados devuelve `None`
-    para responder de forma diferida por `Reactor::ipc_reply` (ver
-    **Verificación de una tarea**), llamando a `check_task_waiters` cuando
-    responde en el acto.
+    cancelación es `Response::Error` con el texto para el agente. Si
+    `projects.toml` tenía un error, `App::task_done` lo relee antes y, si sigue
+    inválido, avisa con `Projects::error_notice`; salvo que ya hubiera una
+    verificación en marcha o un fallo guardado (que siguen mandando aunque el
+    archivo se haya roto después), `Projects::commands` devuelve `None` y la
+    tarea llega sin verificar. Responde en el acto si no hay comandos aprobados
+    (marcando `ready`) o si había una revisión retenida en `verify_gate`. Con un
+    fallo guardado responde al terminar de leer el commit, sin correr nada si es
+    el mismo que falló (`failure_compared`). En los demás casos, con
+    comandos aprobados devuelve `None` para responder de forma diferida por
+    `Reactor::ipc_reply` (ver **Verificación de una tarea**), llamando a
+    `check_task_waiters` cuando responde en el acto.
   - `task_pr` (`Request::TaskPr { pane, title, body }`): `App::ipc` inicia
     `App::request_pr` y devuelve `None` para responder de forma diferida por
     `Reactor::ipc_reply` al terminar el flujo (el CLI espera hasta 300 s en
@@ -1579,13 +1657,18 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
     evalúa `wait_settled(task, live, busy, verifying, worked, seen_agent)` (`seen_agent`
     arranca en `live.is_some()`, `busy` cubre lanzamiento, cierre o merge y
     `verifying` es `is_wait_verifying` —`verify.runs.is_active(id) ||
-    verify_gate.holds(id) || reviewer.is_active(id) ||
-    (verify_gate.is_written(id) && live.is_some())`—): responde de inmediato
-    con `Response::Task` si
-    `task.is_closed()`, o si `!busy` y (`live == Blocked`, o `!verifying` y
-    `task.ready.is_some()` sin `Working`, `Idle | DoneUnseen` con
-    `main_agent_worked`, o `live == None` cuando
-    `seen_agent || task.status == Pending`). `task_state` devuelve `"en revisión"`
+    verify_gate.blocks_wait(…) || reviewer.is_active(id) ||
+    (verify_gate.is_written(id) && live.is_some())`—): `Gate::blocks_wait`
+    devuelve `false` si un fallo guardado está atascado (`Gate::failure_stuck`:
+    fallo guardado y `Delivery::Unreported`), mientras que una revisión guardada
+    sigue frenando la espera; cuando no bloquea, `wait` responde con el estado
+    real de la tarea (por ejemplo «en reposo»). Responde de inmediato con
+    `Response::Task` si `task.is_closed()`, o si `!busy` y (`live == Blocked`, o
+    `!verifying` y `task.ready.is_some()` sin `Working`, `Idle | DoneUnseen` con
+    `worked` —calculado con `wait_worked`, que incluye `main_agent_worked` y da
+    por trabajado al agente ante `Gate::failure_stuck` aunque la pantalla nunca
+    lo haya mostrado trabajando—, o `live == None` cuando `seen_agent ||
+    task.status == Pending`). `task_state` devuelve `"en revisión"`
     mientras `task.review_pending` es `true` (si no está bloqueada ni
     trabajando). Si no resolvió todavía, guarda
     `TaskWaiter { client, id, seen_agent }` en `self.task_waiters` (tope

@@ -14,6 +14,8 @@ pub enum StepEnd {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyStep {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     pub end: StepEnd,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
@@ -66,6 +68,7 @@ impl Verification {
 pub struct TreeState {
     pub head: Option<String>,
     pub dirty: bool,
+    pub edited: bool,
 }
 
 pub fn tree_state_args() -> Vec<String> {
@@ -80,6 +83,7 @@ pub fn tree_state_args() -> Vec<String> {
 pub fn parse_tree_state(out: &str) -> Option<TreeState> {
     let mut head: Option<Option<String>> = None;
     let mut dirty = false;
+    let mut edited = false;
 
     for line in out.lines() {
         if let Some(oid) = line.strip_prefix("# branch.oid ") {
@@ -91,10 +95,15 @@ pub fn parse_tree_state(out: &str) -> Option<TreeState> {
             }
         } else if !line.starts_with('#') && !line.is_empty() {
             dirty = true;
+            edited |= !line.starts_with("? ");
         }
     }
 
-    Some(TreeState { head: head?, dirty })
+    Some(TreeState {
+        head: head?,
+        dirty,
+        edited,
+    })
 }
 
 fn strip_ansi_and_controls(raw: &str) -> String {
@@ -374,6 +383,7 @@ mod tests {
             Some(TreeState {
                 head: Some("0123456789abcdef0123456789abcdef01234567".into()),
                 dirty: false,
+                edited: false,
             })
         );
 
@@ -388,8 +398,30 @@ mod tests {
             Some(TreeState {
                 head: Some("deadbeef".into()),
                 dirty: true,
+                edited: true,
             })
         );
+
+        for (line, edited) in [
+            ("? nuevo.txt", false),
+            ("1 .M N... 100644 100644 100644 a a src/lib.rs", true),
+            ("1 A. N... 000000 100644 100644 0 a agregado.rs", true),
+            ("2 R. N... 100644 100644 100644 a a R100 b.rs\ta.rs", true),
+            (
+                "u UU N... 100644 100644 100644 100644 a b c src/lib.rs",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                parse_tree_state(&format!("# branch.oid deadbeef\n{line}\n")),
+                Some(TreeState {
+                    head: Some("deadbeef".into()),
+                    dirty: true,
+                    edited,
+                }),
+                "{line}"
+            );
+        }
 
         let initial_clean = "\
 # branch.oid (initial)
@@ -400,6 +432,7 @@ mod tests {
             Some(TreeState {
                 head: None,
                 dirty: false,
+                edited: false,
             })
         );
 
@@ -413,6 +446,7 @@ mod tests {
             Some(TreeState {
                 head: None,
                 dirty: true,
+                edited: false,
             })
         );
 
@@ -431,18 +465,21 @@ mod tests {
         let clean_same = TreeState {
             head: Some("abc123".into()),
             dirty: false,
+            edited: false,
         };
         assert!(passed.covers(&clean_same));
 
         let dirty_same = TreeState {
             head: Some("abc123".into()),
             dirty: true,
+            edited: false,
         };
         assert!(!passed.covers(&dirty_same));
 
         let clean_other = TreeState {
             head: Some("def456".into()),
             dirty: false,
+            edited: false,
         };
         assert!(!passed.covers(&clean_other));
 
@@ -465,15 +502,30 @@ mod tests {
         let tree_no_head = TreeState {
             head: None,
             dirty: false,
+            edited: false,
         };
         assert!(!no_head.covers(&tree_no_head));
         assert!(!no_head.covers(&clean_same));
     }
 
     #[test]
+    fn verify_step_guarda_el_comando_y_lee_pasos_anteriores_sin_el() {
+        let before = r#"{"name":"Tests","end":"passed","code":0,"secs":3}"#;
+        let mut step: VerifyStep = serde_json::from_str(before).unwrap();
+        assert_eq!(step.run, None);
+        assert_eq!(serde_json::to_string(&step).unwrap(), before);
+
+        step.run = Some("cargo test".into());
+        let json = serde_json::to_string(&step).unwrap();
+        assert!(json.contains(r#""run":"cargo test""#));
+        assert_eq!(serde_json::from_str::<VerifyStep>(&json).unwrap(), step);
+    }
+
+    #[test]
     fn verify_step_describe_cubre_todos_los_finales() {
         let step = |end, code| VerifyStep {
             name: "Tests".into(),
+            run: None,
             end,
             code,
             secs: 5,
@@ -547,18 +599,21 @@ mod tests {
     fn failure_message_dos_fallidos_y_uno_que_paso() {
         let paso = VerifyStep {
             name: "Formato".into(),
+            run: None,
             end: StepEnd::Passed,
             code: Some(0),
             secs: 1,
         };
         let clippy = VerifyStep {
             name: "Clippy".into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(101),
             secs: 4,
         };
         let tests = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::TimedOut,
             code: None,
             secs: 60,
@@ -606,6 +661,7 @@ Corrige los fallos, haz commit y repite los pasos de entrega: hw task pr si corr
     fn failure_message_ultimo_intento() {
         let tests = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(1),
             secs: 3,
@@ -636,6 +692,7 @@ Era el último intento: la persona ya recibió la tarea con la verificación fal
     fn failure_message_sin_commit_y_sin_salida() {
         let tests = VerifyStep {
             name: "Tests".into(),
+            run: None,
             end: StepEnd::Failed,
             code: None,
             secs: 2,
@@ -662,6 +719,7 @@ Corrige los fallos, haz commit y repite los pasos de entrega: hw task pr si corr
     fn failure_message_salidas_que_pasan_del_total() {
         let paso = |name: &str| VerifyStep {
             name: name.into(),
+            run: None,
             end: StepEnd::Failed,
             code: Some(1),
             secs: 1,

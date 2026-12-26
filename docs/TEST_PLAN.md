@@ -4303,13 +4303,19 @@ nuevo, espera por tramos de 90 s, entrega diferida del fallo al quedar en
 reposo o con borrador sin enviar, cancelación, cola entre tareas, `hw task wait`,
 la fila y la ficha de la tarea con `t`, `s` y `g`, la falta de comandos aprobados,
 cierre limpio, reposo y la aprobación desde `⌘,` → Proyectos (S23, que es
-autónomo).
+autónomo). S24 a S28 cubren los arreglos de E6.15: un fallo que deja archivos
+sin commit, el fallo del último intento que nadie esperaba, `hw task wait` con
+un agente sin hooks, un comando editado y `projects.toml` con un error. S24 a S26
+prueban además los ajustes de E6.16: una edición a medias durante la corrida, un
+commit nuevo antes de repetir `done` y seguir el aviso de un agente sin hooks.
 
 **Reglas:** las del §0. Cada caso empieza donde dejó el anterior: se copia su
 bloque `sh` en `zsh` después de los anteriores. La app no se reinicia a mitad del
 bloque porque el agente simulado no vuelve a arrancar: solo se reinicia al final
 (S20 la detiene, S21 la reinicia sin `projects.toml`, S22 la reinicia para el
-reposo y S23 empieza de cero con `$H start`, que borra `$D`). Los comandos aprobados se escriben en `projects.toml` con la app
+reposo y S23 empieza de cero con `$H start`, que borra `$D`). S24 a S28 forman
+otro grupo: antes se repiten S0 y S1 en una `zsh` nueva, y S28 reinicia la app
+al final. Los comandos aprobados se escriben en `projects.toml` con la app
 detenida en S0. Si el commit no cambió y el último resultado pasó, `hw task done`
 responde al momento: los casos que necesitan una corrida hacen un commit antes.
 Para simular cliente desconectado, `nadie` cierra al arnés y también a su hijo
@@ -4759,6 +4765,132 @@ PASS:
 - Paso 3 (`down down enter` = «Aprobar»): `projects.toml` contiene `root = "$ROOT"`, dos `[[project.command]]` (`Lint` con `npm run lint`, `Tests` con `npm run test`) y `timeout = 600` en ambos. `stat` muestra el modo, pero no se exige `-rw-------`: `write_atomic` (`crates/hw-core/src/config.rs`) crea el archivo sin fijar modo.
 - Paso 4 (`cmd+,`, siete `down` hasta «Tiempo máximo» y `right`): `timeout = 660` en Lint (el comando 0, seleccionado al abrir) y `timeout = 600` en Tests; se guarda al momento porque el proyecto ya está aprobado.
 - Paso 5 (`cmd+,`, dos `down` hasta «No verificar» y `enter`): `grep -c` da 0 (sin `[[project.command]]`) y `s23-lista` no muestra «2 comandos detectados · Revisar».
+
+### S24 Un comando falla y deja un archivo sin commit
+S24 a S28 son un grupo aparte: S22 borra `$FK` y S23 deja otra instancia, así
+que antes se corren otra vez S0 y S1. El archivo que «deja el comando» se crea
+mientras corre, como en S2.
+```sh
+echo s24 >> $W/a.txt; git -C $W commit -qam "feat: s24"; estado $T working
+falla 2; (sleep 1; echo x > $W/reporte.txt) & done_ $T; sleep 2.5; tarea Uno
+done_ $T 2>&1 | cut -c1-60; rm $W/reporte.txt
+pasa 2; (sleep 1; echo x > $W/reporte.txt) & done_ $T 2>&1 | cut -c1-60; sleep 2.5; tarea Uno; rm $W/reporte.txt
+falla 2; (sleep 1; git -C $W commit -q --allow-empty -m "feat: otro") & done_ $T 2>&1 | cut -c1-60; sleep 2.5; tarea Uno
+falla 2; (sleep 1; echo media >> $W/a.txt) & done_ $T 2>&1 | cut -c1-60; sleep 2.5; tarea Uno; git -C $W checkout -q a.txt
+pasa; done_ $T; sleep 2.5; falla 2; ficha $T; $H cli key t; sleep 1; echo media >> $W/a.txt; sleep 4; tarea Uno
+echo "avisos: $($H log 2000 | grep -c 'aviso: El resultado no sirve')"; $H cli focus --pane $T; git -C $W checkout -q a.txt
+git -C $W commit -q --allow-empty -m "feat: sigue"
+```
+PASS: la primera entrega sale con `codigo=1` y «La verificación del commit …
+falló (intento 1 de 3).» con la salida de Tests, y `tarea Uno` da `"fallos": 1` y
+`"resultado": "failed"`; repetir sin limpiar muestra «Hay cambios sin commit». Las
+otras dos (todo pasa pero queda un archivo suelto; falla y además cambia el
+commit) muestran «El código cambió mientras se verificaba», y `tarea Uno` sigue en
+`"fallos": 1` con el mismo `head`. Editar un archivo versionado durante una
+corrida que falla da el mismo mensaje y también deja `"fallos": 1`. En la manual
+(`t`), después de un pase, la misma edición deja `"resultado": "passed"` y sale
+el aviso «El resultado no sirve: el código cambió mientras se verificaba»
+(`avisos: 1`).
+
+### S25 El último intento falla sin nadie esperando: el siguiente `done` lo entrega una vez
+```sh
+corrida() { stat -f '%m' $CFG/verify/$(tarea "${1:-Uno}" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')/2-tests.log; }
+IDU=$(tarea Uno | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+estado $T idle; sleep 0.3; estado $T working; R=$FK/recibido.log; : > $R
+falla; done_ $T 2>&1 | head -1; done_ $T 2>&1 | head -1
+falla 2; nadie; sleep 4; tarea Uno; C=$(corrida)
+estado $T idle; sleep 0.5; echo "terminal: [$(cat -v $R)]"
+t0=$(date +%s); $H cli task wait $IDU | head -3; echo "wait seg=$(($(date +%s)-t0))"
+done_ $T; [ "$C" = "$(corrida)" ] && echo "sin correr nada" || echo "corrió otra vez"; sleep 2.5; tarea Uno
+done_ $T 2>&1 | grep -E 'intento|codigo'; [ "$C" = "$(corrida)" ] && echo "sin correr nada" || echo "corrió otra vez"
+nadie; sleep 4; tarea Uno; C=$(corrida)
+echo s25 >> $W/a.txt; git -C $W commit -qam "fix: s25"; pasa 1; git -C $W rev-parse --short=7 HEAD
+done_ $T "Corregido"; [ "$C" = "$(corrida)" ] && echo "sin correr nada" || echo "corrió otra vez"; sleep 2.5; tarea Uno
+```
+PASS: tras `nadie`, `tarea Uno` da `"fallos": 3`, `"ready": true` y
+`"resultado": "failed"`; `terminal: []` aunque el agente quede en reposo; `wait`
+responde al momento (`seg` 0–1) con «para revisar». El primer `done_` muestra
+«intento 3 de 3» con `codigo=1`, `seg` 0–1 y `sin correr nada`, y `tarea Uno`
+sigue en `"ready": true`; el segundo tarda ~2 s y dice `corrió otra vez`. Con un
+commit nuevo después de otro fallo sin nadie esperando, `done_` no devuelve el
+fallo viejo: sale con `codigo=0`, dice `corrió otra vez` y `tarea Uno` da
+`"resultado": "passed"`, `"fallos": 0` y el `head` del commit nuevo.
+
+### S26 `hw task wait` con un agente sin hooks y un fallo sin entregar
+La tarea nueva nunca recibe `estado`: su agente se detecta por `HEAVYWEIGHT_AGENT`
+y por la pantalla, así que su reposo no viene de un hook. Al recibir Enter escribe
+«esc to interrupt» y pasa a trabajando, como un agente real; con una `F` vuelve al
+reposo.
+```sh
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+mkdir -p $FK/sh; { cat $FK/claude; cat <<'FIN'
+    if b"\r" in b: sys.stdout.write("\x1b[2J\x1b[Hpensando (esc to interrupt)\r\n"); sys.stdout.flush()
+    if b"F" in b: sys.stdout.write("\x1b[2J\x1b[Hagente de prueba\r\n"); sys.stdout.flush()
+FIN
+} > $FK/sh/claude; chmod +x $FK/sh/claude
+cp $FK/zsh $FK/zsh.bien; printf '#!/bin/sh\nHEAVYWEIGHT_AGENT=claude PATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK/sh" > $FK/zsh
+$H cli task new --pane $PP --title "Sin hooks" --description "d" --launch >/dev/null; sleep 3; mv $FK/zsh.bien $FK/zsh
+$H cli agents
+TH=$(pane_t "Sin hooks"); IDH=$(tarea "Sin hooks" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+R=$FK/recibido.log; : > $R; falla 2; nadie $TH
+($H cli task wait $IDH > $FK/wait.txt 2>&1; echo "wait codigo=$?" >> $FK/wait.txt) & PW=$!
+sleep 2; $H snapshot s26-aviso >/dev/null; sleep 6; head -3 $FK/wait.txt; grep codigo $FK/wait.txt || { echo "wait sigue esperando"; pkill -P $PW; }
+echo "terminal: [$(cat -v $R)]"; tarea "Sin hooks"
+$H cli focus --pane $T; sleep 0.5; $H cli focus --pane $TH; sleep 0.5
+echo "avisos: $($H log 2000 | grep -c 'aviso: La verificación falló y el agente no lo sabe')"
+repite() { $H cli send --pane $TH "repite hw task done"$'\r'; sleep 2.5; $H cli agents | grep "^ *$TH "; tarea "Sin hooks"; }
+C=$(corrida "Sin hooks"); repite
+done_ $TH 2>&1 | grep -E 'intento|codigo'; [ "$C" = "$(corrida "Sin hooks")" ] && echo "sin correr nada" || echo "corrió otra vez"
+$H cli send --pane $TH F; sleep 2.5; nadie $TH; sleep 4; tarea "Sin hooks"; C=$(corrida "Sin hooks"); repite
+WH=$(wt "Sin hooks"); echo s26 >> $WH/a.txt; git -C $WH commit -qam "fix: s26"
+done_ $TH 2>&1 | grep -E 'intento|codigo'; [ "$C" = "$(corrida "Sin hooks")" ] && echo "sin correr nada" || echo "corrió otra vez"
+```
+PASS: `agents` muestra el pane nuevo en `idle`; `wait` termina con «en reposo» y
+`wait codigo=0`; `terminal: []`; `tarea "Sin hooks"` da `"fallos": 1` y
+`"ready": false`; `avisos: 1` aunque cambie el foco, y `s26-aviso` muestra «La
+verificación falló y el agente no lo sabe: pídele que repita hw task done». Al
+escribirle, `agents` lo muestra en `working` y `tarea` sigue en `"fallos": 1`; el
+primer `done_` entrega el fallo guardado (`intento 1 de 3`, `seg` 0–1, `sin correr
+nada`). Otra entrega sin nadie esperando da `"fallos": 2`, y escribirle no lo
+cambia. Con un commit nuevo, el último `done_` verifica desde cero: `corrió otra
+vez`, `intento 1 de 3` y el commit nuevo.
+
+### S27 Cambiar un comando obliga a verificar otra vez; cambiar su tiempo máximo, no
+Los cambios se hacen en `⌘,` → Proyectos, con las filas del estado «Aprobado» de
+S23. El comando elegido al abrir es Lint.
+```sh
+ajustes() { $H cli focus --pane $PP; sleep 0.3; $H cli key 'cmd+,'; sleep 0.5; }
+estado $T working; echo s27 >> $W/a.txt; git -C $W commit -qam "feat: s27"
+pasa 2; done_ $T; done_ $T
+ajustes; $H cli key cmd+down cmd+down; sleep 0.4; $H cli key down down down down down down down right; sleep 0.5; $H cli key escape; sleep 0.3
+grep -E '^(run|timeout)' $CFG/projects.toml; done_ $T
+ajustes; $H cli key down down down down down down enter; sleep 0.3; $H cli type "echo lint cambiado"; sleep 0.3; $H cli key enter; sleep 0.5; $H snapshot s27-comando >/dev/null; $H cli key escape escape; sleep 0.3
+grep -E '^(run|timeout)' $CFG/projects.toml; done_ $T; done_ $T
+```
+PASS: el primer `done_` tarda ~2 s y el segundo responde al momento. Con
+`timeout = 120` en Lint, `done_` sigue respondiendo al momento (`seg` 0–1). Con
+`run = "echo lint cambiado"`, el siguiente `done_` corre otra vez (`seg` ~2) y el
+último vuelve a responder al momento.
+
+### S28 Con `projects.toml` inválido la tarea llega y dice por qué no se verificó
+```sh
+$H stop >/dev/null; cp $CFG/projects.toml $FK/projects.bien; printf '\n[[project\n' >> $CFG/projects.toml
+$H start --keep-session --config $FK/config.toml >/dev/null; sleep 1.5; $H cli raise; sleep 0.5; $H snapshot s28-arranque >/dev/null
+PP=$($H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])')
+$H cli task new --pane $PP --title "Rota" --description "d" --launch >/dev/null; sleep 3
+TR=$(pane_t Rota); estado $TR working; ficha $TR; pasa; done_ $TR; sleep 0.5; $H snapshot s28-llegada >/dev/null
+estado $TR idle; sleep 3; $H snapshot s28-ficha >/dev/null; tarea Rota
+$H log 2000 | grep -E 'aviso: .*projects.toml'
+cp $FK/projects.bien $CFG/projects.toml; estado $TR working; done_ $TR; sleep 2.5; tarea Rota
+$H stop; rm -rf "$FK"
+```
+PASS: `s28-arranque` muestra el aviso «projects.toml inválido: error en la línea
+N»; `done_` responde «Tarea entregada para revisar» con `codigo=0`; `s28-llegada`
+muestra «La tarea llegó sin verificar. projects.toml inválido: …»; `s28-ficha`
+muestra «Sin verificar: projects.toml tiene un error» y no ofrece «Configurar
+verificación»; `tarea Rota` da `"ready": true` y `"resultado": null`. Con el
+archivo corregido y sin volver a la ventana, el último `done_` verifica y
+`tarea Rota` da `"resultado": "passed"`.
 
 ## Bloque T: Revisor de cada tarea (E6)
 
@@ -5331,7 +5463,7 @@ ejecutar; explicar por qué) y **OBS**.
 | P | Modal de configuración (E3): preservación de `config.toml`, números y zoom, texto, listas, límite de agentes, colores, atajos, errores, reposo y letra grande | ~15 min |
 | Q | Perfiles, agentes y conversaciones (E4): `--profile`, modal, `⌘,`, comando de cada agente, retomar desde la ficha, permisos, estados de pantalla, agentes reales y reposo | ~25 min |
 | R | Backlog: captura, tipo, orden y refinar (E5): captura rápida, edición, tipo, filtro, orden, `tasks.json` anterior, refinador simulado y real, ficha larga y reposo | ~15 min |
-| S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio y reposo | ~6 min hasta S20; S21 a S23 suman ~2 min |
+| S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio, reposo y arreglos de E6.15 (S24 a S28) | ~6 min hasta S20; S21 a S23 suman ~2 min y S24 a S28, ~2 min |
 | T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, revisores reales y límite de 15 min | ~12 min; T25 suma 15 min |
 | — | Pruebas manuales | ~20 min |
 

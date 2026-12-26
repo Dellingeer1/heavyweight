@@ -1282,6 +1282,7 @@ impl App {
                                 verification: task.verification.as_ref(),
                                 tree: None,
                                 commands: None,
+                                projects_error: false,
                                 ready: task.ready.is_some(),
                                 failures: 0,
                                 attempts: 0,
@@ -1797,6 +1798,7 @@ impl App {
                     verification: task.verification.as_ref(),
                     tree: (!task.is_closed()).then_some(verify_tree).flatten(),
                     commands,
+                    projects_error: self.projects.error().is_some(),
                     ready: task.ready.is_some(),
                     failures: task.verify_failures,
                     attempts: verify_attempts,
@@ -4798,6 +4800,7 @@ mod tests {
             verification: None,
             tree: None,
             commands: Some(2),
+            projects_error: false,
             ready: false,
             failures: 0,
             attempts: 3,
@@ -4834,6 +4837,7 @@ mod tests {
             verification: None,
             tree: None,
             commands: Some(2),
+            projects_error: false,
             ready: false,
             failures: 0,
             attempts: 3,
@@ -4865,6 +4869,7 @@ mod tests {
             finished: 100,
             steps: vec![VerifyStep {
                 name: "Tests".into(),
+                run: None,
                 end: StepEnd::Failed,
                 code: Some(1),
                 secs: 4,
@@ -4876,6 +4881,7 @@ mod tests {
             verification: Some(&failed),
             tree: None,
             commands: Some(2),
+            projects_error: false,
             ready: false,
             failures: 1,
             attempts: 3,
@@ -4911,6 +4917,7 @@ mod tests {
             verification: None,
             tree: None,
             commands: None,
+            projects_error: false,
             ready: false,
             failures: 0,
             attempts: 3,
@@ -4937,6 +4944,35 @@ mod tests {
         );
         assert!(!buttons[3].tooltip.is_empty());
         assert!(!buttons[3].tooltip.ends_with(')'));
+
+        let broken_projects = VerifyInput {
+            phase: None,
+            verification: None,
+            tree: None,
+            commands: None,
+            projects_error: true,
+            ready: false,
+            failures: 0,
+            attempts: 3,
+        };
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            false,
+            only_verify(verify_actions(&broken_projects)),
+            &km,
+        );
+        assert_eq!(
+            labels_and_hits(buttons),
+            expected([
+                ("Iniciar agente", Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", Hit::NewTab),
+                ("Ver cambios", Hit::TaskReview(id)),
+                ("Terminar", Hit::TaskFinish(id)),
+            ])
+        );
 
         let all = only_verify(VerifyActions {
             run: true,
@@ -4980,6 +5016,7 @@ mod tests {
             verification: None,
             tree: None,
             commands: None,
+            projects_error: false,
             ready: false,
             failures: 0,
             attempts: 3,
@@ -4995,12 +5032,14 @@ mod tests {
             steps: vec![
                 VerifyStep {
                     name: "Tests".into(),
+                    run: None,
                     end: StepEnd::Passed,
                     code: Some(0),
                     secs: 12,
                 },
                 VerifyStep {
                     name: "Lint".into(),
+                    run: None,
                     end: StepEnd::Failed,
                     code: Some(1),
                     secs: 3,
@@ -5013,6 +5052,7 @@ mod tests {
             verification: Some(&failed),
             tree: None,
             commands: Some(2),
+            projects_error: false,
             ready: true,
             failures: 2,
             attempts: 3,
@@ -5036,6 +5076,7 @@ mod tests {
             verification: None,
             tree: None,
             commands: Some(2),
+            projects_error: false,
             ready: false,
             failures: 0,
             attempts: 3,
@@ -5056,6 +5097,7 @@ mod tests {
             verification: None,
             tree: None,
             commands: Some(2),
+            projects_error: false,
             ready: false,
             failures: 0,
             attempts: 3,
@@ -5074,6 +5116,7 @@ mod tests {
             finished: 200,
             steps: vec![VerifyStep {
                 name: "Tests".into(),
+                run: None,
                 end: StepEnd::Passed,
                 code: Some(0),
                 secs: 5,
@@ -5085,6 +5128,7 @@ mod tests {
             verification: Some(&passed),
             tree: None,
             commands: None,
+            projects_error: false,
             ready: true,
             failures: 0,
             attempts: 3,
@@ -5352,6 +5396,7 @@ mod tests {
                 verification,
                 tree: None,
                 commands: None,
+                projects_error: false,
                 ready,
                 failures: 0,
                 attempts: 0,
@@ -6029,6 +6074,7 @@ mod tests {
             finished: 90,
             steps: vec![VerifyStep {
                 name: "Tests".into(),
+                run: None,
                 end: StepEnd::Passed,
                 code: Some(0),
                 secs: 5,
@@ -6040,6 +6086,7 @@ mod tests {
             verification: Some(&passed),
             tree: None,
             commands: Some(1),
+            projects_error: false,
             ready: true,
             failures: 0,
             attempts: 3,

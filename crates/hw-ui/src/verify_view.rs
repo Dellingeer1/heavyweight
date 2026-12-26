@@ -7,6 +7,7 @@ pub(crate) struct VerifyInput<'a> {
     pub verification: Option<&'a Verification>,
     pub tree: Option<&'a TreeState>,
     pub commands: Option<usize>,
+    pub projects_error: bool,
     pub ready: bool,
     pub failures: u32,
     pub attempts: u32,
@@ -69,6 +70,13 @@ pub(crate) fn verify_lines(input: &VerifyInput<'_>) -> Vec<VerifyLine> {
         return lines;
     }
 
+    if input.projects_error {
+        return vec![VerifyLine {
+            text: "Sin verificar: projects.toml tiene un error".to_string(),
+            tone: VerifyTone::Bad,
+        }];
+    }
+
     if !has_commands(input.commands) {
         return vec![VerifyLine {
             text: "Sin verificar: el proyecto no tiene comandos aprobados".to_string(),
@@ -95,7 +103,7 @@ pub(crate) fn verify_actions(input: &VerifyInput<'_>) -> VerifyActions {
         run: commands && input.phase.is_none(),
         skip: input.phase.is_some() || (failed && !input.ready),
         log: input.verification.is_some_and(|v| !v.steps.is_empty()),
-        configure: !commands,
+        configure: !commands && !input.projects_error,
     }
 }
 
@@ -229,6 +237,7 @@ mod tests {
     fn step(name: &str, end: StepEnd, secs: u64) -> VerifyStep {
         VerifyStep {
             name: name.to_string(),
+            run: None,
             end,
             code: match end {
                 StepEnd::Passed => Some(0),
@@ -243,6 +252,7 @@ mod tests {
         TreeState {
             head: head.map(str::to_string),
             dirty,
+            edited: dirty,
         }
     }
 
@@ -271,6 +281,7 @@ mod tests {
                     verification: None,
                     tree: None,
                     commands: Some(2),
+                    projects_error: false,
                     ready: false,
                     failures: 0,
                     attempts: 3,
@@ -291,6 +302,7 @@ mod tests {
                     verification: None,
                     tree: None,
                     commands: Some(2),
+                    projects_error: false,
                     ready: false,
                     failures: 0,
                     attempts: 3,
@@ -311,6 +323,7 @@ mod tests {
                     verification: Some(&prev_failed),
                     tree: None,
                     commands: Some(2),
+                    projects_error: false,
                     ready: true,
                     failures: 1,
                     attempts: 3,
@@ -331,6 +344,7 @@ mod tests {
                     verification: None,
                     tree: None,
                     commands: Some(3),
+                    projects_error: false,
                     ready: false,
                     failures: 0,
                     attempts: 3,
@@ -351,6 +365,7 @@ mod tests {
                     verification: None,
                     tree: None,
                     commands: None,
+                    projects_error: false,
                     ready: false,
                     failures: 0,
                     attempts: 3,
@@ -374,6 +389,7 @@ mod tests {
                     verification: None,
                     tree: None,
                     commands: Some(0),
+                    projects_error: false,
                     ready: true,
                     failures: 0,
                     attempts: 3,
@@ -397,6 +413,7 @@ mod tests {
                     verification: None,
                     tree: None,
                     commands: Some(2),
+                    projects_error: false,
                     ready: false,
                     failures: 0,
                     attempts: 3,
@@ -417,6 +434,7 @@ mod tests {
                     verification: None,
                     tree: None,
                     commands: Some(2),
+                    projects_error: false,
                     ready: true,
                     failures: 0,
                     attempts: 3,
@@ -457,6 +475,7 @@ mod tests {
                     verification: Some(&passed),
                     tree: Some(&clean_same),
                     commands: Some(1),
+                    projects_error: false,
                     ready: true,
                     failures: 0,
                     attempts: 3,
@@ -477,6 +496,7 @@ mod tests {
                     verification: Some(&passed),
                     tree: Some(&dirty_same),
                     commands: Some(1),
+                    projects_error: false,
                     ready: true,
                     failures: 0,
                     attempts: 3,
@@ -500,6 +520,7 @@ mod tests {
                     verification: Some(&passed),
                     tree: Some(&clean_other),
                     commands: Some(1),
+                    projects_error: false,
                     ready: false,
                     failures: 0,
                     attempts: 3,
@@ -523,6 +544,7 @@ mod tests {
                     verification: Some(&passed_no_head),
                     tree: Some(&dirty_same),
                     commands: Some(1),
+                    projects_error: false,
                     ready: true,
                     failures: 0,
                     attempts: 3,
@@ -543,6 +565,7 @@ mod tests {
                     verification: Some(&skipped),
                     tree: None,
                     commands: Some(1),
+                    projects_error: false,
                     ready: true,
                     failures: 0,
                     attempts: 3,
@@ -563,6 +586,7 @@ mod tests {
                     verification: Some(&skipped_with_head),
                     tree: Some(&dirty_same),
                     commands: Some(1),
+                    projects_error: false,
                     ready: false,
                     failures: 0,
                     attempts: 3,
@@ -601,6 +625,7 @@ mod tests {
                     verification: Some(&failed),
                     tree: Some(&clean_same),
                     commands: Some(2),
+                    projects_error: false,
                     ready: false,
                     failures: 2,
                     attempts: 3,
@@ -621,6 +646,7 @@ mod tests {
                     verification: Some(&failed),
                     tree: Some(&clean_same),
                     commands: Some(2),
+                    projects_error: false,
                     ready: true,
                     failures: 3,
                     attempts: 3,
@@ -641,6 +667,7 @@ mod tests {
                     verification: Some(&failed),
                     tree: Some(&clean_same),
                     commands: Some(2),
+                    projects_error: false,
                     ready: true,
                     failures: 0,
                     attempts: 3,
@@ -661,6 +688,7 @@ mod tests {
                     verification: Some(&failed),
                     tree: Some(&clean_same),
                     commands: Some(2),
+                    projects_error: false,
                     ready: true,
                     failures: 4,
                     attempts: 3,
@@ -681,6 +709,7 @@ mod tests {
                     verification: Some(&failed),
                     tree: Some(&dirty_same),
                     commands: Some(2),
+                    projects_error: false,
                     ready: true,
                     failures: 0,
                     attempts: 3,
@@ -704,6 +733,7 @@ mod tests {
                     verification: Some(&failed),
                     tree: Some(&clean_other),
                     commands: Some(2),
+                    projects_error: false,
                     ready: false,
                     failures: 1,
                     attempts: 3,
@@ -727,6 +757,7 @@ mod tests {
                     verification: Some(&failed_empty),
                     tree: None,
                     commands: None,
+                    projects_error: false,
                     ready: false,
                     failures: 0,
                     attempts: 3,
@@ -761,6 +792,7 @@ mod tests {
             verification: Some(&result),
             tree: None,
             commands: Some(3),
+            projects_error: false,
             ready: true,
             failures: 2,
             attempts: 3,
@@ -787,5 +819,115 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn tabla_con_error_en_projects_toml() {
+        let running = VerifyPhase::Running {
+            index: 0,
+            total: 2,
+            name: "Tests".to_string(),
+            started: Instant::now(),
+        };
+        let passed = verification(
+            VerifyOutcome::Passed,
+            Some("abc123456789"),
+            vec![step("Tests", StepEnd::Passed, 12)],
+        );
+
+        let cases = [
+            Case {
+                name: "error en projects.toml sin ready",
+                input: VerifyInput {
+                    phase: None,
+                    verification: None,
+                    tree: None,
+                    commands: None,
+                    projects_error: true,
+                    ready: false,
+                    failures: 0,
+                    attempts: 3,
+                },
+                badge: None,
+                first_line: Some((
+                    "Sin verificar: projects.toml tiene un error",
+                    VerifyTone::Bad,
+                )),
+                actions: VerifyActions {
+                    run: false,
+                    skip: false,
+                    log: false,
+                    configure: false,
+                },
+            },
+            Case {
+                name: "error en projects.toml con ready",
+                input: VerifyInput {
+                    phase: None,
+                    verification: None,
+                    tree: None,
+                    commands: None,
+                    projects_error: true,
+                    ready: true,
+                    failures: 0,
+                    attempts: 3,
+                },
+                badge: Some(VerifyBadge::Unverified),
+                first_line: Some((
+                    "Sin verificar: projects.toml tiene un error",
+                    VerifyTone::Bad,
+                )),
+                actions: VerifyActions {
+                    run: false,
+                    skip: false,
+                    log: false,
+                    configure: false,
+                },
+            },
+            Case {
+                name: "error en projects.toml con fase en marcha",
+                input: VerifyInput {
+                    phase: Some(&running),
+                    verification: None,
+                    tree: None,
+                    commands: None,
+                    projects_error: true,
+                    ready: false,
+                    failures: 0,
+                    attempts: 3,
+                },
+                badge: Some(VerifyBadge::Running),
+                first_line: Some(("Verificando 1 de 2 · Tests", VerifyTone::Normal)),
+                actions: VerifyActions {
+                    run: false,
+                    skip: true,
+                    log: false,
+                    configure: false,
+                },
+            },
+            Case {
+                name: "error en projects.toml con resultado guardado",
+                input: VerifyInput {
+                    phase: None,
+                    verification: Some(&passed),
+                    tree: None,
+                    commands: None,
+                    projects_error: true,
+                    ready: true,
+                    failures: 0,
+                    attempts: 3,
+                },
+                badge: None,
+                first_line: Some(("Pasó · commit abc1234", VerifyTone::Good)),
+                actions: VerifyActions {
+                    run: false,
+                    skip: false,
+                    log: true,
+                    configure: false,
+                },
+            },
+        ];
+
+        assert_cases(&cases);
     }
 }

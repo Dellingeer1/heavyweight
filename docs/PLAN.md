@@ -250,6 +250,11 @@ Heavyweight, creada al mergear el anterior.
 - [x] **E6.9** Sus comentarios en el visor, los criterios en la ficha, la vuelta automática y «Revisar otra vez»
 - [x] **E6.10** Bloque de pruebas T en `docs/TEST_PLAN.md`, regresión e instalación. Resultado (2026-12-25): PASS en T0 a T25, con los dos revisores reales y el límite de 15 minutos incluidos, y en los bloques A, C, D, E, F, K, L, N, P y S, más Q0, Q1 y Q3. No se corrieron E7.9, la mitad de E1.3 con la ventana tapada ni las partes que usan el portapapeles (E3.5 y E6.7). Los corrió el agente de la tarea. La fila nueva «Perfil del revisor» corrió un lugar las filas de `⌘,` → Agentes, así que se corrigieron las teclas de E4.9, P3, P7, P8 y Q3
 
+**Arreglos de la puerta (entre el PR 2 y el PR 3)**
+
+- [x] **E6.15** Cinco fallos de la puerta encontrados al cerrar el revisor: un fallo que deja archivos sueltos se perdía, el del último intento se repetía si nadie lo esperaba, `hw task wait` se colgaba con un agente sin hooks, cambiar un comando no obligaba a verificar otra vez y un `projects.toml` inválido no se decía. Con un caso por fallo en el bloque S (S24 a S28). Resultado (2026-12-25): los cinco se reprodujeron en la app antes de corregirlos; después, PASS en S0 a S28, T0 a T25 (con los dos revisores reales y el límite de 15 minutos), el bloque F con E7.9 y el reposo del A (E1.1 a E1.4, E1.7 y E1.9 a E1.12)
+- [x] **E6.16** Tres ajustes de la revisión del PR #7: el fallo guardado del último intento se entrega solo si el commit es el mismo, seguir el aviso de un agente sin hooks no borra su fallo y una edición a medias durante la verificación no cuenta como fallo del commit. Prueba: S24 a S26 suman esos casos. Resultado (2026-12-25): los tres se reprodujeron en la app antes de corregirlos; después, PASS en S0 a S28, T0 a T25 (con los dos revisores reales y el límite de 15 minutos), el bloque F con E7.9 y el reposo del A (E1.1 a E1.4, E1.7 y E1.9 a E1.12)
+
 **PR 3 · CI y cierre**
 
 - [ ] **E6.11** Cada check del CI en la ficha de la tarea
@@ -877,8 +882,21 @@ después en su tema:
   había pasado, no se repite. Con cambios sin commitear en el worktree, `done` se
   rechaza sin gastar un intento.
   *Por qué:* si no, se verificaría algo distinto de lo que va en el PR.
+  *Agregado el 2026-12-25 (E6.16):* si un comando falla y al terminar hay cambios
+  en un archivo versionado, tampoco cuenta; si solo aparecen archivos nuevos, es
+  un fallo normal.
+  *Por qué:* puede ser una edición a medias, y no debe gastar un intento ni
+  reemplazar un resultado que había pasado. A cambio, si el propio comando
+  modifica un archivo versionado, el agente recibe la salida del error al repetir
+  con el árbol limpio.
 - **Los 3 intentos vuelven a empezar** cuando la persona le escribe al agente o
   cuando la verificación pasa.
+  *Excepción del 2026-12-25 (E6.16):* si la app avisó de que un agente sin hooks
+  no recibió el fallo, escribirle no lo descarta ni reinicia los intentos,
+  mientras el commit sea el mismo.
+  *Por qué:* ese mensaje lo pide la app, no es un encargo nuevo. Si lo
+  reiniciara, un agente que nunca espera el resultado no llegaría al tercer
+  intento y la tarea no se entregaría.
 - **El orden no cambia:** commit, PR en borrador y `hw task done`. El PR puede
   existir unos minutos con código que falla; la tarea llega «para revisar» solo
   después de la puerta.
@@ -1047,3 +1065,12 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   al salir desde el Dock quedaban procesos y copias. También se corrigió que la
   verificación pudiera correr sin el `PATH` de la shell tras abrir la app desde
   Finder. Falta el CI (PR 3).
+- 2026-12-25: cinco arreglos de la puerta, antes del CI (E6.15). Un fallo ya no se
+  pierde si el comando deja archivos sueltos ni si nadie esperaba el último
+  intento, `hw task wait` responde aunque el agente no tenga hooks, editar un
+  comando obliga a verificar otra vez y un `projects.toml` con un error se dice en
+  la ficha y con un aviso.
+- 2026-12-25: tres ajustes tras revisar ese PR (E6.16). Un fallo guardado solo se
+  entrega si el commit es el mismo, seguir el aviso de un agente sin hooks no lo
+  borra ni reinicia los intentos, y editar un archivo versionado durante la
+  verificación no cuenta como fallo.

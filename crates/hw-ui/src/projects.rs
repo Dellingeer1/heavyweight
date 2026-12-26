@@ -59,6 +59,11 @@ impl Projects {
         self.error.as_deref()
     }
 
+    pub(crate) fn error_notice(&self) -> Option<String> {
+        let summary = crate::settings::config_error_summary(self.error.as_deref()?);
+        Some(format!("projects.toml inválido: {summary}"))
+    }
+
     pub(crate) fn commands(&self, root: &Path) -> Option<&[VerifyCommand]> {
         if self.error.is_some() {
             return None;
@@ -381,14 +386,21 @@ pub(crate) fn check_command_run(run: &str) -> Result<(), &'static str> {
     VerifyCommand::new("x", run, DEFAULT_TIMEOUT_SECS).map(|_| ())
 }
 
+pub(crate) fn startup_notice(notice: Option<String>, projects: &Projects) -> Option<String> {
+    match (notice, projects.error_notice()) {
+        (Some(first), Some(second)) => Some(format!("{first} · {second}")),
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (None, None) => None,
+    }
+}
+
 impl App {
     pub(crate) fn check_projects_changed(&mut self) {
         if !self.projects.reload_if_changed() {
             return;
         }
         self.needs_redraw = true;
-        if let Some(error) = self.projects.error() {
-            let msg = format!("projects.toml inválido: {error}");
+        if let Some(msg) = self.projects.error_notice() {
             self.toast(msg);
         }
     }
@@ -1201,6 +1213,63 @@ mod tests {
         assert_eq!(
             with_error.status_text(),
             "projects.toml tiene un error; corrígelo para poder cambiarlo desde aquí"
+        );
+    }
+
+    #[test]
+    fn error_notice_con_toml_roto_comando_invalido_y_archivo_valido() {
+        let dir = TempDir::new("error-notice");
+        let recipes_dir = dir.path().join("recipes");
+
+        let broken_path = dir.path().join("broken.toml");
+        fs::write(&broken_path, "[[project]\nroot = \"/tmp/app\"\n").unwrap();
+        let broken = Projects::load(broken_path, recipes_dir.clone());
+        let notice = broken.error_notice().unwrap();
+        assert!(notice.starts_with("projects.toml inválido: "));
+        assert!(notice.contains("error en la línea"));
+
+        let invalid_cmd_path = dir.path().join("invalid-cmd.toml");
+        fs::write(
+            &invalid_cmd_path,
+            "[[project]]\nroot = \"/tmp/app\"\n\n[[project.command]]\nname = \"Tests\"\nrun = \"   \"\n",
+        )
+        .unwrap();
+        let invalid_cmd = Projects::load(invalid_cmd_path, recipes_dir.clone());
+        let notice = invalid_cmd.error_notice().unwrap();
+        assert!(notice.starts_with("projects.toml inválido: "));
+        assert!(notice.contains("Comando inválido 'Tests'"));
+
+        let valid_path = dir.path().join("valid.toml");
+        fs::write(
+            &valid_path,
+            "[[project]]\nroot = \"/tmp/app\"\n\n[[project.command]]\nname = \"Tests\"\nrun = \"cargo test\"\n",
+        )
+        .unwrap();
+        let valid = Projects::load(valid_path, recipes_dir);
+        assert_eq!(valid.error_notice(), None);
+    }
+
+    #[test]
+    fn startup_notice_en_los_cuatro_casos() {
+        let dir = TempDir::new("startup-notice");
+        let recipes_dir = dir.path().join("recipes");
+
+        let valid = Projects::load(dir.path().join("ausente.toml"), recipes_dir.clone());
+        assert_eq!(startup_notice(None, &valid), None);
+        assert_eq!(
+            startup_notice(Some("Migrado".to_string()), &valid),
+            Some("Migrado".to_string())
+        );
+
+        let broken_path = dir.path().join("broken.toml");
+        fs::write(&broken_path, "[[project]\nroot = \"/tmp/app\"\n").unwrap();
+        let broken = Projects::load(broken_path, recipes_dir);
+        let expected_err = broken.error_notice().unwrap();
+
+        assert_eq!(startup_notice(None, &broken), Some(expected_err.clone()));
+        assert_eq!(
+            startup_notice(Some("Migrado".to_string()), &broken),
+            Some(format!("Migrado · {expected_err}"))
         );
     }
 }

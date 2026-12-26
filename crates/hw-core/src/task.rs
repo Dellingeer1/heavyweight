@@ -1731,6 +1731,7 @@ mod tests {
             finished: 500,
             steps: vec![VerifyStep {
                 name: "Tests".into(),
+                run: None,
                 end: StepEnd::Failed,
                 code: Some(101),
                 secs: 12,
