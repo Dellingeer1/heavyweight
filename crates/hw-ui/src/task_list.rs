@@ -7,6 +7,7 @@ use hw_core::{
     WorkspaceId, WorkspaceView,
 };
 
+use crate::reviewer_view::{ReviewerActions, ReviewerInput, reviewer_actions};
 use crate::task_close::{ALREADY_FINISHED, CloseKind, close_block_reason, confirm_message};
 use crate::verify_view::{VerifyActions, VerifyInput, verify_actions};
 use crate::{App, keys, view};
@@ -36,7 +37,10 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
         "Lanzar la tarea pendiente con su descripción como prompt",
     ),
     ("e", "Editar la tarea pendiente"),
-    ("r", "Refinar la tarea pendiente"),
+    (
+        "r",
+        "Refinar la pendiente o pedir la revisión de otro agente",
+    ),
     ("↩", "Aceptar la propuesta del refinador"),
     ("⌫  d", "Descartar la propuesta"),
     ("a", "Iniciar el agente sin prompt"),
@@ -44,6 +48,7 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
     ("t", "Verificar la tarea"),
     ("s", "Omitir la verificación"),
     ("g", "Ver el registro de la verificación"),
+    ("u", "Cancelar la revisión, u omitir o usar el revisor"),
     ("c", "Terminar la tarea"),
     ("o", "Abrir el PR"),
     ("↑  ↓", "Desplazar el texto de la ficha"),
@@ -131,6 +136,7 @@ pub(crate) enum DetailKey {
     Verify,
     VerifySkip,
     VerifyLog,
+    Reviewer,
     Finish,
     OpenPr,
     Close,
@@ -161,6 +167,22 @@ pub(crate) fn detail_verify_actions(
     verify_actions(input)
 }
 
+pub(crate) fn detail_reviewer_actions(
+    task: &Task,
+    missing_worktree: bool,
+    busy: bool,
+    input: &ReviewerInput<'_>,
+) -> ReviewerActions {
+    if busy || task.is_closed() || missing_worktree || !task.has_workdir() {
+        return ReviewerActions {
+            run: false,
+            stop: false,
+            skip: None,
+        };
+    }
+    reviewer_actions(input)
+}
+
 pub(crate) fn task_detail_key(
     mods: u8,
     key: Option<&str>,
@@ -187,6 +209,7 @@ pub(crate) fn task_detail_key(
         Some("t") => Some(DetailKey::Verify),
         Some("s") => Some(DetailKey::VerifySkip),
         Some("g") => Some(DetailKey::VerifyLog),
+        Some("u") => Some(DetailKey::Reviewer),
         Some("c") => Some(DetailKey::Finish),
         Some("o") => Some(DetailKey::OpenPr),
         _ => None,
@@ -686,6 +709,8 @@ impl App {
             Some(DetailKey::Refine) => {
                 if self.session.task(id).is_some_and(is_pending) {
                     self.refine_task(id);
+                } else if self.task_reviewer_actions(id).run {
+                    self.request_review(id);
                 }
                 return;
             }
@@ -727,6 +752,15 @@ impl App {
             Some(DetailKey::VerifyLog) => {
                 if self.task_verify_actions(id).log {
                     self.open_verification_log(id, None);
+                }
+                return;
+            }
+            Some(DetailKey::Reviewer) => {
+                let actions = self.task_reviewer_actions(id);
+                if actions.stop {
+                    self.stop_review(id);
+                } else if actions.skip.is_some() {
+                    self.toggle_skip_review(id);
                 }
                 return;
             }
@@ -776,6 +810,37 @@ impl App {
             }
             TaskDetailAction::Ignore => {}
         }
+    }
+
+    pub(crate) fn reviewer_input<'a>(&'a self, task: &'a Task) -> ReviewerInput<'a> {
+        let open = !task.is_closed();
+        ReviewerInput {
+            on: !self.config.roles.reviewer.trim().is_empty(),
+            own_worktree: task.worktree.is_some(),
+            running: open.then(|| self.reviewer.label(task.id)).flatten(),
+            holding: open && self.verify_gate.holds_review(task.id),
+            review: task.review.as_ref(),
+            tree: open.then(|| self.tree_state(task.id)).flatten(),
+            ready: task.ready.is_some(),
+            skip: task.skip_review,
+        }
+    }
+
+    fn task_reviewer_actions(&self, id: TaskId) -> ReviewerActions {
+        let Some(task) = self.session.task(id) else {
+            return ReviewerActions {
+                run: false,
+                stop: false,
+                skip: None,
+            };
+        };
+        let input = self.reviewer_input(task);
+        detail_reviewer_actions(
+            task,
+            self.task_list.is_missing(id),
+            self.task_busy(id),
+            &input,
+        )
     }
 
     fn task_verify_actions(&self, id: TaskId) -> VerifyActions {
@@ -1937,6 +2002,10 @@ mod tests {
             Some(DetailKey::VerifyLog)
         );
         assert_eq!(
+            task_detail_key(0, Some("u"), Some("u")),
+            Some(DetailKey::Reviewer)
+        );
+        assert_eq!(
             task_detail_key(0, Some("c"), Some("c")),
             Some(DetailKey::Finish)
         );
@@ -1966,9 +2035,11 @@ mod tests {
             (keys::MOD_SHIFT, "t", Some("T")),
             (keys::MOD_SHIFT, "s", Some("S")),
             (keys::MOD_SHIFT, "g", Some("G")),
+            (keys::MOD_SHIFT, "u", Some("U")),
             (keys::MOD_CMD, "t", Some("t")),
             (keys::MOD_CMD, "s", Some("s")),
             (keys::MOD_CMD, "g", Some("g")),
+            (keys::MOD_CMD, "u", Some("u")),
             (keys::MOD_CMD, "l", Some("l")),
             (keys::MOD_CMD, "e", Some("e")),
             (keys::MOD_CMD, "v", Some("v")),
@@ -1986,8 +2057,22 @@ mod tests {
         assert!(TASK_DETAIL_KEYS.contains(&("t", "Verificar la tarea")));
         assert!(TASK_DETAIL_KEYS.contains(&("s", "Omitir la verificación")));
         assert!(TASK_DETAIL_KEYS.contains(&("g", "Ver el registro de la verificación")));
+        assert!(
+            TASK_DETAIL_KEYS.contains(&("u", "Cancelar la revisión, u omitir o usar el revisor"))
+        );
         assert!(TASK_DETAIL_KEYS.contains(&("Esc", "Volver a la terminal desde la ficha")));
-        assert!(TASK_DETAIL_KEYS.contains(&("r", "Refinar la tarea pendiente")));
+        assert!(TASK_DETAIL_KEYS.contains(&(
+            "r",
+            "Refinar la pendiente o pedir la revisión de otro agente"
+        )));
+        let verify_log = TASK_DETAIL_KEYS
+            .iter()
+            .position(|(k, _)| *k == "g")
+            .unwrap();
+        assert_eq!(
+            TASK_DETAIL_KEYS[verify_log + 1],
+            ("u", "Cancelar la revisión, u omitir o usar el revisor")
+        );
         let refine = TASK_DETAIL_KEYS
             .iter()
             .position(|(k, _)| *k == "r")
@@ -2003,7 +2088,102 @@ mod tests {
             TASK_DETAIL_KEYS[TASK_DETAIL_KEYS.len() - 2],
             ("↑  ↓", "Desplazar el texto de la ficha")
         );
-        assert_eq!(TASK_DETAIL_KEYS.len(), 14);
+        assert_eq!(TASK_DETAIL_KEYS.len(), 15);
+    }
+
+    #[test]
+    fn teclas_del_revisor_solo_actuan_cuando_su_accion_esta_disponible() {
+        let base = ReviewerInput {
+            on: true,
+            own_worktree: true,
+            running: None,
+            holding: false,
+            review: None,
+            tree: None,
+            ready: false,
+            skip: false,
+        };
+        let none = ReviewerActions {
+            run: false,
+            stop: false,
+            skip: None,
+        };
+
+        let pending = Task::new(TaskId(1), "Pendiente".into(), String::new(), 10);
+        let active = launched(2, "Activa", TaskStatus::Active);
+        let with_pr = launched(3, "Con PR", TaskStatus::WithPr);
+        let closed = launched(4, "Cerrada", TaskStatus::Closed);
+
+        assert_eq!(detail_reviewer_actions(&pending, false, false, &base), none);
+        assert_eq!(detail_reviewer_actions(&closed, false, false, &base), none);
+        assert_eq!(detail_reviewer_actions(&active, true, false, &base), none);
+        assert_eq!(detail_reviewer_actions(&active, false, true, &base), none);
+
+        let can_run_and_skip = ReviewerActions {
+            run: true,
+            stop: false,
+            skip: Some(true),
+        };
+        assert_eq!(
+            detail_reviewer_actions(&active, false, false, &base),
+            can_run_and_skip
+        );
+        assert_eq!(
+            detail_reviewer_actions(&with_pr, false, false, &base),
+            can_run_and_skip
+        );
+
+        let skipped = ReviewerInput { skip: true, ..base };
+        assert_eq!(
+            detail_reviewer_actions(&active, false, false, &skipped),
+            ReviewerActions {
+                run: true,
+                stop: false,
+                skip: Some(false),
+            }
+        );
+
+        let ready = ReviewerInput {
+            ready: true,
+            ..base
+        };
+        assert_eq!(
+            detail_reviewer_actions(&active, false, false, &ready),
+            ReviewerActions {
+                run: true,
+                stop: false,
+                skip: None,
+            }
+        );
+
+        let running = ReviewerInput {
+            running: Some("codex"),
+            ..base
+        };
+        assert_eq!(
+            detail_reviewer_actions(&active, false, false, &running),
+            ReviewerActions {
+                run: false,
+                stop: true,
+                skip: None,
+            }
+        );
+
+        let holding = ReviewerInput {
+            holding: true,
+            ..base
+        };
+        assert_eq!(
+            detail_reviewer_actions(&active, false, false, &holding),
+            ReviewerActions {
+                run: false,
+                stop: true,
+                skip: None,
+            }
+        );
+
+        let off = ReviewerInput { on: false, ..base };
+        assert_eq!(detail_reviewer_actions(&active, false, false, &off), none);
     }
 
     #[test]

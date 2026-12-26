@@ -194,6 +194,7 @@ mod tests {
             prompt: vec!["{prompt}".into()],
             resume: vec!["--resume".into(), "{session}".into()],
             refine: None,
+            review: None,
         }
     }
 

@@ -12,6 +12,7 @@ use crate::keyboard::PendingInput;
 use crate::tab_edit::MAX_TAB_NAME_CHARS;
 use crate::task_modal::unix_now;
 use crate::verify::wait_for_agent;
+use crate::verify_gate::HeldKind;
 use crate::{App, UpdateStatus, keys, png};
 
 const MAX_SUBAGENTS: usize = 200;
@@ -63,6 +64,16 @@ fn ipc_chord(token: &str) -> Option<keys::Chord> {
         });
     }
     keys::Chord::parse(token)
+}
+
+fn held_done_response(
+    held: Option<HeldKind>,
+    take_review: impl FnOnce() -> Option<String>,
+) -> Option<Response> {
+    match held? {
+        HeldKind::Failure(message) => Some(Response::error(message)),
+        HeldKind::Review => take_review().map(Response::error),
+    }
 }
 
 fn apply_task_done(
@@ -352,8 +363,21 @@ impl App {
         if !has_approved {
             return Some(Response::ok());
         }
-        if let Some(message) = self.verify_gate.take_held(task_id) {
-            return Some(Response::error(message));
+        let held = self.verify_gate.take_held(task_id);
+        let held_review = matches!(held, Some(HeldKind::Review));
+        if let Some(resp) = held_done_response(held, || {
+            self.take_review_comments(task_id).map(|(_, msg)| msg)
+        }) {
+            self.needs_redraw = true;
+            return Some(resp);
+        }
+        if held_review
+            && let Some(task) = self.session.task_mut(task_id)
+            && task.review_pending
+        {
+            task.review_pending = false;
+            self.schedule_save();
+            self.needs_redraw = true;
         }
         if let Err(err) = self.start_verification(task_id) {
             return Some(Response::error(err));
@@ -503,6 +527,47 @@ mod tests {
                 Err("la tarea ya se lanzó: la propuesta no se guardó")
             );
         }
+    }
+
+    #[test]
+    fn held_done_response_cubre_sin_retenido_fallo_y_revision() {
+        let mut called = false;
+        assert_eq!(
+            held_done_response(None, || {
+                called = true;
+                Some("comentarios".into())
+            }),
+            None
+        );
+        assert!(!called);
+
+        assert_eq!(
+            held_done_response(Some(HeldKind::Failure("fallo".into())), || {
+                called = true;
+                Some("comentarios".into())
+            }),
+            Some(Response::error("fallo"))
+        );
+        assert!(!called);
+
+        assert_eq!(
+            held_done_response(Some(HeldKind::Review), || {
+                called = true;
+                Some("comentarios".into())
+            }),
+            Some(Response::error("comentarios"))
+        );
+        assert!(called);
+
+        let mut called_empty = false;
+        assert_eq!(
+            held_done_response(Some(HeldKind::Review), || {
+                called_empty = true;
+                None
+            }),
+            None
+        );
+        assert!(called_empty);
     }
 
     #[test]

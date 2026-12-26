@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–S). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–T). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -590,7 +590,7 @@ Cada cambio en el modal escribe `config.toml` al instante conservando el resto y
 ```sh
 $H start; sleep 2
 C=/tmp/hw-test-$USER/cfg/heavyweight/config.toml
-$H cli key 'cmd+,' down down down down down space cmd+up down down down down down space; sleep 0.5; $H snapshot E4.9-modal
+$H cli key 'cmd+,' down down down down down down space cmd+up down down down down down space; sleep 0.5; $H snapshot E4.9-modal
 grep -nE '^(resume_agents|confirm_quit)' "$C"
 $H cli key space; sleep 0.5; grep -nE '^confirm_quit' "$C"
 
@@ -3548,7 +3548,7 @@ Continúa desde P2 en `Agentes`. En `Apariencia` (`cmd+down` tres veces), abre l
 lista de `Fuente de la terminal` (`font_family`, fila 0), elige otra fuente con
 una letra (`m` vía `cli key`) y `↩`, comprueba la fuente nueva en el log y prueba
 `Esc` sin cambiar; luego vuelve a `Agentes` (`cmd+up` tres veces) y prueba el
-`Agente` del perfil predeterminado (fila 1) y `Esc` sin cambiar.
+`Agente` del perfil predeterminado (fila 2) y `Esc` sin cambiar.
 ```sh
 $H cli key 'cmd+,' cmd+down cmd+down cmd+down; sleep 0.3
 $H cli key space m enter; sleep 0.5
@@ -3559,8 +3559,8 @@ $H log 30 | grep 'celda .* fuente'
 $H cli key space down escape; sleep 0.3
 grep -E '^font_family' "$C"
 
-# Agente del perfil predeterminado (Agentes, fila 1) y Esc sin cambiar
-$H cli key cmd+up cmd+up cmd+up down; sleep 0.3
+# Agente del perfil predeterminado (Agentes, fila 2) y Esc sin cambiar
+$H cli key cmd+up cmd+up cmd+up down down; sleep 0.3
 $H cli key space down enter; sleep 0.3
 grep -E '^agent =' "$C"
 $H cli key space down escape; sleep 0.3
@@ -3670,7 +3670,7 @@ diff -u "$C.err" "$C"
 mv "$C.ok" "$C" && rm -f "$C.err"
 $H cli key escape 'cmd+,'; sleep 0.5
 $H snapshot p7-recuperado
-$H cli key down down down down down space; sleep 0.3; grep -E '^resume_agents' "$C"
+$H cli key down down down down down down space; sleep 0.3; grep -E '^resume_agents' "$C"
 $H cli key space escape; sleep 0.2
 ```
 PASS: `p7-error` muestra la franja `config.toml: error en la línea …`; las
@@ -3681,8 +3681,8 @@ tras corregir `$C` y reabrir el modal (`p7-recuperado`), la franja desaparece y
 ### P8 Reposo
 Reinicia con el mismo `$C` para limpiar memoria de capturas anteriores y mide
 **antes de hacer capturas** (cada captura deja ~30 MB en `MALLOC_LARGE`) en
-tres estados: modal abierto, campo en edición (`Modelo`, fila 2 de `Agentes`) y
-lista abierta (`Perfil`, fila 0).
+tres estados: modal abierto, campo en edición (`Modelo`, fila 3 de `Agentes`) y
+lista abierta (`Perfil del revisor`, fila 0).
 ```sh
 cp "$C" test-results/input/p8-config.toml
 $H stop
@@ -3693,12 +3693,12 @@ $H cli key 'cmd+,'; sleep 0.5
 for i in 1 2 3; do $H metrics 10; done
 
 # 2) Campo en edición
-$H cli key down down enter; sleep 0.5
+$H cli key down down down enter; sleep 0.5
 for i in 1 2 3; do $H metrics 10; done
 $H cli key escape; sleep 0.3
 
 # 3) Lista abierta
-$H cli key up up space; sleep 0.5
+$H cli key up up up space; sleep 0.5
 for i in 1 2 3; do $H metrics 10; done
 $H cli key escape escape; sleep 0.3
 ```
@@ -3830,20 +3830,21 @@ ficha de la tarea muestra el perfil elegido. Con un solo perfil en
 
 ### Q3 Perfiles en `⌘,`
 Parte de la tarea «Q1 agy», que usa el perfil `agy`. Las filas de `Agentes` son
-«Perfil de las tareas», «Perfil», «Nombre», «Agente», «Modelo», «Esfuerzo» (si el
-agente lo tiene), «Argumentos extra» y «Borrar perfil»; con el perfil
-predeterminado no salen «Nombre» ni «Borrar perfil».
+«Perfil de las tareas», «Perfil del revisor», «Perfil», «Nombre», «Agente»,
+«Modelo», «Esfuerzo» (si el agente lo tiene), «Argumentos extra» y «Borrar
+perfil»; con el perfil predeterminado no salen «Nombre» ni «Borrar perfil».
+«Perfil del refinador» no sale: solo uno de estos perfiles puede refinar.
 ```sh
 k() { for t in "$@"; do $H cli key "$t"; sleep 0.1; done; }
 perfiles() { grep -v '^$' $C | sed -nE '/^\[profiles\.(agy|veloz)\]/,/^effort/p;/^\[roles\]/,$p' | tr '\n' ' '; echo; }
 k escape cmd+, ; sleep 0.4
-k down right down enter cmd+a; $H cli type "veloz"; k enter; sleep 0.3; perfiles
+k down down right down enter cmd+a; $H cli type "veloz"; k enter; sleep 0.3; perfiles
 sleep 3; grep -c '"profile": "veloz"' $D/cfg/heavyweight/tasks.json
 k enter cmd+a; $H cli type "codex"; k enter; sleep 0.3; $H snapshot q3-repetido; k escape
 k down enter; sleep 0.2; k end enter; sleep 0.3; $H snapshot q3-aviso-pi; perfiles
 k up up enter; sleep 0.2; k end enter; sleep 0.3; $H cli type "nuevo"; k enter; sleep 0.3
-k up up enter; sleep 0.2; k n enter; sleep 0.3; perfiles
-k down down down down down down down enter; sleep 0.2; $H snapshot q3-borrar; k enter; sleep 0.3; perfiles
+k up up up enter; sleep 0.2; k n enter; sleep 0.3; perfiles
+k down down down down down down down down enter; sleep 0.2; $H snapshot q3-borrar; k enter; sleep 0.3; perfiles
 head -1 $C; k escape
 ```
 PASS: el renombre cambia la tabla de `$C` y las tareas (`grep` da 1); el nombre
@@ -4759,6 +4760,504 @@ PASS:
 - Paso 4 (`cmd+,`, siete `down` hasta «Tiempo máximo» y `right`): `timeout = 660` en Lint (el comando 0, seleccionado al abrir) y `timeout = 600` en Tests; se guarda al momento porque el proyecto ya está aprobado.
 - Paso 5 (`cmd+,`, dos `down` hasta «No verificar» y `enter`): `grep -c` da 0 (sin `[[project.command]]`) y `s23-lista` no muestra «2 comandos detectados · Revisar».
 
+## Bloque T: Revisor de cada tarea (E6)
+
+Prueba la revisión automática por otro agente tras pasar la verificación: copia
+desechable del commit exacto, vuelta automática de comentarios importantes al
+quedar en reposo, comentarios menores en espera, fallo o salida ilegible, corte
+por commits nuevos, mensaje de la persona, `u`, cierre de la tarea o de la app
+y crash, `r` manual, `hw task wait`, borrador sin enviar, cierre temprano del
+agente, dos tareas en paralelo, visor y hints, mismo agente y modelo, perfil
+inexistente, falta de comandos aprobados, revisión desactualizada, pane del
+agente cerrado con comentarios esperando, salida desde el Dock, reposo,
+revisores reales (T24) y el límite de 15 minutos en una instancia aparte (T25).
+
+**Reglas:** las del §0. Cada caso empieza donde dejó el anterior y se pega en
+el mismo zsh. La app se reinicia en T10, T11, T18 a T21, T23 y T24: los agentes
+simulados de tareas anteriores no vuelven a arrancar, por eso después de un
+reinicio se crea una tarea nueva (de T12 a T17 es `Doce`); con el agente cerrado,
+los comentarios no tienen a quién llegar. El `claude` simulado guarda lo que
+recibe en `recibido.log`; el `agy` simulado anota en `revisor.log` cómo lo
+llamaron, ensucia su copia y entrega el JSON de `$CTL/rev.json` tras los segundos
+de `$CTL/rev_seg`.
+`revisor SEG limpio|menor|mixto|roto [código]` elige su respuesta. Una entrega
+que llega después de recibir comentarios no se vuelve a revisar sola: para que
+un caso empiece de cero, la tarea tiene que haber llegado a «para revisar» o la
+persona tiene que haber dado un turno nuevo (`turno`). T24 gasta cuota de las
+cuentas reales: solo se corre si la persona lo pide o si cambió el comando del
+revisor.
+
+### T0 Preparación
+Prepara los auxiliares en `test-results/input/t` y `/tmp/hw-test-$USER`, un
+`claude` simulado que guarda lo recibido en `recibido.log`, un `agy` simulado
+que anota en `revisor.log` cómo lo llamaron, ensucia su copia y entrega
+`$CTL/rev.json`, un repo `proj` con verificación aprobada, el perfil `revisor`
+con `antigravity` y la tarea `Uno` lanzada:
+
+- `tarea`: muestra en JSON el estado de verificación y revisión de la tarea
+  (`ready`, `verificacion`, `revision`, `razon`, `commit`, `importantes`,
+  `menores`, `criterios`, `en_marcha`, `vuelta`, `omitir` y `notas`).
+- `id_t`: devuelve el ID de la tarea cuyo título coincide con el indicado.
+- `pane_t`: devuelve el ID del pane de la tarea indicada.
+- `pane_p`: devuelve el ID del pane sin tarea en `proj`.
+- `wt`: devuelve la ruta del worktree de la tarea indicada.
+- `done_`: ejecuta `hw task done` en el pane e imprime código y segundos.
+- `estado`: envía `hw report --agent claude` para simular `working` o `idle`.
+- `ficha`: enfoca el pane indicado y abre su ficha (`⌘I`).
+- `commit_`: agrega una línea a `a.txt` y hace commit en el worktree indicado.
+- `copias`: cuenta las copias desechables que existen en este momento.
+- `raices`: lista las carpetas temporales del revisor (o `sin copias`).
+- `revisor`: fija espera, resultado (`limpio`, `menor`, `mixto`, `roto`) y
+  código de salida en `$CTL/`.
+- `prep`: fija `T` (pane) y `W` (worktree) de la tarea `$U`, que es `Uno` hasta
+  T12, y vacía `recibido.log` y `revisor.log`.
+- `turno`: simula un turno nuevo (`idle` y `working`) para reiniciar la vuelta.
+- `listo`: espera hasta que `$U` queda con `"ready": true`.
+- `agente_en`: busca el PID del `claude` simulado cuyo cwd coincide con la ruta
+  indicada.
+- `con_config`: detiene la app, aplica un reemplazo `sed` sobre `config.toml` y
+  la reinicia conservando la sesión.
+
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=$PWD/test-results/input/t; CTL=$FK/ctl; CFG=$D/cfg/heavyweight; R=$FK/recibido.log; V=$FK/revisor.log
+tarea() { python3 -I - "$CFG/tasks.json" "$1" <<'PY'
+import json,sys
+def w(o):
+    if isinstance(o,dict):
+        if "title" in o and "status" in o: yield o
+        else:
+            for v in o.values(): yield from w(v)
+    elif isinstance(o,list):
+        for v in o: yield from w(v)
+for t in w(json.load(open(sys.argv[1]))):
+    if t["title"].startswith(sys.argv[2]):
+        r=t.get("review") or {}
+        print(json.dumps({"ready":bool(t.get("ready")),"verificacion":(t.get("verification") or {}).get("outcome"),"revision":r.get("outcome"),"razon":r.get("reason"),"commit":(r.get("head") or "")[:7],"importantes":r.get("important",0),"menores":r.get("minor",0),"criterios":[c["result"] for c in r.get("criteria",[])],"en_marcha":bool(t.get("review_pending")),"vuelta":bool(t.get("review_used")),"omitir":bool(t.get("skip_review")),"notas":[(n["path"],n["line"],n.get("reviewer"),bool(n.get("sent"))) for n in t.get("notes",[])]},ensure_ascii=False))
+PY
+}
+id_t() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["id"] for t in json.load(sys.stdin) if t["title"]==sys.argv[1]][0])' "$1"; }
+pane_t() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if (p.get("task") or "")==sys.argv[1]][0])' "$1"; }
+pane_p() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])'; }
+wt() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["worktree"] for t in json.load(sys.stdin) if t["title"]==sys.argv[1]][0])' "$1"; }
+done_() { local t0=$(date +%s); $H cli task done --pane $1 --summary "${2:-Listo}"; echo "codigo=$? seg=$(($(date +%s)-t0))"; }
+estado() { $H cli report --pane $1 --state $2 --agent claude; }
+ficha() { $H cli focus --pane $1; sleep 0.3; $H cli key cmd+i; sleep 0.8; }
+commit_() { echo "$2" >> "$1/a.txt"; git -C "$1" commit -qam "feat: $2"; }
+copias() { find ${TMPDIR%/} -maxdepth 2 -path '*/heavyweight-revisor-*/*' 2>/dev/null | wc -l | tr -d ' '; }
+raices() { find ${TMPDIR%/} -maxdepth 1 -name 'heavyweight-revisor-*' 2>/dev/null | grep . || echo "sin copias"; }
+revisor() { echo "$1" > $CTL/rev_seg; echo "${3:-0}" > $CTL/rev_code; python3 -I - "$CTL/rev.json" "$2" <<'PY'
+import json,sys
+casos={
+ "limpio":([],["cumplido","cumplido"]),
+ "menor":([("a.txt",1,"menor","El nombre no dice qué guarda")],["cumplido","no comprobable"]),
+ "mixto":([("a.txt",2,"importante","Falta validar la entrada vacía"),("a.txt",1,"menor","El nombre no dice qué guarda")],["cumplido","no cumplido"]),
+}
+if sys.argv[2]=="roto":
+    texto="esto no es JSON"
+else:
+    c,k=casos[sys.argv[2]]
+    texto=json.dumps({"status":"SUCCESS","response":"","structured_output":{"comments":[{"file":f,"line":l,"importance":i,"text":t} for f,l,i,t in c],"criteria":[{"number":n+1,"result":r,"reason":"razón de prueba"} for n,r in enumerate(k)]}},ensure_ascii=False)
+open(sys.argv[1],"w").write(texto)
+PY
+}
+U=Uno
+prep() { T=$(pane_t $U); W=$(wt $U); : > $R; : > $V; }
+turno() { estado $T idle; sleep 0.4; estado $T working; sleep 0.4; }
+listo() { local i; for i in {1..${1:-40}}; do tarea $U | grep -q '"ready": true' && return 0; sleep 0.25; done; echo "no llegó a para revisar"; }
+agente_en() { local p; for p in $(pgrep -f "$FK/claude"); do lsof -a -p $p -d cwd -Fn 2>/dev/null | grep -q "$1\$" && echo $p; done; }
+con_config() { $H stop >/dev/null; sed "$1" "$FK/config.toml" > "$FK/otra.toml"; $H start --keep-session --config "$FK/otra.toml" >/dev/null; sleep 2; $H cli raise; }
+
+$H stop >/dev/null 2>&1; rm -rf "$FK"; mkdir -p "$CTL"
+cat > "$FK/claude" <<FIN
+#!/usr/bin/python3 -I
+import os,sys,tty
+sys.stdout.write("\x1b[?2004hagente de prueba\r\n"); sys.stdout.flush()
+tty.setraw(0)
+log=open("$FK/recibido.log","ab",buffering=0)
+while True:
+    b=os.read(0,65536)
+    if not b: break
+    log.write(b)
+FIN
+cat > "$FK/agy" <<FIN
+#!/usr/bin/python3 -I
+import json,os,subprocess,sys
+def git(*a): return subprocess.run(["git",*a],capture_output=True,text=True).stdout.strip()
+ctl="$CTL"
+hw=[k for k in ("HEAVYWEIGHT_SOCKET","HEAVYWEIGHT_PANE_ID","VORD_SOCKET","VORD_PANE_ID") if os.getenv(k)]
+with open("$FK/revisor.log","a") as f:
+    f.write(json.dumps({"args":sys.argv[1:],"cwd":os.getcwd(),"head":git("rev-parse","HEAD")[:7],"remotos":git("remote"),"hw":hw},ensure_ascii=False)+"\n")
+open("suelto.txt","w").write("x")
+subprocess.run(["sleep",open(ctl+"/rev_seg").read().strip()])
+print(open(ctl+"/rev.json").read())
+code=int(open(ctl+"/rev_code").read())
+if code: sys.stderr.write("sin cuota\n")
+sys.exit(code)
+FIN
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK" > "$FK/zsh"
+chmod +x "$FK/claude" "$FK/agy" "$FK/zsh"
+printf 'notify_sound = false\nnotify_bounce = false\nconfirm_quit = false\nconfirm_close_working = false\ncheck_updates = false\nshell = "%s/zsh"\n\n[tasks]\nagent = "claude"\nworktrees_dir = "%s/wt"\n\n[profiles.revisor]\nagent = "antigravity"\nmodel = "gemini-4-hydrogen-high"\n\n[roles]\nreviewer = "revisor"\n' "$FK" "$D" > "$FK/config.toml"
+revisor 0 limpio
+$H start --config "$FK/config.toml"; sleep 1.5
+mkdir -p $D/fx; P=$D/fx/proj
+git init -q -b main $P; printf 'uno\n' > $P/a.txt
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git; git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
+$H cli open $P; sleep 1
+printf '[[project]]\nroot = "%s"\n\n[[project.command]]\nname = "Tests"\nrun = "test ! -e %s/falla"\ntimeout = 60\n' "$(cd $P && pwd -P)" "$CTL" > "$CFG/projects.toml"
+$H stop >/dev/null; $H start --keep-session --config "$FK/config.toml"; sleep 1.5
+DESC=$'Tarea de prueba\n\n## Criterios de aceptación\n- El archivo cambia\n- La entrada vacía se rechaza'
+$H cli task new --pane $(pane_p) --title "Uno" --description "$DESC" --launch >/dev/null; sleep 3
+```
+PASS: la instancia arranca con `proj`, `projects.toml` tiene `Tests` aprobado
+y la tarea `Uno` queda lanzada.
+
+### T1 Sola, en segundo plano, sobre una copia del commit exacto
+```sh
+prep; turno; commit_ $W uno; revisor 3 limpio
+done_ $T "Primera"; $H cli task show $(id_t Uno) | head -4; echo "copias=$(copias)"
+estado $T idle; listo; sleep 1
+python3 -I - $V <<'PY'
+import json,sys
+for l in open(sys.argv[1]):
+    d=json.loads(l); a=d["args"]
+    print(json.dumps({"revisiones":1,"opciones":[x for x in a if x.startswith("-")],"modelo":a[a.index("--model")+1] if "--model" in a else None,"head":d["head"],"remotos":d["remotos"],"hw":d["hw"],"en_copia":"heavyweight-revisor-" in d["cwd"]},ensure_ascii=False))
+    print(a[a.index("-p")+1].split("Revisa el cambio")[1])
+PY
+echo "head=$(git -C $W rev-parse --short=7 HEAD) copias=$(copias) sucio=[$(git -C $W status --porcelain)]"
+sleep 2; tarea Uno; echo "terminal: [$(cat -v $R)]"
+```
+PASS: `done_` responde «La verificación pasó y otro agente está revisando el
+cambio…» con `codigo=0`; `copias=1` mientras corre; una revisión con el modelo
+`gemini-4-hydrogen-high`, `head` igual al del worktree, `remotos` vacío, `hw`
+vacío y `en_copia` `true`; el prompt trae el título, la descripción y los dos
+criterios numerados; al final `copias=0`, el worktree sin cambios,
+`"ready": true`, `"revision": "reviewed"`, `criterios` `met` y `met`, y nada
+en la terminal.
+
+### T2 Lo importante vuelve solo; lo menor espera
+```sh
+prep; turno; commit_ $W dos; revisor 1 mixto
+done_ $T; estado $T idle; sleep 4; cat -v $R; echo; tarea Uno
+estado $T working; sleep 0.5; commit_ $W corregido; : > $V
+done_ $T "Corregido"; estado $T idle; sleep 3; echo "revisiones nuevas=$(wc -l < $V | tr -d ' ')"; tarea Uno
+```
+PASS: la terminal recibe el comentario importante con archivo, línea, cita y
+texto, y no el menor; `ready` `false` y `vuelta` `true`; la segunda entrega
+responde «Tarea entregada para revisar», no lanza otra revisión y queda `ready`
+`true` con el menor sin enviar.
+
+### T3 El agente sigue trabajando
+```sh
+prep; turno; commit_ $W tres; revisor 1 mixto
+done_ $T; sleep 4; echo "terminal: [$(cat -v $R)]"; tarea Uno
+done_ $T; sleep 2.5; tarea Uno; estado $T idle; sleep 1; echo "terminal: [$(cat -v $R)]"
+done_ $T "Explicado"; sleep 2.5; tarea Uno
+```
+PASS: no se escribe nada en la terminal; repetir `done_` devuelve los
+comentarios con `codigo=1`; la entrega siguiente llega a lista.
+
+### T4 El revisor falla o entrega algo ilegible
+```sh
+prep
+for caso in "0 limpio 3" "0 roto 0"; do
+  turno; commit_ $W "cuatro $caso"; revisor ${=caso}
+  done_ $T; estado $T idle; sleep 4; tarea Uno; echo "copias=$(copias)"
+done
+```
+PASS: las dos veces la tarea llega con `ready` `true` y `revision` `failed`,
+con razones «sin cuota» y «el revisor no entregó un resultado legible»;
+`copias=0`.
+
+### T5 Commits nuevos y otra entrega
+```sh
+prep; turno; commit_ $W cinco-a; revisor 60 limpio
+done_ $T; sleep 1; pgrep -f "sleep 60" >/dev/null && echo "primera en marcha"
+commit_ $W cinco-b; revisor 1 limpio; done_ $T; sleep 0.5
+pgrep -f "sleep 60" >/dev/null && echo "la primera sigue" || echo "la primera se cortó"
+estado $T idle; sleep 4; tarea Uno; echo "head=$(git -C $W rev-parse --short=7 HEAD) revisiones=$(wc -l < $V | tr -d ' ') copias=$(copias)"
+```
+PASS: la primera revisión se corta; el resultado es del commit nuevo; dos
+revisiones en total y `copias=0`.
+
+### T6 Mensaje de la persona a mitad
+```sh
+prep; turno; commit_ $W seis; revisor 61 limpio
+done_ $T; estado $T idle; sleep 1.5; pgrep -f "sleep 61" >/dev/null && echo "en marcha"
+estado $T working; sleep 1; pgrep -f "sleep 61" >/dev/null && echo "sigue" || echo "cortada"
+sleep 2; tarea Uno; echo "copias=$(copias)"
+```
+PASS: la revisión se corta, `ready` `false`, `en_marcha` `false`, `vuelta`
+`false` y `copias=0`.
+
+### T7 Teclas u y r en la ficha
+```sh
+prep; turno; commit_ $W siete; revisor 62 limpio
+done_ $T; estado $T idle; sleep 1; ficha $T; $H snapshot t7-en-revision >/dev/null
+$H cli key u; sleep 1; pgrep -f "sleep 62" >/dev/null && echo "sigue" || echo "cortada"; sleep 2; tarea Uno; echo "copias=$(copias)"
+$H snapshot t7-cancelada >/dev/null
+revisor 1 menor; $H cli key r; sleep 4.5; tarea Uno; $H snapshot t7-revisada >/dev/null
+```
+PASS: `u` corta la revisión, la tarea llega con `revision` `cancelled`; `r` la
+pide a mano y queda `reviewed`; el comentario menor no se envía. Capturas
+`t7-en-revision` (estado «en revisión», «Revisando · …», botón «Cancelar
+revisión») y `t7-revisada` (secciones «Revisión» y «Criterios de aceptación»,
+botón «Revisar otra vez»).
+
+### T8 Omitida en la tarea
+```sh
+prep; turno; commit_ $W ocho; ficha $T; $H cli key u; sleep 2.5; tarea Uno; $H snapshot t8-omitida >/dev/null
+revisor 1 limpio; done_ $T; sleep 2.5; echo "revisiones=$(wc -l < $V | tr -d ' ')"; tarea Uno
+turno; ficha $T; $H cli key u; sleep 2.5; tarea Uno
+```
+PASS: con `omitir` `true` no se lanza ninguna revisión y la tarea llega; `u` la
+vuelve a usar (`omitir` `false`).
+
+### T9 `hw task wait` espera la revisión y la vuelta
+```sh
+prep; turno; commit_ $W nueve; revisor 3 limpio
+id=$(id_t Uno) t0=$(date +%s)
+(sleep 0.3; done_ $T >/dev/null; estado $T idle) &
+$H cli task wait $id | head -3; echo "seg=$(($(date +%s)-t0))"; wait
+```
+PASS: termina solo cuando la tarea está para revisar.
+
+### T10 Cerrar la app a mitad
+```sh
+prep; turno; commit_ $W diez; revisor 63 limpio
+done_ $T; estado $T idle; sleep 1.5; pgrep -f "sleep 63" >/dev/null && echo "en marcha"; echo "copias=$(copias)"
+$H stop >/dev/null; sleep 1.5; pgrep -f "sleep 63" >/dev/null && echo "sigue" || echo "sin procesos"
+raices
+$H start --keep-session --config "$FK/config.toml"; sleep 3; tarea Uno
+```
+PASS: sin procesos ni copias al cerrar; al volver, `ready` `true` y razón «se
+interrumpió antes de terminar».
+
+### T11 Crash a mitad
+```sh
+$H cli task new --pane $(pane_p) --title "Barrido" --description "d" --launch >/dev/null; sleep 3
+t=$(pane_t Barrido) w=$(wt Barrido)
+estado $t working; commit_ $w once; revisor 8 limpio; done_ $t; sleep 4; echo "copias=$(copias)"
+$H kill9 >/dev/null; sleep 5; raices
+$H start --keep-session --config "$FK/config.toml"; sleep 3
+raices; tarea Barrido
+```
+PASS: la copia queda al morir la app y se borra al volver a abrirla; misma
+razón que T10.
+
+### T12 El commit nuevo falla la verificación con la revisión anterior en marcha
+```sh
+U=Doce; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W doce-a; revisor 6 limpio
+done_ $T; sleep 1; echo "copias=$(copias)"; commit_ $W doce-b; touch $CTL/falla
+done_ $T; sleep 7; tarea $U; echo "copias=$(copias)"
+rm $CTL/falla; revisor 0 limpio; done_ $T; sleep 3; tarea $U
+```
+PASS: `codigo=1`, `ready` `false` y `copias=0`; al arreglarlo se revisa y
+llega.
+
+### T13 Mensaje de la persona sin enviar
+```sh
+prep; turno; commit_ $W trece; revisor 2 mixto; $H cli focus --pane $T
+done_ $T; estado $T idle; $H cli send --pane $T "hola a medias"; sleep 4
+echo "terminal: [$(cat -v $R)]"; $H snapshot t13-borrador >/dev/null
+$H cli send --pane $T $'\x15'; sleep 1; grep -c 'Otro agente revisó' $R; sleep 2.5; tarea $U
+```
+PASS: la terminal solo tiene «hola a medias»; la captura `t13-borrador` muestra
+el aviso «El revisor dejó comentarios importantes y el agente no los recibió:
+hay un mensaje sin enviar en su terminal»; al borrarlo con Ctrl+U el comentario
+llega (el conteo da 1).
+
+### T14 El agente se cierra antes
+```sh
+$H cli task new --pane $(pane_p) --title "Cerrado" --description "d" --launch >/dev/null; sleep 3
+t=$(pane_t Cerrado) w=$(wt Cerrado)
+estado $t working; commit_ $w catorce; revisor 4 mixto; done_ $t; sleep 0.5
+a=$(agente_en $w); echo "agente=$a"; [[ -n $a ]] && kill $a; sleep 6; tarea Cerrado; $H snapshot t14-sin-agente >/dev/null
+$H cli task new --pane $(pane_p) --title "Esperando" --description "d" --launch >/dev/null; sleep 3
+t=$(pane_t Esperando) w=$(wt Esperando)
+estado $t working; commit_ $w espera; revisor 1 mixto; done_ $t; sleep 4; tarea Esperando
+a=$(agente_en $w); echo "agente=$a"; [[ -n $a ]] && kill $a; sleep 3; tarea Esperando
+```
+PASS: «Cerrado» queda `ready` `true` con el importante y el menor sin enviar.
+«Esperando» pasa de `ready` `false` y `en_marcha` `true` a `ready` `true` y
+`en_marcha` `false` cuando se cierra su agente, también sin enviar nada.
+
+### T15 Dos tareas a la vez
+`Doce` viene de recibir comentarios en T13: su primer `working` es la respuesta a
+ese mensaje, así que se entrega antes de simular el turno nuevo.
+```sh
+$H cli task new --pane $(pane_p) --title "Dos" --description "d" --launch >/dev/null; sleep 3
+t2=$(pane_t Dos) w2=$(wt Dos)
+prep; revisor 0 limpio; estado $T working; done_ $T >/dev/null; sleep 1; turno; estado $t2 working; commit_ $W quince; : > $V; commit_ $w2 quince; revisor 3 limpio
+done_ $T; done_ $t2; estado $T idle; estado $t2 idle; sleep 1.2; echo "copias=$(copias)"
+sleep 5; tarea $U; tarea Dos; echo "revisiones=$(wc -l < $V | tr -d ' ') copias=$(copias)"
+```
+PASS: `copias=2` durante las revisiones; dos revisiones, las dos listas y
+`copias=0` al final.
+
+### T16 Terminar la tarea a mitad
+```sh
+t2=$(pane_t Dos) w2=$(wt Dos)
+estado $t2 working; commit_ $w2 dieciseis; revisor 64 limpio; done_ $t2; estado $t2 idle; sleep 1.5
+pgrep -f "sleep 64" >/dev/null && echo "en marcha"
+ficha $t2; $H cli key c; sleep 0.6; $H cli key c; sleep 3
+pgrep -f "sleep 64" >/dev/null && echo "sigue" || echo "sin procesos"; echo "copias=$(copias)"
+$H cli task list --all | head
+```
+PASS: «en marcha», después «sin procesos» y `copias=0`, y la tarea deja de salir
+en la lista.
+
+### T17 Visor y hints
+```sh
+prep; turno; commit_ $W diecisiete; revisor 1 mixto
+done_ $T; sleep 3.5; $H cli raise; ficha $T; $H snapshot t17-esperan >/dev/null
+$H cli key v; sleep 1.2; $H snapshot t17-visor >/dev/null; $H cli key escape; sleep 0.3
+ficha $T; $H cli key cmd+j; sleep 0.3; $H cli key f; sleep 0.4; $H snapshot t17-hints >/dev/null; $H cli key escape; $H cli key escape
+estado $T idle; sleep 3; tarea $U
+```
+PASS: `t17-esperan` dice «1 comentario importante espera a que el agente termine
+su turno»; `t17-visor` muestra «Revisor · importante» en ámbar y «Revisor ·
+menor» en azul bajo su línea; `t17-hints` pone etiqueta en «Cancelar revisión»;
+al quedar en reposo el importante se envía.
+
+### T18 Mismo agente y modelo, y perfil inexistente
+```sh
+con_config 's/^agent = "antigravity"/agent = "claude"/; s/^model = "gemini-4-hydrogen-high"/model = "opus"/'
+$H cli task new --pane $(pane_p) --title "Igual" --description "d" --launch >/dev/null; sleep 3
+t=$(pane_t Igual) w=$(wt Igual); : > $V
+estado $t working; commit_ $w igual; done_ $t; estado $t idle; sleep 2.5; tarea Igual
+ficha $t; $H cli key r; sleep 0.5; $H snapshot t18-mismo >/dev/null; echo "revisiones=$(wc -l < $V | tr -d ' ')"
+con_config 's/^reviewer = "revisor"/reviewer = "fantasma"/'
+$H cli task new --pane $(pane_p) --title "Falta" --description "d" --launch >/dev/null; sleep 3
+t=$(pane_t Falta); w=$(wt Falta)
+estado $t working; commit_ $w falta; done_ $t; estado $t idle; sleep 2.5; tarea Falta
+```
+PASS: la primera queda `same_model`, `revisiones=0` y `t18-mismo` muestra «para
+revisar · sin revisión automática» y el aviso al pulsar `r`; la segunda queda
+`failed` con razón «el perfil «fantasma» no existe»; las dos con `ready` `true`.
+
+### T19 Sin comandos aprobados
+```sh
+mv "$CFG/projects.toml" "$FK/projects.toml"; con_config ''
+$H cli task new --pane $(pane_p) --title "Libre" --description "Sin criterios" --launch >/dev/null; sleep 3
+T=$(pane_t Libre); W=$(wt Libre); : > $V; : > $R
+estado $T working; commit_ $W libre; revisor 1 mixto; done_ $T; estado $T idle; sleep 2.5; tarea Libre; echo "revisiones=$(wc -l < $V | tr -d ' ')"
+ficha $T; $H cli key r; sleep 4.5; tarea Libre; grep -c 'Otro agente revisó' $R; $H snapshot t19-manual >/dev/null
+mv "$FK/projects.toml" "$CFG/projects.toml"
+```
+PASS: `revision` `null` y `revisiones=0`; `r` la pide a mano y lo importante
+llega a la terminal (el conteo da 1).
+
+### T20 Desactualizada
+```sh
+mv "$CFG/projects.toml" "$FK/projects.toml"; con_config ''
+$H cli task new --pane $(pane_p) --title "Vieja" --description "Sin criterios" --launch >/dev/null; sleep 3
+T=$(pane_t Vieja); W=$(wt Vieja)
+estado $T working; commit_ $W vieja; revisor 0 menor; done_ $T; estado $T idle; sleep 1
+ficha $T; $H cli key r; sleep 2.5; $H snapshot t20-al-dia >/dev/null
+commit_ $W nueva; $H cli focus --pane $T; sleep 0.3; ficha $T; sleep 0.5; $H snapshot t20-vieja >/dev/null
+$H cli key r; sleep 2.5; $H snapshot t20-otra-vez >/dev/null; tarea Vieja
+mv "$FK/projects.toml" "$CFG/projects.toml"
+```
+PASS: `t20-vieja` muestra «desactualizada: hay cambios posteriores» aunque no
+haya verificación; `t20-otra-vez`, tras revisar el commit nuevo, ya no.
+
+### T21 Cerrar el pane del agente con comentarios esperando
+```sh
+con_config ''
+$H cli task new --pane $(pane_p) --title "Cierra" --description "d" --launch >/dev/null; sleep 3
+T=$(pane_t Cierra); W=$(wt Cierra)
+estado $T working; commit_ $W cierra; revisor 1 mixto; done_ $T; sleep 4; tarea Cierra
+$H cli focus --pane $T; sleep 0.3; $H cli key cmd+w; sleep 3; tarea Cierra
+```
+PASS: primero `ready` `false` y `en_marcha` `true`, porque el agente sigue
+trabajando; al cerrar su pane, `ready` `true`, `en_marcha` `false` y los dos
+comentarios sin enviar.
+
+### T22 Salir desde el Dock a mitad
+Salir desde el Dock o cerrar la sesión de macOS no pasa por `⌘Q`. Se pide solo a
+la instancia de prueba, por su PID.
+```sh
+$H cli task new --pane $(pane_p) --title "Dock" --description "d" --launch >/dev/null; sleep 3
+T=$(pane_t Dock); W=$(wt Dock); PID=$($H pid)
+estado $T working; commit_ $W dock; revisor 66 limpio; done_ $T; estado $T idle; sleep 2
+pgrep -f "sleep 66" >/dev/null && echo "en marcha"; echo "copias=$(copias)"
+osascript -l JavaScript -e "ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier($PID).terminate"
+sleep 2; $H status; pgrep -f "sleep 66" >/dev/null && echo "sigue" || echo "sin procesos"; raices
+```
+PASS: «en marcha» y `copias=1`; después `detenida`, «sin procesos» y «sin
+copias».
+
+### T23 Reposo con una revisión en marcha y con la tarea revisada
+```sh
+con_config ''
+$H cli task new --pane $(pane_p) --title "Reposo" --description "d" --launch >/dev/null; sleep 3
+T=$(pane_t Reposo); W=$(wt Reposo)
+estado $T working; commit_ $W reposo; revisor 120 menor; done_ $T; estado $T idle; sleep 1; ficha $T; $H raise; sleep 4
+for i in 1 2 3; do $H metrics 10; done
+$H cli key u; sleep 1; revisor 0 menor; $H cli key r; sleep 3; tarea Reposo; $H raise; sleep 4
+for i in 1 2 3; do $H metrics 10; done
+```
+PASS (mediana, en los dos tramos): `frames == 0`, `cpu_pct <= 0.5`,
+`idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0` y `occluded == false`.
+Referencia: 0 frames, 0,0 % de CPU, 0,2 a 0,4 wake-ups/s y 5 o 6 hilos.
+
+### T24 Revisores reales
+```sh
+real() {
+  local prog=$1 rev=$2 modelo=$3 titulo=$4
+  $H stop >/dev/null; mkdir -p $FK/bin-$titulo; cp "$FK/claude" "$FK/bin-$titulo/$5"
+  printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK/bin-$titulo" > "$FK/bin-$titulo/zsh"; chmod +x "$FK/bin-$titulo/zsh"
+  sed "s#^shell = .*#shell = \"$FK/bin-$titulo/zsh\"#; s/^agent = \"claude\"/agent = \"$prog\"/; s/^agent = \"antigravity\"/agent = \"$rev\"/; s/^model = .*/model = \"$modelo\"/" "$FK/config.toml" > "$FK/real.toml"
+  [[ $prog == antigravity ]] && python3 -I - "$FK/real.toml" "$rev" <<'PY'
+import sys
+s=open(sys.argv[1]).read(); a,b=s.split("[profiles.revisor]")
+s=a.replace('agent = "%s"'%sys.argv[2],'agent = "antigravity"')+"[profiles.revisor]"+b.replace('agent = "antigravity"','agent = "%s"'%sys.argv[2])
+open(sys.argv[1],"w").write(s)
+PY
+  sed -n '/^\[tasks\]/,$p' "$FK/real.toml"
+  $H start --keep-session --config "$FK/real.toml" >/dev/null; sleep 3
+  $H cli task new --pane $(pane_p) --title "$titulo" --description "$DESC2" --launch >/dev/null; sleep 4
+  T=$(pane_t $titulo); W=$(wt $titulo); : > $R
+  $H cli report --pane $T --state working --agent $prog
+  printf 'def promedio(numeros):\n    return sum(numeros) / len(numeros)\n' > $W/promedio.py; git -C $W add .; git -C $W commit -qm "feat: promedio"
+  done_ $T; $H cli report --pane $T --state idle --agent $prog
+  local t0=$(date +%s) i; for i in {1..90}; do sleep 2; tarea $titulo | grep -q '"en_marcha": false' && break; done
+  echo "seg=$(($(date +%s)-t0))"; sleep 1; tarea $titulo; cat $R; echo; $H cli raise; ficha $T; $H snapshot t24-$titulo >/dev/null
+}
+DESC2=$'Función promedio(numeros) en promedio.py\n\n## Criterios de aceptación\n- Existe promedio(numeros) en promedio.py\n- Una lista vacía devuelve 0'
+real claude antigravity gemini-4-hydrogen-high Hidrogeno claude
+real antigravity claude sonnet Soneto agy
+```
+PASS: Antigravity revisa a Claude (simulado) y Claude Code revisa a
+Antigravity (simulado). En las dos, `revision` `reviewed`, el criterio 2
+`unmet` y el comentario sobre la lista vacía llega a la terminal. Menos de un
+minuto cada una.
+
+```sh
+$H stop; rm -rf "$FK"
+```
+
+### T25 Límite real de 15 minutos
+Usa una instancia propia con `HEAVYWEIGHT_TEST_DIR=/tmp/hw-test-$USER-15` para
+poder correr en paralelo. Antes de pegar este bloque, en otra `zsh` con esa
+variable exportada hay que repetir T0 cambiando `D` a `/tmp/hw-test-$USER-15` y
+`FK` a `test-results/input/t15`.
+```sh
+PID=$($H status | grep -o '[0-9]*' | head -1); echo "pid=$PID"
+prep; turno; commit_ $W quince; revisor 1200 limpio; done_ $T; estado $T idle; T0=$(date +%s); sleep 2
+pgrep -f "sleep 1200" >/dev/null && echo "en marcha"
+$H cli task wait $(id_t Uno) >/dev/null; echo "wait terminó a los $(($(date +%s)-T0)) s"
+sleep 3; tarea Uno
+pgrep -f "sleep 1200" >/dev/null && echo "sigue" || echo "sin procesos"
+echo "copias=$(find ${TMPDIR%/}/heavyweight-revisor-$PID -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+$H snapshot t-quince >/dev/null; $H stop
+```
+PASS: `wait` termina a los ~900 s; `ready` `true`, `revision` `failed` con la
+razón «pasó de 15 minutos»; «sin procesos» y `copias=0`.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -4833,6 +5332,7 @@ ejecutar; explicar por qué) y **OBS**.
 | Q | Perfiles, agentes y conversaciones (E4): `--profile`, modal, `⌘,`, comando de cada agente, retomar desde la ficha, permisos, estados de pantalla, agentes reales y reposo | ~25 min |
 | R | Backlog: captura, tipo, orden y refinar (E5): captura rápida, edición, tipo, filtro, orden, `tasks.json` anterior, refinador simulado y real, ficha larga y reposo | ~15 min |
 | S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio y reposo | ~6 min hasta S20; S21 a S23 suman ~2 min |
+| T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, revisores reales y límite de 15 min | ~12 min; T25 suma 15 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".

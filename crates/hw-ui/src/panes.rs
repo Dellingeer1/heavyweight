@@ -125,19 +125,28 @@ pub(crate) fn clears_ready(task: &Task, tab: usize) -> bool {
 pub(crate) struct NewWorkEffect {
     pub save: bool,
     pub cancel_verify: bool,
+    pub cancel_review: bool,
 }
 
 pub(crate) fn apply_new_work(task: &mut Task, gate: &mut Gate, manual: bool) -> NewWorkEffect {
     let mut save = task.clear_ready();
     let mut cancel_verify = false;
+    let mut cancel_review = false;
     if !gate.take_written(task.id) {
         save |= task.clear_verify_failures();
+        if task.review_used || task.review_pending {
+            task.review_used = false;
+            task.review_pending = false;
+            save = true;
+        }
         gate.take_held(task.id);
         cancel_verify = !manual && !gate.has_waiters(task.id);
+        cancel_review = true;
     }
     NewWorkEffect {
         save,
         cancel_verify,
+        cancel_review,
     }
 }
 
@@ -441,6 +450,19 @@ impl App {
                     log::debug!(
                         "comando {id} terminado: code={code:?} truncated={truncated} timed_out={timed_out} cancelled={cancelled}"
                     );
+                    if self.reviewer.has_command(id) {
+                        self.reviewer_command_done(
+                            id,
+                            StepResult {
+                                code,
+                                stdout,
+                                stderr,
+                                timed_out,
+                                cancelled,
+                            },
+                        );
+                        continue;
+                    }
                     match command_owner(
                         self.launches.has_command(id),
                         self.pr_ops.has_command(id),
@@ -691,6 +713,9 @@ impl App {
             if effect.cancel_verify {
                 self.cancel_verification(task_id);
             }
+            if effect.cancel_review {
+                self.cancel_review(task_id);
+            }
         }
         if attention {
             if notify_sound {
@@ -930,6 +955,8 @@ mod tests {
     fn apply_new_work_de_la_app_no_reinicia_intentos() {
         let mut task = Task::new(TaskId(1), "t".into(), String::new(), 0);
         task.verify_failures = 2;
+        task.review_used = true;
+        task.review_pending = true;
         let mut gate = Gate::default();
         gate.mark_written(task.id);
 
@@ -938,9 +965,12 @@ mod tests {
             NewWorkEffect {
                 save: false,
                 cancel_verify: false,
+                cancel_review: false,
             }
         );
         assert_eq!(task.verify_failures, 2);
+        assert!(task.review_used);
+        assert!(task.review_pending);
 
         task.mark_ready(None, 10);
         gate.mark_written(task.id);
@@ -949,10 +979,13 @@ mod tests {
             NewWorkEffect {
                 save: true,
                 cancel_verify: false,
+                cancel_review: false,
             }
         );
         assert_eq!(task.ready, None);
         assert_eq!(task.verify_failures, 2);
+        assert!(task.review_used);
+        assert!(task.review_pending);
     }
 
     #[test]
@@ -968,6 +1001,7 @@ mod tests {
             NewWorkEffect {
                 save: true,
                 cancel_verify: true,
+                cancel_review: true,
             }
         );
         assert_eq!(task.verify_failures, 0);
@@ -977,6 +1011,7 @@ mod tests {
             NewWorkEffect {
                 save: false,
                 cancel_verify: true,
+                cancel_review: true,
             }
         );
 
@@ -989,6 +1024,7 @@ mod tests {
             NewWorkEffect {
                 save: true,
                 cancel_verify: false,
+                cancel_review: true,
             }
         );
         assert_eq!(task.ready, None);
@@ -1001,8 +1037,39 @@ mod tests {
             NewWorkEffect {
                 save: false,
                 cancel_verify: true,
+                cancel_review: true,
             }
         );
+    }
+
+    #[test]
+    fn apply_new_work_de_la_persona_limpia_estado_de_revision() {
+        let mut task = Task::new(TaskId(5), "t".into(), String::new(), 0);
+        task.review_used = true;
+        let mut gate = Gate::default();
+
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate, false),
+            NewWorkEffect {
+                save: true,
+                cancel_verify: true,
+                cancel_review: true,
+            }
+        );
+        assert!(!task.review_used);
+        assert!(!task.review_pending);
+
+        task.review_pending = true;
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate, false),
+            NewWorkEffect {
+                save: true,
+                cancel_verify: true,
+                cancel_review: true,
+            }
+        );
+        assert!(!task.review_used);
+        assert!(!task.review_pending);
     }
 
     #[test]
@@ -1018,6 +1085,7 @@ mod tests {
             NewWorkEffect {
                 save: true,
                 cancel_verify: false,
+                cancel_review: true,
             }
         );
         assert_eq!(task.ready, None);

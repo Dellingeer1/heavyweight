@@ -276,12 +276,24 @@ pub enum Response {
     },
     Ok {
         ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
 }
 
 impl Response {
     pub fn ok() -> Self {
-        Self::Ok { ok: true }
+        Self::Ok {
+            ok: true,
+            message: None,
+        }
+    }
+
+    pub fn ok_with(message: impl Into<String>) -> Self {
+        Self::Ok {
+            ok: true,
+            message: Some(message.into()),
+        }
     }
 
     pub fn error(msg: impl Into<String>) -> Self {
@@ -611,7 +623,10 @@ mod tests {
 
         assert_eq!(
             serde_json::from_str::<Response>(r#"{"ok":true}"#).unwrap(),
-            Response::Ok { ok: true }
+            Response::Ok {
+                ok: true,
+                message: None,
+            }
         );
         assert_eq!(
             serde_json::from_str::<Response>(r#"{"ok":false,"error":"x"}"#).unwrap(),
@@ -851,7 +866,10 @@ mod tests {
 
         assert_eq!(
             serde_json::from_str::<Response>(r#"{"ok":true}"#).unwrap(),
-            Response::Ok { ok: true }
+            Response::Ok {
+                ok: true,
+                message: None,
+            }
         );
         assert_eq!(
             serde_json::from_str::<Response>(r#"{"ok":false,"error":"x"}"#).unwrap(),
@@ -875,6 +893,54 @@ mod tests {
                 url: "https://example.invalid/pr/12".into(),
                 updated: false,
             }
+        );
+    }
+
+    #[test]
+    fn response_ok_con_y_sin_message() {
+        let plain = Response::ok();
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert_eq!(plain_json, r#"{"ok":true}"#);
+        assert_eq!(
+            serde_json::from_str::<Response>(&plain_json).unwrap(),
+            Response::Ok {
+                ok: true,
+                message: None,
+            }
+        );
+
+        let with_msg = Response::ok_with("El cambio quedó en revisión");
+        let with_msg_json = serde_json::to_string(&with_msg).unwrap();
+        assert_eq!(
+            with_msg_json,
+            r#"{"ok":true,"message":"El cambio quedó en revisión"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Response>(&with_msg_json).unwrap(),
+            Response::Ok {
+                ok: true,
+                message: Some("El cambio quedó en revisión".into()),
+            }
+        );
+
+        assert_eq!(
+            serde_json::from_str::<Response>(r#"{"ok":false,"error":"x"}"#).unwrap(),
+            Response::Error {
+                ok: false,
+                error: "x".into(),
+            }
+        );
+
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(untagged)]
+        enum LegacyResponse {
+            Error { ok: bool, error: String },
+            Ok { ok: bool },
+        }
+
+        assert_eq!(
+            serde_json::from_str::<LegacyResponse>(&with_msg_json).unwrap(),
+            LegacyResponse::Ok { ok: true }
         );
     }
 }

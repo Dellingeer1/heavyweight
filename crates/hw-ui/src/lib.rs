@@ -29,6 +29,8 @@ mod projects;
 mod refine;
 mod review;
 mod review_rows;
+mod reviewer;
+mod reviewer_view;
 mod session_io;
 mod settings;
 mod shortcuts;
@@ -81,6 +83,7 @@ use crate::pr_merge::MergeOps;
 use crate::pr_status::PrStates;
 use crate::projects::Projects;
 use crate::review::{ReviewState, SeenFiles};
+use crate::reviewer::ReviewerOps;
 use crate::session_io::mtime;
 use crate::settings::{Section, SettingsModal};
 use crate::shortcuts::ShortcutsPanel;
@@ -223,6 +226,7 @@ pub struct App {
     pub(crate) close_ops: CloseOps,
     pub(crate) verify: VerifyOps,
     pub(crate) verify_gate: Gate,
+    pub(crate) reviewer: ReviewerOps,
     pub(crate) task_waiters: Vec<TaskWaiter>,
     pub(crate) review: Option<ReviewState>,
     pub(crate) review_seen: HashMap<TaskId, SeenFiles>,
@@ -297,6 +301,13 @@ pub fn run(
     if !config.resume_agents {
         session.clear_resume();
     }
+    let mut settled_reviews = false;
+    let now = task_modal::unix_now();
+    for ws in &mut session.workspaces {
+        for task in &mut ws.tasks {
+            settled_reviews |= task.settle_interrupted_review(now);
+        }
+    }
 
     let event_proxy = event_loop.create_proxy();
     let font_size_base = config.font_size;
@@ -360,6 +371,7 @@ pub fn run(
         close_ops: CloseOps::default(),
         verify: VerifyOps::default(),
         verify_gate: Gate::default(),
+        reviewer: ReviewerOps::default(),
         task_waiters: Vec::new(),
         review: None,
         review_seen: HashMap::new(),
@@ -386,6 +398,12 @@ pub fn run(
         notified_update_version: None,
         config,
     };
+    if settled_reviews {
+        app.schedule_save();
+    }
+    if settled_reviews || !app.config.roles.reviewer.trim().is_empty() {
+        app.sweep_review_copies();
+    }
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
 }
 

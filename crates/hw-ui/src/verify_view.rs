@@ -15,8 +15,10 @@ pub(crate) struct VerifyInput<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VerifyBadge {
     Running,
+    Reviewing,
     Failed,
     Unverified,
+    Unreviewed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,17 +143,18 @@ fn outcome_line(verification: &Verification, input: &VerifyInput<'_>) -> VerifyL
         text.push_str(&format!(" · commit {short}"));
     }
 
-    if is_outdated(verification.outcome, head, input.tree) {
+    if matches!(
+        verification.outcome,
+        VerifyOutcome::Passed | VerifyOutcome::Failed
+    ) && is_outdated(head, input.tree)
+    {
         text.push_str(" · desactualizada: hay cambios posteriores");
     }
 
     VerifyLine { text, tone }
 }
 
-fn is_outdated(outcome: VerifyOutcome, head: Option<&str>, tree: Option<&TreeState>) -> bool {
-    if !matches!(outcome, VerifyOutcome::Passed | VerifyOutcome::Failed) {
-        return false;
-    }
+pub(crate) fn is_outdated(head: Option<&str>, tree: Option<&TreeState>) -> bool {
     let (Some(head), Some(tree)) = (head, tree) else {
         return false;
     };

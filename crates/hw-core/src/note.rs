@@ -2,6 +2,8 @@ use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
 
+use crate::reviewer::Importance;
+
 pub const MAX_NOTE_CHARS: usize = 4000;
 pub(crate) const MAX_QUOTE_CHARS: usize = 300;
 
@@ -25,6 +27,8 @@ pub struct ReviewNote {
     pub created: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<Importance>,
 }
 
 fn sanitize_path(s: &str) -> String {
@@ -66,17 +70,7 @@ fn sanitize_text(s: &str) -> String {
     out
 }
 
-pub fn notes_message(notes: &[&ReviewNote]) -> Option<String> {
-    if notes.is_empty() {
-        return None;
-    }
-
-    let mut out = String::from(if notes.len() == 1 {
-        "Revisé los cambios y dejé este comentario. Aplícalo si corresponde y, si no estás de acuerdo, dímelo antes de cambiarlo."
-    } else {
-        "Revisé los cambios y dejé estos comentarios. Aplica lo que corresponda y, si no estás de acuerdo con alguno, dímelo antes de cambiarlo."
-    });
-
+fn append_numbered_notes(out: &mut String, notes: &[&ReviewNote]) {
     for (idx, note) in notes.iter().enumerate() {
         out.push_str("\n\n");
         let path = sanitize_path(&note.path);
@@ -101,6 +95,49 @@ pub fn notes_message(notes: &[&ReviewNote]) -> Option<String> {
             }
         }
     }
+}
+
+pub fn notes_message(notes: &[&ReviewNote]) -> Option<String> {
+    if notes.is_empty() {
+        return None;
+    }
+
+    let mut out = String::from(if notes.len() == 1 {
+        "Revisé los cambios y dejé este comentario. Aplícalo si corresponde y, si no estás de acuerdo, dímelo antes de cambiarlo."
+    } else {
+        "Revisé los cambios y dejé estos comentarios. Aplica lo que corresponda y, si no estás de acuerdo con alguno, dímelo antes de cambiarlo."
+    });
+
+    append_numbered_notes(&mut out, notes);
+
+    Some(out)
+}
+
+pub fn reviewer_message(notes: &[&ReviewNote], head: &str) -> Option<String> {
+    if notes.is_empty() {
+        return None;
+    }
+
+    let short: String = head.trim().chars().take(7).collect();
+    let subject = if short.is_empty() {
+        "el cambio".to_string()
+    } else {
+        format!("el commit {short}")
+    };
+    let mut out = if notes.len() == 1 {
+        format!(
+            "Otro agente revisó {subject} y dejó este comentario importante. Corrígelo o, si no estás de acuerdo, explica por qué."
+        )
+    } else {
+        format!(
+            "Otro agente revisó {subject} y dejó estos comentarios importantes. Corrige cada uno o, si no estás de acuerdo con alguno, explica por qué."
+        )
+    };
+
+    append_numbered_notes(&mut out, notes);
+    out.push_str(
+        "\n\nAl terminar, repite los pasos de entrega de la tarea. Aunque no cambies nada, ejecuta hw task done.",
+    );
 
     Some(out)
 }
@@ -119,6 +156,7 @@ mod tests {
             text: text.into(),
             created: 0,
             sent: None,
+            reviewer: None,
         }
     }
 
@@ -224,5 +262,127 @@ Revisé los cambios y dejé estos comentarios. Aplica lo que corresponda y, si n
             notes_message(&[&sin_cita, &multilinea]).as_deref(),
             Some(expected)
         );
+    }
+
+    #[test]
+    fn reviewer_message_sin_comentarios_devuelve_none() {
+        assert_eq!(reviewer_message(&[], "abc1234567890"), None);
+        assert_eq!(reviewer_message(&[], ""), None);
+    }
+
+    #[test]
+    fn reviewer_message_exacto_para_un_comentario() {
+        let mut a = nota(
+            1,
+            "src/a.rs",
+            NoteSide::New,
+            5,
+            "foo();",
+            "Falta validar el caso vacío.",
+        );
+        a.reviewer = Some(Importance::Important);
+        let expected = "\
+Otro agente revisó el commit abc1234 y dejó este comentario importante. Corrígelo o, si no estás de acuerdo, explica por qué.
+
+1. src/a.rs, línea 5:
+   > foo();
+   Falta validar el caso vacío.
+
+Al terminar, repite los pasos de entrega de la tarea. Aunque no cambies nada, ejecuta hw task done.";
+        assert_eq!(
+            reviewer_message(&[&a], "abc1234567890").as_deref(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn reviewer_message_exacto_para_varios_comentarios() {
+        let mut a = nota(
+            1,
+            "src/a.rs",
+            NoteSide::New,
+            12,
+            "let x = 1;",
+            "Posible desbordamiento.",
+        );
+        a.reviewer = Some(Importance::Important);
+        let mut b = nota(
+            2,
+            "src/b.rs",
+            NoteSide::New,
+            3,
+            "guardar();",
+            "No maneja el error.\nPuede perder datos.",
+        );
+        b.reviewer = Some(Importance::Important);
+        let expected = "\
+Otro agente revisó el commit abc1234 y dejó estos comentarios importantes. Corrige cada uno o, si no estás de acuerdo con alguno, explica por qué.
+
+1. src/a.rs, línea 12:
+   > let x = 1;
+   Posible desbordamiento.
+
+2. src/b.rs, línea 3:
+   > guardar();
+   No maneja el error.
+   Puede perder datos.
+
+Al terminar, repite los pasos de entrega de la tarea. Aunque no cambies nada, ejecuta hw task done.";
+        assert_eq!(
+            reviewer_message(&[&a, &b], "abc1234def").as_deref(),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn reviewer_message_con_head_vacio() {
+        let a = nota(1, "src/a.rs", NoteSide::New, 5, "foo();", "Un detalle.");
+        let b = nota(2, "src/b.rs", NoteSide::New, 9, "", "Otro detalle.");
+
+        let uno = "\
+Otro agente revisó el cambio y dejó este comentario importante. Corrígelo o, si no estás de acuerdo, explica por qué.
+
+1. src/a.rs, línea 5:
+   > foo();
+   Un detalle.
+
+Al terminar, repite los pasos de entrega de la tarea. Aunque no cambies nada, ejecuta hw task done.";
+        assert_eq!(reviewer_message(&[&a], "").as_deref(), Some(uno));
+        assert_eq!(reviewer_message(&[&a], "   ").as_deref(), Some(uno));
+
+        let varios = "\
+Otro agente revisó el cambio y dejó estos comentarios importantes. Corrige cada uno o, si no estás de acuerdo con alguno, explica por qué.
+
+1. src/a.rs, línea 5:
+   > foo();
+   Un detalle.
+
+2. src/b.rs, línea 9:
+   Otro detalle.
+
+Al terminar, repite los pasos de entrega de la tarea. Aunque no cambies nada, ejecuta hw task done.";
+        assert_eq!(reviewer_message(&[&a, &b], "").as_deref(), Some(varios));
+    }
+
+    #[test]
+    fn review_note_serde_con_y_sin_reviewer() {
+        let antigua: ReviewNote = serde_json::from_str(
+            r#"{"id":1,"path":"src/a.rs","side":"new","line":4,"text":"hola"}"#,
+        )
+        .unwrap();
+        assert_eq!(antigua.reviewer, None);
+        assert!(
+            !serde_json::to_string(&antigua)
+                .unwrap()
+                .contains("reviewer")
+        );
+
+        for importance in [Importance::Important, Importance::Minor] {
+            let mut n = antigua.clone();
+            n.reviewer = Some(importance);
+            let json = serde_json::to_string(&n).unwrap();
+            assert!(json.contains("\"reviewer\":"));
+            assert_eq!(serde_json::from_str::<ReviewNote>(&json).unwrap(), n);
+        }
     }
 }

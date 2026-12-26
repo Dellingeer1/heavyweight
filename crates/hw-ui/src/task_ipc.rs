@@ -39,6 +39,9 @@ pub(crate) fn task_state(
     if live == Some(AgentStatus::Working) {
         return "trabajando";
     }
+    if task.review_pending {
+        return "en revisión";
+    }
     if task.ready.is_some() {
         return "para revisar";
     }
@@ -89,6 +92,16 @@ fn open_agent_tasks<'a>(
         }
     }));
     launched + preparing
+}
+
+fn is_wait_verifying(
+    running: bool,
+    holding: bool,
+    reviewing: bool,
+    written: bool,
+    agent_alive: bool,
+) -> bool {
+    running || holding || reviewing || (written && agent_alive)
 }
 
 fn wait_settled(
@@ -279,8 +292,14 @@ impl App {
         self.is_launching(id) || self.is_closing(id) || self.merge_ops.is_merging(id)
     }
 
-    fn wait_verifying(&self, id: TaskId) -> bool {
-        self.verify.runs.is_active(id) || self.verify_gate.holds(id)
+    fn wait_verifying(&self, id: TaskId, live: Option<AgentStatus>) -> bool {
+        is_wait_verifying(
+            self.verify.runs.is_active(id),
+            self.verify_gate.holds(id),
+            self.reviewer.is_active(id),
+            self.verify_gate.is_written(id),
+            live.is_some(),
+        )
     }
 
     pub(crate) fn task_wait(&mut self, client: u64, id: u64) -> Option<Response> {
@@ -290,7 +309,7 @@ impl App {
         };
         let live = self.main_agent_status(task);
         let busy = self.wait_busy(task_id);
-        let verifying = self.wait_verifying(task_id);
+        let verifying = self.wait_verifying(task_id, live);
         let worked = self.main_agent_worked(task);
         let seen_agent = live.is_some();
         if wait_settled(task, live, busy, verifying, worked, seen_agent) {
@@ -323,7 +342,7 @@ impl App {
                 waiter.seen_agent = true;
             }
             let busy = self.wait_busy(waiter.id);
-            let verifying = self.wait_verifying(waiter.id);
+            let verifying = self.wait_verifying(waiter.id, live);
             let worked = self.main_agent_worked(task);
             if wait_settled(task, live, busy, verifying, worked, waiter.seen_agent) {
                 replies.push((waiter.client, self.task_show(waiter.id.0)));
@@ -384,6 +403,27 @@ mod tests {
             "trabajando"
         );
 
+        let mut en_revision = tarea(TaskStatus::Active);
+        en_revision.review_pending = true;
+        en_revision.ready = Some(100);
+        assert_eq!(
+            task_state(&en_revision, Some(AgentStatus::Blocked), false, false),
+            "necesita input"
+        );
+        assert_eq!(
+            task_state(&en_revision, Some(AgentStatus::Working), false, false),
+            "trabajando"
+        );
+        assert_eq!(
+            task_state(&en_revision, Some(AgentStatus::Idle), false, false),
+            "en revisión"
+        );
+        assert_eq!(
+            task_state(&en_revision, Some(AgentStatus::DoneUnseen), false, false),
+            "en revisión"
+        );
+        assert_eq!(task_state(&en_revision, None, false, false), "en revisión");
+
         let mut lista = tarea(TaskStatus::Active);
         lista.ready = Some(100);
         assert_eq!(
@@ -419,6 +459,38 @@ mod tests {
         let con_pr = tarea(TaskStatus::WithPr);
         assert_eq!(task_state(&con_pr, None, false, false), "con PR");
         assert_eq!(task_state(&activa, None, false, false), "sin agente");
+    }
+
+    #[test]
+    fn is_wait_verifying_tabla_completa() {
+        assert!(!is_wait_verifying(false, false, false, false, false));
+        assert!(!is_wait_verifying(false, false, false, false, true));
+        assert!(!is_wait_verifying(false, false, false, true, false));
+        assert!(is_wait_verifying(false, false, false, true, true));
+
+        for running in [false, true] {
+            for holding in [false, true] {
+                for reviewing in [false, true] {
+                    for written in [false, true] {
+                        for agent_alive in [false, true] {
+                            let expected =
+                                running || holding || reviewing || (written && agent_alive);
+                            assert_eq!(
+                                is_wait_verifying(
+                                    running,
+                                    holding,
+                                    reviewing,
+                                    written,
+                                    agent_alive
+                                ),
+                                expected,
+                                "running={running} holding={holding} reviewing={reviewing} written={written} agent_alive={agent_alive}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

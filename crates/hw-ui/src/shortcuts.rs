@@ -398,7 +398,13 @@ mod tests {
         assert_eq!(detail.rows[1].keys, "e");
         assert_eq!(detail.rows[1].label, "Editar la tarea pendiente");
         assert_eq!(detail.rows[2].keys, "r");
-        assert_eq!(detail.rows[2].label, "Refinar la tarea pendiente");
+        assert_eq!(
+            detail.rows[2].label,
+            "Refinar la pendiente o pedir la revisión de otro agente"
+        );
+        assert!(detail.rows.iter().any(|r| {
+            r.keys == "u" && r.label == "Cancelar la revisión, u omitir o usar el revisor"
+        }));
         assert!(
             detail
                 .rows

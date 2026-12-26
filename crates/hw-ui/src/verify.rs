@@ -17,12 +17,14 @@ use hw_term::CommandSpec;
 
 use crate::App;
 use crate::note_send::{agent_pane, paste_and_submit};
+use crate::reviewer::AfterVerified;
 use crate::task_close::error_detail;
 use crate::task_launch::{StepResult, git_env};
 use crate::task_modal::unix_now;
-use crate::verify_gate::{Delivery, Gate, delivery};
+use crate::verify_gate::{Delivery, Gate, HeldKind, delivery};
 
 const TREE_STATE_TIMEOUT: Duration = Duration::from_secs(15);
+const REVIEWING_MESSAGE: &str = "La verificación pasó y otro agente está revisando el cambio. Termina tu turno: si encuentra algo importante, te llegará como un mensaje nuevo.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VerifyCommandKind {
@@ -49,6 +51,7 @@ pub(crate) struct VerifyOps {
     commands: HashMap<u64, VerifyCommandKind>,
     manual: HashSet<TaskId>,
     trees: HashMap<TaskId, TreeState>,
+    waiting_path: Vec<VerifyAction>,
 }
 
 impl VerifyOps {
@@ -58,6 +61,18 @@ impl VerifyOps {
 
     pub(crate) fn is_manual(&self, task: TaskId) -> bool {
         self.manual.contains(&task)
+    }
+
+    fn defer_for_path(&mut self, action: VerifyAction) {
+        self.waiting_path.push(action);
+    }
+
+    fn take_waiting_path(&mut self) -> Vec<VerifyAction> {
+        std::mem::take(&mut self.waiting_path)
+    }
+
+    fn drop_waiting_path(&mut self, task: TaskId) {
+        self.waiting_path.retain(|action| action.task() != task);
     }
 
     fn is_checking_tree(&self, task: TaskId) -> bool {
@@ -186,6 +201,16 @@ pub(crate) enum VerifyAction {
         task: TaskId,
         end: VerifyEnd,
     },
+}
+
+impl VerifyAction {
+    fn task(&self) -> TaskId {
+        match self {
+            Self::ReadTree(task) | Self::RunStep { task, .. } | Self::Finished { task, .. } => {
+                *task
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -619,6 +644,14 @@ fn held_delivery(
     }
 }
 
+fn draft_notice(review: bool) -> &'static str {
+    if review {
+        "El revisor dejó comentarios importantes y el agente no los recibió: hay un mensaje sin enviar en su terminal"
+    } else {
+        "La verificación falló y el agente no lo sabe: hay un mensaje sin enviar en su terminal"
+    }
+}
+
 fn should_hold_failure(
     ready: bool,
     has_waiters: bool,
@@ -687,7 +720,7 @@ fn verification_log_to_open(
 }
 
 impl App {
-    fn task_agent_pane(&self, id: TaskId) -> Option<(PaneId, AgentState, bool)> {
+    pub(crate) fn task_agent_pane(&self, id: TaskId) -> Option<(PaneId, AgentState, bool)> {
         let task = self.session.task(id).filter(|t| !t.is_closed())?;
         agent_pane(task, |p| {
             self.panes
@@ -721,28 +754,32 @@ impl App {
             Delivery::Later | Delivery::Lost => (false, false, false),
         };
         match held_delivery(step, has_foreground, bracketed, draft) {
-            HeldDelivery::Write(pane) => {
-                if let Some(message) = self.verify_gate.take_held(task) {
+            HeldDelivery::Write(pane) => match self.verify_gate.take_held(task) {
+                Some(HeldKind::Failure(message)) => {
                     self.scroll_to_bottom(pane);
                     self.reactor.write(pane, paste_and_submit(&message));
                     self.verify_gate.mark_written(task);
                 }
-            }
+                Some(HeldKind::Review) => {
+                    self.write_review_comments(task, pane);
+                }
+                None => {}
+            },
             HeldDelivery::Draft => {
                 if self.verify_gate.notify_draft(task) {
-                    self.toast(
-                        "La verificación falló y el agente no lo sabe: hay un mensaje sin enviar en su terminal",
-                    );
+                    self.toast(draft_notice(self.verify_gate.holds_review(task)));
                 }
             }
             HeldDelivery::Keep => {}
             HeldDelivery::Drop => {
-                self.verify_gate.take_held(task);
+                if matches!(self.verify_gate.take_held(task), Some(HeldKind::Review)) {
+                    self.release_review(task);
+                }
             }
         }
     }
 
-    fn tree_state_spec(&self, cwd: PathBuf) -> CommandSpec {
+    pub(crate) fn tree_state_spec(&self, cwd: PathBuf) -> CommandSpec {
         CommandSpec {
             program: "git".to_string(),
             args: tree_state_args(),
@@ -756,15 +793,18 @@ impl App {
         self.verify.trees.get(&id)
     }
 
+    pub(crate) fn remember_tree(&mut self, id: TaskId, state: TreeState) {
+        self.verify.trees.insert(id, state);
+    }
+
     pub(crate) fn refresh_task_tree(&mut self, id: TaskId) {
         if self.verify.is_checking_tree(id) {
             return;
         }
-        let has_verification = self
-            .session
-            .task(id)
-            .is_some_and(|task| !task.is_closed() && task.verification.is_some());
-        if !has_verification {
+        let has_result = self.session.task(id).is_some_and(|task| {
+            !task.is_closed() && (task.verification.is_some() || task.review.is_some())
+        });
+        if !has_result {
             return;
         }
         let Ok(cwd) = self.task_active_workdir(id) else {
@@ -839,6 +879,7 @@ impl App {
             return;
         }
         self.stop_verification(id);
+        self.cancel_review(id);
         let now = unix_now();
         if let Some(task) = self.session.task_mut(id) {
             task.verification = Some(Verification {
@@ -874,6 +915,14 @@ impl App {
         }
     }
 
+    pub(crate) fn login_path_ready(&mut self) {
+        let actions = self.verify.take_waiting_path();
+        if !actions.is_empty() {
+            self.run_verify_actions(actions);
+        }
+        self.resume_waiting_reviews();
+    }
+
     pub(crate) fn run_verify_actions(&mut self, actions: Vec<VerifyAction>) {
         for action in actions {
             match action {
@@ -902,30 +951,40 @@ impl App {
                     task,
                     index,
                     command,
-                } => match self.task_active_workdir(task) {
-                    Ok(cwd) => {
-                        if index == 0 {
-                            remove_verify_dir(&task_verify_dir(task));
-                        }
-                        let cmd_id = self.next_command_id();
-                        self.verify
-                            .commands
-                            .insert(cmd_id, VerifyCommandKind::Step(task));
-                        let spec =
-                            step_spec(&command, cwd, git_env(&self.launches.effective_path()));
-                        self.reactor.run_command_tail(cmd_id, spec);
-                    }
-                    Err(err) => {
-                        let next = self.verify.runs.abort(
+                } => {
+                    if !self.ensure_login_path() {
+                        self.verify.defer_for_path(VerifyAction::RunStep {
                             task,
-                            err.to_string(),
-                            Instant::now(),
-                            self.config.tasks.verify_parallel,
-                        );
-                        self.needs_redraw = true;
-                        self.run_verify_actions(next);
+                            index,
+                            command,
+                        });
+                        continue;
                     }
-                },
+                    match self.task_active_workdir(task) {
+                        Ok(cwd) => {
+                            if index == 0 {
+                                remove_verify_dir(&task_verify_dir(task));
+                            }
+                            let cmd_id = self.next_command_id();
+                            self.verify
+                                .commands
+                                .insert(cmd_id, VerifyCommandKind::Step(task));
+                            let spec =
+                                step_spec(&command, cwd, git_env(&self.launches.effective_path()));
+                            self.reactor.run_command_tail(cmd_id, spec);
+                        }
+                        Err(err) => {
+                            let next = self.verify.runs.abort(
+                                task,
+                                err.to_string(),
+                                Instant::now(),
+                                self.config.tasks.verify_parallel,
+                            );
+                            self.needs_redraw = true;
+                            self.run_verify_actions(next);
+                        }
+                    }
+                }
                 VerifyAction::Finished { task, end } => self.verification_ended(task, end),
             }
         }
@@ -1008,6 +1067,7 @@ impl App {
     fn stop_verification(&mut self, id: TaskId) {
         let was_active = self.verify.runs.is_active(id);
         self.verify.manual.remove(&id);
+        self.verify.drop_waiting_path(id);
         for cmd_id in self.verify.take_run_commands(id) {
             self.reactor.cancel_command(cmd_id);
         }
@@ -1042,6 +1102,7 @@ impl App {
                 .ipc_reply(client, Response::error("la tarea ya no está en curso"));
         }
         remove_verify_dir(&task_verify_dir(id));
+        self.forget_review(id);
     }
 
     pub(crate) fn verification_ended(&mut self, id: TaskId, end: VerifyEnd) {
@@ -1084,34 +1145,63 @@ impl App {
                 task.verify_failures = resolution.failures;
                 save = true;
             }
-            if resolution.ready {
+        }
+
+        if resolution.ready && resolution.message.is_none() {
+            match self.review_after_verified(id, taken.waiting) {
+                AfterVerified::Ready => {
+                    if let Some(task) = self.session.task_mut(id) {
+                        task.mark_ready(None, unix_now());
+                        save = true;
+                    }
+                    for client in taken.clients {
+                        self.reactor.ipc_reply(client, Response::ok());
+                    }
+                }
+                AfterVerified::Reviewing => {
+                    for client in taken.clients {
+                        self.reactor
+                            .ipc_reply(client, Response::ok_with(REVIEWING_MESSAGE));
+                    }
+                }
+                AfterVerified::Comments(message) => {
+                    for client in taken.clients {
+                        self.reactor
+                            .ipc_reply(client, Response::error(message.clone()));
+                    }
+                }
+            }
+        } else {
+            self.cancel_review(id);
+            if resolution.ready
+                && let Some(task) = self.session.task_mut(id)
+            {
                 task.mark_ready(None, unix_now());
                 save = true;
+            }
+            match resolution.message {
+                None => {
+                    for client in taken.clients {
+                        self.reactor.ipc_reply(client, Response::ok());
+                    }
+                }
+                Some(message) => {
+                    for client in taken.clients {
+                        self.reactor
+                            .ipc_reply(client, Response::error(message.clone()));
+                    }
+                    let agent = (!resolution.ready && taken.waiting)
+                        .then(|| self.task_agent_pane(id))
+                        .flatten();
+                    if should_hold_failure(resolution.ready, taken.waiting, agent) {
+                        self.verify_gate.hold(id, message);
+                        self.deliver_held(id);
+                    }
+                }
             }
         }
         if save {
             self.schedule_save();
-        }
-
-        match resolution.message {
-            None => {
-                for client in taken.clients {
-                    self.reactor.ipc_reply(client, Response::ok());
-                }
-            }
-            Some(message) => {
-                for client in taken.clients {
-                    self.reactor
-                        .ipc_reply(client, Response::error(message.clone()));
-                }
-                let agent = (!resolution.ready && taken.waiting)
-                    .then(|| self.task_agent_pane(id))
-                    .flatten();
-                if should_hold_failure(resolution.ready, taken.waiting, agent) {
-                    self.verify_gate.hold(id, message);
-                    self.deliver_held(id);
-                }
-            }
         }
         self.check_task_waiters();
         self.needs_redraw = true;
@@ -2312,6 +2402,18 @@ mod tests {
     }
 
     #[test]
+    fn draft_notice_distingue_fallo_de_revision() {
+        assert_eq!(
+            draft_notice(false),
+            "La verificación falló y el agente no lo sabe: hay un mensaje sin enviar en su terminal"
+        );
+        assert_eq!(
+            draft_notice(true),
+            "El revisor dejó comentarios importantes y el agente no los recibió: hay un mensaje sin enviar en su terminal"
+        );
+    }
+
+    #[test]
     fn should_hold_failure_respeta_ultimo_intento_y_estado_del_agente() {
         let pane = PaneId(9);
         let idle_reported = Some((pane, AgentState::Idle, true));
@@ -2546,7 +2648,11 @@ mod tests {
         };
         for (outcome, failures, held) in [
             (VerifyOutcome::Passed, 0, None),
-            (VerifyOutcome::Failed, 2, Some("fallo uno")),
+            (
+                VerifyOutcome::Failed,
+                2,
+                Some(HeldKind::Failure("fallo uno".into())),
+            ),
         ] {
             for ready in [None, Some(5)] {
                 let mut task = Task::new(TaskId(1), "T".into(), String::new(), 1);
@@ -2561,9 +2667,36 @@ mod tests {
                 assert_eq!(task.verify_failures, failures);
                 assert_eq!(task.ready, ready);
                 assert_eq!(task.verification, Some(result(outcome)));
-                assert_eq!(gate.take_held(TaskId(1)).as_deref(), held);
+                assert_eq!(gate.take_held(TaskId(1)), held);
                 assert!(gate.holds(TaskId(2)));
             }
         }
+    }
+
+    #[test]
+    fn verify_ops_waiting_path_conserva_dos_tareas_y_quita_solo_la_cancelada() {
+        let mut ops = VerifyOps::default();
+        let paso1 = VerifyAction::RunStep {
+            task: TaskId(1),
+            index: 0,
+            command: cmd("Tests", "cargo test"),
+        };
+        let paso2 = VerifyAction::RunStep {
+            task: TaskId(2),
+            index: 1,
+            command: cmd("Lint", "cargo clippy"),
+        };
+
+        ops.defer_for_path(paso1.clone());
+        ops.defer_for_path(paso2.clone());
+        ops.drop_waiting_path(TaskId(1));
+
+        assert_eq!(ops.take_waiting_path(), vec![paso2.clone()]);
+        assert!(ops.take_waiting_path().is_empty());
+
+        ops.defer_for_path(paso1.clone());
+        ops.defer_for_path(paso2.clone());
+        assert_eq!(ops.take_waiting_path(), vec![paso1, paso2]);
+        assert!(ops.take_waiting_path().is_empty());
     }
 }

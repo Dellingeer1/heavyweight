@@ -5,6 +5,7 @@
 //! [`ReactorEvent`]s más el conjunto de panes con salida nueva (`dirty`).
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -14,6 +15,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -29,7 +31,7 @@ use hw_core::ipc::{Request, Response};
 use hw_core::{AgentState, PaneId};
 use polling::os::kqueue::{PollerKqueueExt, Process, ProcessOps};
 use polling::{Event, Events, PollMode, Poller};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::agents::Registry;
 use crate::palette::Palette;
@@ -317,6 +319,7 @@ impl Shared {
 pub struct Reactor {
     poller: Arc<Poller>,
     shared: Arc<Shared>,
+    finished: Arc<Mutex<Receiver<()>>>,
 }
 
 impl Reactor {
@@ -357,10 +360,18 @@ impl Reactor {
             buf: vec![0u8; READ_CHUNK].into_boxed_slice(),
             reap: Vec::new(),
         };
+        let (running, finished) = channel::<()>();
         std::thread::Builder::new()
             .name("hw-reactor".into())
-            .spawn(move || inner.run())?;
-        Ok(Self { poller, shared })
+            .spawn(move || {
+                let _running = running;
+                inner.run();
+            })?;
+        Ok(Self {
+            poller,
+            shared,
+            finished: Arc::new(Mutex::new(finished)),
+        })
     }
 
     fn send(&self, cmd: Command) {
@@ -451,6 +462,11 @@ impl Reactor {
 
     pub fn shutdown(&self) {
         self.send(Command::Shutdown);
+    }
+
+    pub fn shutdown_and_wait(&self, limit: Duration) -> bool {
+        self.shutdown();
+        self.finished.lock().unwrap().recv_timeout(limit) == Err(RecvTimeoutError::Disconnected)
     }
 
     /// Contadores acumulados desde el arranque (para `vord stats`).
@@ -788,7 +804,7 @@ struct BgCommand {
 impl Drop for BgCommand {
     fn drop(&mut self) {
         if !self.exited {
-            kill_process_group(self.pid);
+            kill_process_tree(self.pid);
             let _ = self.child.try_wait();
         }
     }
@@ -921,7 +937,7 @@ impl Inner {
                 let _ = self.poller.delete(&p);
             }
             if !cmd.exited {
-                kill_process_group(cmd.pid);
+                kill_process_tree(cmd.pid);
                 let _ = cmd.child.try_wait();
                 cmd.exited = true;
             } else if cmd.pid > 0 {
@@ -1290,7 +1306,7 @@ impl Inner {
                             unsafe { libc::kill(-cmd.pid, libc::SIGKILL) };
                         }
                     } else {
-                        kill_process_group(cmd.pid);
+                        kill_process_tree(cmd.pid);
                     }
                 }
             }
@@ -1754,6 +1770,9 @@ impl Inner {
         if let Some(cwd) = &spec.cwd {
             proc_cmd.current_dir(cwd);
         }
+        for name in app_env_names(std::env::vars_os().map(|(k, _)| k)) {
+            proc_cmd.env_remove(name);
+        }
         for (k, v) in &spec.env {
             proc_cmd.env(k, v);
         }
@@ -1882,7 +1901,7 @@ impl Inner {
                         unsafe { libc::kill(-cmd.pid, libc::SIGKILL) };
                     }
                 } else {
-                    kill_process_group(cmd.pid);
+                    kill_process_tree(cmd.pid);
                 }
             }
         }
@@ -2076,11 +2095,43 @@ fn set_fd_nonblocking(fd: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
-fn kill_process_group(pid: i32) {
-    if pid > 0 {
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-            libc::kill(pid, libc::SIGKILL);
+fn app_env_names(names: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    names
+        .filter(|name| {
+            let bytes = name.as_encoded_bytes();
+            bytes.starts_with(hw_core::env::PREFIX.as_bytes())
+                || bytes.starts_with(hw_core::env::LEGACY_PREFIX.as_bytes())
+        })
+        .collect()
+}
+
+fn kill_process_tree(pid: i32) {
+    if pid <= 1 {
+        return;
+    }
+    unsafe {
+        libc::kill(pid, libc::SIGSTOP);
+    }
+    let mut tree = vec![pid];
+    let mut seen = FxHashSet::default();
+    seen.insert(pid);
+    let mut idx = 0;
+    while idx < tree.len() {
+        let parent = tree[idx];
+        idx += 1;
+        for child in proc::child_pids(parent) {
+            if child > 1 && seen.insert(child) {
+                unsafe {
+                    libc::kill(child, libc::SIGSTOP);
+                }
+                tree.push(child);
+            }
+        }
+    }
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+        for p in tree {
+            libc::kill(p, libc::SIGKILL);
         }
     }
 }
@@ -2158,6 +2209,55 @@ mod tests {
             cell_width: 8,
             cell_height: 16,
         }
+    }
+
+    #[test]
+    fn shutdown_and_wait_corta_los_comandos_antes_de_volver() {
+        let dir = std::env::temp_dir().join(format!("hw-reactor-fin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reactor = Reactor::start(
+            Box::new(|| {}),
+            Registry::bundled(),
+            Palette::from_theme(&hw_core::theme::Theme::one_dark()),
+            &dir.join("f.sock"),
+        )
+        .unwrap();
+        let pid_file = dir.join("pid");
+        reactor.run_command(
+            1,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("echo $$ > '{}'; exec sleep 1000", pid_file.display()),
+                ],
+                cwd: Some(dir.clone()),
+                env: Vec::new(),
+                timeout: None,
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut pid = None;
+        while pid.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            pid = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok());
+        }
+        let pid = pid.expect("el comando no arrancó");
+
+        assert!(reactor.shutdown_and_wait(Duration::from_secs(5)));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut alive = true;
+        while alive && Instant::now() < deadline {
+            let mut status = 0;
+            unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            alive = unsafe { libc::kill(pid, 0) } == 0;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive, "el comando siguió vivo tras cerrar el reactor");
+        assert!(reactor.shutdown_and_wait(Duration::from_secs(1)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3517,6 +3617,117 @@ mod tests {
         assert!(!res.cancelled);
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_timeout_kills_grandchild_in_other_pgrp() {
+        let (dir, reactor, _) = start_test_reactor("cmd-tree-timeout");
+        let pid_file = dir.join("grandchild.pid");
+        let script = format!(
+            "set -m; sleep 30 & echo $! > '{}'; wait",
+            pid_file.display()
+        );
+        reactor.run_command(
+            16,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_millis(400)),
+            },
+        );
+        let res = wait_command_done(&reactor, 16, Duration::from_secs(3));
+        assert!(res.timed_out);
+        assert!(!res.cancelled);
+        assert_eq!(res.code, None);
+        let gpid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && unsafe { libc::kill(gpid, 0) } == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let still_alive = unsafe { libc::kill(gpid, 0) } == 0;
+        if still_alive {
+            unsafe {
+                libc::kill(gpid, libc::SIGKILL);
+            }
+        }
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!still_alive);
+    }
+
+    #[test]
+    fn bg_command_cancel_kills_grandchild_in_other_pgrp() {
+        let (dir, reactor, _) = start_test_reactor("cmd-tree-cancel");
+        let pid_file = dir.join("grandchild.pid");
+        let script = format!(
+            "set -m; sleep 30 & echo $! > '{}'; wait",
+            pid_file.display()
+        );
+        reactor.run_command(
+            17,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(10)),
+            },
+        );
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        let gpid = loop {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = raw.trim().parse::<i32>()
+            {
+                break pid;
+            }
+            assert!(Instant::now() < wait_deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        reactor.cancel_command(17);
+        let res = wait_command_done(&reactor, 17, Duration::from_secs(3));
+        assert!(res.cancelled);
+        assert!(!res.timed_out);
+        assert_eq!(res.code, None);
+        let kill_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < kill_deadline && unsafe { libc::kill(gpid, 0) } == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let still_alive = unsafe { libc::kill(gpid, 0) } == 0;
+        if still_alive {
+            unsafe {
+                libc::kill(gpid, libc::SIGKILL);
+            }
+        }
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!still_alive);
+    }
+
+    #[test]
+    fn app_env_names_filters_only_app_prefixes() {
+        let input = [
+            "HEAVYWEIGHT_SOCKET",
+            "VORD_PANE_ID",
+            "PATH",
+            "HOME",
+            "MI_HEAVYWEIGHT_X",
+        ]
+        .into_iter()
+        .map(OsString::from);
+        let selected = app_env_names(input);
+        assert_eq!(
+            selected,
+            vec![
+                OsString::from("HEAVYWEIGHT_SOCKET"),
+                OsString::from("VORD_PANE_ID"),
+            ]
+        );
     }
 
     #[test]

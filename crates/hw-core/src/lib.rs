@@ -20,6 +20,7 @@ pub mod project;
 pub mod recipe;
 pub mod refine;
 pub mod resume;
+pub mod reviewer;
 pub mod task;
 pub mod theme;
 pub mod update;
@@ -27,8 +28,8 @@ pub mod verify;
 
 pub use agent::{AgentState, AgentStatus};
 pub use launch::{
-    LaunchArgs, LaunchSpec, LaunchSpecs, PermissionsSpec, RefineArgs, RefineSpec, agent_warning,
-    integration_source, merge_permissions,
+    LaunchArgs, LaunchSpec, LaunchSpecs, PermissionsSpec, RefineArgs, RefineSpec, ReviewArgs,
+    ReviewSpec, agent_warning, integration_source, merge_permissions, review_permissions,
 };
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
 pub use model::{
@@ -38,6 +39,7 @@ pub use model::{
 pub use note::{NoteSide, ReviewNote, notes_message};
 pub use pr::{PrChecks, PrNeed, PrPhase, PrStatus};
 pub use profile::{DEFAULT_PROFILE, Profile, RolesConfig};
+pub use reviewer::{AgentReview, CriterionReport, CriterionResult, Importance, ReviewOutcome};
 pub use task::{
     Conversation, MAX_DESCRIPTION_CHARS, PrInfo, ProjectTasks, Proposal, Task, TaskId, TaskKind,
     TaskOutcome, TaskStatus, TasksStore, WorkspaceView, list_rank, sort_finished, sort_for_list,

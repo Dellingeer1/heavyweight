@@ -23,6 +23,8 @@ use crate::update::AutoCheckTrigger;
 use crate::verify::phase_progress;
 use crate::{App, Toast, UserEvent, macos, menu, option_as_alt};
 
+const EXIT_WAIT: Duration = Duration::from_secs(1);
+
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -254,6 +256,13 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
         self.maybe_redraw();
+    }
+
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if !self.reactor.shutdown_and_wait(EXIT_WAIT) {
+            log::warn!("el reactor no terminó a tiempo al salir");
+        }
+        self.remove_review_copies_on_exit();
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {

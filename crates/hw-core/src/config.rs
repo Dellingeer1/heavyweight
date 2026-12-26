@@ -68,6 +68,14 @@ impl TasksConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewerProfile {
+    Off,
+    Missing(String),
+    Unable(String),
+    Ready(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -233,6 +241,20 @@ impl Config {
         .find(|name| self.profile(name).is_some_and(|p| can_refine(&p.agent)))
     }
 
+    pub fn reviewer_profile(&self, can_review: impl Fn(&str) -> bool) -> ReviewerProfile {
+        let name = self.roles.reviewer.trim();
+        if name.is_empty() {
+            return ReviewerProfile::Off;
+        }
+        let Some(profile) = self.profile(name) else {
+            return ReviewerProfile::Missing(name.to_string());
+        };
+        if !can_review(&profile.agent) {
+            return ReviewerProfile::Unable(name.to_string());
+        }
+        ReviewerProfile::Ready(name.to_string())
+    }
+
     /// Archivo de ejemplo que se escribe la primera vez.
     pub const TEMPLATE: &'static str = r##"# Configuración de Heavyweight. Los cambios se aplican al guardar.
 
@@ -296,12 +318,14 @@ verify_attempts = 3                        # veces que un fallo vuelve al agente
 # effort = "low"
 # args = ""
 
-# Perfil que usa el agente de las tareas (`task`; vacío = predeterminado) y perfil que refina
-# las tareas pendientes (`refiner`). Para refinar solo sirven los agentes con modo de solo lectura
-# (por ahora, Claude Code); vacío usa el perfil de las tareas si puede.
+# Perfiles por rol: `task` es el agente de las tareas (vacío = predeterminado); `refiner` refina
+# las tareas pendientes (por ahora solo Claude Code; vacío usa el de las tareas si puede);
+# `reviewer` revisa cada tarea en segundo plano cuando pasa la verificación (vacío = apagado; por
+# ahora sirven Claude Code y Antigravity CLI, y debe usar otro agente u otro modelo que el de la tarea).
 # [roles]
 # task = "rapido"
 # refiner = "rapido"
+# reviewer = "revisor"
 "##;
 }
 
@@ -771,10 +795,14 @@ pub fn remove_profile_in(text: &str, name: &str) -> Result<String, String> {
 }
 
 fn roles_with_profile(roles: &RolesConfig, name: &str) -> Vec<&'static str> {
-    [("task", &roles.task), ("refiner", &roles.refiner)]
-        .into_iter()
-        .filter_map(|(role, profile)| (profile == name).then_some(role))
-        .collect()
+    [
+        ("task", &roles.task),
+        ("refiner", &roles.refiner),
+        ("reviewer", &roles.reviewer),
+    ]
+    .into_iter()
+    .filter_map(|(role, profile)| (profile == name).then_some(role))
+    .collect()
 }
 
 pub fn rename_profile_in(text: &str, old: &str, new: &str) -> Result<String, String> {
@@ -1744,5 +1772,93 @@ agent = "codex"
                 expected("veloz")
             );
         }
+    }
+
+    #[test]
+    fn reviewer_profile_cubre_apagado_faltante_incapaz_y_listo() {
+        let config = |reviewer: &str, default_agent: &str| {
+            Config::parse(&format!(
+                r#"
+[profiles.predeterminado]
+agent = "{default_agent}"
+[profiles.revisor]
+agent = "agy"
+[profiles.codex]
+agent = "codex"
+[roles]
+reviewer = "{reviewer}"
+"#
+            ))
+            .unwrap()
+        };
+        let puede = |agent: &str| matches!(agent, "claude" | "agy");
+
+        assert_eq!(
+            config("", "claude").reviewer_profile(puede),
+            ReviewerProfile::Off
+        );
+        assert_eq!(
+            config("   ", "claude").reviewer_profile(puede),
+            ReviewerProfile::Off
+        );
+        assert_eq!(
+            config("fantasma", "claude").reviewer_profile(puede),
+            ReviewerProfile::Missing("fantasma".into())
+        );
+        assert_eq!(
+            config("codex", "claude").reviewer_profile(puede),
+            ReviewerProfile::Unable("codex".into())
+        );
+        assert_eq!(
+            config("revisor", "codex").reviewer_profile(puede),
+            ReviewerProfile::Ready("revisor".into())
+        );
+        assert_eq!(
+            config("  revisor ", "codex").reviewer_profile(puede),
+            ReviewerProfile::Ready("revisor".into())
+        );
+        assert_eq!(
+            config(DEFAULT_PROFILE, "claude").reviewer_profile(puede),
+            ReviewerProfile::Ready(DEFAULT_PROFILE.into())
+        );
+    }
+
+    #[test]
+    fn una_config_sin_reviewer_queda_apagada() {
+        let c = Config::parse("[roles]\ntask = \"rapido\"\nrefiner = \"rapido\"\n").unwrap();
+        assert_eq!(c.roles.reviewer, "");
+        assert_eq!(c.reviewer_profile(|_| true), ReviewerProfile::Off);
+        assert_eq!(
+            Config::default().reviewer_profile(|_| true),
+            ReviewerProfile::Off
+        );
+    }
+
+    #[test]
+    fn el_template_documenta_el_rol_reviewer() {
+        let text = Config::TEMPLATE
+            .replace("# [roles]", "[roles]")
+            .replace("# reviewer = \"revisor\"", "reviewer = \"revisor\"");
+        let c = Config::parse(&text).unwrap();
+        assert_eq!(c.roles.reviewer, "revisor");
+    }
+
+    #[test]
+    fn borrar_y_renombrar_un_perfil_actualiza_el_rol_reviewer() {
+        let profiles =
+            "[profiles.rapido]\nagent = \"claude\"\n\n[profiles.lento]\nagent = \"agy\"\n\n";
+        let src = format!(
+            "{profiles}[roles]\ntask = \"lento\"\nrefiner = \"rapido\"\nreviewer = \"rapido\"\n"
+        );
+
+        let removed = Config::parse(&remove_profile_in(&src, "rapido").unwrap()).unwrap();
+        assert_eq!(removed.roles.task, "lento");
+        assert_eq!(removed.roles.refiner, "");
+        assert_eq!(removed.roles.reviewer, "");
+
+        let renamed = Config::parse(&rename_profile_in(&src, "rapido", "veloz").unwrap()).unwrap();
+        assert_eq!(renamed.roles.task, "lento");
+        assert_eq!(renamed.roles.refiner, "veloz");
+        assert_eq!(renamed.roles.reviewer, "veloz");
     }
 }
