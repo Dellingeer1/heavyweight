@@ -4720,15 +4720,16 @@ bloque A).
 Instancia propia: no depende de S22, que detiene la app y borra `$FK`. El repo
 `web` tiene `package.json` con los scripts `test` y `lint` y no lleva lockfile: la
 receta de Node (`assets/recipes/node.toml`) usa `npm` por defecto y no lo exige.
-La detección solo lee archivos; no ejecuta nada ni necesita `node`. El modal se
+«Lo que le falta» se ve porque `web` no tiene formateador ni CI. La detección
+solo lee archivos; no ejecuta nada ni necesita `node`. El modal se
 abre en el paso 2, sigue abierto para aprobar en el 3 y se cierra y reabre antes de
 los pasos 4 y 5, así que la fila de partida de esos pasos es la 0. Las filas
 salen de `section_items` y `setting_visible` (`crates/hw-ui/src/settings.rs`):
 
 | Estado | Filas (0, 1, …) |
 |---|---|
-| Sin decidir | 0 Proyecto, 1 Verificación, 2 Aprobar estos comandos, 3 No verificar este proyecto, 4 Comando, 5 Nombre, 6 Qué ejecuta, 7 Tiempo máximo, 8 Quitar comando |
-| Aprobado | 0 Proyecto, 1 Verificación, 2 No verificar este proyecto, 3 Volver a detectar, 4 Comando, 5 Nombre, 6 Qué ejecuta, 7 Tiempo máximo, 8 Quitar comando |
+| Sin decidir | 0 Proyecto, 1 Verificación, 2 Aprobar estos comandos, 3 No verificar este proyecto, 4 Lo que le falta, 5 Comando, 6 Nombre, 7 Qué ejecuta, 8 Tiempo máximo, 9 Quitar comando |
+| Aprobado | 0 Proyecto, 1 Verificación, 2 No verificar este proyecto, 3 Volver a detectar, 4 Lo que le falta, 5 Comando, 6 Nombre, 7 Qué ejecuta, 8 Tiempo máximo, 9 Quitar comando |
 
 ```sh
 H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; CFG=$D/cfg/heavyweight; W=$D/fx/web
@@ -4749,7 +4750,7 @@ grep -nE '^(\[\[project|root|name|run|timeout)' $CFG/projects.toml
 stat -f '%Sp %N' $CFG/projects.toml
 $H cli key escape; sleep 0.3
 
-$H cli key 'cmd+,'; sleep 0.5; $H cli key down down down down down down down right; sleep 0.5
+$H cli key 'cmd+,'; sleep 0.5; $H cli key down down down down down down down down right; sleep 0.5
 grep -E '^timeout' $CFG/projects.toml
 $H cli key escape; sleep 0.3
 
@@ -4763,7 +4764,7 @@ PASS:
 - Paso 1 (`cmd+l`, `s23-aviso`): la cabecera de la lista muestra «2 comandos detectados · Revisar» (Lint y Tests); `sin projects.toml`.
 - Paso 2 (`cmd+,` y dos `cmd+down`, `s23-proyectos`): sección Proyectos con «Proyecto» en el repo `web`, «Aprobar estos comandos» con `npm run lint` y `npm run test`, sin «Volver a detectar»; `sin projects.toml`: nada se guarda antes de aprobar.
 - Paso 3 (`down down enter` = «Aprobar»): `projects.toml` contiene `root = "$ROOT"`, dos `[[project.command]]` (`Lint` con `npm run lint`, `Tests` con `npm run test`) y `timeout = 600` en ambos. `stat` muestra el modo, pero no se exige `-rw-------`: `write_atomic` (`crates/hw-core/src/config.rs`) crea el archivo sin fijar modo.
-- Paso 4 (`cmd+,`, siete `down` hasta «Tiempo máximo» y `right`): `timeout = 660` en Lint (el comando 0, seleccionado al abrir) y `timeout = 600` en Tests; se guarda al momento porque el proyecto ya está aprobado.
+- Paso 4 (`cmd+,`, ocho `down` hasta «Tiempo máximo» y `right`): `timeout = 660` en Lint (el comando 0, seleccionado al abrir) y `timeout = 600` en Tests; se guarda al momento porque el proyecto ya está aprobado.
 - Paso 5 (`cmd+,`, dos `down` hasta «No verificar» y `enter`): `grep -c` da 0 (sin `[[project.command]]`) y `s23-lista` no muestra «2 comandos detectados · Revisar».
 
 ### S24 Un comando falla y deja un archivo sin commit
@@ -4862,9 +4863,9 @@ S23. El comando elegido al abrir es Lint.
 ajustes() { $H cli focus --pane $PP; sleep 0.3; $H cli key 'cmd+,'; sleep 0.5; }
 estado $T working; echo s27 >> $W/a.txt; git -C $W commit -qam "feat: s27"
 pasa 2; done_ $T; done_ $T
-ajustes; $H cli key cmd+down cmd+down; sleep 0.4; $H cli key down down down down down down down right; sleep 0.5; $H cli key escape; sleep 0.3
+ajustes; $H cli key cmd+down cmd+down; sleep 0.4; $H cli key down down down down down down down down right; sleep 0.5; $H cli key escape; sleep 0.3
 grep -E '^(run|timeout)' $CFG/projects.toml; done_ $T
-ajustes; $H cli key down down down down down down enter; sleep 0.3; $H cli type "echo lint cambiado"; sleep 0.3; $H cli key enter; sleep 0.5; $H snapshot s27-comando >/dev/null; $H cli key escape escape; sleep 0.3
+ajustes; $H cli key down down down down down down down enter; sleep 0.3; $H cli type "echo lint cambiado"; sleep 0.3; $H cli key enter; sleep 0.5; $H snapshot s27-comando >/dev/null; $H cli key escape escape; sleep 0.3
 grep -E '^(run|timeout)' $CFG/projects.toml; done_ $T; done_ $T
 ```
 PASS: el primer `done_` tarda ~2 s y el segundo responde al momento. Con

@@ -1141,6 +1141,13 @@ orden fijo (Rust, Node, Go, Python, Make y CI) y después las de
 `~/.config/heavyweight/recipes/*.toml` en orden alfabético: un `name` igual
 reemplaza a la anterior, y una receta inválida registra un `WARN`.
 
+`Diagnosis::missing()` dice qué `kind` no cubre ninguna receta.
+`hw_core::missing::missing_task` arma con eso el título y la descripción de una
+tarea (qué falta, según los lenguajes detectados —`Make` no cuenta—, y sus
+criterios de aceptación), que `open_missing_task` (`task_modal.rs`) abre en la
+ventana de tarea nueva desde `⌘,` → **Proyectos**. La app no crea la tarea ni
+archivos sin que la persona confirme.
+
 ## Verificación de una tarea
 
 El motor (`Verifications` en `crates/hw-ui/src/verify.rs`) es una máquina de

@@ -1,7 +1,9 @@
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hw_core::config::Config;
+use hw_core::missing::missing_task;
 use hw_core::{
     DEFAULT_PROFILE, LaunchSpecs, MAX_DESCRIPTION_CHARS, Proposal, Session, Task, TaskId, TaskKind,
     TaskStatus, WorkspaceId,
@@ -632,15 +634,7 @@ impl App {
         self.needs_redraw = true;
     }
 
-    fn open_new_task(&mut self, capture: bool) {
-        let Some(workspace) =
-            target_workspace_for_new_task(&self.session, self.selected_visible_task())
-        else {
-            if capture {
-                self.toast("Abre un proyecto para crear tareas");
-            }
-            return;
-        };
+    fn new_task_modal(&self, workspace: WorkspaceId, capture: bool) -> TaskModal {
         let projects = self
             .session
             .workspaces
@@ -651,7 +645,7 @@ impl App {
             })
             .collect();
         let (profiles, role_profile) = profile_options(&self.config, &self.launch_specs);
-        self.show_task_modal(TaskModal {
+        TaskModal {
             workspace: Some(workspace),
             projects,
             capture,
@@ -660,7 +654,46 @@ impl App {
             profile: role_profile,
             role_profile,
             ..TaskModal::new()
-        });
+        }
+    }
+
+    fn open_new_task(&mut self, capture: bool) {
+        let Some(workspace) =
+            target_workspace_for_new_task(&self.session, self.selected_visible_task())
+        else {
+            if capture {
+                self.toast("Abre un proyecto para crear tareas");
+            }
+            return;
+        };
+        let modal = self.new_task_modal(workspace, capture);
+        self.show_task_modal(modal);
+    }
+
+    pub(crate) fn open_missing_task(&mut self, root: PathBuf) {
+        let Some(workspace) = self
+            .session
+            .workspaces
+            .iter()
+            .find(|w| w.root == root)
+            .map(|w| w.id)
+        else {
+            return;
+        };
+        let Some(missing) = self.projects.diagnosis(&root).and_then(missing_task) else {
+            return;
+        };
+        let mut title = LineEdit::new(&missing.title, MAX_TASK_TITLE_CHARS);
+        title.deselect();
+        let mut description = TextArea::new(&missing.description, MAX_DESCRIPTION_CHARS);
+        description.deselect();
+        let mut modal = self.new_task_modal(workspace, false);
+        modal.kind = Some(TaskKind::Feature);
+        modal.title = title;
+        modal.description = description;
+        modal.launch_now = false;
+        modal.focus = ModalFocus::Title;
+        self.show_task_modal(modal);
     }
 
     pub(crate) fn open_task_modal(&mut self) {
@@ -1951,6 +1984,25 @@ task = "rapido"
         assert_eq!(
             created_toast("beta", &utf8),
             format!("Tarea creada en beta: {esperado}")
+        );
+    }
+
+    #[test]
+    fn tarea_de_lo_que_falta_entra_en_los_limites_del_modal() {
+        let diagnosis = hw_core::recipe::Diagnosis {
+            ecosystems: vec!["Rust".to_string(), "Node".to_string(), "Python".to_string()],
+            checks: Vec::new(),
+        };
+        let task = missing_task(&diagnosis).unwrap();
+        assert!(task.title.chars().count() <= MAX_TASK_TITLE_CHARS);
+        assert!(task.description.chars().count() <= MAX_DESCRIPTION_CHARS);
+        assert_eq!(
+            LineEdit::new(&task.title, MAX_TASK_TITLE_CHARS).text(),
+            task.title
+        );
+        assert_eq!(
+            TextArea::new(&task.description, MAX_DESCRIPTION_CHARS).text(),
+            task.description
         );
     }
 }

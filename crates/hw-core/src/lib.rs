@@ -10,6 +10,7 @@ pub mod git;
 pub mod ipc;
 pub mod launch;
 pub mod layout;
+pub mod missing;
 pub mod model;
 pub mod note;
 pub mod paths;

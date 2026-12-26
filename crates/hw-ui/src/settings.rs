@@ -314,7 +314,7 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 48] = [
+pub(crate) const SETTINGS: [Setting; 49] = [
     Setting {
         section: Section::Agents,
         table: Some("roles"),
@@ -608,6 +608,17 @@ pub(crate) const SETTINGS: [Setting; 48] = [
         help: "Busca otra vez en la carpeta; no cambia nada hasta que apruebes",
         control: Control::Button {
             label: "Detectar",
+            armed: None,
+        },
+    },
+    Setting {
+        section: Section::Projects,
+        table: Some(PROJECT_TABLE),
+        key: "missing",
+        label: "Lo que le falta",
+        help: "Escribe la tarea para que un agente lo agregue; tú la revisas antes de crearla",
+        control: Control::Button {
+            label: "Crear tarea",
             armed: None,
         },
     },
@@ -1282,6 +1293,7 @@ fn setting_visible(setting: &Setting, view: &SettingsView) -> bool {
                 "approve" => project.pending() && !project.commands.is_empty(),
                 "skip" => project.state != ProjectState::NotVerified,
                 "detect" => !project.pending(),
+                "missing" => !project.diagnosis.missing().is_empty(),
                 "name" | "run" | "timeout" | "remove" => project.current().is_some(),
                 _ => true,
             }
@@ -2050,6 +2062,10 @@ impl App {
                 }
                 self.sync_settings_focus(focused_setting);
                 self.needs_redraw = true;
+            }
+            "missing" => {
+                self.close_settings();
+                self.open_missing_task(project.root);
             }
             "remove" => {
                 let outcome = project.without_current();
@@ -4623,7 +4639,8 @@ mod tests {
         assert_eq!(
             keys_of(&undecided_con),
             vec![
-                "edit", "checks", "approve", "skip", "command", "name", "run", "timeout", "remove",
+                "edit", "checks", "approve", "skip", "missing", "command", "name", "run",
+                "timeout", "remove",
             ]
         );
 
@@ -4635,7 +4652,7 @@ mod tests {
         )));
         assert_eq!(
             keys_of(&undecided_sin),
-            vec!["edit", "checks", "skip", "command"]
+            vec!["edit", "checks", "skip", "missing", "command"]
         );
 
         let redetected_con = base().with_project(Some(make_project_view(
@@ -4647,7 +4664,8 @@ mod tests {
         assert_eq!(
             keys_of(&redetected_con),
             vec![
-                "edit", "checks", "approve", "skip", "command", "name", "run", "timeout", "remove",
+                "edit", "checks", "approve", "skip", "missing", "command", "name", "run",
+                "timeout", "remove",
             ]
         );
 
@@ -4659,7 +4677,7 @@ mod tests {
         )));
         assert_eq!(
             keys_of(&redetected_sin),
-            vec!["edit", "checks", "skip", "command"]
+            vec!["edit", "checks", "skip", "missing", "command"]
         );
 
         let verified = base().with_project(Some(make_project_view(
@@ -4671,7 +4689,8 @@ mod tests {
         assert_eq!(
             keys_of(&verified),
             vec![
-                "edit", "checks", "skip", "detect", "command", "name", "run", "timeout", "remove",
+                "edit", "checks", "skip", "detect", "missing", "command", "name", "run", "timeout",
+                "remove",
             ]
         );
 
@@ -4683,7 +4702,7 @@ mod tests {
         )));
         assert_eq!(
             keys_of(&not_verified_sin),
-            vec!["edit", "checks", "detect", "command"]
+            vec!["edit", "checks", "detect", "missing", "command"]
         );
 
         let not_verified_con = base().with_project(Some(make_project_view(
@@ -4695,9 +4714,48 @@ mod tests {
         assert_eq!(
             keys_of(&not_verified_con),
             vec![
-                "edit", "checks", "detect", "command", "name", "run", "timeout", "remove",
+                "edit", "checks", "detect", "missing", "command", "name", "run", "timeout",
+                "remove",
             ]
         );
+    }
+
+    #[test]
+    fn fila_missing_se_ve_solo_cuando_falta_algo() {
+        use hw_core::recipe::{CheckKind, DetectedCheck, Diagnosis};
+
+        let keys_of = |view: &SettingsView| -> Vec<&'static str> {
+            section_items(Section::Projects, view)
+                .into_iter()
+                .map(|i| SETTINGS[i].key)
+                .collect()
+        };
+        let detected = |kind: CheckKind| DetectedCheck {
+            kind,
+            name: kind.step_name().to_string(),
+            ecosystem: "Rust".to_string(),
+            command: (kind != CheckKind::Ci).then(|| "cmd".to_string()),
+            source: "Cargo.toml".to_string(),
+        };
+        let base = || SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
+
+        let mut completo = make_project_view(ProjectState::Verified, Vec::new(), 0, None);
+        completo.diagnosis = Diagnosis {
+            ecosystems: vec!["Rust".to_string()],
+            checks: CheckKind::ALL.into_iter().map(detected).collect(),
+        };
+        assert!(!keys_of(&base().with_project(Some(completo))).contains(&"missing"));
+
+        let mut falta_ci = make_project_view(ProjectState::Verified, Vec::new(), 0, None);
+        falta_ci.diagnosis = Diagnosis {
+            ecosystems: vec!["Rust".to_string()],
+            checks: vec![
+                detected(CheckKind::Tests),
+                detected(CheckKind::Lint),
+                detected(CheckKind::Format),
+            ],
+        };
+        assert!(keys_of(&base().with_project(Some(falta_ci))).contains(&"missing"));
     }
 
     #[test]

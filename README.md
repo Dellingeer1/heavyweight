@@ -933,6 +933,10 @@ En `⌘,` → **Proyectos** puedes elegir el proyecto y:
   oculta el aviso de la lista.
 - **Volver a detectar**: vuelve a revisar la carpeta y muestra lo detectado sin
   cambiar los comandos aprobados hasta que vuelvas a aprobar.
+- **Lo que le falta**: si al proyecto le faltan tests, linter, formateador o CI,
+  **Crear tarea** abre la ventana de tarea nueva ya escrita, con lo que falta y
+  sus criterios de aceptación. Heavyweight no crea archivos: tú revisas el texto
+  y decides si se crea.
 
 Las decisiones se guardan por ruta del proyecto en
 `~/.config/heavyweight/projects.toml`, en este equipo y no en el repositorio
