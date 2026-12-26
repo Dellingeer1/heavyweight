@@ -39,7 +39,7 @@ base=$(git -C "$src" merge-base "$base" "$head")
 printf '%s\0%s\0' "$head" "$base"
 git -C "$src" diff --name-only --no-renames -z "$base" "$head"
 if git -C "$src" diff --quiet "$base" "$head"; then exit 0; fi
-git clone --quiet --no-hardlinks --no-checkout -- "$src" "$copy"
+git clone --quiet --no-hardlinks --no-checkout --origin origin -- "$src" "$copy"
 git -C "$copy" remote remove origin
 git -C "$copy" -c core.hooksPath=/dev/null checkout --quiet --detach "$head""#;
 
@@ -343,6 +343,17 @@ fn take_task_review_comments(task: &mut Task, now: u64) -> Option<(Vec<u64>, Str
     task.review_pending = false;
     task.review_used = true;
     Some((ids, message))
+}
+
+pub(crate) fn settle_sent_review(task: &mut Task, gate: &mut Gate) -> bool {
+    if !gate.holds_review(task.id) || !task.pending_important_notes().is_empty() {
+        return false;
+    }
+    gate.take_held(task.id);
+    task.review_pending = false;
+    task.review_used = true;
+    gate.mark_written(task.id);
+    true
 }
 
 fn release_task(task: &mut Task, verifying: bool, now: u64) {
@@ -1663,6 +1674,40 @@ mod tests {
     }
 
     #[test]
+    fn prepare_script_funciona_con_default_remote_name_distinto() {
+        let tmp = TempDir::new("prepare-remote-name");
+        let (src, base_commit) = setup_repo_with_origin(tmp.path());
+
+        std::fs::write(src.join("cambio.txt"), "hola\n").unwrap();
+        git(&src, &["add", "cambio.txt"]);
+        git(&src, &["commit", "-m", "cambio"]);
+        let head_commit = git(&src, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let root = copies_root(tmp.path(), 1);
+        create_copies_root(&root).unwrap();
+        let copy = copy_path(&root, TaskId(5), 1);
+
+        let env = vec![
+            ("GIT_CONFIG_COUNT".into(), "1".into()),
+            ("GIT_CONFIG_KEY_0".into(), "clone.defaultRemoteName".into()),
+            ("GIT_CONFIG_VALUE_0".into(), "upstream".into()),
+        ];
+        let out = run_spec(&prepare_spec(&src, &copy, "origin/main", None, env));
+        assert!(
+            out.status.success(),
+            "prepare falló: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let prepared = parse_prepared(&String::from_utf8(out.stdout).unwrap()).unwrap();
+        assert_eq!(prepared.head, head_commit);
+        assert_eq!(prepared.base, base_commit);
+        assert_eq!(prepared.changed, vec!["cambio.txt"]);
+        assert_eq!(git(&copy, &["rev-parse", "HEAD"]).trim(), head_commit);
+        assert_eq!(git(&copy, &["remote"]).trim(), "");
+    }
+
+    #[test]
     fn prepare_script_falla_con_cambios_sin_commit_si_head_es_vacio() {
         let tmp = TempDir::new("prepare-dirty");
         let (src, _) = setup_repo_with_origin(tmp.path());
@@ -2789,6 +2834,66 @@ mod tests {
         assert!(!empty_task.review_pending);
         assert!(!gate.holds_review(empty_task.id));
         assert!(!empty_task.review_used);
+    }
+
+    #[test]
+    fn settle_sent_review_cubre_sin_retenido_pendientes_y_enviado() {
+        let mut gate = Gate::default();
+        let mut task = Task::new(TaskId(1), "Tarea".into(), String::new(), 0);
+        task.review_pending = true;
+        task.set_reviewer_notes(
+            &[
+                PlacedComment {
+                    path: "src/a.rs".into(),
+                    line: 10,
+                    quote: "foo()".into(),
+                    importance: Importance::Important,
+                    text: "Falta validar".into(),
+                },
+                PlacedComment {
+                    path: "src/b.rs".into(),
+                    line: 2,
+                    quote: "bar()".into(),
+                    importance: Importance::Minor,
+                    text: "Detalle menor".into(),
+                },
+            ],
+            10,
+        );
+
+        assert!(!settle_sent_review(&mut task, &mut gate));
+        assert!(!gate.holds_review(task.id));
+        assert!(task.review_pending);
+        assert!(!task.review_used);
+        assert!(!gate.is_written(task.id));
+
+        gate.hold(task.id, "fallo".into());
+        assert!(!settle_sent_review(&mut task, &mut gate));
+        assert!(gate.holds_failure(task.id));
+        assert!(task.review_pending);
+        assert!(!task.review_used);
+        assert!(!gate.is_written(task.id));
+
+        gate.hold_review(task.id);
+        assert!(!settle_sent_review(&mut task, &mut gate));
+        assert!(gate.holds_review(task.id));
+        assert!(task.review_pending);
+        assert!(!task.review_used);
+        assert!(!gate.is_written(task.id));
+
+        let ids: Vec<u64> = task
+            .pending_important_notes()
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        task.mark_notes_sent(&ids, 20);
+
+        assert!(settle_sent_review(&mut task, &mut gate));
+        assert!(!gate.holds_review(task.id));
+        assert!(!gate.holds(task.id));
+        assert!(!task.review_pending);
+        assert!(task.review_used);
+        assert!(gate.is_written(task.id));
     }
 
     #[test]

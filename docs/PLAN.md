@@ -257,6 +257,7 @@ Heavyweight, creada al mergear el anterior.
 
 **PR 3 · CI y cierre**
 
+- [x] **E6.17** Seis fallos del revisor que llegaron a `main` con el PR #6, corregidos antes de sumar el CI: `hw task done` entregaba comentarios de un commit anterior, verificar a mano borraba los comentarios que esperaban, enviarlos desde el visor adelantaba el «para revisar», un agente sin hooks dejaba la tarea «en revisión» para siempre, cerrar el agente justo al recibirlos la dejaba sin entregar y la copia fallaba con `clone.defaultRemoteName`. Con un caso por fallo en el bloque T (T26 a T31). Resultado (2026-12-26): los seis se reprodujeron en la app con el código de `main` y pasan con el arreglo
 - [ ] **E6.11** Cada check del CI en la ficha de la tarea
 - [ ] **E6.12** El CI fallido vuelve al agente
 - [ ] **E6.13** Lo que le falta al proyecto (tests, linter, formateador o CI) se ofrece como tarea

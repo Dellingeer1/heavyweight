@@ -882,6 +882,8 @@ tampoco se escribe; la app avisa una vez y el agente lo recibe al repetir
 intentos, salvo que haya hecho otro commit. Si el que falla es el último intento, no se escribe en la
 terminal; lo recibe si repite `hw task done`. En cualquiera de los dos casos, si
 el agente ya hizo otro commit, ese fallo se descarta y la entrega se verifica.
+En una tarea sin worktree propio y con cambios sin commitear no hay un commit
+exacto que comparar, así que la entrega siguiente también verifica de nuevo.
 
 En la ficha de la tarea (`⌘I`), la sección **Verificación** muestra el resultado
 con su commit y cada comando con su tiempo (`✓` o `✗`). Si el código cambió
@@ -986,13 +988,16 @@ guardan en la tarea y se ven en el visor de cambios.
   explica por qué no, vuelve a entregar con `hw task done` y la tarea llega
   `para revisar` sin otra revisión automática. Los menores se quedan en el visor
   hasta que tú los envíes o los borres. Si el agente repite `hw task done` con
-  comentarios importantes esperando, los recibe como respuesta del comando. Si
+  comentarios importantes esperando, los recibe como respuesta del comando; si
+  ya hizo otro commit, se quedan en el visor y se verifica y revisa lo nuevo.
+  Enviarlos tú desde el visor con `s` cuenta como esa vuelta. Si
   tienes un mensaje sin enviar en su terminal, no se escribe nada y la app avisa
   (`El revisor dejó comentarios importantes y el agente no los recibió: hay un
   mensaje sin enviar en su terminal`; si lo borras con `Ctrl+C` o `Ctrl+U`, se
-  escriben al instante). Sin un agente abierto que pueda recibirlos, la app
-  avisa y la tarea llega igual a `para revisar`, con los comentarios pendientes
-  en el visor. La vuelta vuelve a empezar cuando le escribes al agente.
+  escriben al instante). Sin un agente abierto que pueda recibirlos, si se
+  cierra justo al recibirlos o si no reporta su estado con hooks, la app avisa y
+  la tarea llega igual a `para revisar`, con los comentarios pendientes en el
+  visor. La vuelta vuelve a empezar cuando le escribes al agente.
 - **Cuándo se cancela**: con un commit nuevo entregado, con un mensaje tuyo al
   agente, al omitir la verificación, con `Cancelar revisión` o al cerrar la
   tarea.

@@ -4901,18 +4901,21 @@ por commits nuevos, mensaje de la persona, `u`, cierre de la tarea o de la app
 y crash, `r` manual, `hw task wait`, borrador sin enviar, cierre temprano del
 agente, dos tareas en paralelo, visor y hints, mismo agente y modelo, perfil
 inexistente, falta de comandos aprobados, revisión desactualizada, pane del
-agente cerrado con comentarios esperando, salida desde el Dock, reposo,
-revisores reales (T24) y el límite de 15 minutos en una instancia aparte (T25).
+agente cerrado con comentarios esperando, salida desde el Dock, reposo, los
+arreglos de E6.17 (T26 a T31), revisores reales (T24) y el límite de 15 minutos
+en una instancia aparte (T25).
 
 **Reglas:** las del §0. Cada caso empieza donde dejó el anterior y se pega en
-el mismo zsh. La app se reinicia en T10, T11, T18 a T21, T23 y T24: los agentes
+el mismo zsh. T26 a T31 van entre T23 y T24, que cierra el bloque. La app se
+reinicia en T10, T11, T18 a T21, T23, T24 y T29 a T31: los agentes
 simulados de tareas anteriores no vuelven a arrancar, por eso después de un
 reinicio se crea una tarea nueva (de T12 a T17 es `Doce`); con el agente cerrado,
 los comentarios no tienen a quién llegar. El `claude` simulado guarda lo que
 recibe en `recibido.log`; el `agy` simulado anota en `revisor.log` cómo lo
 llamaron, ensucia su copia y entrega el JSON de `$CTL/rev.json` tras los segundos
 de `$CTL/rev_seg`.
-`revisor SEG limpio|menor|mixto|roto [código]` elige su respuesta. Una entrega
+`revisor SEG limpio|menor|mixto|roto [código]` elige su respuesta. Con el
+archivo `$CTL/muere`, el `claude` simulado se cierra al recibir texto. Una entrega
 que llega después de recibir comentarios no se vuelve a revisar sola: para que
 un caso empiece de cero, la tarea tiene que haber llegado a «para revisar» o la
 persona tiene que haber dado un turno nuevo (`turno`). T24 gasta cuota de las
@@ -5010,6 +5013,7 @@ while True:
     b=os.read(0,65536)
     if not b: break
     log.write(b)
+    if os.path.exists("$CTL/muere"): break
 FIN
 cat > "$FK/agy" <<FIN
 #!/usr/bin/python3 -I
@@ -5336,6 +5340,82 @@ PASS (mediana, en los dos tramos): `frames == 0`, `cpu_pct <= 0.5`,
 `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0` y `occluded == false`.
 Referencia: 0 frames, 0,0 % de CPU, 0,2 a 0,4 wake-ups/s y 5 o 6 hilos.
 
+### T26 Un commit nuevo descarta los comentarios que esperaban
+```sh
+U=Veintiseis; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W primero; revisor 1 mixto
+done_ $T; sleep 4; tarea $U
+commit_ $W segundo; revisor 1 limpio; : > $V
+done_ $T "Con otro commit"; estado $T idle; sleep 4
+echo "revisiones nuevas=$(wc -l < $V | tr -d ' ') head=$(git -C $W rev-parse --short=7 HEAD) terminal: [$(cat -v $R)]"; tarea $U
+```
+PASS: antes de la segunda entrega, `en_marcha` `true` con un importante sin
+enviar; la segunda responde «La verificación pasó y otro agente está revisando
+el cambio…» con `codigo=0`, no los comentarios; `revisiones nuevas=1`, `commit`
+igual a `head`, `importantes` 0, nada en la terminal y `ready` `true`. Con el
+mismo commit los comentarios sí se entregan (T3).
+
+### T27 Verificar a mano no borra los comentarios que esperan
+```sh
+prep; turno; commit_ $W tercero; revisor 1 mixto
+done_ $T; sleep 4; ficha $T; $H cli key t; sleep 2; tarea $U
+estado $T idle; sleep 2; grep -c 'Otro agente revisó' $R; tarea $U
+```
+PASS: tras `t` la verificación queda `passed` y sigue `en_marcha` `true`; al
+terminar el turno, el comentario llega (el conteo da 1), con `en_marcha`
+`false` y `vuelta` `true`.
+
+### T28 Enviarlos desde el visor cuenta como la vuelta automática
+```sh
+U=Veintiocho; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W uno; revisor 1 mixto
+done_ $T; sleep 4; $H cli raise; ficha $T; $H cli key v; sleep 1.2; $H cli key s; sleep 0.5; $H cli key escape
+($H cli task wait $(id_t $U) > $FK/wait28.txt 2>&1; echo "wait codigo=$?" >> $FK/wait28.txt) &
+sleep 0.5; estado $T idle; sleep 2; grep -c 'Falta validar' $R; tarea $U
+grep -q codigo $FK/wait28.txt && echo "wait terminó antes de tiempo" || echo "wait sigue esperando"
+estado $T working; sleep 0.5; commit_ $W corregido; revisor 0 limpio; done_ $T; estado $T idle; sleep 2; tail -1 $FK/wait28.txt; tarea $U
+```
+PASS: la terminal recibe los comentarios una sola vez; `ready` `false`,
+`en_marcha` `false` y `vuelta` `true`; «wait sigue esperando»; después de
+corregir, `wait codigo=0` y `ready` `true`.
+
+### T29 Un agente sin hooks no deja la tarea «en revisión»
+La verificación tarda 6 s para poder pedir la revisión mientras corre. El
+agente se detecta por `HEAVYWEIGHT_AGENT`, así que su reposo no viene de un hook.
+```sh
+cp "$CFG/projects.toml" "$FK/projects.bien"; sed -i '' 's/^run = .*/run = "sleep 6"/' "$CFG/projects.toml"
+cp $FK/zsh $FK/zsh.bien; sed -i '' 's/^PATH=/HEAVYWEIGHT_AGENT=claude PATH=/' $FK/zsh; con_config ''
+U=Veintinueve; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3; mv $FK/zsh.bien $FK/zsh
+prep; commit_ $W uno; revisor 0 mixto; $H cli agents
+$H cli task done --pane $T >/dev/null 2>&1 & p=$!; sleep 0.8; kill $(pgrep -P $p) $p 2>/dev/null
+ficha $T; $H cli key r; sleep 3; tarea $U; sleep 5; tarea $U; echo "avisos: $($H log 2000 | grep -c 'aviso: El revisor dejó comentarios importantes, pero el agente no avisa')"
+($H cli task wait $(id_t $U) > $FK/wait29.txt 2>&1; echo "wait codigo=$?" >> $FK/wait29.txt) &
+sleep 1.5; grep codigo $FK/wait29.txt || echo "wait sigue esperando"
+echo "terminal: [$(cat -v $R)]"; mv "$FK/projects.bien" "$CFG/projects.toml"
+```
+PASS: la revisión termina antes que la verificación; al pasar esta, `ready`
+`true`, `en_marcha` `false` y los comentarios sin enviar; `avisos: 1` («El
+revisor dejó comentarios importantes, pero el agente no avisa cuándo termina:
+envíaselos desde el visor»); `wait codigo=0` y `terminal: []`.
+
+### T30 El agente se cierra justo al recibirlos
+```sh
+con_config ''
+U=Treinta; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W uno; revisor 1 mixto; done_ $T; sleep 4; touch $CTL/muere
+estado $T idle; sleep 3; rm $CTL/muere; grep -c 'Otro agente revisó' $R; agente_en $W; tarea $U; $H snapshot t30-cerrado >/dev/null
+```
+PASS: el agente recibe el mensaje y se cierra; `ready` `true`, `en_marcha`
+`false` y el comentario importante otra vez sin enviar.
+
+### T31 Con otro nombre de remoto por defecto en git
+```sh
+$H stop >/dev/null; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=clone.defaultRemoteName GIT_CONFIG_VALUE_0=upstream $H start --keep-session --config "$FK/config.toml" >/dev/null; sleep 2
+U=Treintayuno; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W uno; revisor 0 limpio; done_ $T; estado $T idle; sleep 3; tarea $U; echo "copias=$(copias)"
+```
+PASS: `revision` `reviewed`, sin razón de fallo, y `copias=0`.
+
 ### T24 Revisores reales
 ```sh
 real() {
@@ -5464,7 +5544,7 @@ ejecutar; explicar por qué) y **OBS**.
 | Q | Perfiles, agentes y conversaciones (E4): `--profile`, modal, `⌘,`, comando de cada agente, retomar desde la ficha, permisos, estados de pantalla, agentes reales y reposo | ~25 min |
 | R | Backlog: captura, tipo, orden y refinar (E5): captura rápida, edición, tipo, filtro, orden, `tasks.json` anterior, refinador simulado y real, ficha larga y reposo | ~15 min |
 | S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio, reposo y arreglos de E6.15 (S24 a S28) | ~6 min hasta S20; S21 a S23 suman ~2 min y S24 a S28, ~2 min |
-| T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, revisores reales y límite de 15 min | ~12 min; T25 suma 15 min |
+| T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, arreglos de E6.17 (T26 a T31), revisores reales y límite de 15 min | ~14 min; T25 suma 15 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".

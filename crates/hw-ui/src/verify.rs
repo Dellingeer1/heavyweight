@@ -27,6 +27,7 @@ const TREE_STATE_TIMEOUT: Duration = Duration::from_secs(15);
 const REVIEWING_MESSAGE: &str = "La verificación pasó y otro agente está revisando el cambio. Termina tu turno: si encuentra algo importante, te llegará como un mensaje nuevo.";
 const UNREPORTED_NOTICE: &str =
     "La verificación falló y el agente no lo sabe: pídele que repita hw task done";
+const UNREPORTED_REVIEW_NOTICE: &str = "El revisor dejó comentarios importantes, pero el agente no avisa cuándo termina: envíaselos desde el visor";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VerifyCommandKind {
@@ -758,8 +759,7 @@ fn resolve_manual_end(end: VerifyEnd) -> ManualEnd {
 fn save_manual_verification(task: &mut Task, gate: &mut Gate, verification: Verification) {
     if verification.outcome == VerifyOutcome::Passed {
         task.clear_verify_failures();
-        gate.take_held(task.id);
-        gate.take_last(task.id);
+        gate.take_failure(task.id);
     }
     task.verification = Some(verification);
 }
@@ -836,7 +836,11 @@ impl App {
                 }
             }
             HeldDelivery::Unreported => {
-                if self.verify_gate.ask_to_repeat(task) {
+                if self.verify_gate.holds_review(task) {
+                    self.verify_gate.take_held(task);
+                    self.release_review(task);
+                    self.toast(UNREPORTED_REVIEW_NOTICE);
+                } else if self.verify_gate.ask_to_repeat(task) {
                     self.toast(UNREPORTED_NOTICE);
                 }
             }
@@ -2945,6 +2949,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn save_manual_verification_conserva_una_revision_retenida_al_pasar() {
+        let passed = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: Some("abc".into()),
+            finished: 10,
+            steps: Vec::new(),
+        };
+        let mut task = Task::new(TaskId(1), "T".into(), String::new(), 1);
+        task.verify_failures = 2;
+        let mut gate = Gate::default();
+        gate.hold_review(TaskId(1));
+        gate.keep_last(
+            TaskId(1),
+            Failure {
+                message: "ultimo fallo".into(),
+                head: Some("bbb".into()),
+            },
+        );
+
+        save_manual_verification(&mut task, &mut gate, passed.clone());
+
+        assert_eq!(task.verify_failures, 0);
+        assert_eq!(task.verification, Some(passed));
+        assert!(gate.holds_review(TaskId(1)));
+        assert_eq!(gate.take_last(TaskId(1)), None);
     }
 
     #[test]
