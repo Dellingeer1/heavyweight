@@ -4793,12 +4793,18 @@ estado $T idle; sleep 0.5; echo "terminal: [$(cat -v $R)]"
 t0=$(date +%s); $H cli task wait $IDU | head -3; echo "wait seg=$(($(date +%s)-t0))"
 done_ $T; [ "$C" = "$(corrida)" ] && echo "sin correr nada" || echo "corrió otra vez"; sleep 2.5; tarea Uno
 done_ $T 2>&1 | grep -E 'intento|codigo'; [ "$C" = "$(corrida)" ] && echo "sin correr nada" || echo "corrió otra vez"
+nadie; sleep 4; tarea Uno; C=$(corrida)
+echo s25 >> $W/a.txt; git -C $W commit -qam "fix: s25"; pasa 1; git -C $W rev-parse --short=7 HEAD
+done_ $T "Corregido"; [ "$C" = "$(corrida)" ] && echo "sin correr nada" || echo "corrió otra vez"; sleep 2.5; tarea Uno
 ```
 PASS: tras `nadie`, `tarea Uno` da `"fallos": 3`, `"ready": true` y
 `"resultado": "failed"`; `terminal: []` aunque el agente quede en reposo; `wait`
 responde al momento (`seg` 0–1) con «para revisar». El primer `done_` muestra
 «intento 3 de 3» con `codigo=1`, `seg` 0–1 y `sin correr nada`, y `tarea Uno`
-sigue en `"ready": true`; el segundo tarda ~2 s y dice `corrió otra vez`.
+sigue en `"ready": true`; el segundo tarda ~2 s y dice `corrió otra vez`. Con un
+commit nuevo después de otro fallo sin nadie esperando, `done_` no devuelve el
+fallo viejo: sale con `codigo=0`, dice `corrió otra vez` y `tarea Uno` da
+`"resultado": "passed"`, `"fallos": 0` y el `head` del commit nuevo.
 
 ### S26 `hw task wait` con un agente sin hooks y un fallo sin entregar
 La tarea nueva nunca recibe `estado`: su agente se detecta por `HEAVYWEIGHT_AGENT`

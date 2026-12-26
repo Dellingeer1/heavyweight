@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use hw_core::ipc::{AgentEntry, PaneEntry, Request, Response};
-use hw_core::{PaneId, Proposal, Task, TaskStatus};
+use hw_core::verify::TreeState;
+use hw_core::{PaneId, Proposal, Task, TaskId, TaskStatus};
 
 use crate::actions::viewed_task_tab_block;
 use crate::keyboard::PendingInput;
@@ -71,20 +72,41 @@ fn held_done_response(
     take_review: impl FnOnce() -> Option<String>,
 ) -> Option<Response> {
     match held? {
-        HeldKind::Failure(message) => Some(Response::error(message)),
+        HeldKind::Failure(failure) => Some(Response::error(failure.message)),
         HeldKind::Review => take_review().map(Response::error),
     }
 }
 
-fn last_failure_response(
-    task: &mut hw_core::Task,
+#[derive(Debug, PartialEq, Eq)]
+enum DoneStep {
+    Compare,
+    Reply(String),
+    Deliver,
+}
+
+fn done_step(
+    task: &hw_core::Task,
     gate: &mut Gate,
-    summary: Option<&str>,
-) -> Option<Response> {
-    let message = gate.take_last(task.id)?;
-    task.ready?;
-    task.set_summary(summary);
-    Some(Response::error(message))
+    tree: Option<&Result<TreeState, String>>,
+) -> DoneStep {
+    let Some(failure) = gate.pending_failure(task.id, task.ready.is_some()) else {
+        return DoneStep::Deliver;
+    };
+    if failure.head.is_none() {
+        return DoneStep::Deliver;
+    }
+    let Some(tree) = tree else {
+        return DoneStep::Compare;
+    };
+    let tree = match tree {
+        Ok(tree) => tree,
+        Err(reason) => return DoneStep::Reply(reason.clone()),
+    };
+    let same_commit = tree.head == failure.head && (task.worktree.is_some() || !tree.dirty);
+    match (same_commit, gate.take_failure(task.id)) {
+        (true, Some(failure)) => DoneStep::Reply(failure.message),
+        _ => DoneStep::Deliver,
+    }
 }
 
 fn should_verify(
@@ -357,15 +379,8 @@ impl App {
         }
     }
 
-    fn task_done(
-        &mut self,
-        client: u64,
-        pane: PaneId,
-        summary: Option<String>,
-    ) -> Option<Response> {
-        let Some(task_id) = self.task_of_pane(pane) else {
-            return Some(Response::error("este pane no pertenece a una tarea"));
-        };
+    fn deliver_task(&mut self, task_id: TaskId, summary: Option<&str>) -> Option<Response> {
+        self.verify_gate.take_last(task_id);
         if self.projects.error().is_some() {
             self.check_projects_changed();
         }
@@ -385,12 +400,7 @@ impl App {
         if task.is_closed() || !task.is_launched() {
             return Some(Response::error("la tarea no está en curso"));
         }
-        if let Some(resp) = last_failure_response(task, &mut self.verify_gate, summary.as_deref()) {
-            self.schedule_save();
-            self.needs_redraw = true;
-            return Some(resp);
-        }
-        if apply_task_done(task, summary.as_deref(), verify, unix_now()) {
+        if apply_task_done(task, summary, verify, unix_now()) {
             self.schedule_save();
             self.needs_redraw = true;
         }
@@ -419,14 +429,89 @@ impl App {
         if let Err(err) = self.start_verification(task_id) {
             return Some(Response::error(err));
         }
-        wait_for_agent(
-            &mut self.verify,
-            &mut self.verify_gate,
-            client,
-            task_id,
-            Instant::now(),
-        );
         None
+    }
+
+    fn task_done(
+        &mut self,
+        client: u64,
+        pane: PaneId,
+        summary: Option<String>,
+    ) -> Option<Response> {
+        let Some(task_id) = self.task_of_pane(pane) else {
+            return Some(Response::error("este pane no pertenece a una tarea"));
+        };
+        let Some(task) = self.session.task(task_id) else {
+            return Some(Response::error("la tarea no está en curso"));
+        };
+        if task.is_closed() || !task.is_launched() {
+            return Some(Response::error("la tarea no está en curso"));
+        }
+        if self.projects.error().is_some() {
+            self.check_projects_changed();
+        }
+        let has_approved = self
+            .task_project_root(task_id)
+            .and_then(|root| self.projects.commands(&root))
+            .is_some_and(|cmds| !cmds.is_empty());
+        let needs_compare = (has_approved || self.projects.error().is_some())
+            && self.session.task(task_id).is_some_and(|task| {
+                done_step(task, &mut self.verify_gate, None) == DoneStep::Compare
+            });
+        if needs_compare {
+            if let Some(task) = self.session.task_mut(task_id)
+                && task.set_summary(summary.as_deref())
+            {
+                self.schedule_save();
+            }
+            if let Err(reason) = self.compare_failure(task_id) {
+                return Some(Response::error(reason));
+            }
+            self.verify_gate.wait(client, task_id, Instant::now());
+            return None;
+        }
+        let resp = self.deliver_task(task_id, summary.as_deref());
+        if resp.is_none() {
+            wait_for_agent(
+                &mut self.verify,
+                &mut self.verify_gate,
+                client,
+                task_id,
+                Instant::now(),
+            );
+        }
+        resp
+    }
+
+    pub(crate) fn failure_compared(&mut self, task_id: TaskId, tree: Result<TreeState, String>) {
+        if !self.verify_gate.has_waiters(task_id) {
+            self.verify_gate.take_clients(task_id);
+            return;
+        }
+        let resp = match self
+            .session
+            .task(task_id)
+            .filter(|t| !t.is_closed() && t.is_launched())
+        {
+            None => Some(Response::error("la tarea no está en curso")),
+            Some(task) => match done_step(task, &mut self.verify_gate, Some(&tree)) {
+                DoneStep::Reply(message) => Some(Response::error(message)),
+                DoneStep::Deliver | DoneStep::Compare => {
+                    let resp = self.deliver_task(task_id, None);
+                    if resp.is_none() {
+                        self.verify.claim(task_id);
+                    }
+                    resp
+                }
+            },
+        };
+        if let Some(resp) = resp {
+            for client in self.verify_gate.take_clients(task_id).clients {
+                self.reactor.ipc_reply(client, resp.clone());
+            }
+        }
+        self.check_task_waiters();
+        self.needs_redraw = true;
     }
 
     fn task_propose(
@@ -464,10 +549,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use hw_core::TaskId;
-
     use super::*;
     use crate::keys::{Chord, MOD_CMD, MOD_SHIFT, chord_text};
+    use crate::verify_gate::Failure;
 
     #[test]
     fn acordes_del_ipc_para_el_modo_navegacion() {
@@ -579,10 +663,16 @@ mod tests {
         assert!(!called);
 
         assert_eq!(
-            held_done_response(Some(HeldKind::Failure("fallo".into())), || {
-                called = true;
-                Some("comentarios".into())
-            }),
+            held_done_response(
+                Some(HeldKind::Failure(Failure {
+                    message: "fallo".into(),
+                    head: Some("abc".into()),
+                })),
+                || {
+                    called = true;
+                    Some("comentarios".into())
+                }
+            ),
             Some(Response::error("fallo"))
         );
         assert!(!called);
@@ -655,8 +745,22 @@ mod tests {
         }
     }
 
+    fn test_failure(message: &str, head: Option<&str>) -> Failure {
+        Failure {
+            message: message.into(),
+            head: head.map(str::to_string),
+        }
+    }
+
+    fn test_tree(head: Option<&str>, dirty: bool) -> Result<TreeState, String> {
+        Ok(TreeState {
+            head: head.map(str::to_string),
+            dirty,
+        })
+    }
+
     #[test]
-    fn last_failure_response_devuelve_una_vez_si_esta_ready_y_descarta_si_no() {
+    fn done_step_mismo_commit_entrega_una_sola_vez_sin_tocar_la_tarea() {
         use hw_core::verify::{Verification, VerifyOutcome};
 
         let ver = Verification {
@@ -671,30 +775,152 @@ mod tests {
         task.verification = Some(ver.clone());
         task.mark_ready(None, 100);
         let mut gate = Gate::default();
-        gate.keep_last(task.id, "ultimo fallo".into());
+        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
 
+        let same = test_tree(Some("abc1234"), false);
         assert_eq!(
-            last_failure_response(&mut task, &mut gate, Some("resumen")),
-            Some(Response::error("ultimo fallo"))
+            done_step(&task, &mut gate, Some(&same)),
+            DoneStep::Reply("ultimo fallo".into())
         );
         assert_eq!(task.ready, Some(100));
         assert_eq!(task.verify_failures, 3);
-        assert_eq!(task.verification, Some(ver.clone()));
-        assert_eq!(task.summary.as_deref(), Some("resumen"));
+        assert_eq!(task.verification, Some(ver));
+        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
 
+        gate.hold(task.id, test_failure("fallo retenido", Some("abc1234")));
         assert_eq!(
-            last_failure_response(&mut task, &mut gate, Some("otro")),
-            None
+            done_step(&task, &mut gate, Some(&same)),
+            DoneStep::Reply("fallo retenido".into())
         );
-        assert_eq!(task.summary.as_deref(), Some("resumen"));
+        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+    }
 
-        task.clear_ready();
-        gate.keep_last(task.id, "fallo vencido".into());
+    #[test]
+    fn done_step_otro_commit_entrega_normal_y_descarta_last_y_retenido() {
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        task.mark_ready(None, 100);
+        let mut gate = Gate::default();
+        let other = test_tree(Some("def5678"), false);
+        let unborn = test_tree(None, false);
+
+        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
+        assert_eq!(done_step(&task, &mut gate, Some(&other)), DoneStep::Deliver);
+        assert_eq!(gate.take_last(task.id), None);
+
+        gate.hold(task.id, test_failure("fallo retenido", Some("abc1234")));
+        assert_eq!(done_step(&task, &mut gate, Some(&other)), DoneStep::Deliver);
+        assert!(!gate.holds(task.id));
+
+        gate.hold(task.id, test_failure("fallo retenido", Some("abc1234")));
+        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
         assert_eq!(
-            last_failure_response(&mut task, &mut gate, Some("nuevo")),
-            None
+            done_step(&task, &mut gate, Some(&unborn)),
+            DoneStep::Deliver
+        );
+        assert!(!gate.holds(task.id));
+        assert_eq!(gate.take_last(task.id), None);
+    }
+
+    #[test]
+    fn done_step_sin_arbol_o_con_arbol_ilegible_conserva_el_fallo() {
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        task.mark_ready(None, 100);
+        let mut gate = Gate::default();
+        let last = test_failure("ultimo fallo", Some("abc1234"));
+        let held = test_failure("fallo retenido", Some("abc1234"));
+        let unreadable: Result<TreeState, String> = Err("sin git".into());
+
+        gate.keep_last(task.id, last.clone());
+        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Compare);
+        assert_eq!(gate.pending_failure(task.id, true), Some(&last));
+        assert_eq!(
+            done_step(&task, &mut gate, Some(&unreadable)),
+            DoneStep::Reply("sin git".into())
+        );
+        assert_eq!(gate.pending_failure(task.id, true), Some(&last));
+
+        gate.hold(task.id, held.clone());
+        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Compare);
+        assert_eq!(gate.pending_failure(task.id, true), Some(&held));
+        assert_eq!(
+            done_step(&task, &mut gate, Some(&unreadable)),
+            DoneStep::Reply("sin git".into())
+        );
+        assert_eq!(gate.pending_failure(task.id, true), Some(&held));
+    }
+
+    #[test]
+    fn done_step_ignora_last_sin_ready_y_fallo_sin_head_sin_sacarlo() {
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        let mut gate = Gate::default();
+        let same = test_tree(Some("abc1234"), false);
+
+        gate.keep_last(task.id, test_failure("fallo vencido", Some("abc1234")));
+        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Deliver);
+        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+
+        task.mark_ready(None, 100);
+        let sin_head = test_failure("sin commit", None);
+        gate.keep_last(task.id, sin_head.clone());
+        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Deliver);
+        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert_eq!(gate.pending_failure(task.id, true), Some(&sin_head));
+
+        gate.hold(task.id, sin_head.clone());
+        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Deliver);
+        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert_eq!(
+            gate.take_held(task.id),
+            Some(HeldKind::Failure(sin_head.clone()))
+        );
+        assert_eq!(gate.take_last(task.id), Some(sin_head));
+    }
+
+    #[test]
+    fn done_step_arbol_sucio_depende_de_si_la_tarea_tiene_worktree_propio() {
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        task.mark_ready(None, 100);
+        let mut gate = Gate::default();
+        let dirty_same = test_tree(Some("abc1234"), true);
+
+        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
+        assert_eq!(
+            done_step(&task, &mut gate, Some(&dirty_same)),
+            DoneStep::Deliver
         );
         assert_eq!(gate.take_last(task.id), None);
-        assert_eq!(task.summary.as_deref(), Some("resumen"));
+
+        task.worktree = Some(PathBuf::from("/tmp/wt"));
+        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
+        assert_eq!(
+            done_step(&task, &mut gate, Some(&dirty_same)),
+            DoneStep::Reply("ultimo fallo".into())
+        );
+        assert_eq!(gate.take_last(task.id), None);
+    }
+
+    #[test]
+    fn done_step_no_saca_una_revision_retenida() {
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        let mut gate = Gate::default();
+        let same = test_tree(Some("abc1234"), false);
+        let other = test_tree(Some("def5678"), false);
+
+        gate.hold_review(task.id);
+        assert_eq!(done_step(&task, &mut gate, None), DoneStep::Deliver);
+        assert_eq!(done_step(&task, &mut gate, Some(&same)), DoneStep::Deliver);
+        assert!(gate.holds_review(task.id));
+
+        task.mark_ready(None, 100);
+        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
+        assert_eq!(
+            done_step(&task, &mut gate, Some(&same)),
+            DoneStep::Reply("ultimo fallo".into())
+        );
+        assert!(gate.holds_review(task.id));
+
+        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
+        assert_eq!(done_step(&task, &mut gate, Some(&other)), DoneStep::Deliver);
+        assert!(gate.holds_review(task.id));
     }
 }

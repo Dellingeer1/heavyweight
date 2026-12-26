@@ -13,8 +13,24 @@ struct Waiter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub(crate) message: String,
+    pub(crate) head: Option<String>,
+}
+
+#[cfg(test)]
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.to_string(),
+            head: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HeldKind {
-    Failure(String),
+    Failure(Failure),
     Review,
 }
 
@@ -27,7 +43,7 @@ struct Held {
 pub(crate) struct Gate {
     waiters: Vec<Waiter>,
     held: HashMap<TaskId, Held>,
-    last: HashMap<TaskId, String>,
+    last: HashMap<TaskId, Failure>,
     written: HashSet<TaskId>,
 }
 
@@ -106,11 +122,11 @@ impl Gate {
         Taken { clients, waiting }
     }
 
-    pub(crate) fn hold(&mut self, task: TaskId, message: String) {
+    pub(crate) fn hold(&mut self, task: TaskId, failure: Failure) {
         self.held.insert(
             task,
             Held {
-                kind: HeldKind::Failure(message),
+                kind: HeldKind::Failure(failure),
                 notified: false,
             },
         );
@@ -187,12 +203,30 @@ impl Gate {
         self.written.contains(&task)
     }
 
-    pub(crate) fn keep_last(&mut self, task: TaskId, message: String) {
-        self.last.insert(task, message);
+    pub(crate) fn keep_last(&mut self, task: TaskId, failure: Failure) {
+        self.last.insert(task, failure);
     }
 
-    pub(crate) fn take_last(&mut self, task: TaskId) -> Option<String> {
+    pub(crate) fn take_last(&mut self, task: TaskId) -> Option<Failure> {
         self.last.remove(&task)
+    }
+
+    pub(crate) fn pending_failure(&self, task: TaskId, ready: bool) -> Option<&Failure> {
+        match self.held.get(&task).map(|h| &h.kind) {
+            Some(HeldKind::Failure(failure)) => Some(failure),
+            _ => self.last.get(&task).filter(|_| ready),
+        }
+    }
+
+    pub(crate) fn take_failure(&mut self, task: TaskId) -> Option<Failure> {
+        let last = self.last.remove(&task);
+        if !self.holds_failure(task) {
+            return last;
+        }
+        match self.take_held(task) {
+            Some(HeldKind::Failure(failure)) => Some(failure),
+            _ => last,
+        }
     }
 
     pub(crate) fn forget(&mut self, task: TaskId) -> Vec<u64> {
@@ -490,6 +524,40 @@ mod tests {
         assert!(gate.forget(TaskId(1)).is_empty());
         assert_eq!(gate.take_last(TaskId(1)), None);
         assert_eq!(gate.take_last(TaskId(2)), Some("otro".into()));
+    }
+
+    #[test]
+    fn pending_failure_y_take_failure_prefieren_el_retenido_y_respetan_la_revision() {
+        let mut gate = Gate::default();
+        let task = TaskId(1);
+        assert_eq!(gate.pending_failure(task, true), None);
+        assert_eq!(gate.take_failure(task), None);
+
+        gate.keep_last(task, "ultimo".into());
+        gate.keep_last(TaskId(2), "de otra".into());
+        assert_eq!(gate.pending_failure(task, false), None);
+        assert_eq!(gate.pending_failure(task, true), Some(&"ultimo".into()));
+
+        gate.hold(task, "retenido".into());
+        for ready in [false, true] {
+            assert_eq!(gate.pending_failure(task, ready), Some(&"retenido".into()));
+        }
+        assert_eq!(gate.take_failure(task), Some("retenido".into()));
+        assert!(!gate.holds(task));
+        assert_eq!(gate.pending_failure(task, true), None);
+
+        gate.hold_review(task);
+        assert_eq!(gate.pending_failure(task, true), None);
+        assert_eq!(gate.take_failure(task), None);
+        gate.keep_last(task, "ultimo".into());
+        assert_eq!(gate.pending_failure(task, true), Some(&"ultimo".into()));
+        assert_eq!(gate.take_failure(task), Some("ultimo".into()));
+        assert!(gate.holds_review(task));
+
+        assert_eq!(
+            gate.pending_failure(TaskId(2), true),
+            Some(&"de otra".into())
+        );
     }
 
     #[test]

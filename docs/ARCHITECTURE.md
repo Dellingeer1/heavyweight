@@ -1236,7 +1236,7 @@ git y `command.timeout` en segundos para cada comando aprobado).
   un error` (`VerifyInput.projects_error`) y no ofrece `Configurar
   verificación`. La persona recibe un toast al arrancar (`startup_notice` en
   `projects.rs`), al volver a la ventana si el archivo cambió
-  (`check_projects_changed`) y al llegar cada tarea (`App::task_done`); los tres
+  (`check_projects_changed`) y al llegar cada tarea (`App::deliver_task`); los tres
   usan `Projects::error_notice`, que resume el error (p. ej. «projects.toml
   inválido: error en la línea 12»).
 
@@ -1245,18 +1245,28 @@ git y `command.timeout` en segundos para cada comando aprobado).
     pane pertenezca a una tarea abierta y lanzada. Si `projects.toml` tenía un
     error, lo vuelve a leer antes (así una corrección hecha en segundo plano
     sirve para la entrega siguiente) y, si sigue inválido, muestra el toast de
-    `Projects::error_notice`. Antes de `apply_task_done`,
-    `last_failure_response` saca cualquier fallo del último intento
-    (`Gate::take_last`) y, si la tarea sigue `ready`, lo devuelve una vez como
-    `Response::error`, guarda `summary` si llegó y no corre nada ni quita
-    `ready` (el `hw task done` siguiente verifica otra vez). Si ya había una
-    verificación de esa tarea en marcha o un fallo retenido, manda ese resultado
-    aunque `projects.toml` se haya roto después. Si no, `apply_task_done` guarda
+    `Projects::error_notice`. Si hay un fallo guardado
+    (`Gate::pending_failure`: el retenido o, con `ready`, el del último intento),
+    primero mira si sigue valiendo: cada `Failure` lleva el commit que falló.
+    `done_step` pide `Compare`, `compare_failure` lee `git status` en segundo
+    plano (`VerifyCommandKind::Compare`, una sola lectura aunque lleguen dos
+    `done`), el cliente queda en `Gate::wait` y `failure_compared` decide. Con el
+    mismo commit devuelve el fallo una vez como `Response::error`, sin correr
+    nada ni quitar `ready` (el `hw task done` siguiente verifica otra vez). Con
+    otro commit lo descarta (`Gate::take_failure`) y sigue como una entrega
+    normal en `deliver_task`; en una tarea sin worktree propio, los cambios sin
+    commit también lo descartan. Si git no se puede leer, responde el motivo y
+    conserva el fallo; si el agente cortó el comando, no hace nada. Un fallo sin
+    commit conocido no se compara: el retenido se entrega y el del último intento
+    se descarta. Si ya había una verificación de esa tarea en marcha o un fallo
+    del mismo commit, manda ese resultado aunque `projects.toml` se haya roto
+    después. En `deliver_task`, `apply_task_done` guarda
     `summary` si llegó y, si no hay comandos aprobados (incluido el caso de
     `projects.toml` inválido, donde `Projects::commands` devuelve `None`),
     limpia `Task.verification`, marca `ready` y responde `Response::ok()` en el
-    acto. Si hay comandos aprobados, consume primero cualquier mensaje retenido
-    (`Gate::take_held`) y lo devuelve como `Response::error` sin relanzar; si no
+    acto. Si hay comandos aprobados, consume primero lo que siga retenido (una
+    revisión o un fallo sin commit conocido, con `Gate::take_held`) y lo devuelve
+    como `Response::error` sin relanzar; si no
     había ninguno, llama a `start_verification`, registra al cliente con
     `Gate::wait` y devuelve `None` para responder después por
     `Reactor::ipc_reply` (el CLI espera hasta `100 s` en el socket). El formato
@@ -1296,7 +1306,9 @@ git y `command.timeout` en segundos para cada comando aprobado).
     (último intento con `ready` y sin clientes esperando, `!has_waiters`)
     guarda el mensaje con `Gate::keep_last` en un mapa aparte (`Gate.last`) que
     no cuenta para `Gate::holds`, así que no se escribe en la terminal ni frena
-    a `hw task wait`; y `None` no guarda nada. `deliver_held`
+    a `hw task wait`; y `None` no guarda nada.
+    El commit que acompaña al mensaje sale de `end_head`: el de la verificación
+    si terminó y, si se rechazó antes, el último leído. `deliver_held`
     evalúa `delivery(task_agent_pane)`: con `Delivery::Lost` descarta el
     mensaje (`take_held`); con `Delivery::Later` (`Working` o `Blocked`) o sin
     proceso en primer plano ni `TermMode::BRACKETED_PASTE`, lo conserva
@@ -1347,7 +1359,8 @@ git y `command.timeout` en segundos para cada comando aprobado).
     `failure_hold` devuelve `FailureHold::NextDone` y `Gate::keep_last` lo
     guarda en `Gate.last` (que no cuenta para `Gate::holds` ni bloquea
     `hw task wait`) para devolverlo una vez como `Response::error` si el agente
-    repite `hw task done` mientras la tarea siga `ready`.
+    repite `hw task done` mientras la tarea siga `ready` y el commit sea el
+    mismo.
   - **Vías que descartan un fallo guardado**: para un fallo retenido
     (`Gate::hold`), `apply_new_work` al empezar un turno que no escribió
     Heavyweight (`take_held`), `deliver_held` con `Delivery::Lost`,
@@ -1357,8 +1370,9 @@ git y `command.timeout` en segundos para cada comando aprobado).
     cualquier turno nuevo del agente (`Gate::take_last`, ya que siempre quita
     `ready`), `save_manual_verification` cuando una verificación manual pasa y
     `Gate::forget` (`skip_verification` y `forget_verification`). En ambos
-    casos, una verificación manual que falla no lo descarta, y `App::task_done`
-    solo lo consume para devolverlo una vez como `Response::error` al agente.
+    casos, una verificación manual que falla no lo descarta, y un `hw task done`
+    lo consume: lo devuelve una vez como `Response::error` si el commit es el
+    mismo o lo descarta y verifica si es otro (`done_step`).
 
 ## Revisión por otro agente
 
@@ -1608,11 +1622,10 @@ El motor vive en `crates/hw-ui/src/reviewer.rs` (`ReviewerOps` en `App`,
     inválido, avisa con `Projects::error_notice`; salvo que ya hubiera una
     verificación en marcha o un fallo guardado (que siguen mandando aunque el
     archivo se haya roto después), `Projects::commands` devuelve `None` y la
-    tarea llega sin verificar. Responde en el acto si `last_failure_response`
-    (antes de `apply_task_done`) saca un fallo del último intento de `Gate.last`
-    mientras la tarea sigue `ready` (devuelve `Response::Error`, guarda el
-    resumen y no corre nada ni quita `ready`), si no hay comandos aprobados
-    (marcando `ready`) o si ya había un fallo retenido en `verify_gate`; con
+    tarea llega sin verificar. Responde en el acto si no hay comandos aprobados
+    (marcando `ready`) o si había una revisión retenida en `verify_gate`. Con un
+    fallo guardado responde al terminar de leer el commit, sin correr nada si es
+    el mismo que falló (`failure_compared`). En los demás casos, con
     comandos aprobados devuelve `None` para responder de forma diferida por
     `Reactor::ipc_reply` (ver **Verificación de una tarea**), llamando a
     `check_task_waiters` cuando responde en el acto.

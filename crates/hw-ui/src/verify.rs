@@ -21,7 +21,7 @@ use crate::reviewer::AfterVerified;
 use crate::task_close::error_detail;
 use crate::task_launch::{StepResult, git_env};
 use crate::task_modal::unix_now;
-use crate::verify_gate::{Delivery, Gate, HeldKind, delivery};
+use crate::verify_gate::{Delivery, Failure, Gate, HeldKind, delivery};
 
 const TREE_STATE_TIMEOUT: Duration = Duration::from_secs(15);
 const REVIEWING_MESSAGE: &str = "La verificación pasó y otro agente está revisando el cambio. Termina tu turno: si encuentra algo importante, te llegará como un mensaje nuevo.";
@@ -33,12 +33,15 @@ enum VerifyCommandKind {
     Tree(TaskId),
     Step(TaskId),
     CheckTree(TaskId),
+    Compare(TaskId),
 }
 
 impl VerifyCommandKind {
     fn task(self) -> TaskId {
         match self {
-            Self::Tree(task) | Self::Step(task) | Self::CheckTree(task) => task,
+            Self::Tree(task) | Self::Step(task) | Self::CheckTree(task) | Self::Compare(task) => {
+                task
+            }
         }
     }
 
@@ -65,6 +68,10 @@ impl VerifyOps {
         self.manual.contains(&task)
     }
 
+    pub(crate) fn claim(&mut self, task: TaskId) {
+        self.manual.remove(&task);
+    }
+
     fn defer_for_path(&mut self, action: VerifyAction) {
         self.waiting_path.push(action);
     }
@@ -81,6 +88,12 @@ impl VerifyOps {
         self.commands
             .values()
             .any(|kind| *kind == VerifyCommandKind::CheckTree(task))
+    }
+
+    fn is_comparing(&self, task: TaskId) -> bool {
+        self.commands
+            .values()
+            .any(|kind| *kind == VerifyCommandKind::Compare(task))
     }
 
     fn take_run_commands(&mut self, task: TaskId) -> Vec<u64> {
@@ -117,8 +130,27 @@ pub(crate) fn wait_for_agent(
     task: TaskId,
     now: Instant,
 ) {
-    ops.manual.remove(&task);
+    ops.claim(task);
     gate.wait(client, task, now);
+}
+
+fn tree_command_result(result: &StepResult) -> Result<TreeState, String> {
+    if result.ok() {
+        parse_tree_state(&result.stdout)
+            .ok_or_else(|| "No se pudo leer el estado de git".to_string())
+    } else {
+        Err(error_detail(result).to_string())
+    }
+}
+
+fn end_head(end: &VerifyEnd, tree: Option<&TreeState>) -> Option<String> {
+    match end {
+        VerifyEnd::Done { verification, .. } => verification.head.clone(),
+        VerifyEnd::AlreadyPassed
+        | VerifyEnd::Dirty
+        | VerifyEnd::Changed
+        | VerifyEnd::Unreadable(_) => tree.and_then(|t| t.head.clone()),
+    }
 }
 
 fn clean_step_output(result: &StepResult) -> String {
@@ -784,9 +816,9 @@ impl App {
         };
         match held_delivery(step, has_foreground, bracketed, draft) {
             HeldDelivery::Write(pane) => match self.verify_gate.take_held(task) {
-                Some(HeldKind::Failure(message)) => {
+                Some(HeldKind::Failure(failure)) => {
                     self.scroll_to_bottom(pane);
-                    self.reactor.write(pane, paste_and_submit(&message));
+                    self.reactor.write(pane, paste_and_submit(&failure.message));
                     self.verify_gate.mark_written(task);
                 }
                 Some(HeldKind::Review) => {
@@ -859,6 +891,20 @@ impl App {
         if let Some(id) = self.empty_task_view() {
             self.refresh_task_tree(id);
         }
+    }
+
+    pub(crate) fn compare_failure(&mut self, id: TaskId) -> Result<(), String> {
+        if self.verify.is_comparing(id) {
+            return Ok(());
+        }
+        let cwd = self.task_active_workdir(id).map_err(str::to_string)?;
+        let cmd_id = self.next_command_id();
+        self.verify
+            .commands
+            .insert(cmd_id, VerifyCommandKind::Compare(id));
+        let spec = self.tree_state_spec(cwd);
+        self.reactor.run_command(cmd_id, spec);
+        Ok(())
     }
 
     pub(crate) fn start_verification(&mut self, id: TaskId) -> Result<(), String> {
@@ -1037,12 +1083,7 @@ impl App {
         let actions = match kind {
             VerifyCommandKind::Tree(task) => {
                 let prev_phase = self.verify.runs.phase(task);
-                let tree = if result.ok() {
-                    parse_tree_state(&result.stdout)
-                        .ok_or_else(|| "No se pudo leer el estado de git".to_string())
-                } else {
-                    Err(error_detail(&result).to_string())
-                };
+                let tree = tree_command_result(&result);
                 if let Ok(state) = &tree {
                     self.verify.trees.insert(task, state.clone());
                 }
@@ -1051,6 +1092,14 @@ impl App {
                     self.needs_redraw = true;
                 }
                 actions
+            }
+            VerifyCommandKind::Compare(task) => {
+                let tree = tree_command_result(&result);
+                if let Ok(state) = &tree {
+                    self.verify.trees.insert(task, state.clone());
+                }
+                self.failure_compared(task, tree);
+                Vec::new()
             }
             VerifyCommandKind::Step(task) => {
                 let prev_phase = self.verify.runs.phase(task);
@@ -1168,6 +1217,7 @@ impl App {
         let taken = self.verify_gate.take_clients(id);
         let max_attempts = self.config.tasks.verify_attempts as u32;
         let resolution = resolve_verify_end(id, &end, failures, max_attempts);
+        let head = end_head(&end, self.verify.trees.get(&id));
 
         let mut save = false;
         if let Some(task) = self.session.task_mut(id) {
@@ -1227,13 +1277,14 @@ impl App {
                     let agent = (!resolution.ready && taken.waiting)
                         .then(|| self.task_agent_pane(id))
                         .flatten();
+                    let failure = Failure { message, head };
                     match failure_hold(resolution.ready, taken.waiting, agent) {
                         FailureHold::Terminal => {
-                            self.verify_gate.hold(id, message);
+                            self.verify_gate.hold(id, failure);
                             self.deliver_held(id);
                         }
                         FailureHold::NextDone => {
-                            self.verify_gate.keep_last(id, message);
+                            self.verify_gate.keep_last(id, failure);
                         }
                         FailureHold::None => {}
                     }
@@ -2841,13 +2892,17 @@ mod tests {
             finished: 10,
             steps: Vec::new(),
         };
+        let failure = |message: &str, head: Option<&str>| Failure {
+            message: message.into(),
+            head: head.map(str::to_string),
+        };
         for (outcome, failures, held, last) in [
             (VerifyOutcome::Passed, 0, None, None),
             (
                 VerifyOutcome::Failed,
                 2,
-                Some(HeldKind::Failure("fallo uno".into())),
-                Some("ultimo fallo".into()),
+                Some(HeldKind::Failure(failure("fallo uno", Some("aaa")))),
+                Some(failure("ultimo fallo", Some("bbb"))),
             ),
         ] {
             for ready in [None, Some(5)] {
@@ -2855,10 +2910,10 @@ mod tests {
                 task.verify_failures = 2;
                 task.ready = ready;
                 let mut gate = Gate::default();
-                gate.hold(TaskId(1), "fallo uno".into());
-                gate.hold(TaskId(2), "fallo dos".into());
-                gate.keep_last(TaskId(1), "ultimo fallo".into());
-                gate.keep_last(TaskId(2), "ultimo dos".into());
+                gate.hold(TaskId(1), failure("fallo uno", Some("aaa")));
+                gate.hold(TaskId(2), failure("fallo dos", Some("ccc")));
+                gate.keep_last(TaskId(1), failure("ultimo fallo", Some("bbb")));
+                gate.keep_last(TaskId(2), failure("ultimo dos", Some("ddd")));
 
                 save_manual_verification(&mut task, &mut gate, result(outcome));
 
@@ -2868,9 +2923,86 @@ mod tests {
                 assert_eq!(gate.take_held(TaskId(1)), held);
                 assert!(gate.holds(TaskId(2)));
                 assert_eq!(gate.take_last(TaskId(1)), last);
-                assert_eq!(gate.take_last(TaskId(2)), Some("ultimo dos".into()));
+                assert_eq!(
+                    gate.take_last(TaskId(2)),
+                    Some(failure("ultimo dos", Some("ddd")))
+                );
             }
         }
+    }
+
+    #[test]
+    fn end_head_usa_el_commit_de_done_y_el_arbol_para_otros_finales() {
+        let tree_with_head = clean_tree("tree123");
+        let tree_without_head = TreeState {
+            head: None,
+            dirty: false,
+        };
+        let done_with_head = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Failed,
+                head: Some("done456".into()),
+                finished: 10,
+                steps: Vec::new(),
+            },
+            outputs: Vec::new(),
+        };
+        let done_without_head = VerifyEnd::Done {
+            verification: Verification {
+                outcome: VerifyOutcome::Failed,
+                head: None,
+                finished: 10,
+                steps: Vec::new(),
+            },
+            outputs: Vec::new(),
+        };
+
+        assert_eq!(
+            end_head(&done_with_head, Some(&tree_with_head)).as_deref(),
+            Some("done456")
+        );
+        assert_eq!(end_head(&done_with_head, None).as_deref(), Some("done456"));
+        assert_eq!(end_head(&done_without_head, Some(&tree_with_head)), None);
+
+        for other in [
+            VerifyEnd::AlreadyPassed,
+            VerifyEnd::Dirty,
+            VerifyEnd::Changed,
+            VerifyEnd::Unreadable("sin git".into()),
+        ] {
+            assert_eq!(
+                end_head(&other, Some(&tree_with_head)).as_deref(),
+                Some("tree123")
+            );
+            assert_eq!(end_head(&other, Some(&tree_without_head)), None);
+            assert_eq!(end_head(&other, None), None);
+        }
+    }
+
+    #[test]
+    fn verify_ops_compare_no_se_cancela_con_take_run_commands_pero_si_con_take_commands() {
+        let mut ops = VerifyOps::default();
+        ops.commands.insert(1, VerifyCommandKind::Tree(TaskId(10)));
+        ops.commands.insert(2, VerifyCommandKind::Step(TaskId(10)));
+        ops.commands
+            .insert(3, VerifyCommandKind::Compare(TaskId(10)));
+        ops.commands
+            .insert(4, VerifyCommandKind::Compare(TaskId(20)));
+
+        assert!(ops.is_comparing(TaskId(10)));
+        assert!(ops.is_comparing(TaskId(20)));
+        assert!(!ops.is_comparing(TaskId(30)));
+
+        let mut run = ops.take_run_commands(TaskId(10));
+        run.sort_unstable();
+        assert_eq!(run, vec![1, 2]);
+        assert!(ops.has_command(3));
+        assert!(ops.is_comparing(TaskId(10)));
+
+        assert_eq!(ops.take_commands(TaskId(10)), vec![3]);
+        assert!(!ops.has_command(3));
+        assert!(!ops.is_comparing(TaskId(10)));
+        assert!(ops.is_comparing(TaskId(20)));
     }
 
     #[test]

@@ -253,6 +253,7 @@ Heavyweight, creada al mergear el anterior.
 **Arreglos de la puerta (entre el PR 2 y el PR 3)**
 
 - [x] **E6.15** Cinco fallos de la puerta encontrados al cerrar el revisor: un fallo que deja archivos sueltos se perdía, el del último intento se repetía si nadie lo esperaba, `hw task wait` se colgaba con un agente sin hooks, cambiar un comando no obligaba a verificar otra vez y un `projects.toml` inválido no se decía. Con un caso por fallo en el bloque S (S24 a S28). Resultado (2026-12-25): los cinco se reprodujeron en la app antes de corregirlos; después, PASS en S0 a S28, T0 a T25 (con los dos revisores reales y el límite de 15 minutos), el bloque F con E7.9 y el reposo del A (E1.1 a E1.4, E1.7 y E1.9 a E1.12)
+- [ ] **E6.16** Tres ajustes de la revisión del PR #7: el fallo guardado del último intento se entrega solo si el commit es el mismo, seguir el aviso de un agente sin hooks no borra su fallo y una edición a medias durante la verificación no cuenta como fallo del commit
 
 **PR 3 · CI y cierre**
 

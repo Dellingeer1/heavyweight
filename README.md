@@ -878,7 +878,8 @@ en reposo; si tienes un mensaje sin enviar ahí, no se escribe y la app te avisa
 entrega verifica de nuevo). Si el agente no reporta su estado con hooks,
 tampoco se escribe; la app avisa una vez y el agente lo recibe al repetir
 `hw task done`. Si el que falla es el último intento, no se escribe en la
-terminal; lo recibe si repite `hw task done`.
+terminal; lo recibe si repite `hw task done`. En cualquiera de los dos casos, si
+el agente ya hizo otro commit, ese fallo se descarta y la entrega se verifica.
 
 En la ficha de la tarea (`⌘I`), la sección **Verificación** muestra el resultado
 con su commit y cada comando con su tiempo (`✓` o `✗`). Si el código cambió
