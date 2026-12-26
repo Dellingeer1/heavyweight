@@ -760,6 +760,7 @@ mod tests {
         Ok(TreeState {
             head: head.map(str::to_string),
             dirty,
+            edited: dirty,
         })
     }
 

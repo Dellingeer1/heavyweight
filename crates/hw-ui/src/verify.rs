@@ -334,7 +334,11 @@ impl Verifications {
         let mut job = self.jobs.remove(pos);
         if matches!(job.stage, Stage::Confirming { .. }) {
             let changed = match tree {
-                Ok(state) => state.head != job.head || (state.dirty && all_passed(&job.steps)),
+                Ok(state) => {
+                    state.head != job.head
+                        || state.edited
+                        || (state.dirty && all_passed(&job.steps))
+                }
                 Err(_) => false,
             };
             let end = if changed {
@@ -1332,6 +1336,7 @@ mod tests {
         TreeState {
             head: Some(head.into()),
             dirty: false,
+            edited: false,
         }
     }
 
@@ -1339,6 +1344,14 @@ mod tests {
         TreeState {
             head: Some(head.into()),
             dirty: true,
+            edited: false,
+        }
+    }
+
+    fn edited_tree(head: &str) -> TreeState {
+        TreeState {
+            edited: true,
+            ..dirty_tree(head)
         }
     }
 
@@ -1852,7 +1865,7 @@ mod tests {
     }
 
     #[test]
-    fn confirmar_conserva_un_fallo_que_ensucia_el_worktree() {
+    fn confirmar_conserva_un_fallo_con_archivos_nuevos_pero_no_con_ediciones() {
         let now = Instant::now();
         let end = |codes: [i32; 2], tree: TreeState| {
             let mut v = Verifications::default();
@@ -1890,6 +1903,9 @@ mod tests {
         assert_eq!(end([0, 0], clean_tree("def")), VerifyEnd::Changed);
         assert_eq!(end([1, 0], clean_tree("def")), VerifyEnd::Changed);
         assert_eq!(end([1, 0], dirty_tree("def")), VerifyEnd::Changed);
+        for codes in [[1, 0], [0, 1], [0, 0]] {
+            assert_eq!(end(codes, edited_tree("abc")), VerifyEnd::Changed);
+        }
     }
 
     #[test]
@@ -2937,6 +2953,7 @@ mod tests {
         let tree_without_head = TreeState {
             head: None,
             dirty: false,
+            edited: false,
         };
         let done_with_head = VerifyEnd::Done {
             verification: Verification {

@@ -4305,7 +4305,9 @@ la fila y la ficha de la tarea con `t`, `s` y `g`, la falta de comandos aprobado
 cierre limpio, reposo y la aprobación desde `⌘,` → Proyectos (S23, que es
 autónomo). S24 a S28 cubren los arreglos de E6.15: un fallo que deja archivos
 sin commit, el fallo del último intento que nadie esperaba, `hw task wait` con
-un agente sin hooks, un comando editado y `projects.toml` con un error.
+un agente sin hooks, un comando editado y `projects.toml` con un error. S24 a S26
+prueban además los ajustes de E6.16: una edición a medias durante la corrida, un
+commit nuevo antes de repetir `done` y seguir el aviso de un agente sin hooks.
 
 **Reglas:** las del §0. Cada caso empieza donde dejó el anterior: se copia su
 bloque `sh` en `zsh` después de los anteriores. La app no se reinicia a mitad del
@@ -4774,13 +4776,21 @@ falla 2; (sleep 1; echo x > $W/reporte.txt) & done_ $T; sleep 2.5; tarea Uno
 done_ $T 2>&1 | cut -c1-60; rm $W/reporte.txt
 pasa 2; (sleep 1; echo x > $W/reporte.txt) & done_ $T 2>&1 | cut -c1-60; sleep 2.5; tarea Uno; rm $W/reporte.txt
 falla 2; (sleep 1; git -C $W commit -q --allow-empty -m "feat: otro") & done_ $T 2>&1 | cut -c1-60; sleep 2.5; tarea Uno
+falla 2; (sleep 1; echo media >> $W/a.txt) & done_ $T 2>&1 | cut -c1-60; sleep 2.5; tarea Uno; git -C $W checkout -q a.txt
+pasa; done_ $T; sleep 2.5; falla 2; ficha $T; $H cli key t; sleep 1; echo media >> $W/a.txt; sleep 4; tarea Uno
+echo "avisos: $($H log 2000 | grep -c 'aviso: El resultado no sirve')"; $H cli focus --pane $T; git -C $W checkout -q a.txt
+git -C $W commit -q --allow-empty -m "feat: sigue"
 ```
 PASS: la primera entrega sale con `codigo=1` y «La verificación del commit …
 falló (intento 1 de 3).» con la salida de Tests, y `tarea Uno` da `"fallos": 1` y
 `"resultado": "failed"`; repetir sin limpiar muestra «Hay cambios sin commit». Las
 otras dos (todo pasa pero queda un archivo suelto; falla y además cambia el
 commit) muestran «El código cambió mientras se verificaba», y `tarea Uno` sigue en
-`"fallos": 1` con el mismo `head`.
+`"fallos": 1` con el mismo `head`. Editar un archivo versionado durante una
+corrida que falla da el mismo mensaje y también deja `"fallos": 1`. En la manual
+(`t`), después de un pase, la misma edición deja `"resultado": "passed"` y sale
+el aviso «El resultado no sirve: el código cambió mientras se verificaba»
+(`avisos: 1`).
 
 ### S25 El último intento falla sin nadie esperando: el siguiente `done` lo entrega una vez
 ```sh

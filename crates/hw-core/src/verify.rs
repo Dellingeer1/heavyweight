@@ -68,6 +68,7 @@ impl Verification {
 pub struct TreeState {
     pub head: Option<String>,
     pub dirty: bool,
+    pub edited: bool,
 }
 
 pub fn tree_state_args() -> Vec<String> {
@@ -82,6 +83,7 @@ pub fn tree_state_args() -> Vec<String> {
 pub fn parse_tree_state(out: &str) -> Option<TreeState> {
     let mut head: Option<Option<String>> = None;
     let mut dirty = false;
+    let mut edited = false;
 
     for line in out.lines() {
         if let Some(oid) = line.strip_prefix("# branch.oid ") {
@@ -93,10 +95,15 @@ pub fn parse_tree_state(out: &str) -> Option<TreeState> {
             }
         } else if !line.starts_with('#') && !line.is_empty() {
             dirty = true;
+            edited |= !line.starts_with("? ");
         }
     }
 
-    Some(TreeState { head: head?, dirty })
+    Some(TreeState {
+        head: head?,
+        dirty,
+        edited,
+    })
 }
 
 fn strip_ansi_and_controls(raw: &str) -> String {
@@ -376,6 +383,7 @@ mod tests {
             Some(TreeState {
                 head: Some("0123456789abcdef0123456789abcdef01234567".into()),
                 dirty: false,
+                edited: false,
             })
         );
 
@@ -390,8 +398,30 @@ mod tests {
             Some(TreeState {
                 head: Some("deadbeef".into()),
                 dirty: true,
+                edited: true,
             })
         );
+
+        for (line, edited) in [
+            ("? nuevo.txt", false),
+            ("1 .M N... 100644 100644 100644 a a src/lib.rs", true),
+            ("1 A. N... 000000 100644 100644 0 a agregado.rs", true),
+            ("2 R. N... 100644 100644 100644 a a R100 b.rs\ta.rs", true),
+            (
+                "u UU N... 100644 100644 100644 100644 a b c src/lib.rs",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                parse_tree_state(&format!("# branch.oid deadbeef\n{line}\n")),
+                Some(TreeState {
+                    head: Some("deadbeef".into()),
+                    dirty: true,
+                    edited,
+                }),
+                "{line}"
+            );
+        }
 
         let initial_clean = "\
 # branch.oid (initial)
@@ -402,6 +432,7 @@ mod tests {
             Some(TreeState {
                 head: None,
                 dirty: false,
+                edited: false,
             })
         );
 
@@ -415,6 +446,7 @@ mod tests {
             Some(TreeState {
                 head: None,
                 dirty: true,
+                edited: false,
             })
         );
 
@@ -433,18 +465,21 @@ mod tests {
         let clean_same = TreeState {
             head: Some("abc123".into()),
             dirty: false,
+            edited: false,
         };
         assert!(passed.covers(&clean_same));
 
         let dirty_same = TreeState {
             head: Some("abc123".into()),
             dirty: true,
+            edited: false,
         };
         assert!(!passed.covers(&dirty_same));
 
         let clean_other = TreeState {
             head: Some("def456".into()),
             dirty: false,
+            edited: false,
         };
         assert!(!passed.covers(&clean_other));
 
@@ -467,6 +502,7 @@ mod tests {
         let tree_no_head = TreeState {
             head: None,
             dirty: false,
+            edited: false,
         };
         assert!(!no_head.covers(&tree_no_head));
         assert!(!no_head.covers(&clean_same));

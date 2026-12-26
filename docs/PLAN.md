@@ -253,7 +253,7 @@ Heavyweight, creada al mergear el anterior.
 **Arreglos de la puerta (entre el PR 2 y el PR 3)**
 
 - [x] **E6.15** Cinco fallos de la puerta encontrados al cerrar el revisor: un fallo que deja archivos sueltos se perdía, el del último intento se repetía si nadie lo esperaba, `hw task wait` se colgaba con un agente sin hooks, cambiar un comando no obligaba a verificar otra vez y un `projects.toml` inválido no se decía. Con un caso por fallo en el bloque S (S24 a S28). Resultado (2026-12-25): los cinco se reprodujeron en la app antes de corregirlos; después, PASS en S0 a S28, T0 a T25 (con los dos revisores reales y el límite de 15 minutos), el bloque F con E7.9 y el reposo del A (E1.1 a E1.4, E1.7 y E1.9 a E1.12)
-- [ ] **E6.16** Tres ajustes de la revisión del PR #7: el fallo guardado del último intento se entrega solo si el commit es el mismo, seguir el aviso de un agente sin hooks no borra su fallo y una edición a medias durante la verificación no cuenta como fallo del commit
+- [x] **E6.16** Tres ajustes de la revisión del PR #7: el fallo guardado del último intento se entrega solo si el commit es el mismo, seguir el aviso de un agente sin hooks no borra su fallo y una edición a medias durante la verificación no cuenta como fallo del commit. Prueba: S24 a S26 suman esos casos. Resultado (2026-12-25): los tres se reprodujeron en la app antes de corregirlos; después, PASS en S0 a S28, T0 a T25 (con los dos revisores reales y el límite de 15 minutos), el bloque F con E7.9 y el reposo del A (E1.1 a E1.4, E1.7 y E1.9 a E1.12)
 
 **PR 3 · CI y cierre**
 
@@ -882,6 +882,13 @@ después en su tema:
   había pasado, no se repite. Con cambios sin commitear en el worktree, `done` se
   rechaza sin gastar un intento.
   *Por qué:* si no, se verificaría algo distinto de lo que va en el PR.
+  *Agregado el 2026-12-25 (E6.16):* si un comando falla y al terminar hay cambios
+  en un archivo versionado, tampoco cuenta; si solo aparecen archivos nuevos, es
+  un fallo normal.
+  *Por qué:* puede ser una edición a medias, y no debe gastar un intento ni
+  reemplazar un resultado que había pasado. A cambio, si el propio comando
+  modifica un archivo versionado, el agente recibe la salida del error al repetir
+  con el árbol limpio.
 - **Los 3 intentos vuelven a empezar** cuando la persona le escribe al agente o
   cuando la verificación pasa.
   *Excepción del 2026-12-25 (E6.16):* si la app avisó de que un agente sin hooks
@@ -1063,3 +1070,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   intento, `hw task wait` responde aunque el agente no tenga hooks, editar un
   comando obliga a verificar otra vez y un `projects.toml` con un error se dice en
   la ficha y con un aviso.
+- 2026-12-25: tres ajustes tras revisar ese PR (E6.16). Un fallo guardado solo se
+  entrega si el commit es el mismo, seguir el aviso de un agente sin hooks no lo
+  borra ni reinicia los intentos, y editar un archivo versionado durante la
+  verificación no cuenta como fallo.
