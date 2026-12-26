@@ -757,6 +757,7 @@ impl App {
             Some(Hit::TaskReviewerRun(id)) => self.request_review(id),
             Some(Hit::TaskReviewerStop(id)) => self.stop_review(id),
             Some(Hit::TaskReviewerSkip(id)) => self.toggle_skip_review(id),
+            Some(Hit::TaskCiSend(id)) => self.request_ci_send(id),
             Some(Hit::TaskCard(_)) => {
                 self.open_task_card();
             }

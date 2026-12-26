@@ -429,7 +429,8 @@ proyecto](#verificación-por-proyecto)), y los de revisión: `Revisar` (o
 `Revisar otra vez`) con `r`, `Cancelar revisión`, `Omitir revisor` y
 `Usar revisor` con `u` (ver
 [Revisión por otro agente](#revisión-por-otro-agente)). Con un PR, la ficha
-muestra también cada check de su CI (ver [CI del PR](#ci-del-pr)).
+muestra también cada check de su CI y, si alguno falló, `Enviar el fallo del CI`
+(`i`; ver [CI del PR](#ci-del-pr)).
 En la ficha de una tarea lanzada, `r` pide la revisión (en una pendiente
 refina, y en la lista refina o crea el PR) y `t` verifica (en la lista filtra
 por tipo). Si el texto de la ficha no cabe, se desplaza con `↑`/`↓` o `k`/`j`,
@@ -1075,6 +1076,29 @@ externo, `gh pr checks --watch` consulta cada 30 s. La espera se corta al termin
 la tarea o cerrar la app y se retoma al volver a abrirla. La tarea no espera al
 CI para llegar a `para revisar`.
 
+Si un check falla, el fallo vuelve solo al agente de la tarea cuando termina su
+turno: recibe el nombre de cada check fallido, su enlace y el final del registro
+de hasta tres de ellos. Si el fallo viene de su cambio, lo corrige y vuelve a
+entregar; si no, no toca nada y lo explica en el resumen. Al recibirlo, la tarea
+deja de estar `para revisar`.
+
+- **Intentos**: se cuentan aparte de los de la verificación, con el mismo límite
+  (`[tasks] verify_attempts`, `3` por defecto). El último ya no va al agente: la
+  app te avisa. Vuelven a empezar cuando el CI pasa o cuando le escribes al
+  agente.
+- **Solo para ti**: un check cancelado o que pide una acción no le llega al
+  agente; la app te avisa.
+- **Un commit exacto**: si el agente ya hizo otro commit, ese fallo se descarta.
+- **Cuándo no se escribe solo**: con el agente cerrado (no se relanza), si no
+  reporta su estado con hooks o si tienes un mensaje sin enviar en su terminal
+  (al borrarlo, se escribe). La app avisa en los tres casos.
+- **`Enviar el fallo del CI`** (`i`), en la ficha, se lo envía cuando tú quieras,
+  también después del último intento. Si el agente está trabajando, espera a que
+  termine su turno. Si no reporta su estado, pide repetir la tecla.
+
+El registro se lee con `gh` y solo si el check es de GitHub Actions en el mismo
+repositorio del PR; de los demás, el agente recibe el nombre y el enlace.
+
 ### Notas
 
 - Cada worktree es una copia del árbol de trabajo (en proyectos Rust, también su
@@ -1204,8 +1228,8 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
     las demás esperan su turno (también editable desde `⌘,` como
     «Verificaciones a la vez»).
   - `verify_attempts = 3`: cuántas veces se devuelve un fallo al agente antes
-    de avisarte, de `1` a `10` (también editable desde `⌘,` como «Intentos del
-    agente»).
+    de avisarte, de `1` a `10`. Los de la verificación y los del CI se cuentan
+    por separado (también editable desde `⌘,` como «Intentos del agente»).
 
 ### Perfiles de agentes
 

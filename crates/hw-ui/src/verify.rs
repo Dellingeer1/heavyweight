@@ -662,7 +662,7 @@ fn resolve_verify_end(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeldDelivery {
+pub(crate) enum HeldDelivery {
     Write(PaneId),
     Draft,
     Unreported,
@@ -670,7 +670,7 @@ enum HeldDelivery {
     Drop,
 }
 
-fn held_delivery(
+pub(crate) fn held_delivery(
     step: Delivery,
     has_foreground: bool,
     bracketed_paste: bool,
@@ -795,27 +795,30 @@ impl App {
         })
     }
 
+    pub(crate) fn pane_delivery_flags(&self, pane: PaneId) -> (bool, bool, bool) {
+        self.panes
+            .get(&pane)
+            .map(|pu| {
+                (
+                    pu.handle.has_foreground_process(),
+                    pu.handle
+                        .term
+                        .lock()
+                        .mode()
+                        .contains(TermMode::BRACKETED_PASTE),
+                    pu.draft,
+                )
+            })
+            .unwrap_or((false, false, false))
+    }
+
     pub(crate) fn deliver_held(&mut self, task: TaskId) {
         if !self.verify_gate.holds(task) {
             return;
         }
         let step = delivery(self.task_agent_pane(task));
         let (has_foreground, bracketed, draft) = match step {
-            Delivery::Write(pane) => self
-                .panes
-                .get(&pane)
-                .map(|pu| {
-                    (
-                        pu.handle.has_foreground_process(),
-                        pu.handle
-                            .term
-                            .lock()
-                            .mode()
-                            .contains(TermMode::BRACKETED_PASTE),
-                        pu.draft,
-                    )
-                })
-                .unwrap_or((false, false, false)),
+            Delivery::Write(pane) => self.pane_delivery_flags(pane),
             Delivery::Later | Delivery::Unreported | Delivery::Lost => (false, false, false),
         };
         match held_delivery(step, has_foreground, bracketed, draft) {
@@ -1305,6 +1308,7 @@ impl App {
         }
         self.check_task_waiters();
         self.needs_redraw = true;
+        self.deliver_ci(id);
     }
 }
 

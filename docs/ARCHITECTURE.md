@@ -255,9 +255,12 @@ un tema:
   proyecto, y las teclas `t`, `s` y `g` solo actúan si su botón está disponible.
 - `ci` (`ci.rs`): espera de los checks del PR sin timers propios (`CiOps` en
   `App`, `WAIT_SCRIPT`, `wait_spec`, `ci_step`) y su ciclo (`watch_new_ci`,
-  `ci_wait_done`, `ci_status_read`, `stop_ci`, `resume_ci`; ver **CI del PR**).
+  `ci_command_done`, `ci_status_read`, `stop_ci`, `resume_ci`), y entrega de un
+  fallo al agente (`ci_end`, `next_ci_log`, `deliver_ci`, `write_ci_failure`,
+  `ci_agent_changed`, `request_ci_send`; ver **CI del PR**).
 - `ci_view` (`ci_view.rs`): líneas de la sección «CI» de la ficha
-  (`ci_lines` sobre `CiInput`), funciones puras sin estado.
+  y cuándo se ofrece enviar el fallo (`ci_lines` y `can_send_ci` sobre
+  `CiInput`), funciones puras sin estado.
 - `reviewer_view` (`reviewer_view.rs`): lo que la fila y la ficha muestran de la
   revisión por otro agente. Son funciones puras sin estado sobre
   `ReviewerInput`: `reviewer_badge` (`VerifyBadge::Reviewing | Unreviewed`),
@@ -752,6 +755,25 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   «Verificación». Cada línea con enlace es un `Hit::TaskCheck { id, index }`
   (clic o hint) que abre el navegador. `refresh_pr_states` corre también con la
   ficha a la vista, solo para esa tarea.
+- **El fallo vuelve al agente**: en `Settled`, `ci_end` decide entre `Passed`
+  (`ci_failures` y `ci_sent` se limpian), `Person` (aviso: cancelados, checks que
+  piden una acción o último intento), `Agent { attempt }` y `Nothing` (sin checks
+  o fallo ya enviado para ese commit, `ci_sent`).
+  - `next_ci_log` lee en serie hasta tres registros con `gh run view --job <id>
+    --log-failed`. `hw_core::ci::job_ref` solo acepta enlaces de Actions del
+    mismo host y repositorio que el PR; `clean_job_log` quita columnas, marcas de
+    tiempo y colores, y `ci_message` aplica los límites de `failure_message`.
+  - `deliver_ci` espera mientras la puerta retiene algo, haya una verificación o
+    una revisión en marcha, y luego usa `held_delivery` como `deliver_held`:
+    agente en reposo, en primer plano, con pegado entre corchetes y sin borrador.
+    Antes de escribir compara el HEAD del worktree con el commit del fallo; si
+    cambió, lo descarta.
+  - `write_ci_failure` marca el turno con `Gate::mark_written`, quita `ready`,
+    guarda `ci_sent` y suma `ci_failures`. Si el agente se cierra antes de
+    empezar a trabajar, `ci_agent_changed` devuelve la tarea a como estaba.
+  - `request_ci_send` (botón o `i` en la ficha) lo envía a petición de la
+    persona: sin número de intento, sin comparar el commit y con confirmación si
+    el agente no reporta su estado.
 
 ### Visor de cambios y comentarios
 
@@ -1807,8 +1829,10 @@ existe, `Session::sanitize` la quita), `verification` (`Option<Verification>`:
 `verify_failures` (`u32`, omitido si es `0`), `review` (`Option<AgentReview>`:
 `outcome`, `head`, `finished`, `reviewer`, `reason`, `important`, `minor` y
 `criteria` con `text`, `result` y `reason`), `review_pending` (`bool`),
-`review_used` (`bool`), `skip_review` (`bool`) y `ci_watching` (`bool`, la app
-espera el CI de su PR). Todos son opcionales con
+`review_used` (`bool`), `skip_review` (`bool`), `ci_watching` (`bool`, la app
+espera el CI de su PR), `ci_failures` (`u32`, omitido si es `0`) y `ci_sent`
+(`Option<String>`, el commit del último fallo del CI que recibió el agente).
+Todos son opcionales con
 `#[serde(default)]` (y omitidos cuando están vacíos, `false` o `None`), de modo
 que una versión anterior sigue leyendo `tasks.json`. Mientras `dashboard`,
 `review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve

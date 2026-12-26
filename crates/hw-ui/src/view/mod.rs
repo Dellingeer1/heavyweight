@@ -129,6 +129,7 @@ pub enum Hit {
     TaskReviewerRun(TaskId),
     TaskReviewerStop(TaskId),
     TaskReviewerSkip(TaskId),
+    TaskCiSend(TaskId),
     TaskCard(TaskId),
     TaskListMode,
     TaskKindFilter,

@@ -11,7 +11,7 @@ use hw_render::{FontStyle, Layer};
 use super::overlays::toast_reserve;
 use super::{Hit, HitBox, RADIUS, c, ca, subagents_label};
 use crate::App;
-use crate::ci_view::{CiInput, ci_lines};
+use crate::ci_view::{CiInput, can_send_ci, ci_lines};
 use crate::keys::{Action, Keymap};
 use crate::pr_merge::{MERGE_LABEL, MERGE_TIP, offers_merge};
 use crate::reviewer_view::{
@@ -130,6 +130,8 @@ const REVIEWER_SKIP_LABEL: &str = "Omitir revisor";
 const REVIEWER_SKIP_TIP: &str = "No usar el revisor en esta tarea (u)";
 const REVIEWER_USE_LABEL: &str = "Usar revisor";
 const REVIEWER_USE_TIP: &str = "Volver a usar el revisor en esta tarea (u)";
+const CI_SEND_LABEL: &str = "Enviar el fallo del CI";
+const CI_SEND_TIP: &str = "Se lo escribe al agente (i)";
 const LAUNCHING_DETAIL_TEXT: &str = "Preparando el worktree…";
 
 pub(crate) fn task_new_tab_tooltip(keymap: &Keymap) -> String {
@@ -464,6 +466,7 @@ impl DetailButton {
 pub(crate) struct DetailActions {
     pub verify: VerifyActions,
     pub reviewer: ReviewerActions,
+    pub ci_send: bool,
 }
 
 pub(crate) fn task_detail_buttons(
@@ -583,6 +586,13 @@ pub(crate) fn task_detail_buttons(
                 (REVIEWER_USE_LABEL, REVIEWER_USE_TIP)
             };
             buttons.push(DetailButton::new(label, tip, Hit::TaskReviewerSkip(id)));
+        }
+        if actions.ci_send {
+            buttons.push(DetailButton::new(
+                CI_SEND_LABEL,
+                CI_SEND_TIP,
+                Hit::TaskCiSend(id),
+            ));
         }
         if offers_merge {
             buttons.push(DetailButton::new(
@@ -1830,10 +1840,7 @@ impl App {
                     failures: task.verify_failures,
                     attempts: verify_attempts,
                 };
-                let ci_input = CiInput {
-                    status: pr_status,
-                    waiting: self.ci.is_waiting(id),
-                };
+                let ci_input = self.ci_input(task);
                 let reviewer_input = self.reviewer_input(task);
                 let conversations = task
                     .recent_conversations()
@@ -1879,6 +1886,7 @@ impl App {
                         DetailActions {
                             verify: verify_actions(&verify_input),
                             reviewer: reviewer_actions(&reviewer_input),
+                            ci_send: can_send_ci(&ci_input),
                         },
                         &self.keymap,
                     ),
@@ -2370,12 +2378,14 @@ mod tests {
             stop: false,
             skip: None,
         },
+        ci_send: false,
     };
 
     fn only_verify(verify: VerifyActions) -> DetailActions {
         DetailActions {
             verify,
             reviewer: NO_VERIFY.reviewer,
+            ci_send: false,
         }
     }
 
@@ -2383,6 +2393,7 @@ mod tests {
         DetailActions {
             verify: NO_VERIFY.verify,
             reviewer,
+            ci_send: false,
         }
     }
 
@@ -3573,6 +3584,7 @@ mod tests {
                 stop: true,
                 skip: Some(true),
             },
+            ci_send: true,
         };
         let use_reviewer = only_reviewer(ReviewerActions {
             run: false,
@@ -5882,6 +5894,7 @@ mod tests {
                 configure: false,
             },
             reviewer: reviewer_actions(&reviewed_input),
+            ci_send: false,
         };
         assert_eq!(
             labels_and_hits(task_detail_buttons(
@@ -6299,6 +6312,10 @@ mod tests {
         let ci_input = CiInput {
             status: Some(&pr_status),
             waiting: false,
+            holding: false,
+            sent: None,
+            failures: 0,
+            attempts: 3,
         };
         let reviewer_input = ReviewerInput {
             on: true,
@@ -6405,6 +6422,113 @@ mod tests {
                     hit: Some(hit),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn boton_de_enviar_fallo_del_ci_segun_disponibilidad_y_estado_de_tarea() {
+        let km = Keymap::new(&BTreeMap::new());
+        let id = TaskId(21);
+        let active = launched_task(21, TaskStatus::Active);
+        let with_reviewer_and_ci = DetailActions {
+            verify: NO_VERIFY.verify,
+            reviewer: ReviewerActions {
+                run: true,
+                stop: false,
+                skip: Some(true),
+            },
+            ci_send: true,
+        };
+        let without_ci = DetailActions {
+            ci_send: false,
+            ..with_reviewer_and_ci
+        };
+
+        let buttons = task_detail_buttons(
+            &active,
+            false,
+            false,
+            false,
+            true,
+            with_reviewer_and_ci,
+            &km,
+        );
+        let labels: Vec<(&str, &Hit)> =
+            buttons.iter().map(|b| (b.label.as_str(), &b.hit)).collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("Iniciar agente", &Hit::TaskOpenAgent(id)),
+                ("Nueva terminal", &Hit::NewTab),
+                ("Ver cambios", &Hit::TaskReview(id)),
+                ("Revisar", &Hit::TaskReviewerRun(id)),
+                ("Omitir revisor", &Hit::TaskReviewerSkip(id)),
+                ("Enviar el fallo del CI", &Hit::TaskCiSend(id)),
+                ("Aprobar y mergear", &Hit::TaskMerge(id)),
+                ("Terminar", &Hit::TaskFinish(id)),
+            ]
+        );
+        assert_eq!(buttons[5].tooltip, "Se lo escribe al agente (i)");
+        assert!(Hit::TaskCiSend(id).is_button());
+
+        assert!(
+            task_detail_buttons(&active, false, false, false, true, without_ci, &km)
+                .iter()
+                .all(|b| !matches!(b.hit, Hit::TaskCiSend(_)))
+        );
+
+        let pending = Task::new(TaskId(22), "Pendiente".into(), String::new(), 10);
+        assert!(
+            task_detail_buttons(
+                &pending,
+                false,
+                false,
+                false,
+                false,
+                with_reviewer_and_ci,
+                &km
+            )
+            .iter()
+            .all(|b| !matches!(b.hit, Hit::TaskCiSend(_)))
+        );
+
+        let closed = launched_task(23, TaskStatus::Closed);
+        assert!(
+            task_detail_buttons(
+                &closed,
+                false,
+                false,
+                false,
+                false,
+                with_reviewer_and_ci,
+                &km
+            )
+            .is_empty()
+        );
+        assert!(
+            task_detail_buttons(
+                &active,
+                false,
+                true,
+                false,
+                false,
+                with_reviewer_and_ci,
+                &km
+            )
+            .is_empty()
+        );
+        assert!(
+            task_detail_buttons(
+                &active,
+                true,
+                false,
+                false,
+                false,
+                with_reviewer_and_ci,
+                &km
+            )
+            .iter()
+            .all(|b| !matches!(b.hit, Hit::TaskCiSend(_)))
         );
     }
 }

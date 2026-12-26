@@ -3,6 +3,7 @@
 //! para que en el futuro pueda correr dentro de un daemon.
 
 pub mod agent;
+pub mod ci;
 pub mod config;
 pub mod diff;
 pub mod env;

@@ -1,4 +1,4 @@
-use hw_core::pr::{CheckState, PrCheck, PrStatus};
+use hw_core::pr::{CheckState, PrCheck, PrPhase, PrStatus};
 
 use crate::verify_view::VerifyTone;
 
@@ -7,6 +7,10 @@ const MAX_CHECKS: usize = 20;
 pub(crate) struct CiInput<'a> {
     pub(crate) status: Option<&'a PrStatus>,
     pub(crate) waiting: bool,
+    pub(crate) holding: bool,
+    pub(crate) sent: Option<&'a str>,
+    pub(crate) failures: u32,
+    pub(crate) attempts: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +52,65 @@ pub(crate) fn ci_lines(input: &CiInput<'_>) -> Vec<CiLine> {
         });
     }
 
+    if let Some(status) = input.status
+        && status.failed_checks().next().is_some()
+        && let Some(line) = failure_status_line(input, status)
+    {
+        lines.push(line);
+    }
+
     lines
+}
+
+pub(crate) fn can_send_ci(input: &CiInput<'_>) -> bool {
+    if input.holding {
+        return false;
+    }
+    let Some(status) = input.status else {
+        return false;
+    };
+    status.phase == PrPhase::Open && !status.is_running() && status.failed_checks().next().is_some()
+}
+
+fn failure_status_line(input: &CiInput<'_>, status: &PrStatus) -> Option<CiLine> {
+    if input.holding {
+        return Some(CiLine {
+            text: "El fallo le llega al agente cuando termine su turno".to_string(),
+            tone: VerifyTone::Normal,
+            check: None,
+        });
+    }
+    if input.sent == Some(status.head.as_str()) {
+        let text = if input.failures > 0 {
+            format!(
+                "El agente recibió este fallo · intento {} de {}",
+                input.failures, input.attempts
+            )
+        } else {
+            "El agente recibió este fallo".to_string()
+        };
+        return Some(CiLine {
+            text,
+            tone: VerifyTone::Dim,
+            check: None,
+        });
+    }
+    if input.failures > 0 && input.failures >= input.attempts {
+        let text = if input.failures == 1 {
+            "Ya no vuelve solo al agente".to_string()
+        } else {
+            format!(
+                "Falló {} veces seguidas: ya no vuelve solo al agente",
+                input.failures
+            )
+        };
+        return Some(CiLine {
+            text,
+            tone: VerifyTone::Bad,
+            check: None,
+        });
+    }
+    None
 }
 
 fn check_line(index: usize, check: &PrCheck) -> CiLine {
@@ -73,9 +135,20 @@ fn check_line(index: usize, check: &PrCheck) -> CiLine {
 
 #[cfg(test)]
 mod tests {
-    use hw_core::pr::{PrChecks, PrPhase};
+    use hw_core::pr::PrChecks;
 
     use super::*;
+
+    fn ci_input(status: Option<&PrStatus>, waiting: bool) -> CiInput<'_> {
+        CiInput {
+            status,
+            waiting,
+            holding: false,
+            sent: None,
+            failures: 0,
+            attempts: 3,
+        }
+    }
 
     fn pr_status(list: Vec<PrCheck>) -> PrStatus {
         PrStatus {
@@ -102,18 +175,9 @@ mod tests {
 
     #[test]
     fn vacio_con_y_sin_espera() {
+        assert_eq!(ci_lines(&ci_input(None, false)), vec![]);
         assert_eq!(
-            ci_lines(&CiInput {
-                status: None,
-                waiting: false,
-            }),
-            vec![]
-        );
-        assert_eq!(
-            ci_lines(&CiInput {
-                status: None,
-                waiting: true,
-            }),
+            ci_lines(&ci_input(None, true)),
             vec![CiLine {
                 text: "Esperando los checks del PR".to_string(),
                 tone: VerifyTone::Dim,
@@ -122,18 +186,9 @@ mod tests {
         );
 
         let empty = pr_status(Vec::new());
+        assert_eq!(ci_lines(&ci_input(Some(&empty), false)), vec![]);
         assert_eq!(
-            ci_lines(&CiInput {
-                status: Some(&empty),
-                waiting: false,
-            }),
-            vec![]
-        );
-        assert_eq!(
-            ci_lines(&CiInput {
-                status: Some(&empty),
-                waiting: true,
-            }),
+            ci_lines(&ci_input(Some(&empty), true)),
             vec![CiLine {
                 text: "Esperando los checks del PR".to_string(),
                 tone: VerifyTone::Dim,
@@ -158,10 +213,7 @@ mod tests {
             pr_check("docs", "", CheckState::Skipped, "https://example.com/5"),
         ]);
 
-        let lines = ci_lines(&CiInput {
-            status: Some(&status),
-            waiting: true,
-        });
+        let lines = ci_lines(&ci_input(Some(&status), true));
 
         assert_eq!(
             lines,
@@ -208,10 +260,7 @@ mod tests {
             pr_check("otro_sin_url", "CI", CheckState::Running, ""),
         ]);
 
-        let lines = ci_lines(&CiInput {
-            status: Some(&status),
-            waiting: false,
-        });
+        let lines = ci_lines(&ci_input(Some(&status), false));
 
         assert_eq!(
             lines,
@@ -248,10 +297,7 @@ mod tests {
             })
             .collect();
         let exact_status = pr_status(exact);
-        let exact_lines = ci_lines(&CiInput {
-            status: Some(&exact_status),
-            waiting: false,
-        });
+        let exact_lines = ci_lines(&ci_input(Some(&exact_status), false));
         assert_eq!(exact_lines.len(), 20);
         assert_eq!(
             exact_lines[19],
@@ -273,10 +319,7 @@ mod tests {
             })
             .collect();
         let many_status = pr_status(many);
-        let many_lines = ci_lines(&CiInput {
-            status: Some(&many_status),
-            waiting: false,
-        });
+        let many_lines = ci_lines(&ci_input(Some(&many_status), false));
         assert_eq!(many_lines.len(), 21);
         assert_eq!(
             many_lines[19],
@@ -294,5 +337,171 @@ mod tests {
                 check: None,
             }
         );
+    }
+
+    #[test]
+    fn linea_de_estado_del_fallo_y_prioridad() {
+        let failed = pr_status(vec![pr_check(
+            "test",
+            "CI",
+            CheckState::Failed,
+            "https://example.com/0",
+        )]);
+
+        let holding = ci_lines(&CiInput {
+            status: Some(&failed),
+            waiting: false,
+            holding: true,
+            sent: Some("abc1234"),
+            failures: 3,
+            attempts: 3,
+        });
+        assert_eq!(
+            holding.last(),
+            Some(&CiLine {
+                text: "El fallo le llega al agente cuando termine su turno".to_string(),
+                tone: VerifyTone::Normal,
+                check: None,
+            })
+        );
+
+        let sent_with_attempts = ci_lines(&CiInput {
+            status: Some(&failed),
+            waiting: false,
+            holding: false,
+            sent: Some("abc1234"),
+            failures: 2,
+            attempts: 3,
+        });
+        assert_eq!(
+            sent_with_attempts.last(),
+            Some(&CiLine {
+                text: "El agente recibió este fallo · intento 2 de 3".to_string(),
+                tone: VerifyTone::Dim,
+                check: None,
+            })
+        );
+
+        let sent_manual = ci_lines(&CiInput {
+            status: Some(&failed),
+            waiting: false,
+            holding: false,
+            sent: Some("abc1234"),
+            failures: 0,
+            attempts: 3,
+        });
+        assert_eq!(
+            sent_manual.last(),
+            Some(&CiLine {
+                text: "El agente recibió este fallo".to_string(),
+                tone: VerifyTone::Dim,
+                check: None,
+            })
+        );
+
+        let sent_wins_over_exhausted = ci_lines(&CiInput {
+            status: Some(&failed),
+            waiting: false,
+            holding: false,
+            sent: Some("abc1234"),
+            failures: 3,
+            attempts: 3,
+        });
+        assert_eq!(
+            sent_wins_over_exhausted.last(),
+            Some(&CiLine {
+                text: "El agente recibió este fallo · intento 3 de 3".to_string(),
+                tone: VerifyTone::Dim,
+                check: None,
+            })
+        );
+
+        let exhausted_many = ci_lines(&CiInput {
+            status: Some(&failed),
+            waiting: false,
+            holding: false,
+            sent: Some("otro"),
+            failures: 3,
+            attempts: 3,
+        });
+        assert_eq!(
+            exhausted_many.last(),
+            Some(&CiLine {
+                text: "Falló 3 veces seguidas: ya no vuelve solo al agente".to_string(),
+                tone: VerifyTone::Bad,
+                check: None,
+            })
+        );
+
+        let exhausted_one = ci_lines(&CiInput {
+            status: Some(&failed),
+            waiting: false,
+            holding: false,
+            sent: None,
+            failures: 1,
+            attempts: 1,
+        });
+        assert_eq!(
+            exhausted_one.last(),
+            Some(&CiLine {
+                text: "Ya no vuelve solo al agente".to_string(),
+                tone: VerifyTone::Bad,
+                check: None,
+            })
+        );
+    }
+
+    #[test]
+    fn sin_checks_fallidos_no_agrega_linea_de_fallo() {
+        let passed = pr_status(vec![
+            pr_check("test", "CI", CheckState::Passed, "https://example.com/0"),
+            pr_check("lint", "", CheckState::Cancelled, "https://example.com/1"),
+        ]);
+
+        let lines = ci_lines(&CiInput {
+            status: Some(&passed),
+            waiting: false,
+            holding: true,
+            sent: Some("abc1234"),
+            failures: 3,
+            attempts: 3,
+        });
+        assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn can_send_ci_requiere_pr_abierto_con_fallo_sin_en_curso_ni_pendiente() {
+        let failed = pr_status(vec![pr_check(
+            "test",
+            "CI",
+            CheckState::Failed,
+            "https://example.com/0",
+        )]);
+        assert!(can_send_ci(&ci_input(Some(&failed), false)));
+        assert!(!can_send_ci(&ci_input(None, false)));
+        assert!(!can_send_ci(&CiInput {
+            holding: true,
+            ..ci_input(Some(&failed), false)
+        }));
+
+        let mut closed = failed.clone();
+        closed.phase = PrPhase::Closed;
+        assert!(!can_send_ci(&ci_input(Some(&closed), false)));
+
+        let mut merged = failed.clone();
+        merged.phase = PrPhase::Merged;
+        assert!(!can_send_ci(&ci_input(Some(&merged), false)));
+
+        let running = pr_status(vec![
+            pr_check("test", "CI", CheckState::Failed, ""),
+            pr_check("build", "CI", CheckState::Running, ""),
+        ]);
+        assert!(!can_send_ci(&ci_input(Some(&running), false)));
+
+        let passed = pr_status(vec![pr_check("test", "CI", CheckState::Passed, "")]);
+        assert!(!can_send_ci(&ci_input(Some(&passed), false)));
+
+        let cancelled = pr_status(vec![pr_check("lint", "", CheckState::Cancelled, "")]);
+        assert!(!can_send_ci(&ci_input(Some(&cancelled), false)));
     }
 }

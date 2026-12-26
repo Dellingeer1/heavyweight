@@ -536,7 +536,7 @@ pub(crate) const SETTINGS: [Setting; 49] = [
         table: Some("tasks"),
         key: "verify_attempts",
         label: "Intentos del agente",
-        help: "Cuántas veces se le devuelve un fallo antes de avisarte",
+        help: "Cuántas veces se le devuelve un fallo, de la verificación o del CI, antes de avisarte",
         control: Control::Number(NumberSpec {
             get: |c| c.tasks.verify_attempts as f32,
             min: 1.0,

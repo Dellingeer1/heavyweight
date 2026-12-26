@@ -667,6 +667,7 @@ impl App {
                 .collect();
             self.task_list.select(neighbor_after_removal(&ids, id));
         }
+        self.stop_ci(id);
         self.kill_task_panes(id);
         if let Some(ws) = self
             .session
@@ -692,7 +693,6 @@ impl App {
             task.refine_tab = None;
         }
         self.places.forget_task(id);
-        self.stop_ci(id);
         self.pr_states.forget(id);
         self.forget_verification(id);
         self.update_badge();

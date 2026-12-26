@@ -301,6 +301,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                             | Hit::TaskReviewerRun(_)
                             | Hit::TaskReviewerStop(_)
                             | Hit::TaskReviewerSkip(_)
+                            | Hit::TaskCiSend(_)
                             | Hit::TaskMerge(_)
                             | Hit::TaskOpenPr(_)
                             | Hit::TaskCheck { .. }
@@ -595,6 +596,7 @@ impl App {
             Hit::TaskReviewerRun(id) => self.request_review(id),
             Hit::TaskReviewerStop(id) => self.stop_review(id),
             Hit::TaskReviewerSkip(id) => self.toggle_skip_review(id),
+            Hit::TaskCiSend(id) => self.request_ci_send(id),
             Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::TaskKindFilter => self.cycle_task_kind_filter(),
             Hit::ProjectChecks => self.open_active_project_settings(),
@@ -905,6 +907,7 @@ mod tests {
             Hit::TaskReviewerRun(id),
             Hit::TaskReviewerStop(id),
             Hit::TaskReviewerSkip(id),
+            Hit::TaskCiSend(id),
             Hit::TaskMerge(id),
             Hit::TaskFinish(id),
         ];

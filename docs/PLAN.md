@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.11** (Verificación y revisión, PR 3 de 3).
+Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.14** (Verificación y revisión, PR 3 de 3).
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -259,7 +259,7 @@ Heavyweight, creada al mergear el anterior.
 
 - [x] **E6.17** Seis fallos del revisor que llegaron a `main` con el PR #6, corregidos antes de sumar el CI: `hw task done` entregaba comentarios de un commit anterior, verificar a mano borraba los comentarios que esperaban, enviarlos desde el visor adelantaba el «para revisar», un agente sin hooks dejaba la tarea «en revisión» para siempre, cerrar el agente justo al recibirlos la dejaba sin entregar y la copia fallaba con `clone.defaultRemoteName`. Con un caso por fallo en el bloque T (T26 a T31). Resultado (2026-12-26): los seis se reprodujeron en la app con el código de `main` y pasan con el arreglo
 - [x] **E6.11** Cada check del CI en la ficha de la tarea. Resultado (2026-12-26): sección «CI» con cada check, que se abre con un clic o un hint. La app deja a `gh` esperando el aviso de GitHub (`gh event listen`) y, si no hay eventos, consulta cada 30 s con `gh pr checks --watch`; la app no despierta en ninguno de los dos casos. La espera se retoma al volver a abrir
-- [ ] **E6.12** El CI fallido vuelve al agente
+- [x] **E6.12** El CI fallido vuelve al agente. Resultado (2026-12-26): al terminar su turno recibe los checks fallidos, su enlace y el final del registro de hasta tres, con la indicación de no tocar nada si el fallo no es de su cambio. Tres intentos aparte de los locales; los cancelados y los que piden una acción solo avisan a la persona. La ficha suma «Enviar el fallo del CI» (`i`)
 - [x] **E6.13** Lo que le falta al proyecto (tests, linter, formateador o CI) se ofrece como tarea. Resultado (2026-12-26): `⌘,` → Proyectos suma «Lo que le falta», que abre la ventana de tarea nueva ya escrita, con criterios de aceptación; nada se crea hasta que la persona confirma
 - [ ] **E6.14** Pruebas del CI, regresión, instalación y bitácora
 

@@ -1214,6 +1214,7 @@ impl App {
         self.schedule_save();
         self.check_task_waiters();
         self.needs_redraw = true;
+        self.deliver_ci(id);
     }
 
     pub(crate) fn take_review_comments(&mut self, id: TaskId) -> Option<(Vec<u64>, String)> {
@@ -1246,6 +1247,7 @@ impl App {
         self.schedule_save();
         self.check_task_waiters();
         self.needs_redraw = true;
+        self.deliver_ci(id);
     }
 
     pub(crate) fn is_reviewing(&self, id: TaskId) -> bool {

@@ -247,6 +247,10 @@ pub struct Task {
     pub skip_review: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ci_watching: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ci_failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_sent: Option<String>,
 }
 
 impl Task {
@@ -287,6 +291,8 @@ impl Task {
             review_used: false,
             skip_review: false,
             ci_watching: false,
+            ci_failures: 0,
+            ci_sent: None,
         }
     }
 
@@ -2054,5 +2060,29 @@ mod tests {
         assert!(json_cierto.contains("\"ci_watching\":true"));
         let leida_cierta: Task = serde_json::from_str(&json_cierto).unwrap();
         assert!(leida_cierta.ci_watching);
+    }
+
+    #[test]
+    fn campos_de_ci_se_omiten_por_defecto_van_y_vuelven_y_leen_json_viejo() {
+        let old: Task = serde_json::from_str(r#"{"id":7,"title":"vieja"}"#).unwrap();
+        assert_eq!(old.ci_failures, 0);
+        assert_eq!(old.ci_sent, None);
+        let old_json = serde_json::to_string(&old).unwrap();
+        assert!(!old_json.contains("ci_failures"));
+        assert!(!old_json.contains("ci_sent"));
+
+        let mut t = make_task(8, TaskStatus::WithPr, 10);
+        assert_eq!(t.ci_failures, 0);
+        assert_eq!(t.ci_sent, None);
+        let default_json = serde_json::to_string(&t).unwrap();
+        assert!(!default_json.contains("ci_failures"));
+        assert!(!default_json.contains("ci_sent"));
+
+        t.ci_failures = 2;
+        t.ci_sent = Some("abc1234".into());
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""ci_failures":2"#));
+        assert!(json.contains(r#""ci_sent":"abc1234""#));
+        assert_eq!(serde_json::from_str::<Task>(&json).unwrap(), t);
     }
 }
