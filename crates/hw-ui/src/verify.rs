@@ -1009,6 +1009,7 @@ impl App {
             self.run_verify_actions(actions);
         }
         self.resume_waiting_reviews();
+        self.run_next_pr_status();
     }
 
     pub(crate) fn run_verify_actions(&mut self, actions: Vec<VerifyAction>) {

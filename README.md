@@ -428,7 +428,8 @@ con `g` y `Configurar verificación` (ver [Verificación por
 proyecto](#verificación-por-proyecto)), y los de revisión: `Revisar` (o
 `Revisar otra vez`) con `r`, `Cancelar revisión`, `Omitir revisor` y
 `Usar revisor` con `u` (ver
-[Revisión por otro agente](#revisión-por-otro-agente)).
+[Revisión por otro agente](#revisión-por-otro-agente)). Con un PR, la ficha
+muestra también cada check de su CI (ver [CI del PR](#ci-del-pr)).
 En la ficha de una tarea lanzada, `r` pide la revisión (en una pendiente
 refina, y en la lista refina o crea el PR) y `t` verifica (en la lista filtra
 por tipo). Si el texto de la ficha no cabe, se desplaza con `↑`/`↓` o `k`/`j`,
@@ -1051,6 +1052,28 @@ Los botones de revisión de la ficha dependen del estado:
 
 Ninguno aparece mientras la tarea se lanza, se cierra, crea su PR o se mergea,
 ni en tareas pendientes, terminadas o si falta el worktree.
+
+### CI del PR
+
+Cuando una tarea tiene un PR abierto, su ficha (`⌘I`) suma la sección **CI**, con
+una línea por check:
+
+- `✓ CI / test`: pasó.
+- `✗ CI / test · falló`, `· cancelado` o `· pide una acción tuya`.
+- `… CI / test · en curso` y `– CI / test · omitido`.
+
+Los fallidos van primero. Un clic en la línea (o su hint `f`) abre el check en el
+navegador. Se ven hasta 20; el resto se cuenta en `y N más en el PR`. Mientras no
+aparece ninguno, la sección dice `Esperando los checks del PR`; si el proyecto no
+tiene CI, desaparece sola.
+
+Heavyweight se entera sin consultar cada pocos segundos: al crear el PR o subir
+commits deja a `gh` esperando en segundo plano y vuelve a leer el estado cuando
+termina. Si tu cuenta de GitHub tiene los eventos de `gh` (`gh event listen`, en
+vista previa), espera el aviso de GitHub; si no, o si hay un check de un servicio
+externo, `gh pr checks --watch` consulta cada 30 s. La espera se corta al terminar
+la tarea o cerrar la app y se retoma al volver a abrirla. La tarea no espera al
+CI para llegar a `para revisar`.
 
 ### Notas
 

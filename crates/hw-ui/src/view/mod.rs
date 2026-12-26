@@ -113,6 +113,10 @@ pub enum Hit {
         id: TaskId,
         index: usize,
     },
+    TaskCheck {
+        id: TaskId,
+        index: usize,
+    },
     TaskFinish(TaskId),
     TaskOpenPr(TaskId),
     TaskOpenLink(TaskId),

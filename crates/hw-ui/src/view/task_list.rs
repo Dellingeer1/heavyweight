@@ -11,6 +11,7 @@ use hw_render::{FontStyle, Layer};
 use super::overlays::toast_reserve;
 use super::{Hit, HitBox, RADIUS, c, ca, subagents_label};
 use crate::App;
+use crate::ci_view::{CiInput, ci_lines};
 use crate::keys::{Action, Keymap};
 use crate::pr_merge::{MERGE_LABEL, MERGE_TIP, offers_merge};
 use crate::reviewer_view::{
@@ -61,6 +62,8 @@ const REFINING_LABEL: &str = "refinando";
 const REFINER_IDLE_LABEL: &str = "refinador en espera";
 const SUMMARY_LABEL: &str = "Resumen del agente";
 const VERIFICATION_LABEL: &str = "Verificación";
+const CI_SECTION_LABEL: &str = "CI";
+const CHECK_OPEN_TIP: &str = "Abrir el check";
 const REVIEW_SECTION_LABEL: &str = "Revisión";
 const CRITERIA_SECTION_LABEL: &str = "Criterios de aceptación";
 const PROPOSAL_LABEL: &str = "Propuesta del refinador";
@@ -805,13 +808,14 @@ enum DetailLineKind {
     Bad,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct DetailLine {
     text: String,
     kind: DetailLineKind,
+    hit: Option<Hit>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct DetailSection {
     label: Option<&'static str>,
     lines: Vec<DetailLine>,
@@ -829,6 +833,7 @@ fn verify_tone_kind(tone: VerifyTone) -> DetailLineKind {
 fn detail_sections(
     task: &Task,
     verify: Option<&VerifyInput<'_>>,
+    ci: Option<&CiInput<'_>>,
     reviewer: Option<&ReviewerInput<'_>>,
 ) -> Vec<DetailSection> {
     let section = |label, text: &str, kind| {
@@ -837,6 +842,7 @@ fn detail_sections(
             lines: vec![DetailLine {
                 text: text.to_string(),
                 kind,
+                hit: None,
             }],
         })
     };
@@ -848,6 +854,7 @@ fn detail_sections(
                 .map(|line| DetailLine {
                     text: line.text,
                     kind: verify_tone_kind(line.tone),
+                    hit: None,
                 })
                 .collect(),
         })
@@ -862,6 +869,22 @@ fn detail_sections(
         .then_some(verify)
         .flatten()
         .and_then(|input| tone_section(VERIFICATION_LABEL, verify_lines(input)));
+    let ci_section = task.pr.is_some().then_some(ci).flatten().and_then(|input| {
+        let lines = ci_lines(input);
+        (!lines.is_empty()).then(|| DetailSection {
+            label: Some(CI_SECTION_LABEL),
+            lines: lines
+                .into_iter()
+                .map(|line| DetailLine {
+                    text: line.text,
+                    kind: verify_tone_kind(line.tone),
+                    hit: line
+                        .check
+                        .map(|index| Hit::TaskCheck { id: task.id, index }),
+                })
+                .collect(),
+        })
+    });
     let show_reviewer = task.is_launched() || (task.is_closed() && task.review.is_some());
     let reviewer_section = show_reviewer
         .then_some(reviewer)
@@ -889,6 +912,7 @@ fn detail_sections(
             DetailLineKind::Body,
         ),
         verify_section,
+        ci_section,
         reviewer_section,
         criteria_section,
     ]
@@ -908,12 +932,14 @@ fn detail_text(
             lines.push(DetailLine {
                 text: String::new(),
                 kind: DetailLineKind::Dim,
+                hit: None,
             });
         }
         if let Some(label) = section.label {
             lines.push(DetailLine {
                 text: label.to_string(),
                 kind: DetailLineKind::Label,
+                hit: None,
             });
         }
         for line in &section.lines {
@@ -923,6 +949,7 @@ fn detail_text(
                     .map(|text| DetailLine {
                         text,
                         kind: line.kind,
+                        hit: line.hit.clone(),
                     }),
             );
         }
@@ -1803,6 +1830,10 @@ impl App {
                     failures: task.verify_failures,
                     attempts: verify_attempts,
                 };
+                let ci_input = CiInput {
+                    status: pr_status,
+                    waiting: self.ci.is_waiting(id),
+                };
                 let reviewer_input = self.reviewer_input(task);
                 let conversations = task
                     .recent_conversations()
@@ -1824,7 +1855,12 @@ impl App {
                     .collect::<Vec<_>>();
                 (
                     task.title.clone(),
-                    detail_sections(task, Some(&verify_input), Some(&reviewer_input)),
+                    detail_sections(
+                        task,
+                        Some(&verify_input),
+                        Some(&ci_input),
+                        Some(&reviewer_input),
+                    ),
                     task.status,
                     self.task_live_status(task),
                     is_discarded(task),
@@ -2042,12 +2078,31 @@ impl App {
         }
         y += meta_h;
 
+        let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
         if !text_rows.is_empty() {
             y += desc_top_gap;
-            let ts = self.ts();
             for (i, line) in lines[text_rows.clone()].iter().enumerate() {
                 if line.text.is_empty() {
                     continue;
+                }
+                let row_y = (y + i as f32 * desc_step).round();
+                if let Some(hit) = &line.hit {
+                    let row_rect = Rect::new(col_x, row_y, col_w, desc_step);
+                    if allow_hover && self.hovered(row_rect) {
+                        l.rounded(
+                            row_rect.x,
+                            row_rect.y,
+                            row_rect.w,
+                            row_rect.h,
+                            6.0 * s,
+                            c(t.hover_bg),
+                        );
+                    }
+                    hits.push(HitBox {
+                        rect: row_rect,
+                        hit: hit.clone(),
+                        tooltip: Some(CHECK_OPEN_TIP.into()),
+                    });
                 }
                 let (style, color, baseline) = match line.kind {
                     DetailLineKind::Label => (
@@ -2060,6 +2115,7 @@ impl App {
                     DetailLineKind::Good => (FontStyle::Ui, t.done, ui_a),
                     DetailLineKind::Bad => (FontStyle::Ui, t.blocked, ui_a),
                 };
+                let ts = self.ts();
                 l.text(
                     ts,
                     &line.text,
@@ -2088,7 +2144,6 @@ impl App {
         }
 
         let closed = status == TaskStatus::Closed;
-        let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
         if conv_n > 0 {
             y += desc_top_gap;
             {
@@ -3314,7 +3369,7 @@ mod tests {
     }
 
     fn detail_lines(task: &Task) -> Vec<(String, DetailLineKind)> {
-        detail_text(&detail_sections(task, None, None), 12.0, |text| {
+        detail_text(&detail_sections(task, None, None, None), 12.0, |text| {
             text.chars().count() as f32
         })
         .into_iter()
@@ -3678,6 +3733,7 @@ mod tests {
             phase,
             draft,
             checks,
+            list: Vec::new(),
             changes_requested: false,
             approved: false,
             conflict: false,
@@ -5002,9 +5058,11 @@ mod tests {
         use hw_core::verify::{StepEnd, Verification, VerifyOutcome, VerifyStep};
 
         let render = |task: &Task, input: &VerifyInput<'_>| -> Vec<(String, DetailLineKind)> {
-            detail_text(&detail_sections(task, Some(input), None), 120.0, |text| {
-                text.chars().count() as f32
-            })
+            detail_text(
+                &detail_sections(task, Some(input), None, None),
+                120.0,
+                |text| text.chars().count() as f32,
+            )
             .into_iter()
             .map(|line| (line.text, line.kind))
             .collect()
@@ -5946,7 +6004,7 @@ mod tests {
                       reviewer: &ReviewerInput<'_>|
          -> Vec<(String, DetailLineKind)> {
             detail_text(
-                &detail_sections(task, verify, Some(reviewer)),
+                &detail_sections(task, verify, None, Some(reviewer)),
                 120.0,
                 |text| text.chars().count() as f32,
             )
@@ -6178,6 +6236,175 @@ mod tests {
                 ("✗ Valida errores — falta nulo", Bad),
                 ("? Sin regresiones", Dim),
             ])
+        );
+    }
+
+    #[test]
+    fn seccion_ci_va_despues_de_verificacion_y_solo_con_pr() {
+        use DetailLineKind::{Bad, Good, Label};
+        use hw_core::pr::{CheckState, PrCheck};
+        use hw_core::verify::{StepEnd, Verification, VerifyOutcome, VerifyStep};
+
+        use crate::ci_view::CiInput;
+
+        let mut task = launched_task(30, TaskStatus::Active);
+        let passed = Verification {
+            outcome: VerifyOutcome::Passed,
+            head: Some("abc123456".into()),
+            finished: 90,
+            steps: vec![VerifyStep {
+                name: "Tests".into(),
+                run: None,
+                end: StepEnd::Passed,
+                code: Some(0),
+                secs: 5,
+            }],
+        };
+        task.verification = Some(passed.clone());
+        let verify_input = VerifyInput {
+            phase: None,
+            verification: Some(&passed),
+            tree: None,
+            commands: Some(1),
+            projects_error: false,
+            ready: true,
+            failures: 0,
+            attempts: 3,
+        };
+        let pr_status = PrStatus {
+            phase: PrPhase::Open,
+            draft: false,
+            checks: PrChecks::Failed,
+            list: vec![
+                PrCheck {
+                    name: "test".into(),
+                    workflow: "CI".into(),
+                    state: CheckState::Passed,
+                    url: "https://example.com/0".into(),
+                    external: false,
+                },
+                PrCheck {
+                    name: "clippy".into(),
+                    workflow: String::new(),
+                    state: CheckState::Failed,
+                    url: String::new(),
+                    external: false,
+                },
+            ],
+            changes_requested: false,
+            approved: false,
+            conflict: false,
+            head: "abc1234".into(),
+        };
+        let ci_input = CiInput {
+            status: Some(&pr_status),
+            waiting: false,
+        };
+        let reviewer_input = ReviewerInput {
+            on: true,
+            own_worktree: true,
+            running: Some("codex"),
+            holding: false,
+            review: None,
+            tree: None,
+            ready: false,
+            skip: false,
+        };
+
+        let without_pr = detail_sections(
+            &task,
+            Some(&verify_input),
+            Some(&ci_input),
+            Some(&reviewer_input),
+        );
+        let labels_without_pr: Vec<Option<&str>> = without_pr.iter().map(|s| s.label).collect();
+        assert_eq!(
+            labels_without_pr,
+            vec![Some("Verificación"), Some("Revisión")]
+        );
+
+        task.pr = Some(PrInfo {
+            number: 42,
+            url: "https://github.com/org/repo/pull/42".into(),
+        });
+        let with_pr = detail_sections(
+            &task,
+            Some(&verify_input),
+            Some(&ci_input),
+            Some(&reviewer_input),
+        );
+        let labels_with_pr: Vec<Option<&str>> = with_pr.iter().map(|s| s.label).collect();
+        assert_eq!(
+            labels_with_pr,
+            vec![Some("Verificación"), Some("CI"), Some("Revisión")]
+        );
+        assert_eq!(
+            with_pr[1].lines,
+            vec![
+                super::DetailLine {
+                    text: "✓ CI / test".into(),
+                    kind: Good,
+                    hit: Some(Hit::TaskCheck {
+                        id: task.id,
+                        index: 0,
+                    }),
+                },
+                super::DetailLine {
+                    text: "✗ clippy · falló".into(),
+                    kind: Bad,
+                    hit: None,
+                },
+            ]
+        );
+        assert!(with_pr[0].lines.iter().all(|line| line.hit.is_none()));
+        assert!(with_pr[2].lines.iter().all(|line| line.hit.is_none()));
+        assert_eq!(
+            detail_text(&with_pr[1..2], 100.0, |text| text.chars().count() as f32)[0].kind,
+            Label
+        );
+    }
+
+    #[test]
+    fn detail_text_conserva_el_hit_en_las_lineas_partidas() {
+        use DetailLineKind::Bad;
+
+        let hit = Hit::TaskCheck {
+            id: TaskId(7),
+            index: 2,
+        };
+        let sections = vec![super::DetailSection {
+            label: Some("CI"),
+            lines: vec![super::DetailLine {
+                text: "uno dos tres cuatro".into(),
+                kind: Bad,
+                hit: Some(hit.clone()),
+            }],
+        }];
+        let rendered = detail_text(&sections, 8.0, |text| text.chars().count() as f32);
+        assert_eq!(
+            rendered,
+            vec![
+                super::DetailLine {
+                    text: "CI".into(),
+                    kind: DetailLineKind::Label,
+                    hit: None,
+                },
+                super::DetailLine {
+                    text: "uno dos".into(),
+                    kind: Bad,
+                    hit: Some(hit.clone()),
+                },
+                super::DetailLine {
+                    text: "tres".into(),
+                    kind: Bad,
+                    hit: Some(hit.clone()),
+                },
+                super::DetailLine {
+                    text: "cuatro".into(),
+                    kind: Bad,
+                    hit: Some(hit),
+                },
+            ]
         );
     }
 }

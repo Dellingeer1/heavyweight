@@ -692,6 +692,7 @@ impl App {
             task.refine_tab = None;
         }
         self.places.forget_task(id);
+        self.stop_ci(id);
         self.pr_states.forget(id);
         self.forget_verification(id);
         self.update_badge();
@@ -896,6 +897,7 @@ impl App {
                         {
                             self.toast(format!("PR #{number} en borrador: {title}"));
                         }
+                        self.watch_new_ci(task_id);
                         self.recheck_pr(task_id);
                     }
                     PrDone::Updated { number, url } => {
@@ -909,6 +911,7 @@ impl App {
                                 updated: true,
                             },
                         );
+                        self.watch_new_ci(task_id);
                         self.recheck_pr(task_id);
                     }
                     PrDone::OpenCompare(url) => {

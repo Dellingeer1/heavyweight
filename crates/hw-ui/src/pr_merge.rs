@@ -304,6 +304,7 @@ impl App {
                 };
                 if let Some(status) = hw_core::pr::parse_status(&result.stdout) {
                     self.pr_states.set(task_id, status);
+                    self.ci_status_read(task_id, !self.ci.is_waiting(task_id));
                 }
                 self.toast(format!("PR #{} mergeado", state.number));
                 self.close_task(task_id, CloseKind::Close);
@@ -610,6 +611,7 @@ mod tests {
             phase,
             draft: false,
             checks: PrChecks::None,
+            list: Vec::new(),
             changes_requested: false,
             approved: false,
             conflict: false,

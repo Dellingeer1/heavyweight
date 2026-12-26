@@ -466,6 +466,10 @@ impl App {
                         );
                         continue;
                     }
+                    if self.ci.has_command(id) {
+                        self.ci_wait_done(id);
+                        continue;
+                    }
                     match command_owner(
                         self.launches.has_command(id),
                         self.pr_ops.has_command(id),

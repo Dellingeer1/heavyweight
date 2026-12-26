@@ -253,6 +253,11 @@ un tema:
   para la fila y la ficha; `App::task_verify_actions` (`task_list.rs`) las
   alimenta con la fase, el resultado, el `TreeState` y los comandos del
   proyecto, y las teclas `t`, `s` y `g` solo actúan si su botón está disponible.
+- `ci` (`ci.rs`): espera de los checks del PR sin timers propios (`CiOps` en
+  `App`, `WAIT_SCRIPT`, `wait_spec`, `ci_step`) y su ciclo (`watch_new_ci`,
+  `ci_wait_done`, `ci_status_read`, `stop_ci`, `resume_ci`; ver **CI del PR**).
+- `ci_view` (`ci_view.rs`): líneas de la sección «CI» de la ficha
+  (`ci_lines` sobre `CiInput`), funciones puras sin estado.
 - `reviewer_view` (`reviewer_view.rs`): lo que la fila y la ficha muestran de la
   revisión por otro agente. Son funciones puras sin estado sobre
   `ReviewerInput`: `reviewer_badge` (`VerifyBadge::Reviewing | Unreviewed`),
@@ -666,16 +671,18 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   Closed, Merged}`), `draft`, `checks` (`PrChecks::{None, Pending, Passed,
   Failed}`), `changes_requested`, `approved`, `conflict` y `head` (`headRefOid`).
   `pr::view_args` pide `state,isDraft,reviewDecision,mergeable,statusCheckRollup,headRefOid`
-  a `gh pr view`. En `parse_checks`, los `CheckRun` con nombre se agrupan por
+  a `gh pr view`. En `parse_list`, los `CheckRun` con nombre se agrupan por
   `(workflowName, name)` conservando solo la ejecución con mayor `startedAt` (los
-  `StatusContext` y los `CheckRun` sin nombre se evalúan sin agrupar).
+  `StatusContext` y los `CheckRun` sin nombre se evalúan sin agrupar), y
+  `checks` resume esa lista (ver **CI del PR**).
   `PrStatus::need` devuelve `Option<PrNeed>` en orden `Merged` (si cerró
   mergeado) o, si está abierto, `ChecksFailed`, `ChangesRequested`, `Conflict`.
 - **Consulta en segundo plano (`hw-ui/src/pr_status.rs`)**: `PrStates` mantiene
   `known`, `checked`, `queue` e `in_flight` sin timers. `App::refresh_pr_states`
   (llamado en `WindowEvent::Focused(true)` y `after_layout_change`) solo corre
-  si `in_task_list()` o `self.review.is_some()`: encola las tareas `WithPr` con
-  PR cuya última consulta tenga al menos `PR_REFRESH_MIN` (60 s) y ejecuta un
+  si `in_task_list()`, `self.review.is_some()` o la ficha de una tarea está a la
+  vista (en ese caso, solo esa tarea): encola las tareas `WithPr` con PR cuya
+  última consulta tenga al menos `PR_REFRESH_MIN` (60 s) y ejecuta un
   único `gh pr view` por vez (`GH_PROMPT_DISABLED=1`, timeout `PR_STATUS_TIMEOUT`
   de 20 s). `recheck_pr` encola saltando el mínimo de 60 s tras `PrDone::Created |
   Updated` (y tras `MergeNext::Queued | Fail`). Si `gh` falla o la salida no es
@@ -708,6 +715,43 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   6. `Confirm` (`gh pr view`, 20 s): si `phase == Merged`, guarda en `pr_states`
      y llama a `close_task(id, CloseKind::Close)`; si no, avisa que quedó en
      cola (`MergeNext::Queued`), deja la tarea abierta y llama a `recheck_pr`.
+
+### CI del PR
+
+- **Modelo (`hw-core/src/pr.rs`)**: `PrStatus::list` guarda un `PrCheck` por
+  check (`name`, `workflow`, `state`, `url` y `external`), ordenado por
+  `CheckState` (`Failed`, `ActionRequired`, `Cancelled`, `Running`, `Passed`,
+  `Skipped`) y etiqueta. `PrChecks` es un resumen de esa lista. Los nombres se
+  limpian y recortan, y `url` solo se guarda si es `https://`.
+- **Espera sin timers (`hw-ui/src/ci.rs`)**: tras `PrDone::Created | Updated`,
+  `watch_new_ci` lanza `WAIT_SCRIPT` con `Reactor::run_command` (sin timeout) y
+  marca `Task::ci_watching`. El script termina cuando los checks terminan, y al
+  recibir `CommandDone` la app relee el estado con `recheck_pr`. Mientras espera,
+  la app no despierta: el costo es el proceso `gh`.
+  - Modo `eventos`: `gh event listen` sobre `check_suite.status.changed` y
+    `pull_request.state.changed` del PR. `gh` avisa en `stderr` cuando está
+    conectado y pide leer el estado en ese momento; el script lo hace en ese
+    aviso y en cada reconexión, para no perder un cambio anterior. Plazo de 2
+    min tras subir commits (un proyecto sin CI deja de esperar) y de 1 h después.
+  - Modo `consulta`: `gh pr checks --watch --interval 30`, si `gh event` no está
+    o si queda en curso un `StatusContext` externo, que no emite eventos.
+  - Tras subir commits, un resultado ya terminado se vuelve a leer a los 10 s,
+    porque GitHub tarda en crear los checks del commit nuevo.
+- **`PATH`**: `run_next_pr_status` espera a `ensure_login_path` y continúa en
+  `login_path_ready`; sin eso, al abrir la app desde Finder no encontraría `gh`.
+- **Decisión**: `ci_step(status, watching, settles)` devuelve `Stop` (el PR no
+  está abierto), `Wait { poll }` (hay checks en curso), `Settled` (terminaron y
+  la app los esperaba) o `Ignore`. `settles` es falso si la lectura empezó con
+  una espera viva: así un estado viejo no cuenta como resultado del commit nuevo.
+- **Frenos**: tres esperas seguidas de menos de 10 s (sin red, sin permisos)
+  suspenden el reintento durante `PR_REFRESH_MIN`; se retoma con la siguiente
+  lectura. `stop_ci` cancela la espera al terminar la tarea, y el reactor la
+  mata al cerrar la app. `resume_ci` relee al arrancar los PR con
+  `ci_watching`.
+- **Ficha (`ci_view.rs`)**: `detail_sections` agrega «CI» después de
+  «Verificación». Cada línea con enlace es un `Hit::TaskCheck { id, index }`
+  (clic o hint) que abre el navegador. `refresh_pr_states` corre también con la
+  ficha a la vista, solo para esa tarea.
 
 ### Visor de cambios y comentarios
 
@@ -1763,7 +1807,8 @@ existe, `Session::sanitize` la quita), `verification` (`Option<Verification>`:
 `verify_failures` (`u32`, omitido si es `0`), `review` (`Option<AgentReview>`:
 `outcome`, `head`, `finished`, `reviewer`, `reason`, `important`, `minor` y
 `criteria` con `text`, `result` y `reason`), `review_pending` (`bool`),
-`review_used` (`bool`) y `skip_review` (`bool`). Todos son opcionales con
+`review_used` (`bool`), `skip_review` (`bool`) y `ci_watching` (`bool`, la app
+espera el CI de su PR). Todos son opcionales con
 `#[serde(default)]` (y omitidos cuando están vacíos, `false` o `None`), de modo
 que una versión anterior sigue leyendo `tasks.json`. Mientras `dashboard`,
 `review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve

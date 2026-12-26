@@ -5,6 +5,8 @@
 
 mod actions;
 mod app;
+mod ci;
+mod ci_view;
 mod close_guard;
 mod conversations;
 mod find;
@@ -221,6 +223,7 @@ pub struct App {
     pub(crate) launches: Launches,
     pub(crate) pr_ops: PrOps,
     pub(crate) pr_states: PrStates,
+    pub(crate) ci: ci::CiOps,
     pub(crate) projects: Projects,
     pub(crate) merge_ops: MergeOps,
     pub(crate) close_ops: CloseOps,
@@ -371,6 +374,7 @@ pub fn run(
         launches: Launches::default(),
         pr_ops: PrOps::default(),
         pr_states: PrStates::default(),
+        ci: ci::CiOps::default(),
         projects,
         merge_ops: MergeOps::default(),
         close_ops: CloseOps::default(),
@@ -409,6 +413,7 @@ pub fn run(
     if settled_reviews || !app.config.roles.reviewer.trim().is_empty() {
         app.sweep_review_copies();
     }
+    app.resume_ci();
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
 }
 

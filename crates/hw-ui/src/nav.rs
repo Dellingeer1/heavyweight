@@ -303,6 +303,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                             | Hit::TaskReviewerSkip(_)
                             | Hit::TaskMerge(_)
                             | Hit::TaskOpenPr(_)
+                            | Hit::TaskCheck { .. }
                             | Hit::TaskOpenLink(_),
                         8,
                     )
@@ -579,6 +580,7 @@ impl App {
             }
             Hit::TaskFinish(id) => self.request_finish_task(id, REPEAT_CLICK),
             Hit::TaskOpenPr(id) => self.open_task_pr(id),
+            Hit::TaskCheck { id, index } => self.open_task_check(id, index),
             Hit::TaskOpenLink(id) => self.open_task_link(id),
             Hit::TaskMerge(id) => self.request_merge(id, REPEAT_CLICK),
             Hit::TaskReview(id) => self.open_review(id),
