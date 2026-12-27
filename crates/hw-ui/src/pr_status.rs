@@ -16,7 +16,7 @@ pub(crate) struct PrStates {
     known: HashMap<TaskId, PrStatus>,
     checked: HashMap<TaskId, Instant>,
     queue: VecDeque<TaskId>,
-    in_flight: Option<(u64, TaskId)>,
+    in_flight: Option<(u64, TaskId, bool)>,
 }
 
 impl PrStates {
@@ -34,7 +34,7 @@ impl PrStates {
     }
 
     pub(crate) fn has_command(&self, id: u64) -> bool {
-        self.in_flight.is_some_and(|(cmd_id, _)| cmd_id == id)
+        self.in_flight.is_some_and(|(cmd_id, _, _)| cmd_id == id)
     }
 
     pub(crate) fn is_due(&self, id: TaskId, now: Instant) -> bool {
@@ -50,7 +50,7 @@ impl PrStates {
         if self.queue.contains(&id) {
             return false;
         }
-        if !force && self.in_flight.is_some_and(|(_, task_id)| task_id == id) {
+        if !force && self.in_flight.is_some_and(|(_, task_id, _)| task_id == id) {
             return false;
         }
         self.queue.push_back(id);
@@ -72,7 +72,13 @@ impl PrStates {
 
 impl App {
     pub(crate) fn refresh_pr_states(&mut self) {
-        if !self.in_task_list() && self.review.is_none() {
+        let list_or_review = self.in_task_list() || self.review.is_some();
+        let empty_task = if list_or_review {
+            None
+        } else {
+            self.empty_task_view()
+        };
+        if !list_or_review && empty_task.is_none() {
             return;
         }
         let now = Instant::now();
@@ -86,8 +92,14 @@ impl App {
             }
         }
         self.pr_states.retain(&ids);
-        for id in ordered {
-            self.pr_states.enqueue(id, now, false);
+        if let Some(id) = empty_task {
+            if ids.contains(&id) {
+                self.pr_states.enqueue(id, now, false);
+            }
+        } else {
+            for id in ordered {
+                self.pr_states.enqueue(id, now, false);
+            }
         }
         self.run_next_pr_status();
     }
@@ -97,8 +109,11 @@ impl App {
         self.run_next_pr_status();
     }
 
-    fn run_next_pr_status(&mut self) {
-        if self.pr_states.in_flight.is_some() {
+    pub(crate) fn run_next_pr_status(&mut self) {
+        if self.pr_states.in_flight.is_some() || self.pr_states.queue.is_empty() {
+            return;
+        }
+        if !self.ensure_login_path() {
             return;
         }
         while let Some(task_id) = self.pr_states.queue.pop_front() {
@@ -112,7 +127,8 @@ impl App {
                 continue;
             };
             let cmd_id = self.next_command_id();
-            self.pr_states.in_flight = Some((cmd_id, task_id));
+            let settles = !self.ci.is_waiting(task_id);
+            self.pr_states.in_flight = Some((cmd_id, task_id, settles));
             self.pr_states.checked.insert(task_id, Instant::now());
             let mut env = git_env(&self.launches.effective_path());
             env.push(("GH_PROMPT_DISABLED".to_string(), "1".to_string()));
@@ -131,7 +147,7 @@ impl App {
     }
 
     pub(crate) fn pr_status_done(&mut self, id: u64, result: StepResult) -> bool {
-        let Some((cmd_id, task_id)) = self.pr_states.in_flight else {
+        let Some((cmd_id, task_id, settles)) = self.pr_states.in_flight else {
             return false;
         };
         if cmd_id != id {
@@ -144,9 +160,12 @@ impl App {
             .is_some_and(|t| t.status == TaskStatus::WithPr && t.pr.is_some());
         if result.ok() {
             if let Some(status) = hw_core::pr::parse_status(&result.stdout) {
-                if still_with_pr && self.pr_states.known.get(&task_id) != Some(&status) {
-                    self.pr_states.known.insert(task_id, status);
-                    self.needs_redraw = true;
+                if still_with_pr {
+                    if self.pr_states.known.get(&task_id) != Some(&status) {
+                        self.pr_states.known.insert(task_id, status);
+                        self.needs_redraw = true;
+                    }
+                    self.ci_status_read(task_id, settles && !self.ci.is_waiting(task_id));
                 }
             } else {
                 log::debug!("estado de PR inválido para tarea {}", task_id.0);
@@ -176,6 +195,7 @@ mod tests {
             phase: PrPhase::Open,
             draft: false,
             checks,
+            list: Vec::new(),
             changes_requested: false,
             approved: false,
             conflict: false,
@@ -195,7 +215,7 @@ mod tests {
         let failed = pr_status(PrChecks::Failed);
         st.known.insert(t1, failed.clone());
         st.known.insert(t2, pr_status(PrChecks::Passed));
-        st.in_flight = Some((42, t1));
+        st.in_flight = Some((42, t1, true));
 
         assert_eq!(st.get(t1), Some(&failed));
         assert_eq!(st.need(t1), Some(PrNeed::ChecksFailed));
@@ -238,7 +258,7 @@ mod tests {
 
         st.queue.clear();
         st.checked.clear();
-        st.in_flight = Some((7, t1));
+        st.in_flight = Some((7, t1, true));
         assert!(!st.enqueue(t1, t0, false));
         assert!(st.enqueue(t1, t0, true));
         assert!(!st.enqueue(t1, t0, true));

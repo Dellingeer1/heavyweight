@@ -540,8 +540,10 @@ impl App {
         self.panes.remove(&p);
         self.launches.forget_resuming(p);
         self.session.remove_pane(p);
+        self.ci_agent_changed(p);
         if let Some(task) = task {
             self.deliver_held(task);
+            self.deliver_ci(task);
         }
     }
 

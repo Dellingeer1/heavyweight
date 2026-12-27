@@ -742,6 +742,7 @@ impl App {
             }
             Some(Hit::TaskFinish(id)) => self.request_finish_task(id, REPEAT_CLICK),
             Some(Hit::TaskOpenPr(id)) => self.open_task_pr(id),
+            Some(Hit::TaskCheck { id, index }) => self.open_task_check(id, index),
             Some(Hit::TaskOpenLink(id)) => self.open_task_link(id),
             Some(Hit::TaskMerge(id)) => self.request_merge(id, REPEAT_CLICK),
             Some(Hit::TaskReview(id)) => self.open_review(id),
@@ -756,6 +757,7 @@ impl App {
             Some(Hit::TaskReviewerRun(id)) => self.request_review(id),
             Some(Hit::TaskReviewerStop(id)) => self.stop_review(id),
             Some(Hit::TaskReviewerSkip(id)) => self.toggle_skip_review(id),
+            Some(Hit::TaskCiSend(id)) => self.request_ci_send(id),
             Some(Hit::TaskCard(_)) => {
                 self.open_task_card();
             }

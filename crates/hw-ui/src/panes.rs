@@ -143,6 +143,10 @@ pub(crate) fn apply_new_work(task: &mut Task, gate: &mut Gate, manual: bool) -> 
             task.review_pending = false;
             save = true;
         }
+        if task.ci_failures != 0 {
+            task.ci_failures = 0;
+            save = true;
+        }
         cancel_verify = !manual && !gate.has_waiters(task.id);
         cancel_review = true;
     }
@@ -329,11 +333,9 @@ impl App {
     }
 
     pub(crate) fn finish_pane_input(&mut self, p: PaneId, cleared_by_cancel: bool) {
-        if cleared_by_cancel
-            && let Some(task_id) = self.task_of_pane(p)
-            && self.verify_gate.holds(task_id)
-        {
+        if cleared_by_cancel && let Some(task_id) = self.task_of_pane(p) {
             self.deliver_held(task_id);
+            self.deliver_ci(task_id);
         }
     }
 
@@ -455,6 +457,19 @@ impl App {
                     );
                     if self.reviewer.has_command(id) {
                         self.reviewer_command_done(
+                            id,
+                            StepResult {
+                                code,
+                                stdout,
+                                stderr,
+                                timed_out,
+                                cancelled,
+                            },
+                        );
+                        continue;
+                    }
+                    if self.ci.has_command(id) {
+                        self.ci_command_done(
                             id,
                             StepResult {
                                 code,
@@ -736,15 +751,16 @@ impl App {
         if self.has_notes_tracking() {
             self.notes_agent_changed(pane);
         }
+        self.ci_agent_changed(pane);
         if let Some(l) = loc
             && let PaneCtx::Task(i) = l.ctx
             && let Some(task_id) = self.session.workspaces[l.workspace]
                 .tasks
                 .get(i)
                 .map(|t| t.id)
-            && self.verify_gate.holds(task_id)
         {
             self.deliver_held(task_id);
+            self.deliver_ci(task_id);
         }
     }
 
@@ -792,10 +808,10 @@ impl App {
         if self.has_notes_tracking() {
             self.notes_agent_changed(pane);
         }
-        if let Some(task_id) = self.task_of_pane(pane)
-            && self.verify_gate.holds(task_id)
-        {
+        self.ci_agent_changed(pane);
+        if let Some(task_id) = self.task_of_pane(pane) {
             self.deliver_held(task_id);
+            self.deliver_ci(task_id);
         }
         if self.session.remove_pane(pane) {
             self.after_layout_change();
@@ -1142,6 +1158,44 @@ mod tests {
         apply_new_work(&mut task, &mut gate, false);
         assert_eq!(gate.take_last(task.id), None);
         assert_eq!(gate.take_last(TaskId(99)), Some("otra tarea".into()));
+    }
+
+    #[test]
+    fn apply_new_work_reinicia_ci_failures_solo_si_escribe_la_persona() {
+        let mut task = Task::new(TaskId(8), "t".into(), String::new(), 0);
+        task.ci_failures = 2;
+        let mut gate = Gate::default();
+        gate.mark_written(task.id);
+
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate, false),
+            NewWorkEffect {
+                save: false,
+                cancel_verify: false,
+                cancel_review: false,
+            }
+        );
+        assert_eq!(task.ci_failures, 2);
+
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate, false),
+            NewWorkEffect {
+                save: true,
+                cancel_verify: true,
+                cancel_review: true,
+            }
+        );
+        assert_eq!(task.ci_failures, 0);
+
+        assert_eq!(
+            apply_new_work(&mut task, &mut gate, false),
+            NewWorkEffect {
+                save: false,
+                cancel_verify: true,
+                cancel_review: true,
+            }
+        );
+        assert_eq!(task.ci_failures, 0);
     }
 
     #[test]

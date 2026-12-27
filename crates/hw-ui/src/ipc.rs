@@ -89,6 +89,23 @@ fn done_step(
     gate: &mut Gate,
     tree: Option<&Result<TreeState, String>>,
 ) -> DoneStep {
+    if gate.holds_review(task.id) {
+        let Some(review_head) = task.review.as_ref().and_then(|r| r.head.as_deref()) else {
+            return DoneStep::Deliver;
+        };
+        let Some(tree) = tree else {
+            return DoneStep::Compare;
+        };
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(reason) => return DoneStep::Reply(reason.clone()),
+        };
+        if tree.head.as_deref() != Some(review_head) {
+            gate.take_held(task.id);
+            task.review_pending = false;
+        }
+        return DoneStep::Deliver;
+    }
     let Some(failure) = gate.pending_failure(task.id, task.ready.is_some()) else {
         return DoneStep::Deliver;
     };
@@ -950,34 +967,101 @@ mod tests {
         assert_eq!(gate.take_last(task.id), None);
     }
 
+    fn test_review(head: Option<&str>) -> hw_core::AgentReview {
+        hw_core::AgentReview {
+            outcome: hw_core::ReviewOutcome::Reviewed,
+            head: head.map(str::to_string),
+            finished: 50,
+            reviewer: "revisor".into(),
+            reason: String::new(),
+            important: 1,
+            minor: 0,
+            criteria: Vec::new(),
+        }
+    }
+
     #[test]
-    fn done_step_no_saca_una_revision_retenida() {
-        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
-        let mut gate = Gate::default();
+    fn done_step_con_revision_retenida_sin_head_entrega_sin_sacarla() {
         let same = test_tree(Some("abc1234"), false);
-        let other = test_tree(Some("def5678"), false);
+        for review in [None, Some(test_review(None))] {
+            let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+            task.review = review;
+            task.review_pending = true;
+            let mut gate = Gate::default();
+            gate.hold_review(task.id);
 
+            assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Deliver);
+            assert!(gate.holds_review(task.id));
+            assert!(task.review_pending);
+            assert!(!task.review_used);
+
+            assert_eq!(
+                done_step(&mut task, &mut gate, Some(&same)),
+                DoneStep::Deliver
+            );
+            assert!(gate.holds_review(task.id));
+            assert!(task.review_pending);
+            assert!(!task.review_used);
+        }
+    }
+
+    #[test]
+    fn done_step_con_revision_retenida_sin_arbol_o_ilegible_la_conserva() {
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        task.review = Some(test_review(Some("abc1234")));
+        task.review_pending = true;
+        let mut gate = Gate::default();
         gate.hold_review(task.id);
-        assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Deliver);
+        let unreadable: Result<TreeState, String> = Err("sin git".into());
+
+        assert_eq!(done_step(&mut task, &mut gate, None), DoneStep::Compare);
+        assert!(gate.holds_review(task.id));
+        assert!(task.review_pending);
+        assert!(!task.review_used);
+
+        assert_eq!(
+            done_step(&mut task, &mut gate, Some(&unreadable)),
+            DoneStep::Reply("sin git".into())
+        );
+        assert!(gate.holds_review(task.id));
+        assert!(task.review_pending);
+        assert!(!task.review_used);
+    }
+
+    #[test]
+    fn done_step_con_revision_retenida_y_mismo_head_entrega_sin_sacarla() {
+        let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+        task.review = Some(test_review(Some("abc1234")));
+        task.review_pending = true;
+        let mut gate = Gate::default();
+        gate.hold_review(task.id);
+        let same = test_tree(Some("abc1234"), false);
+
         assert_eq!(
             done_step(&mut task, &mut gate, Some(&same)),
             DoneStep::Deliver
         );
         assert!(gate.holds_review(task.id));
+        assert!(task.review_pending);
+        assert!(!task.review_used);
+    }
 
-        task.mark_ready(None, 100);
-        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
-        assert_eq!(
-            done_step(&mut task, &mut gate, Some(&same)),
-            DoneStep::Reply("ultimo fallo".into())
-        );
-        assert!(gate.holds_review(task.id));
+    #[test]
+    fn done_step_con_revision_retenida_y_otro_head_la_descarta_para_revisar_de_nuevo() {
+        for tree in [test_tree(Some("def5678"), false), test_tree(None, false)] {
+            let mut task = hw_core::Task::new(TaskId(1), "T".into(), String::new(), 1);
+            task.review = Some(test_review(Some("abc1234")));
+            task.review_pending = true;
+            let mut gate = Gate::default();
+            gate.hold_review(task.id);
 
-        gate.keep_last(task.id, test_failure("ultimo fallo", Some("abc1234")));
-        assert_eq!(
-            done_step(&mut task, &mut gate, Some(&other)),
-            DoneStep::Deliver
-        );
-        assert!(gate.holds_review(task.id));
+            assert_eq!(
+                done_step(&mut task, &mut gate, Some(&tree)),
+                DoneStep::Deliver
+            );
+            assert!(!gate.holds_review(task.id));
+            assert!(!task.review_pending);
+            assert!(!task.review_used);
+        }
     }
 }

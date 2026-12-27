@@ -309,7 +309,7 @@ remote = "origin"                          # remoto para el push del PR y para d
 # max_agent_tasks = 5                      # límite de tareas abiertas lanzadas por agentes con «hw task new»; sin esta línea no hay límite
 allow_task_commands = true                 # los agentes de las tareas usan hw task pr, done, list, show y wait sin pedir permiso
 verify_parallel = 1                        # verificaciones que corren a la vez; las demás esperan su turno
-verify_attempts = 3                        # veces que un fallo vuelve al agente antes de avisarte
+verify_attempts = 3                        # veces que un fallo (de la verificación o del CI) vuelve al agente antes de avisarte
 
 # Perfiles de agente reutilizables.
 # [profiles.rapido]

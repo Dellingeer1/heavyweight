@@ -3,6 +3,7 @@
 //! para que en el futuro pueda correr dentro de un daemon.
 
 pub mod agent;
+pub mod ci;
 pub mod config;
 pub mod diff;
 pub mod env;
@@ -10,6 +11,7 @@ pub mod git;
 pub mod ipc;
 pub mod launch;
 pub mod layout;
+pub mod missing;
 pub mod model;
 pub mod note;
 pub mod paths;

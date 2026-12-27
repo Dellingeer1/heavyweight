@@ -256,9 +256,9 @@ pub fn log_file_name(index: usize, name: &str) -> String {
     }
 }
 
-const MAX_STEP_TAIL_LINES: usize = 40;
-const MAX_STEP_TAIL_CHARS: usize = 3000;
-const MAX_TOTAL_TAIL_CHARS: usize = 9000;
+pub(crate) const MAX_STEP_TAIL_LINES: usize = 40;
+pub(crate) const MAX_STEP_TAIL_CHARS: usize = 3000;
+pub(crate) const MAX_TOTAL_TAIL_CHARS: usize = 9000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepReport<'a> {

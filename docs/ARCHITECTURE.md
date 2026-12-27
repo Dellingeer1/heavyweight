@@ -253,6 +253,14 @@ un tema:
   para la fila y la ficha; `App::task_verify_actions` (`task_list.rs`) las
   alimenta con la fase, el resultado, el `TreeState` y los comandos del
   proyecto, y las teclas `t`, `s` y `g` solo actúan si su botón está disponible.
+- `ci` (`ci.rs`): espera de los checks del PR sin timers propios (`CiOps` en
+  `App`, `WAIT_SCRIPT`, `wait_spec`, `ci_step`) y su ciclo (`watch_new_ci`,
+  `ci_command_done`, `ci_status_read`, `stop_ci`, `resume_ci`), y entrega de un
+  fallo al agente (`ci_end`, `next_ci_log`, `deliver_ci`, `write_ci_failure`,
+  `ci_agent_changed`, `request_ci_send`; ver **CI del PR**).
+- `ci_view` (`ci_view.rs`): líneas de la sección «CI» de la ficha
+  y cuándo se ofrece enviar el fallo (`ci_lines` y `can_send_ci` sobre
+  `CiInput`), funciones puras sin estado.
 - `reviewer_view` (`reviewer_view.rs`): lo que la fila y la ficha muestran de la
   revisión por otro agente. Son funciones puras sin estado sobre
   `ReviewerInput`: `reviewer_badge` (`VerifyBadge::Reviewing | Unreviewed`),
@@ -666,16 +674,18 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   Closed, Merged}`), `draft`, `checks` (`PrChecks::{None, Pending, Passed,
   Failed}`), `changes_requested`, `approved`, `conflict` y `head` (`headRefOid`).
   `pr::view_args` pide `state,isDraft,reviewDecision,mergeable,statusCheckRollup,headRefOid`
-  a `gh pr view`. En `parse_checks`, los `CheckRun` con nombre se agrupan por
+  a `gh pr view`. En `parse_list`, los `CheckRun` con nombre se agrupan por
   `(workflowName, name)` conservando solo la ejecución con mayor `startedAt` (los
-  `StatusContext` y los `CheckRun` sin nombre se evalúan sin agrupar).
+  `StatusContext` y los `CheckRun` sin nombre se evalúan sin agrupar), y
+  `checks` resume esa lista (ver **CI del PR**).
   `PrStatus::need` devuelve `Option<PrNeed>` en orden `Merged` (si cerró
   mergeado) o, si está abierto, `ChecksFailed`, `ChangesRequested`, `Conflict`.
 - **Consulta en segundo plano (`hw-ui/src/pr_status.rs`)**: `PrStates` mantiene
   `known`, `checked`, `queue` e `in_flight` sin timers. `App::refresh_pr_states`
   (llamado en `WindowEvent::Focused(true)` y `after_layout_change`) solo corre
-  si `in_task_list()` o `self.review.is_some()`: encola las tareas `WithPr` con
-  PR cuya última consulta tenga al menos `PR_REFRESH_MIN` (60 s) y ejecuta un
+  si `in_task_list()`, `self.review.is_some()` o la ficha de una tarea está a la
+  vista (en ese caso, solo esa tarea): encola las tareas `WithPr` con PR cuya
+  última consulta tenga al menos `PR_REFRESH_MIN` (60 s) y ejecuta un
   único `gh pr view` por vez (`GH_PROMPT_DISABLED=1`, timeout `PR_STATUS_TIMEOUT`
   de 20 s). `recheck_pr` encola saltando el mínimo de 60 s tras `PrDone::Created |
   Updated` (y tras `MergeNext::Queued | Fail`). Si `gh` falla o la salida no es
@@ -708,6 +718,64 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   6. `Confirm` (`gh pr view`, 20 s): si `phase == Merged`, guarda en `pr_states`
      y llama a `close_task(id, CloseKind::Close)`; si no, avisa que quedó en
      cola (`MergeNext::Queued`), deja la tarea abierta y llama a `recheck_pr`.
+
+### CI del PR
+
+- **Modelo (`hw-core/src/pr.rs`)**: `PrStatus::list` guarda un `PrCheck` por
+  check (`name`, `workflow`, `state`, `url` y `external`), ordenado por
+  `CheckState` (`Failed`, `ActionRequired`, `Cancelled`, `Running`, `Passed`,
+  `Skipped`) y etiqueta. `PrChecks` es un resumen de esa lista. Los nombres se
+  limpian y recortan, y `url` solo se guarda si es `https://`.
+- **Espera sin timers (`hw-ui/src/ci.rs`)**: tras `PrDone::Created | Updated`,
+  `watch_new_ci` lanza `WAIT_SCRIPT` con `Reactor::run_command` (sin timeout) y
+  marca `Task::ci_watching`. El script termina cuando los checks terminan, y al
+  recibir `CommandDone` la app relee el estado con `recheck_pr`. Mientras espera,
+  la app no despierta: el costo es el proceso `gh`.
+  - Modo `eventos`: `gh event listen` sobre `check_suite.status.changed` y
+    `pull_request.state.changed` del PR. `gh` avisa en `stderr` cuando está
+    conectado y pide leer el estado en ese momento; el script lo hace en ese
+    aviso y en cada reconexión, para no perder un cambio anterior. Plazo de 2
+    min tras subir commits (un proyecto sin CI deja de esperar) y de 1 h después.
+    `gh` crea o reutiliza una suscripción por PR en la cuenta, que vence a las
+    24 h; si no puede (límite de la cuenta), el script pasa a `consulta`.
+  - Modo `consulta`: `gh pr checks --watch --interval 30`, si `gh event` no está
+    o si queda en curso un `StatusContext` externo, que no emite eventos.
+  - Tras subir commits, un resultado ya terminado se vuelve a leer a los 10 s,
+    porque GitHub tarda en crear los checks del commit nuevo.
+- **`PATH`**: `run_next_pr_status` espera a `ensure_login_path` y continúa en
+  `login_path_ready`; sin eso, al abrir la app desde Finder no encontraría `gh`.
+- **Decisión**: `ci_step(status, watching, settles)` devuelve `Stop` (el PR no
+  está abierto), `Wait { poll }` (hay checks en curso), `Settled` (terminaron y
+  la app los esperaba) o `Ignore`. `settles` es falso si la lectura empezó con
+  una espera viva: así un estado viejo no cuenta como resultado del commit nuevo.
+- **Frenos**: tres esperas seguidas de menos de 10 s (sin red, sin permisos)
+  suspenden el reintento durante `PR_REFRESH_MIN`; se retoma con la siguiente
+  lectura. `stop_ci` cancela la espera al terminar la tarea, y el reactor la
+  mata al cerrar la app. `resume_ci` relee al arrancar los PR con
+  `ci_watching`.
+- **Ficha (`ci_view.rs`)**: `detail_sections` agrega «CI» después de
+  «Verificación». Cada línea con enlace es un `Hit::TaskCheck { id, index }`
+  (clic o hint) que abre el navegador. `refresh_pr_states` corre también con la
+  ficha a la vista, solo para esa tarea.
+- **El fallo vuelve al agente**: en `Settled`, `ci_end` decide entre `Passed`
+  (`ci_failures` y `ci_sent` se limpian), `Person` (aviso: cancelados, checks que
+  piden una acción o último intento), `Agent { attempt }` y `Nothing` (sin checks
+  o fallo ya enviado para ese commit, `ci_sent`).
+  - `next_ci_log` lee en serie hasta tres registros con `gh run view --job <id>
+    --log-failed`. `hw_core::ci::job_ref` solo acepta enlaces de Actions del
+    mismo host y repositorio que el PR; `clean_job_log` quita columnas, marcas de
+    tiempo y colores, y `ci_message` aplica los límites de `failure_message`.
+  - `deliver_ci` espera mientras la puerta retiene algo, haya una verificación o
+    una revisión en marcha, y luego usa `held_delivery` como `deliver_held`:
+    agente en reposo, en primer plano, con pegado entre corchetes y sin borrador.
+    Antes de escribir compara el HEAD del worktree con el commit del fallo; si
+    cambió, lo descarta.
+  - `write_ci_failure` marca el turno con `Gate::mark_written`, quita `ready`,
+    guarda `ci_sent` y suma `ci_failures`. Si el agente se cierra antes de
+    empezar a trabajar, `ci_agent_changed` devuelve la tarea a como estaba.
+  - `request_ci_send` (botón o `i` en la ficha) lo envía a petición de la
+    persona: sin número de intento, sin comparar el commit y con confirmación si
+    el agente no reporta su estado.
 
 ### Visor de cambios y comentarios
 
@@ -1140,6 +1208,13 @@ en Rust y en Node), cada uno pasa a llevar su ecosistema (`Tests (Rust)` y
 orden fijo (Rust, Node, Go, Python, Make y CI) y después las de
 `~/.config/heavyweight/recipes/*.toml` en orden alfabético: un `name` igual
 reemplaza a la anterior, y una receta inválida registra un `WARN`.
+
+`Diagnosis::missing()` dice qué `kind` no cubre ninguna receta.
+`hw_core::missing::missing_task` arma con eso el título y la descripción de una
+tarea (qué falta, según los lenguajes detectados —`Make` no cuenta—, y sus
+criterios de aceptación), que `open_missing_task` (`task_modal.rs`) abre en la
+ventana de tarea nueva desde `⌘,` → **Proyectos**. La app no crea la tarea ni
+archivos sin que la persona confirme.
 
 ## Verificación de una tarea
 
@@ -1756,7 +1831,10 @@ existe, `Session::sanitize` la quita), `verification` (`Option<Verification>`:
 `verify_failures` (`u32`, omitido si es `0`), `review` (`Option<AgentReview>`:
 `outcome`, `head`, `finished`, `reviewer`, `reason`, `important`, `minor` y
 `criteria` con `text`, `result` y `reason`), `review_pending` (`bool`),
-`review_used` (`bool`) y `skip_review` (`bool`). Todos son opcionales con
+`review_used` (`bool`), `skip_review` (`bool`), `ci_watching` (`bool`, la app
+espera el CI de su PR), `ci_failures` (`u32`, omitido si es `0`) y `ci_sent`
+(`Option<String>`, el commit del último fallo del CI que recibió el agente).
+Todos son opcionales con
 `#[serde(default)]` (y omitidos cuando están vacíos, `false` o `None`), de modo
 que una versión anterior sigue leyendo `tasks.json`. Mientras `dashboard`,
 `review` o `Workspace.task_card` están activas, `Session::active_tab()` devuelve

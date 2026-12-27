@@ -2,6 +2,7 @@ use alacritty_terminal::term::TermMode;
 use hw_core::{AgentState, PaneCtx, PaneId, Task, TaskId};
 
 use crate::App;
+use crate::reviewer::settle_sent_review;
 use crate::task_modal::unix_now;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +194,7 @@ impl App {
         let count = ids.len();
         if let Some(task) = self.session.task_mut(id) {
             task.mark_notes_sent(&ids, unix_now());
+            settle_sent_review(task, &mut self.verify_gate);
         }
         self.notes_unconfirmed.retain(|(_, p, _)| *p != pane);
         self.notes_unconfirmed.push((id, pane, ids));
@@ -228,10 +230,19 @@ impl App {
                         }
                     }
                     self.notes_unconfirmed = kept;
+                    let mut released = Vec::new();
                     for (id, ids) in lost {
+                        let written = self.verify_gate.take_written(id);
                         if let Some(task) = self.session.task_mut(id) {
                             task.reopen_notes(&ids);
+                            if written {
+                                task.review_pending = true;
+                                released.push(id);
+                            }
                         }
+                    }
+                    for id in released {
+                        self.release_review(id);
                     }
                     self.schedule_save();
                     self.sync_review_notes();

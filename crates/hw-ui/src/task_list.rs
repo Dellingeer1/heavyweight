@@ -7,6 +7,7 @@ use hw_core::{
     WorkspaceId, WorkspaceView,
 };
 
+use crate::ci_view::{CiInput, can_send_ci};
 use crate::reviewer_view::{ReviewerActions, ReviewerInput, reviewer_actions};
 use crate::task_close::{ALREADY_FINISHED, CloseKind, close_block_reason, confirm_message};
 use crate::verify_view::{VerifyActions, VerifyInput, verify_actions};
@@ -49,6 +50,7 @@ pub(crate) const TASK_DETAIL_KEYS: &[(&str, &str)] = &[
     ("s", "Omitir la verificación"),
     ("g", "Ver el registro de la verificación"),
     ("u", "Cancelar la revisión, u omitir o usar el revisor"),
+    ("i", "Enviar al agente el fallo del CI"),
     ("c", "Terminar la tarea"),
     ("o", "Abrir el PR"),
     ("↑  ↓", "Desplazar el texto de la ficha"),
@@ -137,6 +139,7 @@ pub(crate) enum DetailKey {
     VerifySkip,
     VerifyLog,
     Reviewer,
+    CiSend,
     Finish,
     OpenPr,
     Close,
@@ -183,6 +186,18 @@ pub(crate) fn detail_reviewer_actions(
     reviewer_actions(input)
 }
 
+pub(crate) fn detail_ci_send(
+    task: &Task,
+    missing_worktree: bool,
+    busy: bool,
+    input: &CiInput<'_>,
+) -> bool {
+    if busy || task.is_closed() || missing_worktree || !task.has_workdir() {
+        return false;
+    }
+    can_send_ci(input)
+}
+
 pub(crate) fn task_detail_key(
     mods: u8,
     key: Option<&str>,
@@ -210,6 +225,7 @@ pub(crate) fn task_detail_key(
         Some("s") => Some(DetailKey::VerifySkip),
         Some("g") => Some(DetailKey::VerifyLog),
         Some("u") => Some(DetailKey::Reviewer),
+        Some("i") => Some(DetailKey::CiSend),
         Some("c") => Some(DetailKey::Finish),
         Some("o") => Some(DetailKey::OpenPr),
         _ => None,
@@ -764,6 +780,12 @@ impl App {
                 }
                 return;
             }
+            Some(DetailKey::CiSend) => {
+                if self.task_can_send_ci(id) {
+                    self.request_ci_send(id);
+                }
+                return;
+            }
             Some(DetailKey::Finish) => {
                 self.request_finish_task(id, CloseKind::Close.repeat_key());
                 return;
@@ -812,6 +834,18 @@ impl App {
         }
     }
 
+    pub(crate) fn ci_input<'a>(&'a self, task: &'a Task) -> CiInput<'a> {
+        let open = !task.is_closed();
+        CiInput {
+            status: self.pr_states.get(task.id),
+            waiting: open && self.ci.is_waiting(task.id),
+            holding: open && self.ci.holds_failure(task.id),
+            sent: task.ci_sent.as_deref(),
+            failures: task.ci_failures,
+            attempts: self.config.tasks.verify_attempts as u32,
+        }
+    }
+
     pub(crate) fn reviewer_input<'a>(&'a self, task: &'a Task) -> ReviewerInput<'a> {
         let open = !task.is_closed();
         ReviewerInput {
@@ -836,6 +870,19 @@ impl App {
         };
         let input = self.reviewer_input(task);
         detail_reviewer_actions(
+            task,
+            self.task_list.is_missing(id),
+            self.task_busy(id),
+            &input,
+        )
+    }
+
+    fn task_can_send_ci(&self, id: TaskId) -> bool {
+        let Some(task) = self.session.task(id) else {
+            return false;
+        };
+        let input = self.ci_input(task);
+        detail_ci_send(
             task,
             self.task_list.is_missing(id),
             self.task_busy(id),
@@ -2007,6 +2054,10 @@ mod tests {
             Some(DetailKey::Reviewer)
         );
         assert_eq!(
+            task_detail_key(0, Some("i"), Some("i")),
+            Some(DetailKey::CiSend)
+        );
+        assert_eq!(
             task_detail_key(0, Some("c"), Some("c")),
             Some(DetailKey::Finish)
         );
@@ -2037,10 +2088,12 @@ mod tests {
             (keys::MOD_SHIFT, "s", Some("S")),
             (keys::MOD_SHIFT, "g", Some("G")),
             (keys::MOD_SHIFT, "u", Some("U")),
+            (keys::MOD_SHIFT, "i", Some("I")),
             (keys::MOD_CMD, "t", Some("t")),
             (keys::MOD_CMD, "s", Some("s")),
             (keys::MOD_CMD, "g", Some("g")),
             (keys::MOD_CMD, "u", Some("u")),
+            (keys::MOD_CMD, "i", Some("i")),
             (keys::MOD_CMD, "l", Some("l")),
             (keys::MOD_CMD, "e", Some("e")),
             (keys::MOD_CMD, "v", Some("v")),
@@ -2074,6 +2127,10 @@ mod tests {
             TASK_DETAIL_KEYS[verify_log + 1],
             ("u", "Cancelar la revisión, u omitir o usar el revisor")
         );
+        assert_eq!(
+            TASK_DETAIL_KEYS[verify_log + 2],
+            ("i", "Enviar al agente el fallo del CI")
+        );
         let refine = TASK_DETAIL_KEYS
             .iter()
             .position(|(k, _)| *k == "r")
@@ -2089,7 +2146,7 @@ mod tests {
             TASK_DETAIL_KEYS[TASK_DETAIL_KEYS.len() - 2],
             ("↑  ↓", "Desplazar el texto de la ficha")
         );
-        assert_eq!(TASK_DETAIL_KEYS.len(), 15);
+        assert_eq!(TASK_DETAIL_KEYS.len(), 16);
     }
 
     #[test]

@@ -301,8 +301,10 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                             | Hit::TaskReviewerRun(_)
                             | Hit::TaskReviewerStop(_)
                             | Hit::TaskReviewerSkip(_)
+                            | Hit::TaskCiSend(_)
                             | Hit::TaskMerge(_)
                             | Hit::TaskOpenPr(_)
+                            | Hit::TaskCheck { .. }
                             | Hit::TaskOpenLink(_),
                         8,
                     )
@@ -579,6 +581,7 @@ impl App {
             }
             Hit::TaskFinish(id) => self.request_finish_task(id, REPEAT_CLICK),
             Hit::TaskOpenPr(id) => self.open_task_pr(id),
+            Hit::TaskCheck { id, index } => self.open_task_check(id, index),
             Hit::TaskOpenLink(id) => self.open_task_link(id),
             Hit::TaskMerge(id) => self.request_merge(id, REPEAT_CLICK),
             Hit::TaskReview(id) => self.open_review(id),
@@ -593,6 +596,7 @@ impl App {
             Hit::TaskReviewerRun(id) => self.request_review(id),
             Hit::TaskReviewerStop(id) => self.stop_review(id),
             Hit::TaskReviewerSkip(id) => self.toggle_skip_review(id),
+            Hit::TaskCiSend(id) => self.request_ci_send(id),
             Hit::TaskListMode => self.toggle_finished_tasks(),
             Hit::TaskKindFilter => self.cycle_task_kind_filter(),
             Hit::ProjectChecks => self.open_active_project_settings(),
@@ -903,6 +907,7 @@ mod tests {
             Hit::TaskReviewerRun(id),
             Hit::TaskReviewerStop(id),
             Hit::TaskReviewerSkip(id),
+            Hit::TaskCiSend(id),
             Hit::TaskMerge(id),
             Hit::TaskFinish(id),
         ];

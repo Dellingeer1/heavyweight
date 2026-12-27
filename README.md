@@ -428,7 +428,9 @@ con `g` y `Configurar verificación` (ver [Verificación por
 proyecto](#verificación-por-proyecto)), y los de revisión: `Revisar` (o
 `Revisar otra vez`) con `r`, `Cancelar revisión`, `Omitir revisor` y
 `Usar revisor` con `u` (ver
-[Revisión por otro agente](#revisión-por-otro-agente)).
+[Revisión por otro agente](#revisión-por-otro-agente)). Con un PR, la ficha
+muestra también cada check de su CI y, si alguno falló, `Enviar el fallo del CI`
+(`i`; ver [CI del PR](#ci-del-pr)).
 En la ficha de una tarea lanzada, `r` pide la revisión (en una pendiente
 refina, y en la lista refina o crea el PR) y `t` verifica (en la lista filtra
 por tipo). Si el texto de la ficha no cabe, se desplaza con `↑`/`↓` o `k`/`j`,
@@ -882,6 +884,8 @@ tampoco se escribe; la app avisa una vez y el agente lo recibe al repetir
 intentos, salvo que haya hecho otro commit. Si el que falla es el último intento, no se escribe en la
 terminal; lo recibe si repite `hw task done`. En cualquiera de los dos casos, si
 el agente ya hizo otro commit, ese fallo se descarta y la entrega se verifica.
+En una tarea sin worktree propio y con cambios sin commitear no hay un commit
+exacto que comparar, así que la entrega siguiente también verifica de nuevo.
 
 En la ficha de la tarea (`⌘I`), la sección **Verificación** muestra el resultado
 con su commit y cada comando con su tiempo (`✓` o `✗`). Si el código cambió
@@ -931,6 +935,10 @@ En `⌘,` → **Proyectos** puedes elegir el proyecto y:
   oculta el aviso de la lista.
 - **Volver a detectar**: vuelve a revisar la carpeta y muestra lo detectado sin
   cambiar los comandos aprobados hasta que vuelvas a aprobar.
+- **Lo que le falta**: si al proyecto le faltan tests, linter, formateador o CI,
+  **Crear tarea** abre la ventana de tarea nueva ya escrita, con lo que falta y
+  sus criterios de aceptación. Heavyweight no crea archivos: tú revisas el texto
+  y decides si se crea.
 
 Las decisiones se guardan por ruta del proyecto en
 `~/.config/heavyweight/projects.toml`, en este equipo y no en el repositorio
@@ -986,13 +994,16 @@ guardan en la tarea y se ven en el visor de cambios.
   explica por qué no, vuelve a entregar con `hw task done` y la tarea llega
   `para revisar` sin otra revisión automática. Los menores se quedan en el visor
   hasta que tú los envíes o los borres. Si el agente repite `hw task done` con
-  comentarios importantes esperando, los recibe como respuesta del comando. Si
+  comentarios importantes esperando, los recibe como respuesta del comando; si
+  ya hizo otro commit, se quedan en el visor y se verifica y revisa lo nuevo.
+  Enviarlos tú desde el visor con `s` cuenta como esa vuelta. Si
   tienes un mensaje sin enviar en su terminal, no se escribe nada y la app avisa
   (`El revisor dejó comentarios importantes y el agente no los recibió: hay un
   mensaje sin enviar en su terminal`; si lo borras con `Ctrl+C` o `Ctrl+U`, se
-  escriben al instante). Sin un agente abierto que pueda recibirlos, la app
-  avisa y la tarea llega igual a `para revisar`, con los comentarios pendientes
-  en el visor. La vuelta vuelve a empezar cuando le escribes al agente.
+  escriben al instante). Sin un agente abierto que pueda recibirlos, si se
+  cierra justo al recibirlos o si no reporta su estado con hooks, la app avisa y
+  la tarea llega igual a `para revisar`, con los comentarios pendientes en el
+  visor. La vuelta vuelve a empezar cuando le escribes al agente.
 - **Cuándo se cancela**: con un commit nuevo entregado, con un mensaje tuyo al
   agente, al omitir la verificación, con `Cancelar revisión` o al cerrar la
   tarea.
@@ -1042,6 +1053,53 @@ Los botones de revisión de la ficha dependen del estado:
 
 Ninguno aparece mientras la tarea se lanza, se cierra, crea su PR o se mergea,
 ni en tareas pendientes, terminadas o si falta el worktree.
+
+### CI del PR
+
+Cuando una tarea tiene un PR abierto, su ficha (`⌘I`) suma la sección **CI**, con
+una línea por check:
+
+- `✓ CI / test`: pasó.
+- `✗ CI / test · falló`, `· cancelado` o `· pide una acción tuya`.
+- `… CI / test · en curso` y `– CI / test · omitido`.
+
+Los fallidos van primero. Un clic en la línea (o su hint `f`) abre el check en el
+navegador. Se ven hasta 20; el resto se cuenta en `y N más en el PR`. Mientras no
+aparece ninguno, la sección dice `Esperando los checks del PR`; si el proyecto no
+tiene CI, desaparece sola.
+
+Heavyweight se entera sin consultar cada pocos segundos: al crear el PR o subir
+commits deja a `gh` esperando en segundo plano y vuelve a leer el estado cuando
+termina. Si tu cuenta de GitHub tiene los eventos de `gh` (`gh event listen`, en
+vista previa), espera el aviso de GitHub; si no, o si hay un check de un servicio
+externo, `gh pr checks --watch` consulta cada 30 s. Para escuchar, `gh` crea en tu
+cuenta una suscripción por PR, que se reutiliza y vence sola a las 24 h (se ven
+con `gh event subscription list`). La espera se corta al terminar
+la tarea o cerrar la app y se retoma al volver a abrirla. La tarea no espera al
+CI para llegar a `para revisar`.
+
+Si un check falla, el fallo vuelve solo al agente de la tarea cuando termina su
+turno: recibe el nombre de cada check fallido, su enlace y el final del registro
+de hasta tres de ellos. Si el fallo viene de su cambio, lo corrige y vuelve a
+entregar; si no, no toca nada y lo explica en el resumen. Al recibirlo, la tarea
+deja de estar `para revisar`.
+
+- **Intentos**: se cuentan aparte de los de la verificación, con el mismo límite
+  (`[tasks] verify_attempts`, `3` por defecto). El último ya no va al agente: la
+  app te avisa. Vuelven a empezar cuando el CI pasa o cuando le escribes al
+  agente.
+- **Solo para ti**: un check cancelado o que pide una acción no le llega al
+  agente; la app te avisa.
+- **Un commit exacto**: si el agente ya hizo otro commit, ese fallo se descarta.
+- **Cuándo no se escribe solo**: con el agente cerrado (no se relanza), si no
+  reporta su estado con hooks o si tienes un mensaje sin enviar en su terminal
+  (al borrarlo, se escribe). La app avisa en los tres casos.
+- **`Enviar el fallo del CI`** (`i`), en la ficha, se lo envía cuando tú quieras,
+  también después del último intento. Si el agente está trabajando, espera a que
+  termine su turno. Si no reporta su estado, pide repetir la tecla.
+
+El registro se lee con `gh` y solo si el check es de GitHub Actions en el mismo
+repositorio del PR; de los demás, el agente recibe el nombre y el enlace.
 
 ### Notas
 
@@ -1172,8 +1230,8 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
     las demás esperan su turno (también editable desde `⌘,` como
     «Verificaciones a la vez»).
   - `verify_attempts = 3`: cuántas veces se devuelve un fallo al agente antes
-    de avisarte, de `1` a `10` (también editable desde `⌘,` como «Intentos del
-    agente»).
+    de avisarte, de `1` a `10`. Los de la verificación y los del CI se cuentan
+    por separado (también editable desde `⌘,` como «Intentos del agente»).
 
 ### Perfiles de agentes
 
@@ -1400,7 +1458,7 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
   abierta. Ver `./scripts/hw-test.sh help`.
 - `scripts/fake_agent.py`: agente falso que imita la pantalla de Claude Code
   (working, blocked, idle) para probar la detección sin gastar cuota.
-- `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–J), centrado en eficiencia,
+- `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–U), centrado en eficiencia,
   con umbrales, y una lista de pruebas manuales.
 - `.claude/agents/hw-qa.md`: subagente de Claude Code (Haiku) que
   ejecuta el plan. Desde Claude Code en este repo: *"usa el subagente

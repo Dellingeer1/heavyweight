@@ -667,6 +667,7 @@ impl App {
                 .collect();
             self.task_list.select(neighbor_after_removal(&ids, id));
         }
+        self.stop_ci(id);
         self.kill_task_panes(id);
         if let Some(ws) = self
             .session
@@ -896,6 +897,7 @@ impl App {
                         {
                             self.toast(format!("PR #{number} en borrador: {title}"));
                         }
+                        self.watch_new_ci(task_id);
                         self.recheck_pr(task_id);
                     }
                     PrDone::Updated { number, url } => {
@@ -909,6 +911,7 @@ impl App {
                                 updated: true,
                             },
                         );
+                        self.watch_new_ci(task_id);
                         self.recheck_pr(task_id);
                     }
                     PrDone::OpenCompare(url) => {

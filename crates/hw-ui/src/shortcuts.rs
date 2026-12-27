@@ -409,6 +409,12 @@ mod tests {
             detail
                 .rows
                 .iter()
+                .any(|r| r.keys == "i" && r.label == "Enviar al agente el fallo del CI")
+        );
+        assert!(
+            detail
+                .rows
+                .iter()
                 .any(|r| r.keys == "a" && r.label == "Iniciar el agente sin prompt")
         );
         let review = &s[9];

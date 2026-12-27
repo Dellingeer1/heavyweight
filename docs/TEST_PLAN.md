@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–T). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–U). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -4253,7 +4253,8 @@ modo plan.
 ### R8 Ficha larga y reposo
 Parte de R0 (con el `claude` falso y el repo `dos`), crea una propuesta de 60
 líneas, mide el scroll y el reposo, y comprueba el aviso cuando ningún perfil
-puede refinar.
+puede refinar. Si R7 dejó su agente trabajando, espera a que termine antes de
+medir: su indicador dibuja a 4 fps.
 ```sh
 P2=$(pane_ws dos); $H cli focus --pane $P2; sleep 0.3
 $H cli key cmd+shift+n; sleep 0.3; $H cli type "Larga"; $H cli key enter; sleep 0.4
@@ -4720,15 +4721,16 @@ bloque A).
 Instancia propia: no depende de S22, que detiene la app y borra `$FK`. El repo
 `web` tiene `package.json` con los scripts `test` y `lint` y no lleva lockfile: la
 receta de Node (`assets/recipes/node.toml`) usa `npm` por defecto y no lo exige.
-La detección solo lee archivos; no ejecuta nada ni necesita `node`. El modal se
+«Lo que le falta» se ve porque `web` no tiene formateador ni CI. La detección
+solo lee archivos; no ejecuta nada ni necesita `node`. El modal se
 abre en el paso 2, sigue abierto para aprobar en el 3 y se cierra y reabre antes de
 los pasos 4 y 5, así que la fila de partida de esos pasos es la 0. Las filas
 salen de `section_items` y `setting_visible` (`crates/hw-ui/src/settings.rs`):
 
 | Estado | Filas (0, 1, …) |
 |---|---|
-| Sin decidir | 0 Proyecto, 1 Verificación, 2 Aprobar estos comandos, 3 No verificar este proyecto, 4 Comando, 5 Nombre, 6 Qué ejecuta, 7 Tiempo máximo, 8 Quitar comando |
-| Aprobado | 0 Proyecto, 1 Verificación, 2 No verificar este proyecto, 3 Volver a detectar, 4 Comando, 5 Nombre, 6 Qué ejecuta, 7 Tiempo máximo, 8 Quitar comando |
+| Sin decidir | 0 Proyecto, 1 Verificación, 2 Aprobar estos comandos, 3 No verificar este proyecto, 4 Lo que le falta, 5 Comando, 6 Nombre, 7 Qué ejecuta, 8 Tiempo máximo, 9 Quitar comando |
+| Aprobado | 0 Proyecto, 1 Verificación, 2 No verificar este proyecto, 3 Volver a detectar, 4 Lo que le falta, 5 Comando, 6 Nombre, 7 Qué ejecuta, 8 Tiempo máximo, 9 Quitar comando |
 
 ```sh
 H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; CFG=$D/cfg/heavyweight; W=$D/fx/web
@@ -4749,7 +4751,7 @@ grep -nE '^(\[\[project|root|name|run|timeout)' $CFG/projects.toml
 stat -f '%Sp %N' $CFG/projects.toml
 $H cli key escape; sleep 0.3
 
-$H cli key 'cmd+,'; sleep 0.5; $H cli key down down down down down down down right; sleep 0.5
+$H cli key 'cmd+,'; sleep 0.5; $H cli key down down down down down down down down right; sleep 0.5
 grep -E '^timeout' $CFG/projects.toml
 $H cli key escape; sleep 0.3
 
@@ -4763,7 +4765,7 @@ PASS:
 - Paso 1 (`cmd+l`, `s23-aviso`): la cabecera de la lista muestra «2 comandos detectados · Revisar» (Lint y Tests); `sin projects.toml`.
 - Paso 2 (`cmd+,` y dos `cmd+down`, `s23-proyectos`): sección Proyectos con «Proyecto» en el repo `web`, «Aprobar estos comandos» con `npm run lint` y `npm run test`, sin «Volver a detectar»; `sin projects.toml`: nada se guarda antes de aprobar.
 - Paso 3 (`down down enter` = «Aprobar»): `projects.toml` contiene `root = "$ROOT"`, dos `[[project.command]]` (`Lint` con `npm run lint`, `Tests` con `npm run test`) y `timeout = 600` en ambos. `stat` muestra el modo, pero no se exige `-rw-------`: `write_atomic` (`crates/hw-core/src/config.rs`) crea el archivo sin fijar modo.
-- Paso 4 (`cmd+,`, siete `down` hasta «Tiempo máximo» y `right`): `timeout = 660` en Lint (el comando 0, seleccionado al abrir) y `timeout = 600` en Tests; se guarda al momento porque el proyecto ya está aprobado.
+- Paso 4 (`cmd+,`, ocho `down` hasta «Tiempo máximo» y `right`): `timeout = 660` en Lint (el comando 0, seleccionado al abrir) y `timeout = 600` en Tests; se guarda al momento porque el proyecto ya está aprobado.
 - Paso 5 (`cmd+,`, dos `down` hasta «No verificar» y `enter`): `grep -c` da 0 (sin `[[project.command]]`) y `s23-lista` no muestra «2 comandos detectados · Revisar».
 
 ### S24 Un comando falla y deja un archivo sin commit
@@ -4862,9 +4864,9 @@ S23. El comando elegido al abrir es Lint.
 ajustes() { $H cli focus --pane $PP; sleep 0.3; $H cli key 'cmd+,'; sleep 0.5; }
 estado $T working; echo s27 >> $W/a.txt; git -C $W commit -qam "feat: s27"
 pasa 2; done_ $T; done_ $T
-ajustes; $H cli key cmd+down cmd+down; sleep 0.4; $H cli key down down down down down down down right; sleep 0.5; $H cli key escape; sleep 0.3
+ajustes; $H cli key cmd+down cmd+down; sleep 0.4; $H cli key down down down down down down down down right; sleep 0.5; $H cli key escape; sleep 0.3
 grep -E '^(run|timeout)' $CFG/projects.toml; done_ $T
-ajustes; $H cli key down down down down down down enter; sleep 0.3; $H cli type "echo lint cambiado"; sleep 0.3; $H cli key enter; sleep 0.5; $H snapshot s27-comando >/dev/null; $H cli key escape escape; sleep 0.3
+ajustes; $H cli key down down down down down down down enter; sleep 0.3; $H cli type "echo lint cambiado"; sleep 0.3; $H cli key enter; sleep 0.5; $H snapshot s27-comando >/dev/null; $H cli key escape escape; sleep 0.3
 grep -E '^(run|timeout)' $CFG/projects.toml; done_ $T; done_ $T
 ```
 PASS: el primer `done_` tarda ~2 s y el segundo responde al momento. Con
@@ -4901,18 +4903,21 @@ por commits nuevos, mensaje de la persona, `u`, cierre de la tarea o de la app
 y crash, `r` manual, `hw task wait`, borrador sin enviar, cierre temprano del
 agente, dos tareas en paralelo, visor y hints, mismo agente y modelo, perfil
 inexistente, falta de comandos aprobados, revisión desactualizada, pane del
-agente cerrado con comentarios esperando, salida desde el Dock, reposo,
-revisores reales (T24) y el límite de 15 minutos en una instancia aparte (T25).
+agente cerrado con comentarios esperando, salida desde el Dock, reposo, los
+arreglos de E6.17 (T26 a T31), revisores reales (T24) y el límite de 15 minutos
+en una instancia aparte (T25).
 
 **Reglas:** las del §0. Cada caso empieza donde dejó el anterior y se pega en
-el mismo zsh. La app se reinicia en T10, T11, T18 a T21, T23 y T24: los agentes
+el mismo zsh. T26 a T31 van entre T23 y T24, que cierra el bloque. La app se
+reinicia en T10, T11, T18 a T21, T23, T24 y T29 a T31: los agentes
 simulados de tareas anteriores no vuelven a arrancar, por eso después de un
 reinicio se crea una tarea nueva (de T12 a T17 es `Doce`); con el agente cerrado,
 los comentarios no tienen a quién llegar. El `claude` simulado guarda lo que
 recibe en `recibido.log`; el `agy` simulado anota en `revisor.log` cómo lo
 llamaron, ensucia su copia y entrega el JSON de `$CTL/rev.json` tras los segundos
 de `$CTL/rev_seg`.
-`revisor SEG limpio|menor|mixto|roto [código]` elige su respuesta. Una entrega
+`revisor SEG limpio|menor|mixto|roto [código]` elige su respuesta. Con el
+archivo `$CTL/muere`, el `claude` simulado se cierra al recibir texto. Una entrega
 que llega después de recibir comentarios no se vuelve a revisar sola: para que
 un caso empiece de cero, la tarea tiene que haber llegado a «para revisar» o la
 persona tiene que haber dado un turno nuevo (`turno`). T24 gasta cuota de las
@@ -5010,6 +5015,7 @@ while True:
     b=os.read(0,65536)
     if not b: break
     log.write(b)
+    if os.path.exists("$CTL/muere"): break
 FIN
 cat > "$FK/agy" <<FIN
 #!/usr/bin/python3 -I
@@ -5336,6 +5342,82 @@ PASS (mediana, en los dos tramos): `frames == 0`, `cpu_pct <= 0.5`,
 `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0` y `occluded == false`.
 Referencia: 0 frames, 0,0 % de CPU, 0,2 a 0,4 wake-ups/s y 5 o 6 hilos.
 
+### T26 Un commit nuevo descarta los comentarios que esperaban
+```sh
+U=Veintiseis; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W primero; revisor 1 mixto
+done_ $T; sleep 4; tarea $U
+commit_ $W segundo; revisor 1 limpio; : > $V
+done_ $T "Con otro commit"; estado $T idle; sleep 4
+echo "revisiones nuevas=$(wc -l < $V | tr -d ' ') head=$(git -C $W rev-parse --short=7 HEAD) terminal: [$(cat -v $R)]"; tarea $U
+```
+PASS: antes de la segunda entrega, `en_marcha` `true` con un importante sin
+enviar; la segunda responde «La verificación pasó y otro agente está revisando
+el cambio…» con `codigo=0`, no los comentarios; `revisiones nuevas=1`, `commit`
+igual a `head`, `importantes` 0, nada en la terminal y `ready` `true`. Con el
+mismo commit los comentarios sí se entregan (T3).
+
+### T27 Verificar a mano no borra los comentarios que esperan
+```sh
+prep; turno; commit_ $W tercero; revisor 1 mixto
+done_ $T; sleep 4; ficha $T; $H cli key t; sleep 2; tarea $U
+estado $T idle; sleep 2; grep -c 'Otro agente revisó' $R; tarea $U
+```
+PASS: tras `t` la verificación queda `passed` y sigue `en_marcha` `true`; al
+terminar el turno, el comentario llega (el conteo da 1), con `en_marcha`
+`false` y `vuelta` `true`.
+
+### T28 Enviarlos desde el visor cuenta como la vuelta automática
+```sh
+U=Veintiocho; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W uno; revisor 1 mixto
+done_ $T; sleep 4; $H cli raise; ficha $T; $H cli key v; sleep 1.2; $H cli key s; sleep 0.5; $H cli key escape
+($H cli task wait $(id_t $U) > $FK/wait28.txt 2>&1; echo "wait codigo=$?" >> $FK/wait28.txt) &
+sleep 0.5; estado $T idle; sleep 2; grep -c 'Falta validar' $R; tarea $U
+grep -q codigo $FK/wait28.txt && echo "wait terminó antes de tiempo" || echo "wait sigue esperando"
+estado $T working; sleep 0.5; commit_ $W corregido; revisor 0 limpio; done_ $T; estado $T idle; sleep 2; tail -1 $FK/wait28.txt; tarea $U
+```
+PASS: la terminal recibe los comentarios una sola vez; `ready` `false`,
+`en_marcha` `false` y `vuelta` `true`; «wait sigue esperando»; después de
+corregir, `wait codigo=0` y `ready` `true`.
+
+### T29 Un agente sin hooks no deja la tarea «en revisión»
+La verificación tarda 6 s para poder pedir la revisión mientras corre. El
+agente se detecta por `HEAVYWEIGHT_AGENT`, así que su reposo no viene de un hook.
+```sh
+cp "$CFG/projects.toml" "$FK/projects.bien"; sed -i '' 's/^run = .*/run = "sleep 6"/' "$CFG/projects.toml"
+cp $FK/zsh $FK/zsh.bien; sed -i '' 's/^PATH=/HEAVYWEIGHT_AGENT=claude PATH=/' $FK/zsh; con_config ''
+U=Veintinueve; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3; mv $FK/zsh.bien $FK/zsh
+prep; commit_ $W uno; revisor 0 mixto; $H cli agents
+$H cli task done --pane $T >/dev/null 2>&1 & p=$!; sleep 0.8; kill $(pgrep -P $p) $p 2>/dev/null
+ficha $T; $H cli key r; sleep 3; tarea $U; sleep 5; tarea $U; echo "avisos: $($H log 2000 | grep -c 'aviso: El revisor dejó comentarios importantes, pero el agente no avisa')"
+($H cli task wait $(id_t $U) > $FK/wait29.txt 2>&1; echo "wait codigo=$?" >> $FK/wait29.txt) &
+sleep 1.5; grep codigo $FK/wait29.txt || echo "wait sigue esperando"
+echo "terminal: [$(cat -v $R)]"; mv "$FK/projects.bien" "$CFG/projects.toml"
+```
+PASS: la revisión termina antes que la verificación; al pasar esta, `ready`
+`true`, `en_marcha` `false` y los comentarios sin enviar; `avisos: 1` («El
+revisor dejó comentarios importantes, pero el agente no avisa cuándo termina:
+envíaselos desde el visor»); `wait codigo=0` y `terminal: []`.
+
+### T30 El agente se cierra justo al recibirlos
+```sh
+con_config ''
+U=Treinta; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W uno; revisor 1 mixto; done_ $T; sleep 4; touch $CTL/muere
+estado $T idle; sleep 3; rm $CTL/muere; grep -c 'Otro agente revisó' $R; agente_en $W; tarea $U; $H snapshot t30-cerrado >/dev/null
+```
+PASS: el agente recibe el mensaje y se cierra; `ready` `true`, `en_marcha`
+`false` y el comentario importante otra vez sin enviar.
+
+### T31 Con otro nombre de remoto por defecto en git
+```sh
+$H stop >/dev/null; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=clone.defaultRemoteName GIT_CONFIG_VALUE_0=upstream $H start --keep-session --config "$FK/config.toml" >/dev/null; sleep 2
+U=Treintayuno; $H cli task new --pane $(pane_p) --title "$U" --description "$DESC" --launch >/dev/null; sleep 3
+prep; turno; commit_ $W uno; revisor 0 limpio; done_ $T; estado $T idle; sleep 3; tarea $U; echo "copias=$(copias)"
+```
+PASS: `revision` `reviewed`, sin razón de fallo, y `copias=0`.
+
 ### T24 Revisores reales
 ```sh
 real() {
@@ -5389,6 +5471,330 @@ $H snapshot t-quince >/dev/null; $H stop
 ```
 PASS: `wait` termina a los ~900 s; `ready` `true`, `revision` `failed` con la
 razón «pasó de 15 minutos»; «sin procesos» y `copias=0`.
+
+## Bloque U: CI del PR (E6)
+
+Prueba los checks del CI en la ficha, la espera sin timers, la vuelta del fallo
+al agente, los tres intentos aparte de los locales y la oferta de lo que le
+falta al proyecto. El `gh` simulado lleva su propio estado; **nunca uses un
+repositorio real de GitHub**. Los avisos se leen en el log.
+
+**Reglas:** las del §0. Cada caso empieza donde dejó el anterior y se pega en
+el mismo zsh. La app espera al CI con un proceso (`gh event listen`, o
+`gh pr checks --watch` si no hay eventos): `avisa` simula que GitHub terminó un
+grupo de checks. Tras subir commits, la espera confirma 10 s después que un
+resultado ya terminado no era del commit anterior; por eso los casos registran
+primero los checks en curso y después los terminan.
+
+### U0 Preparación
+Auxiliares en `test-results/input/u` y `/tmp/hw-test-$USER`:
+
+- `ci`: fija los checks del PR, cada uno como `workflow/nombre:RESULTADO[:job]`
+  (`EN_CURSO` para uno sin terminar; `ext/nombre:RESULTADO` para un estado
+  externo). Sin argumentos, el PR no tiene checks.
+- `avisa`: despierta a quien escucha eventos y espera a que la app lo lea.
+- `corre`: registra los checks en curso y espera a que la app los vea.
+- `esperas`: cuenta los procesos que esperan al CI.
+- `tarea`: muestra `ready`, los intentos y el commit del último fallo enviado.
+- `sube`: hace un commit en el worktree y lo sube con `hw task pr`.
+- `avisos`: últimos avisos de la app desde la última llamada.
+
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=$PWD/test-results/input/u; CTL=$FK/ctl; CFG=$D/cfg/heavyweight; R=$FK/recibido.log
+tarea() { sleep 2; python3 -I - "$CFG/tasks.json" "$1" <<'PY'
+import json,sys
+def w(o):
+    if isinstance(o,dict):
+        if "title" in o and "status" in o: yield o
+        else:
+            for v in o.values(): yield from w(v)
+    elif isinstance(o,list):
+        for v in o: yield from w(v)
+for t in w(json.load(open(sys.argv[1]))):
+    if t["title"]==sys.argv[2]:
+        print(json.dumps({"ready":bool(t.get("ready")),"vigila":bool(t.get("ci_watching")),"fallos_ci":t.get("ci_failures",0),"enviado":(t.get("ci_sent") or "")[:7],"fallos_locales":t.get("verify_failures",0),"estado":t["status"]},ensure_ascii=False))
+PY
+}
+id_t() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["id"] for t in json.load(sys.stdin) if t["title"]==sys.argv[1]][0])' "$1"; }
+pane_t() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if (p.get("task") or "")==sys.argv[1]][0])' "$1"; }
+pane_p() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]=="proj" and not p.get("task")][0])'; }
+wt() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["worktree"] for t in json.load(sys.stdin) if t["title"]==sys.argv[1]][0])' "$1"; }
+estado() { $H cli report --pane $1 --state $2 --agent claude; }
+ficha() { $H cli focus --pane $1; sleep 0.3; $H cli key cmd+i; sleep 0.8; }
+agente_en() { local p; for p in $(pgrep -f "$FK/claude"); do lsof -a -p $p -d cwd -Fn 2>/dev/null | grep -q "$1\$" && echo $p; done; }
+ci() { python3 -I - "$CTL/checks.json" "$@" <<'PY'
+import json,sys,os
+items=[]
+for a in sys.argv[2:]:
+    head,*r=a.split(":"); wf,_,name=head.partition("/"); res=r[0]; job=r[1] if len(r)>1 else ""
+    if wf=="ext":
+        items.append({"__typename":"StatusContext","context":name,"state":"PENDING" if res=="EN_CURSO" else res,"targetUrl":"https://ci.example.invalid/"+name})
+    else:
+        run=res=="EN_CURSO"
+        items.append({"__typename":"CheckRun","name":name,"workflowName":wf,"status":"IN_PROGRESS" if run else "COMPLETED","conclusion":"" if run else res,"startedAt":"2026-12-26T00:00:00Z","detailsUrl":"https://github.com/acme/proj/actions/runs/900/job/"+(job or "1")})
+t=sys.argv[1]+".tmp"; open(t,"w").write(json.dumps(items)); os.replace(t,sys.argv[1])
+PY
+}
+avisa() { touch $CTL/evento; sleep ${1:-2.5}; }
+corre() { ci "$@"; avisa; }
+esperas() { pgrep -f "$FK/gh (event listen|pr checks .*--watch)" | wc -l | tr -d ' '; }
+sube() { echo "$2" >> "$1/a.txt"; git -C "$1" commit -qam "feat: $2"; $H cli task pr --pane $T --title "${3:-CI}"; }
+L0=0; avisos() { local n=$(wc -l < "$CFG/heavyweight.log"); tail -n +$((L0+1)) "$CFG/heavyweight.log" | grep -o 'aviso: .*'; L0=$n; }
+turno() { estado $T idle; sleep 0.4; estado $T working; sleep 0.4; }
+
+$H stop >/dev/null 2>&1; rm -rf "$FK"; mkdir -p "$CTL"
+cat > "$FK/claude" <<FIN
+#!/usr/bin/python3 -I
+import os,sys,tty
+sys.stdout.write("\x1b[?2004hagente de prueba\r\n"); sys.stdout.flush()
+tty.setraw(0)
+log=open("$FK/recibido.log","ab",buffering=0)
+while True:
+    b=os.read(0,65536)
+    if not b: break
+    log.write(b)
+    if os.path.exists("$CTL/muere"): break
+FIN
+cat > "$FK/gh" <<FIN
+#!/usr/bin/python3 -I
+import json,os,subprocess,sys,time
+C="$CTL"; G="$D/fx/origin.git"; a=sys.argv[1:]
+def rd(n,d=""):
+    try: return open(C+"/"+n).read().strip()
+    except FileNotFoundError: return d
+def wr(n,v): open(C+"/"+n,"w").write(v)
+def checks(): return json.loads(rd("checks.json","[]") or "[]")
+def pend(): return sum(1 for c in checks() if c.get("status")=="IN_PROGRESS" or c.get("state")=="PENDING")
+open(C+"/gh.log","a").write(" ".join(a[:3]+[x for x in a[3:] if x.startswith("-")])+"\n")
+if a[:2]==["pr","create"]:
+    n=str(int(rd("n","10"))+1); wr("n",n); wr("rama"+n,a[a.index("--head")+1]); wr("estado"+n,"OPEN")
+    print("https://github.com/acme/proj/pull/"+n)
+elif a[:2]==["pr","view"]:
+    n=a[2].rsplit("/",1)[1]; head=subprocess.run(["git","--git-dir",G,"rev-parse","refs/heads/"+rd("rama"+n)],capture_output=True,text=True).stdout.strip()
+    print(json.dumps({"state":rd("estado"+n),"isDraft":True,"reviewDecision":"","mergeable":"MERGEABLE","statusCheckRollup":checks(),"headRefOid":head}))
+elif a[:2]==["pr","checks"]:
+    if not checks(): sys.stderr.write("no checks reported\n"); sys.exit(1)
+    if "--watch" in a:
+        while pend(): time.sleep(0.3)
+        sys.exit(1)
+    print(pend())
+elif a[:2]==["event","listen"]:
+    if os.path.exists(C+"/sin_eventos"): sys.stderr.write('unknown command "event" for "gh"\n'); sys.exit(1)
+    sys.stderr.write("Listening for events.\nChanges made before this point are not reported; read the current state now.\n"); sys.stderr.flush()
+    ini=time.time(); tope=float(rd("tope","3600")) if a[a.index("--timeout")+1]=="1h" else float(rd("tope_corto","120"))
+    while time.time()-ini<tope:
+        try:
+            if os.stat(C+"/evento").st_mtime>ini: print("{}"); sys.exit(0)
+        except FileNotFoundError: pass
+        time.sleep(0.2)
+    sys.stderr.write("Timed out waiting for events.\n"); sys.exit(8)
+elif a[:2]==["run","view"]:
+    j=a[a.index("--job")+1]; log=rd("job"+j)
+    if not log: sys.stderr.write("log not found\n"); sys.exit(1)
+    print(log)
+else: sys.exit(1)
+FIN
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK" > "$FK/zsh"
+chmod +x "$FK/claude" "$FK/gh" "$FK/zsh"
+printf 'notify_sound = false\nnotify_bounce = false\nconfirm_quit = false\nconfirm_close_working = false\ncheck_updates = false\nshell = "%s/zsh"\n\n[tasks]\nagent = "claude"\nworktrees_dir = "%s/wt"\n' "$FK" "$D" > "$FK/config.toml"
+python3 -I - "$CTL/job7" <<'PY'
+import sys
+l=["test\tCorrer tests\t\ufeff2026-12-26T10:00:00.1234567Z ##[group]cargo test"]
+l+=["test\tCorrer tests\t2026-12-26T10:00:01.1234567Z relleno %d"%i for i in range(200)]
+l+=["test\tCorrer tests\t2026-12-26T10:00:02.1234567Z \x1b[31mFALLO\x1b[0m suma::con_cero","test\tCorrer tests\t2026-12-26T10:00:03.1234567Z ##[error]Process completed with exit code 101."]
+open(sys.argv[1],"w").write("\n".join(l))
+PY
+$H start --config "$FK/config.toml"; sleep 1.5
+mkdir -p $D/fx; P=$D/fx/proj
+git init -q -b main $P; printf 'uno\n' > $P/a.txt
+git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+git -C $P add .; git -C $P commit -q -m "chore: inicio"
+git init -q --bare $D/fx/origin.git; git -C $P remote add origin $D/fx/origin.git; git -C $P push -q -u origin main
+$H cli open $P; sleep 1
+nueva() { git -C $P remote set-url origin $D/fx/origin.git; $H cli task new --pane $(pane_p) --title "$1" --description "Tarea de prueba" --launch >/dev/null; sleep 3
+  git -C $P remote set-url origin https://github.com/acme/proj.git; git -C $P remote set-url --push origin $D/fx/origin.git
+  T=$(pane_t "$1"); W=$(wt "$1"); : > $R; ci; }
+```
+PASS: la instancia arranca con `proj` abierto.
+
+### U1 Los checks en la ficha, sin timers propios
+```sh
+nueva Uno; estado $T working; sube $W uno; sleep 3; echo "esperas=$(esperas)"; tarea Uno
+corre CI/test:EN_CURSO:7 CI/lint:EN_CURSO:8 Deploy/web:SKIPPED ext/cobertura:SUCCESS
+$H cli raise; ficha $T; $H snapshot u1-en-curso >/dev/null; echo "esperas=$(esperas)"
+$H cli task done --pane $T --summary "Listo"; estado $T idle; sleep 1; tarea Uno
+ci CI/test:SUCCESS:7 CI/lint:SUCCESS:8 Deploy/web:SKIPPED ext/cobertura:SUCCESS; avisa
+$H snapshot u1-paso >/dev/null; echo "esperas=$(esperas) terminal: [$(cat -v $R)]"; tarea Uno; avisos
+```
+PASS: `esperas=1` y `vigila` `true` tras subir; `u1-en-curso` muestra la sección
+«CI» con `… CI / lint · en curso`, `… CI / test · en curso`, `✓ cobertura` y
+`– Deploy / web · omitido`; la tarea llega `ready` `true` sin esperar al CI;
+`u1-paso` muestra los tres con `✓`; al final `esperas=0`, `vigila` `false`, la
+terminal vacía y ningún aviso de fallo.
+
+### U2 El CI falla con el agente en reposo
+```sh
+turno; sube $W dos; corre CI/test:EN_CURSO:7 CI/lint:EN_CURSO:8
+$H cli task done --pane $T --summary "Listo"; estado $T idle; sleep 1; tarea Uno
+ci CI/test:FAILURE:7 CI/lint:SUCCESS:8; avisa 4
+grep -v relleno $R | cat -v; echo "relleno: $(grep -c relleno $R)"; tarea Uno; echo "head=$(git -C $W rev-parse --short=7 HEAD)"; avisos
+ficha $T; $H snapshot u2-fallo >/dev/null; grep -c 'run view --job' $CTL/gh.log
+```
+PASS: `ready` pasa de `true` a `false` al recibirlo; la terminal recibe «Falló el
+CI del PR en el commit … (intento 1 de 3).», `✗ CI / test`, el final del registro
+(sin tabuladores, marcas de tiempo, colores ni `##[error]`, y con menos de las
+200 líneas de `relleno`) y la indicación de
+avisar sin tocar nada si no es de su cambio; no menciona `lint`; `fallos_ci` 1,
+`enviado` igual a `head`, `fallos_locales` 0 y el aviso «El agente recibió el
+fallo del CI». `u2-fallo` muestra `✗ CI / test · falló` y «El agente recibió este
+fallo · intento 1 de 3».
+
+### U3 Espera a que termine el turno
+```sh
+estado $T working; sleep 0.4; : > $R; sube $W tres; corre CI/test:EN_CURSO:7
+ci CI/test:FAILURE:7; avisa 4; echo "terminal: [$(cat -v $R)]"; ficha $T; $H snapshot u3-espera >/dev/null
+estado $T idle; sleep 1.5; grep -o 'intento . de .' $R; tarea Uno
+```
+PASS: con el agente trabajando la terminal queda vacía y `u3-espera` dice «El
+fallo le llega al agente cuando termine su turno»; al terminar llega con
+«intento 2 de 3».
+
+### U4 Al tercer fallo ya no vuelve solo
+```sh
+avisos >/dev/null; estado $T working; sleep 0.4; : > $R; sube $W cuatro; corre CI/test:EN_CURSO:7
+$H cli task done --pane $T --summary "Listo"; estado $T idle; ci CI/test:FAILURE:7; avisa 4
+echo "terminal: [$(cat -v $R)]"; tarea Uno; avisos; ficha $T; $H snapshot u4-tercero >/dev/null
+```
+PASS: la terminal queda vacía; `ready` `true`, `fallos_ci` 3 y el aviso «El CI
+falló 3 veces seguidas en «Uno»: ya no vuelve solo al agente», que también se ve
+en `u4-tercero` junto al botón «Enviar el fallo del CI».
+
+### U5 Enviarlo a mano y reiniciar la cuenta
+```sh
+$H cli key i; sleep 2.5; grep -c 'Falló el CI del PR en el commit' $R; grep -c 'intento' $R; tarea Uno
+estado $T working; sleep 0.4; : > $R; sube $W cinco; corre CI/test:EN_CURSO:7; ci CI/test:SUCCESS:7; avisa; estado $T idle; sleep 0.5; tarea Uno
+```
+PASS: `i` escribe el fallo sin número de intento (1 y 0) y deja `ready` `false` y
+`fallos_ci` 0; cuando el CI pasa, `enviado` queda vacío.
+
+### U6 Un commit nuevo descarta el fallo que esperaba
+```sh
+turno; : > $R; avisos >/dev/null; sube $W seis; corre CI/test:EN_CURSO:7; ci CI/test:FAILURE:7; avisa 4
+echo x >> $W/a.txt; git -C $W commit -qam "fix: antes de tiempo"; estado $T idle; sleep 2
+echo "terminal: [$(cat -v $R)]"; tarea Uno; avisos
+```
+PASS: la terminal queda vacía, `fallos_ci` 0 y ningún aviso.
+
+### U7 Cancelados y los que piden una acción: solo a la persona
+```sh
+turno; sube $W siete; corre CI/test:EN_CURSO:7; $H cli task done --pane $T --summary "Listo"; estado $T idle
+ci CI/test:CANCELLED:7 CI/deploy:ACTION_REQUIRED:9; avisa 4
+echo "terminal: [$(cat -v $R)]"; tarea Uno; avisos; ficha $T; $H snapshot u7-persona >/dev/null
+```
+PASS: la terminal queda vacía, `ready` `true`, `fallos_ci` 0 y el aviso «El CI de
+«Uno» te necesita: CI / deploy pide una acción tuya»; `u7-persona` muestra los
+dos con `✗` y sin botón para enviar.
+
+### U8 Mensaje de la persona sin enviar
+```sh
+turno; : > $R; sube $W ocho; corre CI/test:EN_CURSO:7; $H cli focus --pane $T; estado $T idle
+$H cli send --pane $T "hola a medias"; ci CI/test:FAILURE:7; avisa 4; echo "terminal: [$(cat -v $R)]"; avisos
+$H cli send --pane $T $'\x15'; sleep 2; grep -c 'Falló el CI del PR' $R
+```
+PASS: la terminal solo tiene «hola a medias» y sale el aviso «El CI falló y el
+agente no lo sabe: hay un mensaje sin enviar en su terminal»; al borrarlo con
+Ctrl+U llega (1).
+
+### U9 El agente se cierra: justo al recibirlo y antes
+```sh
+nueva Nueve; estado $T working; sube $W nueve; corre CI/test:EN_CURSO:7; $H cli task done --pane $T --summary "Listo"; estado $T idle
+touch $CTL/muere; ci CI/test:FAILURE:7; avisa 4; rm $CTL/muere; grep -c 'Falló el CI del PR' $R; agente_en $W; tarea Nueve; avisos
+ficha $T; $H cli key i; sleep 1; avisos; $H snapshot u9-sin-agente >/dev/null
+nueva Diez; estado $T working; sube $W diez; corre CI/test:EN_CURSO:7; $H cli task done --pane $T --summary "Listo"; estado $T idle; sleep 0.5
+a=$(agente_en $W); [[ -n $a ]] && kill $a; sleep 1.5; ci CI/test:FAILURE:7; avisa 4; tarea Diez; avisos; agente_en $W
+```
+PASS: «Nueve» recibe el mensaje, se cierra y queda `ready` `true`, `fallos_ci` 0 y
+`enviado` vacío, con el aviso «El agente se cerró sin recibir el fallo del CI:
+envíaselo desde la ficha»; `i` sin agente avisa «La tarea no tiene un agente
+activo: inícialo para enviar el fallo del CI». «Diez» sigue `ready` `true`, avisa
+«El CI falló en «Diez» y el agente no está abierto: envíaselo desde la ficha» y
+no se relanza nada (sin PID).
+
+### U10 Agente sin hooks
+```sh
+cp $FK/zsh $FK/zsh.bien; sed -i '' 's/^PATH=/HEAVYWEIGHT_AGENT=claude PATH=/' $FK/zsh
+$H stop >/dev/null; $H start --keep-session --config "$FK/config.toml" >/dev/null; sleep 2; L0=0; avisos >/dev/null
+nueva Once; mv $FK/zsh.bien $FK/zsh; sube $W once; corre CI/test:EN_CURSO:7; ci CI/test:FAILURE:7; avisa 4
+echo "terminal: [$(cat -v $R)]"; tarea Once; avisos
+ficha $T; $H cli key i; sleep 1; avisos; $H cli key i; sleep 2.5; grep -c 'Falló el CI del PR' $R
+```
+PASS: no se escribe solo y avisa que el agente «no avisa cuándo termina»; `i`
+pide confirmar y la segunda vez lo escribe (1).
+
+### U11 `gh` sin eventos y un check externo
+```sh
+$H stop >/dev/null; $H start --keep-session --config "$FK/config.toml" >/dev/null; sleep 2; L0=0; avisos >/dev/null
+touch $CTL/sin_eventos; nueva Doce; estado $T working; ci CI/test:EN_CURSO:7; sube $W doce; sleep 2; pgrep -fl "$FK/gh pr checks" | grep -c watch
+estado $T idle; ci CI/test:FAILURE:7; sleep 4; grep -c 'Falló el CI del PR' $R; rm $CTL/sin_eventos
+estado $T working; sleep 0.4; : > $R; ci CI/test:SUCCESS:7 ext/cobertura:EN_CURSO; sube $W trece; sleep 1.5; avisa; pgrep -fl "$FK/gh pr checks" | grep -c watch
+ci CI/test:SUCCESS:7 ext/cobertura:FAILURE; sleep 4; estado $T idle; sleep 2; cat -v $R | head -c 500; echo; echo "esperas=$(esperas)"
+```
+PASS: sin eventos espera con `gh pr checks --watch` (1) y el fallo llega igual;
+con un check externo en curso también consulta (1), y el mensaje trae `✗
+cobertura` con su enlace, sin registro; `esperas=0`.
+
+### U12 Cerrar la app, volver y un crash
+```sh
+nueva Catorce; estado $T working; sube $W catorce; corre CI/test:EN_CURSO:7; echo "esperas=$(esperas)"
+$H stop >/dev/null; sleep 1; echo "al cerrar: esperas=$(esperas)"
+$H start --keep-session --config "$FK/config.toml" >/dev/null; sleep 4; echo "al volver: esperas=$(esperas)"; tarea Catorce
+$H kill9 >/dev/null; $H start --keep-session --config "$FK/config.toml" >/dev/null; sleep 4; L0=0; avisos >/dev/null
+ci CI/test:FAILURE:7; avisa 4; tarea Catorce; avisos; echo "esperas=$(esperas)"
+```
+PASS: `esperas=1`; al cerrar 0; al volver 1 con `vigila` `true`; tras el crash se
+entera del fallo y avisa que el agente no está abierto; `esperas=0`.
+
+### U13 Terminar la tarea y un proyecto sin CI
+```sh
+nueva Quince; estado $T working; sube $W quince; corre CI/test:EN_CURSO:7; echo "esperas=$(esperas)"
+estado $T idle; ficha $T; $H cli key c; sleep 0.6; $H cli key c; sleep 3; echo "al terminar: esperas=$(esperas)"
+echo 4 > $CTL/tope_corto; nueva Dieciseis; estado $T working; sube $W dieciseis; sleep 1; echo "esperas=$(esperas)"; ficha $T; $H snapshot u13-esperando >/dev/null
+sleep 6; echo "sin checks: esperas=$(esperas)"; tarea Dieciseis; $H snapshot u13-sin-ci >/dev/null; rm $CTL/tope_corto
+```
+PASS: 1, 0, 1 y 0; `u13-esperando` dice «Esperando los checks del PR» y
+`u13-sin-ci` no tiene sección «CI»; `vigila` `false`.
+
+### U14 Reposo con el CI en marcha
+```sh
+turno; sube $W reposo; corre CI/test:EN_CURSO:7; estado $T idle; ficha $T; $H raise; sleep 4; echo "esperas=$(esperas)"
+for i in 1 2 3; do $H metrics 10; done
+ci CI/test:SUCCESS:7; avisa; $H raise; sleep 4
+for i in 1 2 3; do $H metrics 10; done
+```
+PASS (mediana, en los dos tramos): `frames == 0`, `cpu_pct <= 0.5`,
+`idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0` y `occluded == false`.
+
+### U15 Lo que le falta al proyecto se ofrece como tarea
+`web` tiene tests y linter en `package.json`, sin formateador ni CI. La fila
+«Lo que le falta» es la 4, después de «No verificar este proyecto».
+```sh
+WEB=$D/fx/web; mkdir -p $WEB; printf '%s\n' '{"name":"web","scripts":{"test":"echo test","lint":"echo lint"}}' > $WEB/package.json
+git -C $WEB init -q -b main; git -C $WEB config user.name qa; git -C $WEB config user.email qa@example.invalid
+git -C $WEB add .; git -C $WEB commit -q -m "chore: inicio"
+$H cli open $WEB; sleep 1; $H cli raise; $H cli key 'cmd+,' cmd+down cmd+down; sleep 0.5; $H snapshot u15-fila >/dev/null
+$H cli key down down down down enter; sleep 0.8; $H snapshot u15-ventana >/dev/null
+grep -c 'Agregar formateador y CI' $CFG/tasks.json; git -C $WEB status --short | wc -l | tr -d ' '; ls $CFG/projects.toml 2>/dev/null || echo "sin projects.toml"
+$H cli key enter; sleep 3; python3 -I -c 'import json,sys; print([(t["title"],t["status"],t.get("kind")) for p in json.load(open(sys.argv[1]))["projects"] for t in p["tasks"] if t["title"].startswith("Agregar")])' $CFG/tasks.json
+```
+PASS: `u15-fila` muestra «Lo que le falta» con el botón «Crear tarea»; al pulsarlo
+se cierra `⌘,` y `u15-ventana` es la ventana de tarea nueva con «Agregar
+formateador y CI», tipo Feature, el proyecto `web` y los criterios de aceptación.
+Hasta confirmar no hay tarea (0), ni archivos nuevos en el repo (0), ni
+`projects.toml`; con `↩` se crea pendiente, sin lanzar.
+
+```sh
+$H stop; rm -rf "$FK"
+```
 
 ## Pruebas manuales
 
@@ -5464,7 +5870,8 @@ ejecutar; explicar por qué) y **OBS**.
 | Q | Perfiles, agentes y conversaciones (E4): `--profile`, modal, `⌘,`, comando de cada agente, retomar desde la ficha, permisos, estados de pantalla, agentes reales y reposo | ~25 min |
 | R | Backlog: captura, tipo, orden y refinar (E5): captura rápida, edición, tipo, filtro, orden, `tasks.json` anterior, refinador simulado y real, ficha larga y reposo | ~15 min |
 | S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio, reposo y arreglos de E6.15 (S24 a S28) | ~6 min hasta S20; S21 a S23 suman ~2 min y S24 a S28, ~2 min |
-| T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, revisores reales y límite de 15 min | ~12 min; T25 suma 15 min |
+| T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, arreglos de E6.17 (T26 a T31), revisores reales y límite de 15 min | ~14 min; T25 suma 15 min |
+| U | CI del PR (E6): checks en la ficha, espera sin timers, vuelta del fallo al agente, tres intentos, envío a mano, cancelados, mensaje sin enviar, agente cerrado o sin hooks, `gh` sin eventos, cierre y crash, proyecto sin CI, reposo y «Lo que le falta» | ~5 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
