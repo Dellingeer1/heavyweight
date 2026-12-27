@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-25): E0 a E5 hechas. **Siguiente: E6.14** (Verificación y revisión, PR 3 de 3).
+Estado (2026-12-27): E0 a E6 hechas. **Siguiente: E7** (Git y código): conversar su diseño y escribir sus piezas.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -134,7 +134,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E3 | Configuración | Modal de configuración con secciones, con lo que existe hoy y el límite opcional de tareas de agentes | hecha |
 | E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | hecha |
 | E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | hecha |
-| E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | en curso |
+| E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | hecha |
 | E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
 | E8 | Atención y continuidad | Atajo «siguiente que necesita atención», Dock que cuenta todo, reanudar mejor, reiniciar en reposo, el Mac no se duerme | pendiente |
 | E9 | Planes y orquestador | La app entiende planes, tarea desde una pieza, orquestador de nivel 2 con sus frenos | pendiente |
@@ -261,7 +261,7 @@ Heavyweight, creada al mergear el anterior.
 - [x] **E6.11** Cada check del CI en la ficha de la tarea. Resultado (2026-12-26): sección «CI» con cada check, que se abre con un clic o un hint. La app deja a `gh` esperando el aviso de GitHub (`gh event listen`) y, si no hay eventos, consulta cada 30 s con `gh pr checks --watch`; la app no despierta en ninguno de los dos casos. La espera se retoma al volver a abrir
 - [x] **E6.12** El CI fallido vuelve al agente. Resultado (2026-12-26): al terminar su turno recibe los checks fallidos, su enlace y el final del registro de hasta tres, con la indicación de no tocar nada si el fallo no es de su cambio. Tres intentos aparte de los locales; los cancelados y los que piden una acción solo avisan a la persona. La ficha suma «Enviar el fallo del CI» (`i`)
 - [x] **E6.13** Lo que le falta al proyecto (tests, linter, formateador o CI) se ofrece como tarea. Resultado (2026-12-26): `⌘,` → Proyectos suma «Lo que le falta», que abre la ventana de tarea nueva ya escrita, con criterios de aceptación; nada se crea hasta que la persona confirma
-- [ ] **E6.14** Pruebas del CI, regresión, instalación y bitácora
+- [x] **E6.14** Bloque de pruebas U en `docs/TEST_PLAN.md`, regresión e instalación. Resultado (2026-12-27): PASS en U0 a U15 con un `gh` simulado, y en los bloques K, L, M, N, P, R, S y T, con los dos revisores reales y el límite de 15 minutos; del A, E1.1, E1.2, E1.4, E1.6, E1.10 y E1.11; del D, E4.1 a E4.3, E4.5 y E4.11; del E, E5.1 a E5.3 y E5.5; del F, E6.1 a E6.6, E7.1 y E7.5. La mayoría se comparó con las mismas pruebas sobre `main`. Con el CI en marcha y la ficha a la vista: 0 fps, 0 % de CPU y 0,3 wake-ups/s. No se corrió el bloque C, porque `hw-term` y `hw-render` no cambian. Falta ver la vuelta completa con un CI real que falle: hasta ahora solo se escuchó `gh` real en un PR ya mergeado
 
 ## 5. Arquitectura en breve
 
@@ -1075,3 +1075,11 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   entrega si el commit es el mismo, seguir el aviso de un agente sin hooks no lo
   borra ni reinicia los intentos, y editar un archivo versionado durante la
   verificación no cuenta como fallo.
+- 2026-12-27: se cierra E6 con el CI. La ficha muestra cada check del PR y, si uno
+  falla, el agente recibe el final de su registro al terminar su turno, con tres
+  intentos aparte de los locales. Heavyweight no consulta por su cuenta: deja a
+  `gh` esperando el aviso de GitHub, y solo si no hay eventos `gh` consulta cada
+  30 s. Lo que le falta a un proyecto se ofrece como tarea. De paso se corrigieron
+  seis fallos del revisor (E6.17) y que, al abrir la app desde Finder, el estado
+  del PR se pidiera sin el `PATH` de la shell. Pasa solo hasta aquí: mergear sigue
+  siendo de la persona.

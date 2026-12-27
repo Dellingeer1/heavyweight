@@ -736,6 +736,8 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
     conectado y pide leer el estado en ese momento; el script lo hace en ese
     aviso y en cada reconexión, para no perder un cambio anterior. Plazo de 2
     min tras subir commits (un proyecto sin CI deja de esperar) y de 1 h después.
+    `gh` crea o reutiliza una suscripción por PR en la cuenta, que vence a las
+    24 h; si no puede (límite de la cuenta), el script pasa a `consulta`.
   - Modo `consulta`: `gh pr checks --watch --interval 30`, si `gh event` no está
     o si queda en curso un `StatusContext` externo, que no emite eventos.
   - Tras subir commits, un resultado ya terminado se vuelve a leer a los 10 s,

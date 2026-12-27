@@ -1072,7 +1072,9 @@ Heavyweight se entera sin consultar cada pocos segundos: al crear el PR o subir
 commits deja a `gh` esperando en segundo plano y vuelve a leer el estado cuando
 termina. Si tu cuenta de GitHub tiene los eventos de `gh` (`gh event listen`, en
 vista previa), espera el aviso de GitHub; si no, o si hay un check de un servicio
-externo, `gh pr checks --watch` consulta cada 30 s. La espera se corta al terminar
+externo, `gh pr checks --watch` consulta cada 30 s. Para escuchar, `gh` crea en tu
+cuenta una suscripción por PR, que se reutiliza y vence sola a las 24 h (se ven
+con `gh event subscription list`). La espera se corta al terminar
 la tarea o cerrar la app y se retoma al volver a abrirla. La tarea no espera al
 CI para llegar a `para revisar`.
 
@@ -1456,7 +1458,7 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
   abierta. Ver `./scripts/hw-test.sh help`.
 - `scripts/fake_agent.py`: agente falso que imita la pantalla de Claude Code
   (working, blocked, idle) para probar la detección sin gastar cuota.
-- `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–J), centrado en eficiencia,
+- `docs/TEST_PLAN.md`: plan de pruebas por bloques (A–U), centrado en eficiencia,
   con umbrales, y una lista de pruebas manuales.
 - `.claude/agents/hw-qa.md`: subagente de Claude Code (Haiku) que
   ejecuta el plan. Desde Claude Code en este repo: *"usa el subagente
