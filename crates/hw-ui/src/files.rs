@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use hw_core::files::{FileList, LIST_ARGS, split_line_suffix, split_name};
 use hw_core::fuzzy::{FuzzyIndex, FuzzyQuery, match_positions};
+use hw_core::tree::in_git_repo;
 use hw_core::{ReviewTarget, Session, TaskId, WorkspaceId};
 use hw_term::CommandSpec;
 
@@ -143,6 +144,7 @@ fn finish_files_picker(
     id: u64,
     result: StepResult,
     truncated: bool,
+    in_git: bool,
 ) -> FilesOutcome {
     let PickerContent::Files(fp) = &mut picker.content else {
         return FilesOutcome::Ignored;
@@ -165,11 +167,7 @@ fn finish_files_picker(
         fp.state = FilesState::Ready { cut: truncated };
         return FilesOutcome::Ready(us);
     }
-    if result
-        .stderr
-        .to_ascii_lowercase()
-        .contains("not a git repository")
-    {
+    if !in_git {
         fp.state = FilesState::NoGit;
         return FilesOutcome::NoGit;
     }
@@ -260,7 +258,11 @@ impl App {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        match finish_files_picker(picker, &self.recent_files, id, result, truncated) {
+        let in_git = match &picker.content {
+            PickerContent::Files(fp) => in_git_repo(&fp.place.root),
+            _ => return,
+        };
+        match finish_files_picker(picker, &self.recent_files, id, result, truncated, in_git) {
             FilesOutcome::Ignored => {}
             FilesOutcome::Ready(us) => {
                 self.stats.record_picker(us);
@@ -474,10 +476,10 @@ mod tests {
             cancelled: false,
         };
         assert_eq!(
-            finish_files_picker(&mut picker, &recientes, 99, ok.clone(), true),
+            finish_files_picker(&mut picker, &recientes, 99, ok.clone(), true, true),
             FilesOutcome::Ignored
         );
-        let outcome = finish_files_picker(&mut picker, &recientes, 7, ok, true);
+        let outcome = finish_files_picker(&mut picker, &recientes, 7, ok, true, true);
         assert!(matches!(outcome, FilesOutcome::Ready(_)));
         assert_eq!(picker.list.rows, vec![1, 2, 0]);
         let PickerContent::Files(fp) = &picker.content else {
@@ -490,13 +492,14 @@ mod tests {
         let err_no_git = StepResult {
             code: Some(128),
             stdout: String::new(),
-            stderr: "fatal: not a git repository (or any of the parent directories): .git\n"
-                .to_string(),
+            stderr:
+                "fatal: no es un repositorio git (ni ninguno de los directorios superiores): .git\n"
+                    .to_string(),
             timed_out: false,
             cancelled: false,
         };
         assert_eq!(
-            finish_files_picker(&mut no_git, &recientes, 8, err_no_git, false),
+            finish_files_picker(&mut no_git, &recientes, 8, err_no_git, false, false),
             FilesOutcome::NoGit
         );
         let PickerContent::Files(fp) = &no_git.content else {
@@ -513,12 +516,25 @@ mod tests {
             cancelled: false,
         };
         assert_eq!(
-            finish_files_picker(&mut fallo, &recientes, 9, timeout, false),
+            finish_files_picker(&mut fallo, &recientes, 9, timeout, false, true),
             FilesOutcome::Failed("tiempo agotado".to_string())
         );
         let PickerContent::Files(fp) = &fallo.content else {
             panic!("se esperaba picker de archivos");
         };
         assert_eq!(fp.state, FilesState::Failed);
+
+        let mut roto = picker_archivos(10);
+        let err_en_repo = StepResult {
+            code: Some(128),
+            stdout: String::new(),
+            stderr: "fatal: índice corrupto\n".to_string(),
+            timed_out: false,
+            cancelled: false,
+        };
+        assert_eq!(
+            finish_files_picker(&mut roto, &recientes, 10, err_en_repo, false, true),
+            FilesOutcome::Failed("fatal: índice corrupto".to_string())
+        );
     }
 }

@@ -1145,7 +1145,9 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
 
 - **Comando**: si tiene worktree, corre `git worktree remove <worktree>` (con
   `--force` al descartar), con `cwd` en la raíz del proyecto de la tarea,
-  `git_env` sobre `Launches::effective_path()` y timeout 60 s (`CLOSE_TIMEOUT`).
+  `git_env` sobre `Launches::effective_path()` más `LANGUAGE=en` (`close_env`,
+  porque el resultado se reconoce por el texto de `git`) y timeout 60 s
+  (`CLOSE_TIMEOUT`).
   Mientras corre, la tarea figura en `CloseOps` y la lista la marca con
   `"cerrando…"`. Si no tiene worktree (pendiente o `use_worktree = false`), no
   ejecuta `git` ni toca archivos.

@@ -174,6 +174,12 @@ pub(crate) fn close_args(kind: CloseKind, worktree: &Path) -> Vec<String> {
     git::worktree_remove_args(worktree, force)
 }
 
+fn close_env(path: &str) -> Vec<(String, String)> {
+    let mut env = git_env(path);
+    env.push(("LANGUAGE".to_string(), "en".to_string()));
+    env
+}
+
 const DIRTY_WORKTREE: &str = "El worktree tiene cambios sin commitear: haz commit antes de terminar, o descarta la tarea con x";
 
 pub(crate) fn close_outcome(kind: CloseKind, r: &StepResult) -> Result<(), String> {
@@ -567,7 +573,7 @@ impl App {
                 program: "git".to_string(),
                 args,
                 cwd: Some(root),
-                env: git_env(&self.launches.effective_path()),
+                env: close_env(&self.launches.effective_path()),
                 timeout: Some(CLOSE_TIMEOUT),
             },
         );
@@ -1804,6 +1810,13 @@ mod tests {
             can_request_pr(&task, true),
             Err("la tarea tiene una operación en curso; vuelve a intentarlo")
         );
+    }
+
+    #[test]
+    fn close_env_pide_los_avisos_de_git_en_ingles() {
+        let env = close_env("/usr/bin");
+        assert!(env.contains(&("PATH".to_string(), "/usr/bin".to_string())));
+        assert!(env.contains(&("LANGUAGE".to_string(), "en".to_string())));
     }
 
     #[test]
