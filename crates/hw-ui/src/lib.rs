@@ -11,6 +11,8 @@ mod close_guard;
 mod conversations;
 mod find;
 mod find_bar;
+#[allow(dead_code)]
+mod git_states;
 mod ipc;
 mod keyboard;
 mod keys;
@@ -75,6 +77,7 @@ pub use crate::find::REGEX_TOO_COMPLEX;
 
 use crate::close_guard::CloseGuard;
 use crate::find_bar::{FindBar, FindMemory};
+use crate::git_states::GitStates;
 use crate::keyboard::PendingInput;
 use crate::keys::{AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
@@ -223,6 +226,7 @@ pub struct App {
     pub(crate) launches: Launches,
     pub(crate) pr_ops: PrOps,
     pub(crate) pr_states: PrStates,
+    pub(crate) git_states: GitStates,
     pub(crate) ci: ci::CiOps,
     pub(crate) projects: Projects,
     pub(crate) merge_ops: MergeOps,
@@ -374,6 +378,7 @@ pub fn run(
         launches: Launches::default(),
         pr_ops: PrOps::default(),
         pr_states: PrStates::default(),
+        git_states: GitStates::default(),
         ci: ci::CiOps::default(),
         projects,
         merge_ops: MergeOps::default(),

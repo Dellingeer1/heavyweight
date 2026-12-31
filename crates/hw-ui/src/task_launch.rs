@@ -869,6 +869,7 @@ impl App {
             self.needs_redraw = true;
             return;
         };
+        self.refresh_task_git(task_id);
         let by_agent = self.session.task(task_id).is_some_and(|t| t.by_agent);
         let prompt = with_prompt.then(|| git::task_prompt(&info.title, &info.description));
         let noticed = match self.task_agent_command(task_id, prompt.as_deref()) {

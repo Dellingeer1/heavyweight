@@ -82,6 +82,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.prune_task_list();
         self.record_place();
+        self.refresh_git_on_view_change();
+        self.refresh_pr_states();
         log::info!("ventana lista en {:?}", self.startup.elapsed());
         self.sync_pending_restart_on_startup();
         self.maybe_auto_check_updates(AutoCheckTrigger::Startup);
@@ -169,6 +171,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.mark_seen_visible();
                     self.refresh_review();
                     self.refresh_pr_states();
+                    self.refresh_git();
                     self.refresh_active_diagnosis();
                     self.refresh_open_task_tree();
                     self.maybe_auto_check_updates(AutoCheckTrigger::Focus);

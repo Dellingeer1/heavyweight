@@ -481,6 +481,19 @@ impl App {
                         );
                         continue;
                     }
+                    if self.git_states.has_command(id) {
+                        self.git_command_done(
+                            id,
+                            StepResult {
+                                code,
+                                stdout,
+                                stderr,
+                                timed_out,
+                                cancelled,
+                            },
+                        );
+                        continue;
+                    }
                     match command_owner(
                         self.launches.has_command(id),
                         self.pr_ops.has_command(id),
@@ -747,6 +760,7 @@ impl App {
         self.needs_redraw = true;
         if settled {
             self.review_pane_settled(pane);
+            self.refresh_pane_git(pane);
         }
         if self.has_notes_tracking() {
             self.notes_agent_changed(pane);
@@ -831,6 +845,7 @@ impl App {
         self.invalidate_all();
         self.schedule_save();
         self.refresh_pr_states();
+        self.refresh_git_on_view_change();
         self.refresh_active_diagnosis();
         self.check_task_waiters();
     }

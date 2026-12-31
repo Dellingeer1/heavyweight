@@ -72,15 +72,6 @@ impl PrStates {
 
 impl App {
     pub(crate) fn refresh_pr_states(&mut self) {
-        let list_or_review = self.in_task_list() || self.review.is_some();
-        let empty_task = if list_or_review {
-            None
-        } else {
-            self.empty_task_view()
-        };
-        if !list_or_review && empty_task.is_none() {
-            return;
-        }
         let now = Instant::now();
         let mut ids = HashSet::new();
         let mut ordered = Vec::new();
@@ -92,14 +83,16 @@ impl App {
             }
         }
         self.pr_states.retain(&ids);
-        if let Some(id) = empty_task {
-            if ids.contains(&id) {
-                self.pr_states.enqueue(id, now, false);
-            }
-        } else {
-            for id in ordered {
-                self.pr_states.enqueue(id, now, false);
-            }
+        if ids.is_empty() {
+            return;
+        }
+        if let Some(id) = self.viewed_task()
+            && ids.contains(&id)
+        {
+            self.pr_states.enqueue(id, now, false);
+        }
+        for id in ordered {
+            self.pr_states.enqueue(id, now, false);
         }
         self.run_next_pr_status();
     }

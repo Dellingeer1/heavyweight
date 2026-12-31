@@ -698,6 +698,7 @@ impl App {
         self.update_badge();
         self.after_layout_change();
         self.schedule_save();
+        self.refresh_git();
     }
 
     pub(crate) fn is_creating_pr(&self, id: TaskId) -> bool {
@@ -899,6 +900,7 @@ impl App {
                         }
                         self.watch_new_ci(task_id);
                         self.recheck_pr(task_id);
+                        self.refresh_task_git(task_id);
                     }
                     PrDone::Updated { number, url } => {
                         self.pr_result(
@@ -913,6 +915,7 @@ impl App {
                         );
                         self.watch_new_ci(task_id);
                         self.recheck_pr(task_id);
+                        self.refresh_task_git(task_id);
                     }
                     PrDone::OpenCompare(url) => {
                         if state.client.is_none() {

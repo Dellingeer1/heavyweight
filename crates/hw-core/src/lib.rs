@@ -8,6 +8,7 @@ pub mod config;
 pub mod diff;
 pub mod env;
 pub mod git;
+pub mod git_status;
 pub mod ipc;
 pub mod launch;
 pub mod layout;
