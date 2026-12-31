@@ -195,10 +195,18 @@ impl TreeScreen {
         let Some(selected) = self.tree.selected() else {
             return window;
         };
+        let notes = self
+            .tree
+            .rows()
+            .iter()
+            .skip(selected + 1)
+            .take_while(|row| !row.selectable())
+            .count();
+        let last = selected + notes.min(capacity - 1);
         let target = if selected < window.start {
             selected
-        } else if selected >= window.end {
-            selected.saturating_add(1).saturating_sub(capacity)
+        } else if last >= window.end {
+            last + 1 - capacity
         } else {
             return window;
         };
@@ -809,6 +817,20 @@ mod tests {
 
         s.step(TreeKey::Page(1));
         assert_eq!(s.tree.selected(), Some(9));
+    }
+
+    #[test]
+    fn window_muestra_tambien_la_nota_que_sigue_a_la_seleccion() {
+        let mut s = screen(TreeMemory::default());
+        let mut cut = files(50);
+        cut.cut = true;
+        s.tree.set_folder("", cut);
+        s.step(TreeKey::Bottom);
+        assert_eq!(s.tree.selected(), Some(49));
+        assert_eq!(s.window(10), 41..51);
+
+        s.step(TreeKey::Bottom);
+        assert_eq!(s.window(1), 49..50);
     }
 
     #[test]
