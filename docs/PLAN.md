@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-27): E0 a E6 hechas. **Siguiente: E7** (Git y código): conversar su diseño y escribir sus piezas.
+Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.1**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -135,7 +135,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | hecha |
 | E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | hecha |
 | E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | hecha |
-| E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | pendiente |
+| E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | en curso |
 | E8 | Atención y continuidad | Atajo «siguiente que necesita atención», Dock que cuenta todo, reanudar mejor, reiniciar en reposo, el Mac no se duerme | pendiente |
 | E9 | Planes y orquestador | La app entiende planes, tarea desde una pieza, orquestador de nivel 2 con sus frenos | pendiente |
 
@@ -262,6 +262,34 @@ Heavyweight, creada al mergear el anterior.
 - [x] **E6.12** El CI fallido vuelve al agente. Resultado (2026-12-26): al terminar su turno recibe los checks fallidos, su enlace y el final del registro de hasta tres, con la indicación de no tocar nada si el fallo no es de su cambio. Tres intentos aparte de los locales; los cancelados y los que piden una acción solo avisan a la persona. La ficha suma «Enviar el fallo del CI» (`i`)
 - [x] **E6.13** Lo que le falta al proyecto (tests, linter, formateador o CI) se ofrece como tarea. Resultado (2026-12-26): `⌘,` → Proyectos suma «Lo que le falta», que abre la ventana de tarea nueva ya escrita, con criterios de aceptación; nada se crea hasta que la persona confirma
 - [x] **E6.14** Bloque de pruebas U en `docs/TEST_PLAN.md`, regresión e instalación. Resultado (2026-12-27): PASS en U0 a U15 con un `gh` simulado, y en los bloques K, L, M, N, P, R, S y T, con los dos revisores reales y el límite de 15 minutos; del A, E1.1, E1.2, E1.4, E1.6, E1.10 y E1.11; del D, E4.1 a E4.3, E4.5 y E4.11; del E, E5.1 a E5.3 y E5.5; del F, E6.1 a E6.6, E7.1 y E7.5. La mayoría se comparó con las mismas pruebas sobre `main`. Con el CI en marcha y la ficha a la vista: 0 fps, 0 % de CPU y 0,3 wake-ups/s. No se corrió el bloque C, porque `hw-term` y `hw-render` no cambian. Falta ver la vuelta completa con un CI real que falle: hasta ahora solo se escuchó `gh` real en un PR ya mergeado
+
+### E7 · Git y código
+
+Diseño acordado el 2026-12-30 (§6, «E7 · Git y código»). Las piezas se hacen en
+este orden, con un commit por pieza y en tres PR; cada PR es una tarea de
+Heavyweight. Lo que falta decidir de los PR 2 y 3 se conversa al empezar cada uno.
+
+**PR 1 · Git a la vista y cambios del proyecto**
+
+- [ ] **E7.1** Leer el estado de Git de cada carpeta: rama, archivos sin commitear, commits sin subir y por bajar, con un solo comando por carpeta y sin timers
+- [ ] **E7.2** Git a la vista: segunda línea de cada proyecto en la barra lateral, con el PR y sus checks, y lo mismo en la fila y en la ficha de cada tarea
+- [ ] **E7.3** Cambios del proyecto en el visor, sin tarea: `⌘⇧V` según dónde se esté, `⌘⌥V` o un clic en la línea de Git, y `b` para sumar los commits sin subir
+- [ ] **E7.4** Saltar de un cambio al siguiente con `n` y `p`, también entre archivos, y la función real de cada cambio con las reglas por lenguaje de git
+- [ ] **E7.5** Resaltar las palabras que cambiaron dentro de una línea, calculado al dibujar y solo en lo visible
+- [ ] **E7.6** Bloque de pruebas V en `docs/TEST_PLAN.md`, regresión e instalación
+
+**PR 2 · Paleta, archivos y editor**
+
+- [ ] **E7.7** Paleta de comandos `⌘P`
+- [ ] **E7.8** Buscar archivos con `⌘O`
+- [ ] **E7.9** Editor: sección en `⌘,`, abrir en la línea actual desde el visor, y diagnóstico de Neovim y LazyVim
+- [ ] **E7.10** Bloque de pruebas, regresión e instalación
+
+**PR 3 · Árbol, búsqueda y cierre**
+
+- [ ] **E7.11** Árbol de archivos, de solo lectura
+- [ ] **E7.12** Búsqueda en el código con `rg`
+- [ ] **E7.13** Bloque de pruebas, regresión, cierre de la épica e instalación
 
 ## 5. Arquitectura en breve
 
@@ -1016,6 +1044,51 @@ después en su tema:
   y la revisión es el cuello de botella; además, la puerta se usa en trabajo real
   antes de construir el revisor.
 
+### E7 · Git y código (2026-12-30)
+
+- **Una segunda línea bajo cada proyecto en la barra lateral,** que muestra solo
+  lo que no está en cero: rama, `±` archivos sin commitear, `↑` commits sin
+  subir, `↓` commits por bajar y el PR con sus checks. Con varios PR dice cuántos
+  son y el peor estado; el detalle va en el tooltip. En las tareas, `±` y `↑` se
+  ven en la fila y en la ficha. Se descartó mostrarla solo en el proyecto activo.
+  *Por qué:* se ve de un vistazo dónde quedó algo a medias, sin entrar a cada
+  proyecto; cuesta unos 14 puntos de alto por proyecto.
+- **Se lee en momentos concretos, sin timers:** al volver a la ventana, al
+  cambiar de vista, cuando un agente termina su turno y después de lanzar, crear
+  un PR o mergear. Un commit hecho a mano en una terminal se ve en el siguiente
+  de esos momentos.
+  *Por qué:* un solo `git status` por carpeta trae todos los datos y tarda 0,06 s
+  en un repo de 50.000 archivos. Vigilar las carpetas lo vería al instante, pero
+  despertaría la app con cada archivo que escriba un agente.
+- **La app no hace `fetch` para esto:** `↓` vale según el último que se hizo.
+  *Por qué:* es red y cambia el repo; lanzar una tarea ya lo hace.
+- **«Sin subir» se cuenta contra la rama remota propia** y, si la rama nunca se
+  subió, contra la base.
+  *Por qué:* contra la base siempre, una tarea ya subida seguiría marcando
+  commits hasta el merge.
+- **Cambios del proyecto:** `⌘⇧V` abre los cambios de donde se está (los de la
+  tarea abierta o seleccionada y, si no hay, los del proyecto); `⌘⌥V` o un clic
+  en la línea de Git abren siempre los del proyecto. Se ve lo que está sin
+  commitear, y con `b` se suman los commits sin subir.
+- **Los cambios del proyecto no se comentan por ahora.**
+  *Por qué:* sin una tarea no hay un agente claro que los reciba.
+- **`n` y `p` saltan de un cambio al siguiente o al anterior** y siguen en el
+  otro archivo al llegar al final. Un cambio es un grupo seguido de líneas
+  agregadas o quitadas. Los archivos quedan en `←` y `→`.
+  *Por qué:* es como se revisa en IntelliJ, y las cuatro teclas hacían lo mismo
+  de a pares.
+- **La función de cada cambio, con las reglas por lenguaje que trae git,**
+  activadas solo en los comandos del visor y sin tocar el repo ni la
+  configuración de git.
+  *Por qué:* sin ellas git muestra la última línea sin sangría. En los archivos
+  Rust del PR #8, 77 bloques decían solo `impl App {` o `mod tests {`.
+- **Dentro de una línea se resaltan las palabras que cambiaron.** Si cambió casi
+  toda la línea, no se resalta nada.
+  *Por qué:* resaltar una línea entera no dice más que su color de fondo.
+- **Tres PR,** con el reparto de §4. Las preguntas abiertas de los PR 2 y 3 se
+  responden al empezar cada uno.
+  *Por qué:* es lo que funcionó en E6; la revisión es el cuello de botella.
+
 ## 7. Ideas
 
 Sin épica todavía. Pasan a una épica cuando se decidan.
@@ -1037,6 +1110,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
 - Modelos locales como agente de una tarea (vía OpenCode o Pi).
 - Ofrecer más agentes como refinador envolviéndolos con el sandbox de macOS (`sandbox-exec`), sin depender del modo de solo lectura de cada uno (E5.5).
 - Varias ventanas.
+- Comentar los cambios del proyecto y enviarlos a un agente abierto en su carpeta principal (E7).
 
 ## 8. Bitácora
 
