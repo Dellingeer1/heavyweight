@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.9**.
+Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.10**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -284,7 +284,7 @@ esperar aprobación, y lo anota en §6 con su porqué.
 
 - [x] **E7.7** Paleta de comandos `⌘P`
 - [x] **E7.8** Buscar archivos con `⌘O`
-- [ ] **E7.9** Editor: sección en `⌘,`, abrir en la línea actual desde el visor, y diagnóstico de Neovim y LazyVim
+- [x] **E7.9** Editor: sección en `⌘,`, abrir en la línea actual desde el visor, y diagnóstico de Neovim y LazyVim
 - [ ] **E7.10** Bloque de pruebas, regresión e instalación
 
 **Parte 3 · Árbol, búsqueda y cierre**

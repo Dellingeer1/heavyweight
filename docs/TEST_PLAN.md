@@ -3465,12 +3465,12 @@ PASS: la instancia arranca en limpio y `p0-marca.txt` registra los 4
 comentarios, `clave_desconocida = "valor_p0"`, `[keys]` y `"cmd+k" = "none"`.
 
 ### P1 Número
-Continúa desde P0 en `Agentes`. Baja tres secciones a `Apariencia` y pasa a
+Continúa desde P0 en `Agentes`. Baja cuatro secciones a `Apariencia` y pasa a
 `Tamaño de la fuente` (`font_size`, fila 1: 1 `down`). Prueba `←`/`→`, escritura
 con coma decimal, valor fuera de rango y conservación del zoom `⌘+` al cambiar
 `Tamaño de la interfaz` (`ui_font_size`, fila 3: 3 `down`).
 ```sh
-$H cli key 'cmd+,' cmd+down cmd+down cmd+down down; sleep 0.3
+$H cli key 'cmd+,' cmd+down cmd+down cmd+down cmd+down down; sleep 0.3
 $H cli key right; sleep 0.3; grep -E '^font_size' "$C"
 $H cli key left; sleep 0.3; grep -E '^font_size' "$C"
 
@@ -3490,7 +3490,7 @@ $H cli key escape; sleep 0.2
 $H cli stats | grep -E '"cell_h"'
 $H cli key "cmd+= cmd+="; sleep 0.3
 $H cli stats | grep -E '"cell_h"'
-$H cli key 'cmd+,' down down down right left cmd+up cmd+up cmd+up escape; sleep 0.3
+$H cli key 'cmd+,' down down down right left cmd+up cmd+up cmd+up cmd+up escape; sleep 0.3
 $H cli stats | grep -E '"cell_h"'
 grep -E '^(font_size|ui_font_size)' "$C"
 $H cli key cmd+0; sleep 0.3
@@ -3545,13 +3545,13 @@ intacto; `p2-shell-error` muestra `No es la ruta de un programa ejecutable` sin
 agregar `shell` a `$C`.
 
 ### P3 Lista
-Continúa desde P2 en `Agentes`. En `Apariencia` (`cmd+down` tres veces), abre la
+Continúa desde P2 en `Agentes`. En `Apariencia` (`cmd+down` cuatro veces), abre la
 lista de `Fuente de la terminal` (`font_family`, fila 0), elige otra fuente con
 una letra (`m` vía `cli key`) y `↩`, comprueba la fuente nueva en el log y prueba
-`Esc` sin cambiar; luego vuelve a `Agentes` (`cmd+up` tres veces) y prueba el
+`Esc` sin cambiar; luego vuelve a `Agentes` (`cmd+up` cuatro veces) y prueba el
 `Agente` del perfil predeterminado (fila 2) y `Esc` sin cambiar.
 ```sh
-$H cli key 'cmd+,' cmd+down cmd+down cmd+down; sleep 0.3
+$H cli key 'cmd+,' cmd+down cmd+down cmd+down cmd+down; sleep 0.3
 $H cli key space m enter; sleep 0.5
 grep -E '^font_family' "$C"
 $H log 30 | grep 'celda .* fuente'
@@ -3561,7 +3561,7 @@ $H cli key space down escape; sleep 0.3
 grep -E '^font_family' "$C"
 
 # Agente del perfil predeterminado (Agentes, fila 2) y Esc sin cambiar
-$H cli key cmd+up cmd+up cmd+up down down; sleep 0.3
+$H cli key cmd+up cmd+up cmd+up cmd+up down down; sleep 0.3
 $H cli key space down enter; sleep 0.3
 grep -E '^agent =' "$C"
 $H cli key space down escape; sleep 0.3
@@ -3605,11 +3605,11 @@ sin crear la tarea en `task list`; al apagar, `max_agent_tasks` desaparece de
 `$C` y `# comentario en tasks` se conserva.
 
 ### P5 Color
-Continúa desde P4 en `Agentes`. Ve a `Apariencia` (`cmd+down` tres veces) y baja
+Continúa desde P4 en `Agentes`. Ve a `Apariencia` (`cmd+down` cuatro veces) y baja
 7 filas hasta `Color de acento` (`accent`, fila 7). Prueba un hex válido sin
 `#`, uno inválido y dejarlo vacío para quitar la clave.
 ```sh
-$H cli key 'cmd+,' cmd+down cmd+down cmd+down down down down down down down down; sleep 0.3
+$H cli key 'cmd+,' cmd+down cmd+down cmd+down cmd+down down down down down down down down; sleep 0.3
 
 # Válido sin #
 $H cli key enter cmd+a backspace; $H cli type 'ff5500'; $H cli key enter; sleep 0.3
@@ -3626,7 +3626,7 @@ $H cli key escape; sleep 0.2
 $H cli key enter cmd+a backspace enter; sleep 0.3
 grep -E '^accent' "$C" || true
 $H snapshot p5-color-vacio
-$H cli key cmd+up cmd+up cmd+up escape; sleep 0.2
+$H cli key cmd+up cmd+up cmd+up cmd+up escape; sleep 0.2
 ```
 PASS: `ff5500` guarda `accent = "#ff5500"` bajo `[colors]` y se refleja en
 `p5-color-valido`; `12345` muestra `Escribe un color como #61afef` en
@@ -3707,13 +3707,13 @@ PASS (mediana en los tres estados): `frames == 0`, `cpu_pct <= 0.5`,
 `idle_wakeups_per_s <= 2`, `threads <= 8`, `zombies == 0`, `occluded == false`.
 
 ### P9 Letra grande
-Continúa desde P8 en `Agentes`. En `Apariencia` (`cmd+down` tres veces), cambia
+Continúa desde P8 en `Agentes`. En `Apariencia` (`cmd+down` cuatro veces), cambia
 `Tamaño de la interfaz` (`ui_font_size`, fila 3: 3 `down`) a `32`, toma una
 captura para verificar que ningún texto se pisa y vuelve a `13` desde el modal;
 por último comprueba que los comentarios, la clave desconocida y `[keys]` de P0
 siguen idénticos en `$C`.
 ```sh
-$H cli key 'cmd+,' cmd+down cmd+down cmd+down down down down; sleep 0.3
+$H cli key 'cmd+,' cmd+down cmd+down cmd+down cmd+down down down down; sleep 0.3
 $H cli key enter cmd+a backspace; $H cli type '32'; $H cli key enter; sleep 0.5
 grep -E '^ui_font_size' "$C"
 $H snapshot p9-letra-grande

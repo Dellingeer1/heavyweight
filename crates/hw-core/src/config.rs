@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::editor::EditorProgram;
 use crate::profile::{DEFAULT_PROFILE, Profile, RolesConfig, profile_name_error};
 use crate::theme::ColorOverrides;
 
@@ -68,6 +69,12 @@ impl TasksConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorConfig {
+    pub program: EditorProgram,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewerProfile {
     Off,
@@ -111,6 +118,7 @@ pub struct Config {
     /// agente: `[agent_keys.claude] "ctrl+m" = "alt+p"`. `"none"` desactiva.
     pub agent_keys: BTreeMap<String, BTreeMap<String, String>>,
     pub tasks: TasksConfig,
+    pub editor: EditorConfig,
     pub profiles: BTreeMap<String, Profile>,
     pub roles: RolesConfig,
 }
@@ -150,6 +158,7 @@ impl Default for Config {
             keys: BTreeMap::new(),
             agent_keys: default_agent_keys(),
             tasks: TasksConfig::default(),
+            editor: EditorConfig::default(),
             profiles: BTreeMap::new(),
             roles: RolesConfig::default(),
         }
@@ -310,6 +319,10 @@ remote = "origin"                          # remoto para el push del PR y para d
 allow_task_commands = true                 # los agentes de las tareas usan hw task pr, done, list, show y wait sin pedir permiso
 verify_parallel = 1                        # verificaciones que corren a la vez; las demás esperan su turno
 verify_attempts = 3                        # veces que un fallo (de la verificación o del CI) vuelve al agente antes de avisarte
+
+# Editor que abre los archivos (⌘O y «e» en el visor de cambios).
+[editor]
+program = "neovim"         # "neovim" (dentro de Heavyweight), "intellij" o "zed"
 
 # Perfiles de agente reutilizables.
 # [profiles.rapido]
@@ -904,6 +917,95 @@ mod tests {
         assert!(c.tasks.allow_task_commands);
         assert_eq!(c.tasks.verify_parallel, 1);
         assert_eq!(c.tasks.verify_attempts, 3);
+        assert_eq!(c.editor.program, EditorProgram::Neovim);
+    }
+
+    #[test]
+    fn editor_config_por_defecto_y_sin_tabla() {
+        assert_eq!(EditorConfig::default().program, EditorProgram::Neovim);
+        assert_eq!(Config::default().editor.program, EditorProgram::Neovim);
+
+        let vacia = Config::parse("").unwrap();
+        assert_eq!(vacia.editor.program, EditorProgram::Neovim);
+
+        let sin_tabla = Config::parse("font_size = 15.0\n[tasks]\nworktree = false\n").unwrap();
+        assert_eq!(sin_tabla.editor.program, EditorProgram::Neovim);
+
+        let tabla_vacia = Config::parse("[editor]\n").unwrap();
+        assert_eq!(tabla_vacia.editor.program, EditorProgram::Neovim);
+    }
+
+    #[test]
+    fn editor_config_acepta_cada_valor_y_rechaza_desconocido() {
+        for program in EditorProgram::ALL {
+            let src = format!("[editor]\nprogram = \"{}\"\n", program.key());
+            let c = Config::parse(&src).unwrap();
+            assert_eq!(c.editor.program, program);
+        }
+
+        let err = Config::parse("[editor]\nprogram = \"vscode\"\n").unwrap_err();
+        assert!(err.contains("vscode"), "error: {err}");
+        assert!(err.contains("neovim"), "error: {err}");
+        assert!(err.contains("intellij"), "error: {err}");
+        assert!(err.contains("zed"), "error: {err}");
+    }
+
+    #[test]
+    fn set_value_in_editor_program_en_template_y_sin_tabla() {
+        for program in EditorProgram::ALL {
+            let nuevo = set_value_in(
+                Config::TEMPLATE,
+                Some("editor"),
+                "program",
+                &ConfigValue::Text(program.key().into()),
+            )
+            .unwrap();
+            assert_eq!(Config::parse(&nuevo).unwrap().editor.program, program);
+            if program == EditorProgram::Neovim {
+                assert_eq!(nuevo, Config::TEMPLATE);
+            } else {
+                let (antes, despues) =
+                    assert_solo_cambia_una_linea(Config::TEMPLATE, &nuevo, "program");
+                assert_eq!(
+                    antes.split_once('#').map(|(_, c)| c),
+                    despues.split_once('#').map(|(_, c)| c)
+                );
+                let vuelta = set_value_in(
+                    &nuevo,
+                    Some("editor"),
+                    "program",
+                    &ConfigValue::Text(EditorProgram::Neovim.key().into()),
+                )
+                .unwrap();
+                assert_eq!(vuelta, Config::TEMPLATE);
+            }
+        }
+
+        let err = set_value_in(
+            Config::TEMPLATE,
+            Some("editor"),
+            "program",
+            &ConfigValue::Text("vscode".into()),
+        )
+        .unwrap_err();
+        assert!(err.contains("vscode"), "error: {err}");
+
+        let sin_tabla = "# comentario\nfont_size = 15.0\n\n[tasks]\nworktree = false\n";
+        let agregado = set_value_in(
+            sin_tabla,
+            Some("editor"),
+            "program",
+            &ConfigValue::Text("zed".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            agregado,
+            format!("{sin_tabla}\n[editor]\nprogram = \"zed\"\n")
+        );
+        let parsed = Config::parse(&agregado).unwrap();
+        assert_eq!(parsed.editor.program, EditorProgram::Zed);
+        assert_eq!(parsed.font_size, 15.0);
+        assert!(!parsed.tasks.worktree);
     }
 
     #[test]

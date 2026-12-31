@@ -13,6 +13,7 @@ use hw_core::{DEFAULT_PROFILE, LaunchSpec, LaunchSpecs, Profile, Rect, Session, 
 use winit::event_loop::ActiveEventLoop;
 
 use crate::App;
+use crate::editor::{EditorState, EditorView, install_command};
 use crate::keys::{self, Action, Keymap};
 use crate::line_edit::{EditKey, EditOutcome, LineEdit};
 use crate::macos;
@@ -30,6 +31,7 @@ pub enum Section {
     Agents,
     Tasks,
     Projects,
+    Editor,
     Appearance,
     Alerts,
     Shortcuts,
@@ -37,10 +39,11 @@ pub enum Section {
 }
 
 impl Section {
-    pub(crate) const ALL: [Section; 7] = [
+    pub(crate) const ALL: [Section; 8] = [
         Section::Agents,
         Section::Tasks,
         Section::Projects,
+        Section::Editor,
         Section::Appearance,
         Section::Alerts,
         Section::Shortcuts,
@@ -52,6 +55,7 @@ impl Section {
             Section::Agents => "Agentes",
             Section::Tasks => "Tareas",
             Section::Projects => "Proyectos",
+            Section::Editor => "Editor",
             Section::Appearance => "Apariencia",
             Section::Alerts => "Avisos",
             Section::Shortcuts => "Atajos",
@@ -70,6 +74,7 @@ const PROFILE_TABLE: &str = "profiles";
 const NEW_PROFILE_VALUE: &str = "\u{0}nuevo";
 const NEW_PROFILE_LABEL: &str = "Nuevo perfil…";
 const PROJECT_TABLE: &str = "projects";
+const EDITOR_TABLE: &str = "editor";
 const NEW_COMMAND_VALUE: &str = "\u{0}nuevo";
 const NEW_COMMAND_LABEL: &str = "Nuevo comando…";
 
@@ -84,6 +89,7 @@ pub(crate) struct SettingsView {
     reviewer_warning: String,
     warning: String,
     pub project: Option<ProjectView>,
+    pub editor: Option<EditorView>,
 }
 
 impl std::ops::Deref for SettingsView {
@@ -146,11 +152,17 @@ impl SettingsView {
             reviewer_warning,
             warning,
             project: None,
+            editor: None,
         }
     }
 
     pub(crate) fn with_project(mut self, project: Option<ProjectView>) -> Self {
         self.project = project;
+        self
+    }
+
+    pub(crate) fn with_editor(mut self, editor: Option<EditorView>) -> Self {
+        self.editor = editor;
         self
     }
 
@@ -314,7 +326,7 @@ fn check_shell(text: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(crate) const SETTINGS: [Setting; 49] = [
+pub(crate) const SETTINGS: [Setting; 53] = [
     Setting {
         section: Section::Agents,
         table: Some("roles"),
@@ -702,6 +714,60 @@ pub(crate) const SETTINGS: [Setting; 49] = [
         control: Control::Button {
             label: "Quitar",
             armed: Some("Quitar de verdad"),
+        },
+    },
+    Setting {
+        section: Section::Editor,
+        table: Some(EDITOR_TABLE),
+        key: "program",
+        label: "Editor",
+        help: "Abre los archivos de ⌘O y del visor de cambios",
+        control: Control::Choice(ChoiceSpec {
+            get: |c| c.config.editor.program.key().to_string(),
+            options: ChoiceOptions::Fixed(&[
+                ("neovim", "Neovim, dentro de Heavyweight"),
+                ("intellij", "IntelliJ IDEA"),
+                ("zed", "Zed"),
+            ]),
+        }),
+    },
+    Setting {
+        section: Section::Editor,
+        table: Some(EDITOR_TABLE),
+        key: "status",
+        label: "Estado",
+        help: "",
+        control: Control::Info(InfoSpec {
+            status: |v| match &v.editor {
+                Some(e) => e.status_text(),
+                None => "Buscando…".to_string(),
+            },
+            lines: |v| match &v.editor {
+                Some(e) => e.info_lines(),
+                None => Vec::new(),
+            },
+        }),
+    },
+    Setting {
+        section: Section::Editor,
+        table: Some(EDITOR_TABLE),
+        key: "install",
+        label: "Instalar Neovim",
+        help: "Corre el comando de arriba en una terminal nueva",
+        control: Control::Button {
+            label: "Instalar",
+            armed: Some("Instalar de verdad"),
+        },
+    },
+    Setting {
+        section: Section::Editor,
+        table: Some(EDITOR_TABLE),
+        key: "install_lazyvim",
+        label: "Instalar LazyVim",
+        help: "Configuración lista para usar; corre el comando de arriba en una terminal nueva",
+        control: Control::Button {
+            label: "Instalar",
+            armed: Some("Instalar de verdad"),
         },
     },
     Setting {
@@ -1298,12 +1364,27 @@ fn setting_visible(setting: &Setting, view: &SettingsView) -> bool {
                 _ => true,
             }
         }
+        (Some(EDITOR_TABLE), "install") => view.editor.as_ref().is_some_and(|e| {
+            matches!(e.state, EditorState::NvimMissing { .. }) && install_command(e).is_some()
+        }),
+        (Some(EDITOR_TABLE), "install_lazyvim") => view.editor.as_ref().is_some_and(|e| {
+            matches!(e.state, EditorState::NvimReady { .. }) && install_command(e).is_some()
+        }),
         _ => true,
     }
 }
 
 pub(crate) fn setting_blocked_by_config_error(setting: &Setting, has_config_error: bool) -> bool {
-    has_config_error && setting.table != Some(PROJECT_TABLE)
+    if !has_config_error {
+        return false;
+    }
+    if setting.table == Some(PROJECT_TABLE) {
+        return false;
+    }
+    !matches!(
+        (setting.table, setting.key),
+        (Some(EDITOR_TABLE), "status" | "install" | "install_lazyvim")
+    )
 }
 
 pub(crate) fn section_items(section: Section, view: &SettingsView) -> Vec<usize> {
@@ -1666,7 +1747,7 @@ fn decide_shortcuts_section_input(
 }
 
 impl App {
-    fn open_settings_in(&mut self, section: Section, project: Option<PathBuf>) {
+    pub(crate) fn open_settings_in(&mut self, section: Section, project: Option<PathBuf>) {
         self.press = None;
         self.link_hover = None;
         self.preedit = None;
@@ -1696,6 +1777,8 @@ impl App {
         });
         if section == Section::Projects {
             self.diagnose_selected_project();
+        } else if section == Section::Editor {
+            self.diagnose_editor();
         }
         self.needs_redraw = true;
     }
@@ -1726,6 +1809,8 @@ impl App {
         {
             if section == Section::Projects {
                 self.diagnose_selected_project();
+            } else if section == Section::Editor {
+                self.diagnose_editor();
             }
             self.needs_redraw = true;
         }
@@ -1824,6 +1909,7 @@ impl App {
         let editing = self.settings.as_ref().and_then(|m| m.profile.as_deref());
         SettingsView::new(self.saved_config(), &self.launch_specs, editing)
             .with_project(self.project_settings_view())
+            .with_editor(self.editor.view.clone())
     }
 
     fn update_config_file(
@@ -2167,6 +2253,12 @@ impl App {
         }
         if setting.table == Some(PROJECT_TABLE) {
             self.press_project_button(setting.key);
+            return;
+        }
+        if setting.table == Some(EDITOR_TABLE)
+            && matches!(setting.key, "install" | "install_lazyvim")
+        {
+            self.run_editor_install();
             return;
         }
         if setting.table != Some(PROFILE_TABLE) || setting.key != "delete" {
@@ -2782,9 +2874,11 @@ mod tests {
 
     #[test]
     fn section_step_da_la_vuelta_en_ambos_extremos() {
+        assert_eq!(Section::ALL.len(), 8);
         assert_eq!(Section::Agents.step(1), Section::Tasks);
         assert_eq!(Section::Tasks.step(1), Section::Projects);
-        assert_eq!(Section::Projects.step(1), Section::Appearance);
+        assert_eq!(Section::Projects.step(1), Section::Editor);
+        assert_eq!(Section::Editor.step(1), Section::Appearance);
         assert_eq!(Section::Appearance.step(1), Section::Alerts);
         assert_eq!(Section::Alerts.step(1), Section::Shortcuts);
         assert_eq!(Section::Shortcuts.step(1), Section::General);
@@ -2792,9 +2886,11 @@ mod tests {
         assert_eq!(Section::Agents.step(-1), Section::General);
         assert_eq!(Section::General.step(-1), Section::Shortcuts);
         assert_eq!(Section::Shortcuts.step(-1), Section::Alerts);
-        assert_eq!(Section::Appearance.step(-1), Section::Projects);
+        assert_eq!(Section::Appearance.step(-1), Section::Editor);
+        assert_eq!(Section::Editor.step(-1), Section::Projects);
         assert_eq!(Section::Projects.step(-1), Section::Tasks);
         assert_eq!(Section::Projects.title(), "Proyectos");
+        assert_eq!(Section::Editor.title(), "Editor");
         assert_eq!(Section::Shortcuts.title(), "Atajos");
     }
 
@@ -2820,7 +2916,10 @@ mod tests {
             }
         }
         for (idx, count) in counts.into_iter().enumerate() {
-            if SETTINGS[idx].table == Some(PROJECT_TABLE) {
+            if SETTINGS[idx].table == Some(PROJECT_TABLE)
+                || (SETTINGS[idx].table == Some(EDITOR_TABLE)
+                    && matches!(SETTINGS[idx].key, "install" | "install_lazyvim"))
+            {
                 continue;
             }
             assert_eq!(
@@ -3472,7 +3571,7 @@ mod tests {
                 assert_eq!((spec.get)(&view), v, "clave {} con valor {v:?}", s.key);
             }
         }
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
     }
 
     #[test]
@@ -4972,7 +5071,11 @@ mod tests {
     fn config_invalido_no_bloquea_opciones_de_proyecto_y_si_las_demas() {
         for setting in &SETTINGS {
             assert!(!setting_blocked_by_config_error(setting, false));
-            let expected = setting.table != Some(PROJECT_TABLE);
+            let expected = setting.table != Some(PROJECT_TABLE)
+                && !matches!(
+                    (setting.table, setting.key),
+                    (Some(EDITOR_TABLE), "status" | "install" | "install_lazyvim")
+                );
             assert_eq!(
                 setting_blocked_by_config_error(setting, true),
                 expected,
@@ -4981,5 +5084,180 @@ mod tests {
                 setting.key
             );
         }
+    }
+
+    #[test]
+    fn seccion_editor_filas_y_visibilidad_de_botones_en_cada_estado() {
+        use hw_core::editor::{EditorProgram, NvimConfig};
+
+        let all_editor: Vec<&str> = SETTINGS
+            .iter()
+            .filter(|s| s.section == Section::Editor)
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(
+            all_editor,
+            vec!["program", "status", "install", "install_lazyvim"]
+        );
+
+        let keys_of = |editor: Option<EditorView>| -> Vec<&'static str> {
+            let view = SettingsView::new(Config::default(), &LaunchSpecs::default(), None)
+                .with_editor(editor);
+            section_items(Section::Editor, &view)
+                .into_iter()
+                .map(|i| SETTINGS[i].key)
+                .collect()
+        };
+
+        assert_eq!(keys_of(None), vec!["program", "status"]);
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Neovim,
+                state: EditorState::Reading,
+            })),
+            vec!["program", "status"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Zed,
+                state: EditorState::AppFound(PathBuf::from("/Applications/Zed.app")),
+            })),
+            vec!["program", "status"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::IntelliJ,
+                state: EditorState::AppMissing,
+            })),
+            vec!["program", "status"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Neovim,
+                state: EditorState::NvimMissing {
+                    brew: false,
+                    tools: vec!["ripgrep"],
+                },
+            })),
+            vec!["program", "status"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Neovim,
+                state: EditorState::NvimMissing {
+                    brew: true,
+                    tools: vec![],
+                },
+            })),
+            vec!["program", "status", "install"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Neovim,
+                state: EditorState::NvimReady {
+                    config: NvimConfig::LazyVim,
+                    brew: true,
+                    tools: vec![],
+                },
+            })),
+            vec!["program", "status"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Neovim,
+                state: EditorState::NvimReady {
+                    config: NvimConfig::Custom,
+                    brew: true,
+                    tools: vec!["fd"],
+                },
+            })),
+            vec!["program", "status"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Neovim,
+                state: EditorState::NvimReady {
+                    config: NvimConfig::None,
+                    brew: false,
+                    tools: vec!["fd"],
+                },
+            })),
+            vec!["program", "status"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Neovim,
+                state: EditorState::NvimReady {
+                    config: NvimConfig::None,
+                    brew: false,
+                    tools: vec![],
+                },
+            })),
+            vec!["program", "status", "install_lazyvim"]
+        );
+        assert_eq!(
+            keys_of(Some(EditorView {
+                program: EditorProgram::Neovim,
+                state: EditorState::NvimReady {
+                    config: NvimConfig::None,
+                    brew: true,
+                    tools: vec!["ripgrep"],
+                },
+            })),
+            vec!["program", "status", "install_lazyvim"]
+        );
+
+        let sin_vista = SettingsView::new(Config::default(), &LaunchSpecs::default(), None);
+        let status_setting = SETTINGS
+            .iter()
+            .find(|s| s.table == Some(EDITOR_TABLE) && s.key == "status")
+            .unwrap();
+        let Control::Info(info) = status_setting.control else {
+            panic!("status debe ser Control::Info");
+        };
+        assert_eq!((info.status)(&sin_vista), "Buscando…");
+        assert!((info.lines)(&sin_vista).is_empty());
+
+        for key in ["install", "install_lazyvim"] {
+            let setting = SETTINGS
+                .iter()
+                .find(|s| s.table == Some(EDITOR_TABLE) && s.key == key)
+                .unwrap();
+            assert!(matches!(
+                setting.control,
+                Control::Button {
+                    label: "Instalar",
+                    armed: Some("Instalar de verdad"),
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn elegir_zed_guarda_editor_program_sin_tocar_el_resto() {
+        let setting = SETTINGS
+            .iter()
+            .find(|s| s.table == Some(EDITOR_TABLE) && s.key == "program")
+            .unwrap();
+        let Control::Choice(spec) = setting.control else {
+            panic!("program debe ser Control::Choice");
+        };
+
+        let original = "# configuración personal\nfont_size = 15.0\n\n[tasks]\nworktree = false\n";
+        let value = value_to_save(setting, Some(ConfigValue::Text("zed".to_string()))).unwrap();
+        let saved = config::set_value_in(original, setting.table, setting.key, &value).unwrap();
+        assert_eq!(saved, format!("{original}\n[editor]\nprogram = \"zed\"\n"));
+
+        let parsed = Config::parse(&saved).unwrap();
+        let view = SettingsView::new(parsed, &LaunchSpecs::default(), None);
+        assert_eq!((spec.get)(&view), "zed");
+        assert_eq!(choice_label(&spec, "zed", &view), "Zed");
+        assert_eq!(
+            choice_label(&spec, "neovim", &view),
+            "Neovim, dentro de Heavyweight"
+        );
+        assert_eq!(choice_label(&spec, "intellij", &view), "IntelliJ IDEA");
+        assert_eq!(view.font_size, 15.0);
+        assert!(!view.tasks.worktree);
     }
 }

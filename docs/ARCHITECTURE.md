@@ -184,19 +184,43 @@ un tema:
   los recientes como `first`, arma el `FuzzyIndex` (midiendo su duración en
   `stats`) y usa `file_highlights` para repartir los resaltados entre nombre y
   carpeta.
-- `editor` (`editor.rs`): apertura y reutilización de Neovim (`EditorOps`,
-  `FilePlace`, `OpenRequest`, `NvimPane`, `NvimAction`), apoyado en
-  `hw_core::editor`. Comprueba carpeta y archivo, espera el `PATH` del shell de
-  login si falta (`ensure_login_path` / `resume_editor`) y busca `nvim`
-  (`find_program`). Guarda un socket por carpeta en `nvims` (`socket_path` en
-  `std::env::temp_dir()` con forma `hw-nvim-<pid>-<n>.sock`, dentro del límite
-  de 104 bytes de macOS): si el pane y el socket existen (`Reuse`), enfoca el
-  pane y ejecuta `nvim --server <socket> --remote-expr` (`NVIM_REMOTE_TIMEOUT`
-  = 2 s); si el pane existe pero el socket aún no (`Starting`), enfoca el pane
-  y pide reintentar; si no hay instancia o `--remote-expr` falla
-  (`editor_command_done` quita la entrada), abre una tab nueva en la tarea o en
-  `Principal` del proyecto (`open_command_tab` / `open_nvim_tab`) con
-  `nvim --listen <socket> [+<línea>] -- <archivo> && exit`.
+- `editor` (`editor.rs`): apertura de archivos (`EditorOps`, `FilePlace`,
+  `OpenRequest`, `NvimPane`, `NvimAction`), diagnóstico (`EditorState`,
+  `EditorView`) e instalación de Neovim/LazyVim, apoyado en `hw_core::editor`.
+  `open_in_editor` comprueba carpeta y archivo y despacha según
+  `config.editor.program`:
+  - **Neovim** (`open_in_neovim`): espera el `PATH` del shell de login si falta
+    (`ensure_login_path` / `resume_editor`) y busca `nvim` (`find_program`).
+    Guarda un socket por carpeta en `nvims` (`socket_path` en
+    `std::env::temp_dir()` con forma `hw-nvim-<pid>-<n>.sock`, dentro del límite
+    de 104 bytes de macOS): si el pane y el socket existen (`Reuse`), enfoca el
+    pane y ejecuta `nvim --server <socket> --remote-expr` (`NVIM_REMOTE_TIMEOUT`
+    = 2 s); si el pane existe pero el socket aún no (`Starting`), enfoca el pane
+    y pide reintentar; si no hay instancia o `--remote-expr` falla
+    (`editor_command_done` quita la entrada), abre una tab nueva en la tarea o en
+    `Principal` del proyecto (`open_command_tab` / `open_nvim_tab`) con
+    `nvim --listen <socket> [+<línea>] -- <archivo> && exit`.
+  - **Zed** e **IntelliJ IDEA** (`open_in_app`): buscan la app en
+    `app_search_dirs()` (`~/Applications` y `/Applications`) con `find_app` y
+    lanzan `app_open_command` mediante `reactor.run_command` (`APP_OPEN_TIMEOUT`
+    = 15 s): Zed con `<app>/Contents/MacOS/cli <raíz> <archivo[:línea]>` e
+    IntelliJ IDEA con `open -na <app> --args <raíz> [--line <línea>] <archivo>`.
+    Si `editor_command_done` recibe un error de `InFlight::App`, registra un
+    aviso en el log y muestra un toast. Si falta `nvim` o la `.app`,
+    `open_editor_settings` abre `Section::Editor` con un toast.
+  - **Diagnóstico e instalación**: `diagnose_editor` (`diagnose_state`)
+    resuelve `EditorState` (`Reading`, `AppFound`, `AppMissing`,
+    `NvimMissing { brew, tools }` y `NvimReady { config, brew, tools }` leyendo
+    `$XDG_CONFIG_HOME/nvim` o `~/.config/nvim`). Se calcula sin vigilar nada ni
+    usar timers: solo al entrar a `Section::Editor` (`open_settings_in`,
+    `select_settings_section`), al cambiar de editor mientras está abierta
+    (`apply_config`, más `resume_editor` cuando llega `login_path_ready`) y al
+    abrir un archivo si falta el editor (`open_editor_settings`).
+    `install_command` arma la orden de Homebrew para `neovim` (si `NvimMissing`
+    con `brew`) o la de LazyVim (si `NvimReady` con `NvimConfig::None` y `brew`
+    o sin herramientas faltantes; nunca toca `NvimConfig::Custom`), y
+    `run_editor_install` cierra el modal y la corre a la vista en una terminal
+    nueva (`open_command_tab` o `add_tab` en `home`).
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
@@ -204,10 +228,10 @@ un tema:
   más `profile`, `agent_memory` y `armed` para el perfil que se edita y
   `project`, `draft` y `command` para el proyecto, además de
   `App::settings_section` para conservar la última sección), secciones
-  `Section` (`Agentes`, `Tareas`, `Proyectos`, `Apariencia`, `Avisos`, `Atajos`,
-  `General`),
-  tabla `SETTINGS` de las 48 opciones —10 interruptores, 8 números, 9 textos, 11
-  listas, 1 límite, 3 colores, 5 botones y 1 bloque informativo— (`Setting`,
+  `Section` (`Agentes`, `Tareas`, `Proyectos`, `Editor`, `Apariencia`, `Avisos`,
+  `Atajos`, `General`),
+  tabla `SETTINGS` de las 53 opciones —10 interruptores, 8 números, 9 textos, 12
+  listas, 1 límite, 3 colores, 8 botones y 2 bloques informativos— (`Setting`,
   `Control::Toggle`, `Control::Number`
   con `NumberSpec`, `Control::Text` con `TextSpec` (`get`, `check`,
   `placeholder`), `Control::Choice` con `ChoiceSpec` y `ChoiceOptions`
@@ -220,7 +244,12 @@ un tema:
   `[tasks] worktree`, `[tasks] worktrees_dir`, `[tasks] base`,
   `[tasks] remote`, `[tasks] max_agent_tasks`, `[colors] background`,
   `[colors] foreground`, `[colors] accent`, `font_family`, `new_tab_cwd`,
-  `option_as_alt` y las filas de `PROJECT_TABLE`; `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
+  `option_as_alt` y las filas de `PROJECT_TABLE`; `Section::Editor` usa la
+  tabla `"editor"` con `program`, `status` como `Control::Info` desde
+  `EditorView`, y los botones con confirmación `install` e `install_lazyvim`
+  visibles según `EditorState` e `install_command`, sin bloquearse ante un
+  error en `config.toml` según `setting_blocked_by_config_error`;
+  `Section::Shortcuts` no tiene entradas en `SETTINGS`, sino
   que es de solo lectura y `draw_settings_shortcuts` en `view/settings.rs` arma
   sus grupos con `shortcuts::sections` y `shortcuts::agent_key_sections`),
   `SettingsView` (la configuración guardada más el perfil que se edita, los
@@ -426,7 +455,9 @@ un tema:
   `copies_root`, `copy_path`, `create_copies_root`, `prepare_spec`,
   `review_spec`, `cleanup_spec` y `sweep_spec`), `files` (`RecentFiles`,
   `file_highlights`, `choose_file_place`, `finish_files_picker`), `editor`
-  (`find_program`, `socket_path`, `nvim_action`) y `view/picker` (`card_layout`,
+  (`find_program`, `socket_path`, `nvim_action`, `nvim_config_dir_from`,
+  `diagnose_state`, `install_command`, `EditorView::status_text`,
+  `EditorView::info_lines`) y `view/picker` (`card_layout`,
   `clip_left`, `count_text`, `placeholder_text`, `footer_hint`, `footer_count`,
   `empty_text`).
 
@@ -966,6 +997,15 @@ ese proyecto.
   archivo sin nada que mostrar (binario, solo renombrado o con error) no los
   traba: se ve su aviso y la pulsación siguiente sigue de largo. Mientras un
   archivo carga, las pulsaciones no hacen nada.
+- **Abrir en el editor (`e` / `Hit::ReviewEdit`)**: `ReviewKey::OpenEditor`
+  (`e`) y el botón `Editor` (`Hit::ReviewEdit` en `view/review.rs`, con hint `f`
+  y oculto cuando el archivo es `ChangeKind::Deleted`) llaman a
+  `App::open_review_file`: si el archivo se borró avisa sin abrir nada; si no,
+  toma la carpeta de `file_place()`, registra la ruta en `recent_files` y llama
+  a `open_in_editor` con la línea devuelta por `editor_line(diff, cursor)`
+  (`new_line` de la línea actual o, en una línea borrada, la `new_line` más
+  cercana hacia abajo o hacia arriba en el hunk, y si no hay ninguna,
+  `hunk.new_start.max(1)`).
 - **Cuándo se actualiza**: al abrir el visor, al pulsar `r`, al enfocar la
   ventana (`WindowEvent::Focused(true)` en `hw-ui/src/app.rs`) y cuando un pane
   sale de `Working` (`agent_changed` → `review_pane_settled` en
@@ -1206,12 +1246,24 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
   `push_path`, `split_name` separa carpeta y nombre, y `split_line_suffix` /
   `line_suffix` extraen `:línea` positivo (admitiendo `:línea:columna` al
   limpiar el filtro).
-- `hw_core::editor` (`crates/hw-core/src/editor.rs`): `nvim_command` arma
+- `hw_core::editor` (`crates/hw-core/src/editor.rs`): define `EditorProgram`
+  (`Neovim` por defecto, `IntelliJ` y `Zed`). `nvim_command` arma
   `nvim --listen <socket> [+<línea>] -- <archivo> && exit` (con
   `git::shell_quote`), y `nvim_open_expr` arma la expresión Vimscript
   `execute(['drop ' .. fnameescape(...), ...])` con `call cursor(<línea>, 1)` y
   `normal! zvzz` cuando hay número de línea, escapando comillas simples para
-  reutilizar una instancia abierta vía `--server … --remote-expr`.
+  reutilizar una instancia abierta vía `--server … --remote-expr`. Para apps de
+  macOS, `app_names` y `find_app` buscan `Zed.app` / `Zed Preview.app` o las
+  variantes de `IntelliJ IDEA*.app`, y `app_open_command` construye el comando
+  de Zed (`<app>/Contents/MacOS/cli <raíz> <archivo[:línea]>`) y el de IntelliJ
+  (`open -na <app> --args <raíz> [--line <línea>] <archivo>`). Para el
+  diagnóstico e instalación, `nvim_config` distingue `NvimConfig::{None,
+  LazyVim, Custom}` (detectando `LazyVim` por `lazyvim.json` o `LazyVim/LazyVim`
+  en `lua/config/lazy.lua`), `TOOLS` lista las herramientas opcionales
+  (`tree-sitter-cli`, `ripgrep`, `fd`), `install_neovim_command` arma
+  `brew install neovim ...` e `install_lazyvim_command` arma la instalación
+  opcional de herramientas con `brew install` más el clonado de
+  `https://github.com/LazyVim/starter` sin `.git` y el arranque de `nvim`.
 
 ## Agentes
 

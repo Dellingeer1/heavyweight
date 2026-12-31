@@ -88,6 +88,7 @@ impl App {
         let colors_changed = cfg.colors != self.config.colors;
         let keys_changed = cfg.keys != self.config.keys || cfg.agent_keys != self.config.agent_keys;
         let option_as_alt_changed = cfg.option_as_alt != self.config.option_as_alt;
+        let editor_changed = cfg.editor.program != self.config.editor.program;
         let fonts_changed = cfg.font_family != self.config.font_family
             || cfg.font_size != self.config.font_size
             || cfg.ui_font_size != self.config.ui_font_size
@@ -110,6 +111,14 @@ impl App {
         }
         self.font_size_base = file_font_size;
         self.config = cfg;
+        if editor_changed
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|m| m.section == crate::settings::Section::Editor)
+        {
+            self.diagnose_editor();
+        }
         if fonts_changed {
             let fc = self.font_config();
             if let Some(r) = &mut self.renderer {

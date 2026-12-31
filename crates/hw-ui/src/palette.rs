@@ -44,6 +44,7 @@ const CARD_COMMANDS: &[(&str, &str)] = &[
 
 const REVIEW_COMMANDS: &[(&str, &str)] = &[
     ("m", "m"),
+    ("e", "e"),
     ("↩  c", "c"),
     ("⌫  d", "backspace"),
     ("s", "s"),

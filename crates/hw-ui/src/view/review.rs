@@ -675,6 +675,51 @@ impl App {
 
             let mut right_edge = close_x;
             let mut title_limit = (close_x - 8.0 * s).max(x0);
+            let can_edit = review
+                .current()
+                .is_some_and(|file| file.kind != ChangeKind::Deleted);
+            if can_edit && close_h > 0.0 {
+                let edit_text_w = self.ts().measure("Editor", FontStyle::UiSmall);
+                let edit_w = (edit_text_w + close_pad_x * 2.0).ceil();
+                let edit_x = (right_edge - 8.0 * s - edit_w).round();
+                if edit_x >= x0 {
+                    let edit_rect = Rect::new(edit_x, close_y, edit_w, close_h);
+                    let edit_hover = allow_hover && self.hovered(edit_rect);
+                    if edit_hover {
+                        l.rounded(
+                            edit_rect.x,
+                            edit_rect.y,
+                            edit_rect.w,
+                            edit_rect.h,
+                            6.0 * s,
+                            c(t.hover_bg),
+                        );
+                    }
+                    hits.push(HitBox {
+                        rect: edit_rect,
+                        hit: Hit::ReviewEdit,
+                        tooltip: Some("Abrir en el editor, en la línea actual (e)".to_string()),
+                    });
+                    let edit_base =
+                        (edit_rect.y + (edit_rect.h - small_lh) / 2.0 + small_a).round();
+                    let ts = self.ts();
+                    l.text(
+                        ts,
+                        "Editor",
+                        (edit_rect.x + close_pad_x).round(),
+                        edit_base,
+                        FontStyle::UiSmall,
+                        c(if edit_hover {
+                            t.text_bright
+                        } else {
+                            t.text_dim
+                        }),
+                        edit_text_w + 2.0,
+                    );
+                    right_edge = edit_x;
+                    title_limit = (edit_x - 8.0 * s).max(x0);
+                }
+            }
             let merge_task = review.target.task().filter(|&task_id| {
                 self.session.task(task_id).is_some_and(|task| {
                     offers_merge(

@@ -147,6 +147,7 @@ pub enum Hit {
     ReviewDiff,
     ReviewRow(usize),
     ReviewSend,
+    ReviewEdit,
     ReviewClose,
 }
 

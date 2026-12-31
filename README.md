@@ -315,9 +315,20 @@ la búsqueda. Con el campo vacío salen primero los archivos abiertos hace poco
 en esa carpeta. Se recorre con `↑`/`↓`, `⌃N`/`⌃P`, `RePág`/`AvPág` o la rueda
 del mouse, y se cierra con `Esc`, `⌘O` o haciendo clic fuera.
 
-`↩` o un clic abren el archivo elegido en Neovim, dentro de una tab de la
-tarea o del proyecto. Al abrir otro archivo de la misma carpeta, Heavyweight
-enfoca y reutiliza ese Neovim; si no responde, abre uno nuevo.
+`↩` o un clic abren el archivo con el editor que elijas en `⌘,` → **Editor** o
+con `[editor] program`: [Neovim](https://neovim.io) (por defecto, dentro de una
+tab de la tarea o del proyecto), IntelliJ IDEA o Zed. Con Neovim, abrir otro
+archivo de la misma carpeta enfoca y reutiliza esa instancia; si no responde,
+abre una nueva. IntelliJ IDEA y Zed se buscan en `~/Applications` y en
+`/Applications`.
+
+Neovim no viene con la app. `⌘,` → **Editor** dice si Neovim está instalado y
+si tiene configuración, y ofrece instalar Neovim y
+[LazyVim](https://www.lazyvim.org) con Homebrew: muestra siempre el comando,
+pide confirmación y lo corre a la vista en una terminal. Sin Homebrew, solo lo
+dice; una configuración propia de Neovim no se toca. Si instalas Homebrew con
+la app abierta, hay que reiniciarla para que lo encuentre (el `PATH` de la
+shell se lee una vez).
 
 ### Modo navegación
 
@@ -722,6 +733,7 @@ la app está abierta y vuelven a quedar sin ver si el archivo cambia después.
 | `n`/`p` | Cambio siguiente o anterior (pasa de archivo) |
 | `←`/`→` | Archivo anterior o siguiente |
 | `m` | Marcar el archivo como visto y pasar al siguiente sin ver |
+| `e` | Abrir el archivo en el editor, en la línea actual (y botón `Editor`; en una línea borrada, en la más cercana que sigue existiendo) |
 | `Espacio`/`⇧Espacio`, `AvPág`/`RePág` | Página siguiente o anterior |
 | `g`/`G`, `Inicio`/`Fin` | Ir al inicio o al final |
 | `b` | Sumar o quitar commits sin subir (proyecto o tarea sin worktree) |
@@ -1201,7 +1213,7 @@ repositorio del PR; de los demás, el agente recibe el nombre y el enlace.
 
 `⌘,` abre el modal de configuración (también desde Heavyweight →
 "Configuración…"): una tarjeta de hasta 760×520 puntos con una columna de
-secciones a la izquierda (**Agentes**, **Tareas**, **Proyectos**, **Apariencia**, **Avisos**,
+secciones a la izquierda (**Agentes**, **Tareas**, **Proyectos**, **Editor**, **Apariencia**, **Avisos**,
 **Atajos** y **General**, con el botón "Abrir config.toml" al pie) y las opciones de la
 sección a la derecha, con scroll si no caben. Se cierra con `Esc`, `⌘,` o un
 clic fuera, y se abre en la última sección vista mientras siga abierta la app.
@@ -1211,6 +1223,7 @@ clic fuera, y se abre en la última sección vista mientras siga abierta la app.
 | **Agentes** | Perfil de las tareas (`[roles] task`), Perfil del refinador (`[roles] refiner`, si hay más de uno que pueda refinar), Perfil del revisor (`[roles] reviewer`, si hay algún perfil que pueda revisar), el [perfil](#perfiles-de-agentes) que se edita con su nombre, agente, modelo, esfuerzo y argumentos (`[profiles.<nombre>]`), Reanudar chats al abrir (`resume_agents`), Comandos hw task sin permiso (`[tasks] allow_task_commands`), Confirmar al cerrar un agente (`confirm_close_working`) |
 | **Tareas** | Worktree en tareas nuevas (`[tasks] worktree`), Carpeta de worktrees (`[tasks] worktrees_dir`), Rama base (`[tasks] base`), Remoto (`[tasks] remote`), Limitar tareas lanzadas por agentes (`[tasks] max_agent_tasks`), Verificaciones a la vez (`[tasks] verify_parallel`), Intentos del agente (`[tasks] verify_attempts`) |
 | **Proyectos** | Proyecto, Verificación, Aprobar estos comandos, No verificar este proyecto, Volver a detectar, Comando, Nombre, Qué ejecuta, Tiempo máximo y Quitar comando (se guarda en `projects.toml`; ver [Verificación por proyecto](#verificación-por-proyecto)) |
+| **Editor** | Editor (`[editor] program`), Estado, Instalar Neovim e Instalar LazyVim (según lo que falte) |
 | **Apariencia** | Fuente de la terminal (`font_family`), Tamaño de la fuente (`font_size`), Interlineado (`line_height`), Tamaño de la interfaz (`ui_font_size`), Ancho de la barra lateral (`sidebar_width`), Fondo de la terminal (`[colors] background`), Texto de la terminal (`[colors] foreground`), Color de acento (`[colors] accent`), Animaciones (`animations`) |
 | **Avisos** | Sonido de aviso (`notify_sound`), Rebote en el Dock (`notify_bounce`) |
 | **Atajos** | Solo lectura: los mismos grupos de `⌘?` y, al final, «Solo con <agente>» con las traducciones de `[agent_keys]` (de fábrica, Claude). Se cambian en `config.toml`, en `[keys]` y `[agent_keys]` |
@@ -1313,6 +1326,14 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
   - `verify_attempts = 3`: cuántas veces se devuelve un fallo al agente antes
     de avisarte, de `1` a `10`. Los de la verificación y los del CI se cuentan
     por separado (también editable desde `⌘,` como «Intentos del agente»).
+
+- `[editor]`: editor que abre los archivos (`⌘O` y `e` en el visor de cambios):
+
+  ```toml
+  # Editor que abre los archivos (⌘O y «e» en el visor de cambios).
+  [editor]
+  program = "neovim"         # "neovim" (dentro de Heavyweight), "intellij" o "zed"
+  ```
 
 ### Perfiles de agentes
 

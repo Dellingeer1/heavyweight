@@ -14,6 +14,7 @@ use hw_core::{
 };
 use hw_term::CommandSpec;
 
+use crate::editor::OpenRequest;
 use crate::note_editor::note_anchor;
 use crate::review_rows::{RowKind, RowNote, RowScroll, VisualRow, number_digits, visual_rows};
 use crate::task_launch::{StepResult, git_env};
@@ -30,6 +31,7 @@ pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("n  p", "Cambio siguiente o anterior"),
     ("←→", "Archivo anterior o siguiente"),
     ("m", "Marcar el archivo como visto y pasar al siguiente"),
+    ("e", "Abrir el archivo en el editor, en la línea actual"),
     ("Espacio  ⇧Espacio", "Página siguiente o anterior"),
     ("g  G", "Ir al inicio o al final"),
     ("↩  c", "Comentar la línea actual"),
@@ -89,6 +91,7 @@ pub(crate) enum ReviewKey {
     File(isize),
     Change(isize),
     ToggleSeen,
+    OpenEditor,
     Rows(isize),
     Page(isize),
     Top,
@@ -198,6 +201,7 @@ pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Opt
         Some("p") => Some(ReviewKey::Change(-1)),
         Some("n") => Some(ReviewKey::Change(1)),
         Some("m") => Some(ReviewKey::ToggleSeen),
+        Some("e") => Some(ReviewKey::OpenEditor),
         Some("M") => Some(ReviewKey::Merge),
         Some("g") => Some(ReviewKey::Top),
         Some("G") => Some(ReviewKey::Bottom),
@@ -1000,6 +1004,16 @@ fn last_line(diff: &FileDiff) -> Option<(usize, usize)> {
         .find_map(|(h, hunk)| hunk.lines.len().checked_sub(1).map(|l| (h, l)))
 }
 
+fn editor_line(diff: &FileDiff, cursor: Option<(usize, usize)>) -> Option<u32> {
+    let (h, l) = cursor?;
+    let hunk = diff.hunks.get(h)?;
+    let line = hunk.lines.get(l)?;
+    line.new_line
+        .or_else(|| hunk.lines[l + 1..].iter().find_map(|line| line.new_line))
+        .or_else(|| hunk.lines[..l].iter().rev().find_map(|line| line.new_line))
+        .or_else(|| Some(hunk.new_start.max(1)))
+}
+
 fn is_change_line(kind: LineKind) -> bool {
     matches!(kind, LineKind::Added | LineKind::Removed)
 }
@@ -1375,6 +1389,32 @@ impl App {
         }
     }
 
+    pub(crate) fn open_review_file(&mut self) {
+        let Some((relative, kind, line)) = self.review.as_ref().and_then(|review| {
+            let file = review.current()?;
+            let line = review
+                .current_diff()
+                .and_then(|diff| editor_line(diff, review.cursor()));
+            Some((file.path.clone(), file.kind, line))
+        }) else {
+            return;
+        };
+        if kind == ChangeKind::Deleted {
+            self.toast("El archivo se borró en estos cambios");
+            return;
+        }
+        let place = match self.file_place() {
+            Ok(place) => place,
+            Err(msg) => {
+                self.toast(msg);
+                return;
+            }
+        };
+        let file = place.root.join(&relative);
+        self.recent_files.add(&place.root, &relative);
+        self.open_in_editor(OpenRequest { place, file, line });
+    }
+
     pub(crate) fn prune_review(&mut self) {
         if let Some(target) = self.session.review
             && !review_target_alive(&self.session, target)
@@ -1447,6 +1487,7 @@ impl App {
             ReviewKey::File(delta) => self.review_move(delta),
             ReviewKey::Change(delta) => self.review_change(delta > 0),
             ReviewKey::ToggleSeen => self.review_toggle_seen(),
+            ReviewKey::OpenEditor => self.open_review_file(),
             ReviewKey::Rows(delta) => {
                 if self
                     .review
@@ -3718,5 +3759,46 @@ mod tests {
         let target = dir.join("no-existe").join("diff-attributes");
         assert_eq!(write_diff_attributes(&user, &target), None);
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn editor_line_resuelve_agregada_contexto_borrada_archivo_nuevo_y_sin_cursor() {
+        let diff = parse_file_diff(
+            "@@ -10,6 +10,5 @@\n ctx1\n-borrada1\n-borrada2\n+agregada\n ctx2\n-borrada_fin\n",
+            false,
+        );
+        assert_eq!(editor_line(&diff, Some((0, 0))), Some(10));
+        assert_eq!(editor_line(&diff, Some((0, 1))), Some(11));
+        assert_eq!(editor_line(&diff, Some((0, 2))), Some(11));
+        assert_eq!(editor_line(&diff, Some((0, 3))), Some(11));
+        assert_eq!(editor_line(&diff, Some((0, 4))), Some(12));
+        assert_eq!(editor_line(&diff, Some((0, 5))), Some(12));
+        assert_eq!(editor_line(&diff, None), None);
+        assert_eq!(editor_line(&diff, Some((1, 0))), None);
+        assert_eq!(editor_line(&diff, Some((0, 99))), None);
+
+        let solo_borradas = parse_file_diff("@@ -5,2 +4,0 @@\n-uno\n-dos\n", false);
+        assert_eq!(editor_line(&solo_borradas, Some((0, 0))), Some(4));
+        assert_eq!(editor_line(&solo_borradas, Some((0, 1))), Some(4));
+
+        let borradas_inicio = parse_file_diff("@@ -1,2 +0,0 @@\n-uno\n-dos\n", false);
+        assert_eq!(editor_line(&borradas_inicio, Some((0, 0))), Some(1));
+
+        let archivo_nuevo = parse_file_diff("@@ -0,0 +1,3 @@\n+uno\n+dos\n+tres\n", false);
+        assert_eq!(editor_line(&archivo_nuevo, Some((0, 0))), Some(1));
+        assert_eq!(editor_line(&archivo_nuevo, Some((0, 2))), Some(3));
+        assert_eq!(editor_line(&archivo_nuevo, None), None);
+    }
+
+    #[test]
+    fn tecla_e_abre_en_el_editor_solo_sin_modificadores() {
+        assert_eq!(
+            review_key(0, Some("e"), Some("e")),
+            Some(ReviewKey::OpenEditor)
+        );
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("e"), Some("E")), None);
+        for mods in [keys::MOD_CMD, keys::MOD_CTRL, keys::MOD_ALT] {
+            assert_eq!(review_key(mods, Some("e"), Some("e")), None);
+        }
     }
 }

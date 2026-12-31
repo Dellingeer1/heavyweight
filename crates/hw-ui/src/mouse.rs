@@ -902,6 +902,7 @@ impl App {
                     self.request_send_notes(id);
                 }
             }
+            Some(Hit::ReviewEdit) => self.open_review_file(),
             Some(Hit::ReviewClose) => self.close_review(),
             Some(
                 Hit::SettingsBackdrop

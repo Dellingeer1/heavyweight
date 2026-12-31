@@ -315,7 +315,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                         11,
                     )
                     | (Hit::ReviewFile(_), 12)
-                    | (Hit::ReviewSend | Hit::ReviewClose, 13)
+                    | (Hit::ReviewSend | Hit::ReviewEdit | Hit::ReviewClose, 13)
             );
             if ok && !targets.contains(&h.hit) {
                 targets.push(h.hit.clone());
@@ -608,6 +608,7 @@ impl App {
                     self.request_send_notes(id);
                 }
             }
+            Hit::ReviewEdit => self.open_review_file(),
             Hit::ReviewClose => self.close_review(),
             _ => {}
         }
@@ -936,6 +937,7 @@ mod tests {
         let hits = vec![
             hb(Hit::ReviewDiff),
             hb(Hit::ReviewSend),
+            hb(Hit::ReviewEdit),
             hb(Hit::ReviewClose),
             hb(Hit::ReviewFile(1)),
             hb(Hit::ReviewList),
@@ -944,9 +946,11 @@ mod tests {
             hb(Hit::ReviewFile(0)),
             hb(Hit::ReviewFile(1)),
             hb(Hit::ReviewSend),
+            hb(Hit::ReviewEdit),
             hb(Hit::ReviewClose),
             hb(Hit::Pane(PaneId(2))),
         ];
+        assert!(Hit::ReviewEdit.is_button());
         assert_eq!(
             collect_hint_targets(&hits),
             vec![
@@ -954,6 +958,7 @@ mod tests {
                 Hit::ReviewFile(1),
                 Hit::ReviewFile(0),
                 Hit::ReviewSend,
+                Hit::ReviewEdit,
                 Hit::ReviewClose,
                 Hit::Pane(PaneId(1)),
                 Hit::Pane(PaneId(2)),
