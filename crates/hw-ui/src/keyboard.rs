@@ -33,6 +33,7 @@ impl App {
         self.settings.as_ref().is_some_and(|m| m.edit.is_some())
             || self.task_modal.is_some()
             || self.note_editor.is_some()
+            || self.picker.is_some()
             || self.tab_edit.is_some()
             || self.find.is_some()
     }
@@ -63,6 +64,10 @@ impl App {
             }
         } else if let Some(editor) = &mut self.note_editor {
             if editor.insert(text) {
+                self.needs_redraw = true;
+            }
+        } else if let Some(picker) = &mut self.picker {
+            if picker.list.insert(text) {
                 self.needs_redraw = true;
             }
         } else if let Some(edit) = &mut self.tab_edit {
@@ -147,6 +152,28 @@ impl App {
                 _ => return false,
             }
         }
+        if let Some(picker) = &mut self.picker {
+            match a {
+                Action::SelectAll => {
+                    picker.list.line.select_all();
+                    self.needs_redraw = true;
+                    return true;
+                }
+                Action::Copy => {
+                    if picker.list.line.is_all_selected() {
+                        macos::clipboard_set(picker.list.line.text());
+                    }
+                    return true;
+                }
+                Action::Paste => {
+                    if let Some(clip) = macos::clipboard_get() {
+                        self.text_field_insert(&clip);
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
+        }
         let line = if let Some(edit) = &mut self.tab_edit {
             &mut edit.line
         } else if let Some(bar) = &mut self.find {
@@ -208,6 +235,16 @@ impl App {
                     PendingInput::Chord(c) => {
                         let text = keys::chord_text(&c);
                         self.note_input(c.mods, Some(&c.key), text.as_deref(), el);
+                    }
+                    PendingInput::Text(t) => self.text_field_insert(&t),
+                }
+                continue;
+            }
+            if self.picker.is_some() {
+                match input {
+                    PendingInput::Chord(c) => {
+                        let text = keys::chord_text(&c);
+                        self.picker_input(c.mods, Some(&c.key), text.as_deref(), el);
                     }
                     PendingInput::Text(t) => self.text_field_insert(&t),
                 }
@@ -303,6 +340,17 @@ impl App {
         if self.note_editor.is_some() {
             if event.state == ElementState::Pressed {
                 self.note_input(
+                    keys::mods_bits(self.modifiers),
+                    keys::chord_key(&event).as_deref(),
+                    event.text.as_deref(),
+                    el,
+                );
+            }
+            return;
+        }
+        if self.picker.is_some() {
+            if event.state == ElementState::Pressed {
+                self.picker_input(
                     keys::mods_bits(self.modifiers),
                     keys::chord_key(&event).as_deref(),
                     event.text.as_deref(),

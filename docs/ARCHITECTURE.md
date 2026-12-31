@@ -41,12 +41,16 @@ un tema:
   codifica las teclas para el PTY (y resuelve atajos con `lookup_with_text`, que
   respalda la tecla física con el carácter producido para teclados no US) y
   `links` decide qué enlaces se abren. `line_edit` es el editor de una línea de
-  los campos de texto (el renombre de un tab, el título del modal de nueva tarea
-  y la barra de búsqueda) y `text_area` el editor de varias líneas para la
-  descripción de una tarea y los comentarios del visor: con un campo abierto, el
-  teclado, ⌘C/⌘V/⌘A/⌘X y el IME van al campo y nunca al pane. `App::key` enruta
-  el teclado en este orden: modal de configuración (`settings`) → modal de nueva
-  tarea (`task_modal`) → editor de comentarios (`note_editor`) → teclado
+  los campos de texto (el renombre de un tab, el título del modal de nueva tarea,
+  la paleta de comandos y la barra de búsqueda) y `text_area` el editor de varias
+  líneas para la descripción de una tarea y los comentarios del visor: con un
+  campo abierto, el teclado, ⌘C/⌘V/⌘A/⌘X y el IME van al campo y nunca al
+  pane. `App::key` enruta el teclado en este orden: modal de configuración
+  (`settings`) → modal de nueva tarea (`task_modal`) → editor de comentarios
+  (`note_editor`) → paleta de comandos (`picker`, vía `picker_input`, donde solo
+  `Action::Quit` y `Action::Palette` pasan a `App::action`, `Copy`/`Paste`/
+  `SelectAll` van al campo y el resto va a `PickerList::handle_key`; en
+  `App::action`, cualquier otra acción la cierra antes de ejecutarse) → teclado
   capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) → campo de
   texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) → visor
   de cambios (`session.review`, vía `review_input`) → lista de tareas
@@ -147,6 +151,22 @@ un tema:
   las tablas fijas `TASK_LIST_KEYS`, `TASK_MODAL_KEYS`, `TASK_DETAIL_KEYS`,
   `REVIEW_KEYS`, `NAV_KEYS` y `HINT_KEYS`; al cerrarse conserva el estado de
   `nav` si estaba activo.
+- `picker` (`picker.rs`): estado y entrada del selector modal (`Picker`,
+  `PickerList`, `PickerContent::Palette`, `MAX_ROWS` = 200, `VISIBLE_ROWS` = 12
+  y consulta de hasta 200 caracteres sobre `LineEdit`). Mantiene el
+  `FuzzyIndex`, el conjunto previo `matched` para filtrar solo sobre lo que ya
+  coincidía cuando `FuzzyQuery::narrows` es cierto, selección circular con
+  `move_by`, scroll por rueda con `scroll_by`, y `open_palette`, `close_picker`,
+  `picker_input` y `submit_picker`.
+- `palette` (`palette.rs`): armado de entradas y ejecución de la paleta de
+  comandos (`PaletteEntry`, `PaletteTarget`). `palette_entries` reúne las teclas
+  de la pantalla a la vista (`screen_entries`: lista de tareas, ficha de la
+  tarea o visor de cambios), las acciones de `app_actions` con su atajo efectivo
+  (`action_entries`), las tabs del proyecto activo (fuera de vista global y
+  visor), las tareas abiertas (`task_entries`) y los proyectos
+  (`project_entries`); `palette_index` construye el índice, `entry_highlights`
+  reparte los índices de resaltado entre etiqueta y detalle, y
+  `run_palette_target` ejecuta la elección.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
@@ -325,6 +345,11 @@ un tema:
 - `view/note_editor` (`view/note_editor.rs`): dibujo en capa propia del modal
   para escribir un comentario sobre una línea, con la cita de la línea y el
   `TextArea`.
+- `view/picker` (`view/picker.rs`): dibujo en capa propia del selector modal
+  (`draw_picker`): fondo traslúcido (`Hit::PickerBackdrop`), tarjeta
+  (`Hit::PickerCard`, `card_layout`), campo con soporte de `preedit` y selección
+  completa, filas visibles (`Hit::PickerRow`) con coincidencias resaltadas vía
+  `draw_marked`, barra de scroll y pie con el conteo (`count_text`).
 - Lógica pura con tests, sin ventana: `close_guard` (`CloseGuard`,
   `PendingClose`, `CloseCheck`), `places` (`Places`, `Place`), `actions::viewed_task_tab_block`,
   `view::hit_test`, `view::most_urgent`, `view::agent_row_title`,
@@ -1039,13 +1064,14 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
   texto (en cada capa los rects van antes que los glifos), y nunca reconstruyen
   filas.
 - El modal de configuración (`⌘,`), el modal de nueva tarea (`view/task_modal`),
-  el editor de comentarios (`view/note_editor`) y el panel de atajos (`⌘?`) se
-  dibujan en una `Layer` propia —y solo mientras están abiertos— después de
-  `base` y `overlay`, sin timers ni animación. Hace falta una capa aparte porque
-  dentro de cada capa el `Renderer` dibuja todos los rects antes que todos los
-  glifos: en la misma capa, el texto del fondo o de `overlay` quedaría sobre el
-  fondo y la tarjeta del modal (por lo mismo, si hay un toast activo mientras
-  alguno está abierto, va en otra capa encima).
+  el editor de comentarios (`view/note_editor`), la paleta de comandos (`⌘P`,
+  `view/picker`) y el panel de atajos (`⌘?`) se dibujan en una `Layer` propia —y
+  solo mientras están abiertos— después de `base` y `overlay`, sin timers ni
+  animación. Hace falta una capa aparte porque dentro de cada capa el `Renderer`
+  dibuja todos los rects antes que todos los glifos: en la misma capa, el texto
+  del fondo o de `overlay` quedaría sobre el fondo y la tarjeta del modal (por
+  lo mismo, si hay un toast activo mientras alguno está abierto, va en otra
+  capa encima).
 
 ## Búsqueda
 
@@ -1100,6 +1126,29 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
   primero (⌘End baja al final); después la edición; ninguna tecla llega al
   pane. El IME confirma en la barra, su preedit se dibuja en ella y la ventana
   de candidatos se ubica en su caret.
+
+## Buscador (`fuzzy.rs`)
+
+- `hw_core::fuzzy` (`crates/hw-core/src/fuzzy.rs`) guarda el texto normalizado
+  de todas las entradas (en minúsculas, sin tildes ni marcas combinantes)
+  concatenado en un solo `String`, junto con un `Vec<Entry>` de rangos de bytes
+  `(start, name, end)` donde `name` marca el inicio de la etiqueta o del último
+  segmento tras `/`.
+- `FuzzyQuery` divide la consulta por espacios en términos que deben coincidir
+  todos, en cualquier orden. Cada término suma puntos según el nivel de
+  coincidencia (`find_term`): prefijo del nombre (`1000`), contiguo en el nombre
+  al inicio de palabra (`900`) o en medio (`800`), contiguo fuera del nombre al
+  inicio de palabra (`600`) o en medio (`500`), y disperso —el tramo más corto—
+  en el nombre (`300` menos la holgura, hasta `99`) o fuera de él (`100` menos
+  la holgura); el puntaje total prioriza entradas más cortas
+  (`total * 4096 - len.min(4095)`) y toma los `limit` mejores con
+  `select_nth_unstable_by` antes de ordenarlos. `match_positions` devuelve los
+  índices de carácter para el resaltado.
+- Cuando la consulta se estrecha (`FuzzyQuery::narrows`, cada término previo es
+  prefijo del nuevo), `PickerList` pasa `within` con las coincidencias previas
+  (`FuzzyHits::all`) para filtrar solo lo que ya coincidía.
+- Corre en el hilo de la UI, sin hilos ni timers: 100.000 rutas se indexan en
+  unos 14 ms y una consulta completa tarda entre 2 y 12 ms (medido en release).
 
 ## Agentes
 

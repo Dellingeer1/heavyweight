@@ -191,8 +191,10 @@ impl App {
             let back_tw = self.ts().measure(BACK_TO_LIST_LABEL, FontStyle::Ui);
             let back_w = (back_tw + 2.0 * back_pad_x).round();
             let back_r = Rect::new(x, y, back_w, pill_h);
-            let back_hover =
-                self.settings.is_none() && self.shortcuts.is_none() && self.hovered(back_r);
+            let back_hover = self.settings.is_none()
+                && self.shortcuts.is_none()
+                && self.picker.is_none()
+                && self.hovered(back_r);
             if back_hover {
                 l.rounded(
                     back_r.x,
@@ -385,8 +387,10 @@ impl App {
             );
             if show_review && let Some((id, text_w, w)) = review_info {
                 let rect = Rect::new(x, y + 2.0 * s, w, pill_h - 4.0 * s);
-                let hover =
-                    self.settings.is_none() && self.shortcuts.is_none() && self.hovered(rect);
+                let hover = self.settings.is_none()
+                    && self.shortcuts.is_none()
+                    && self.picker.is_none()
+                    && self.hovered(rect);
                 let (bg, border, fg) = if hover {
                     (c(t.hover_bg), ca(t.text_dim, 0.45), t.text_bright)
                 } else {
@@ -412,8 +416,10 @@ impl App {
             }
             if show_finish && let Some((id, armed, label, text_w, w)) = finish_info {
                 let rect = Rect::new(x, y + 2.0 * s, w, pill_h - 4.0 * s);
-                let hover =
-                    self.settings.is_none() && self.shortcuts.is_none() && self.hovered(rect);
+                let hover = self.settings.is_none()
+                    && self.shortcuts.is_none()
+                    && self.picker.is_none()
+                    && self.hovered(rect);
                 let (bg, border, fg) = if armed {
                     (ca(t.blocked, 0.14), ca(t.blocked, 0.55), t.blocked)
                 } else if hover {

@@ -102,6 +102,7 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
     (
         "Ventana y configuración",
         &[
+            Item::One(Action::Palette),
             Item::One(Action::NavMode),
             Item::One(Action::Shortcuts),
             Item::One(Action::Settings),
@@ -113,6 +114,15 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
         ],
     ),
 ];
+
+pub(crate) fn app_actions() -> impl Iterator<Item = (&'static str, Action)> {
+    APP_SECTIONS.iter().flat_map(|(title, items)| {
+        items.iter().filter_map(move |item| match item {
+            Item::One(action) => Some((*title, *action)),
+            Item::Numbered(_, _) => None,
+        })
+    })
+}
 
 fn join(chords: &[&Chord]) -> String {
     chords
@@ -353,6 +363,8 @@ mod tests {
             ]
         );
         assert_eq!(find(&s, "Atajos de teclado").unwrap().keys, "⌘?");
+        assert_eq!(s[5].rows[0].label, "Paleta de comandos…");
+        assert_eq!(s[5].rows[0].keys, "⌘P");
         assert_eq!(find(&s, "Atrás").unwrap().keys, "⌘←");
         assert_eq!(find(&s, "Adelante").unwrap().keys, "⌘→");
         assert_eq!(find(&s, "Todas las tareas").unwrap().keys, "⌘⇧L");
@@ -513,5 +525,16 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn app_actions_contiene_palette_y_quit_sin_duplicados() {
+        let items: Vec<(&'static str, Action)> = app_actions().collect();
+        assert!(items.iter().any(|(_, a)| *a == Action::Palette));
+        assert!(items.iter().any(|(_, a)| *a == Action::Quit));
+        let mut seen = std::collections::HashSet::new();
+        for (_, action) in items {
+            assert!(seen.insert(action), "acción repetida: {action:?}");
+        }
     }
 }

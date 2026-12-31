@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.7**.
+Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.8**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -282,7 +282,7 @@ esperar aprobación, y lo anota en §6 con su porqué.
 
 **Parte 2 · Paleta, archivos y editor**
 
-- [ ] **E7.7** Paleta de comandos `⌘P`
+- [x] **E7.7** Paleta de comandos `⌘P`
 - [ ] **E7.8** Buscar archivos con `⌘O`
 - [ ] **E7.9** Editor: sección en `⌘,`, abrir en la línea actual desde el visor, y diagnóstico de Neovim y LazyVim
 - [ ] **E7.10** Bloque de pruebas, regresión e instalación
@@ -1097,6 +1097,53 @@ después en su tema:
   *Por qué:* la persona prefirió que E7 avance de corrido y revisarla terminada.
   Reemplaza lo acordado antes el mismo día, que eran tres PR con las preguntas
   abiertas al empezar cada uno.
+- **La paleta reúne las acciones, las tabs, las tareas abiertas y los proyectos.**
+  Con la lista, la ficha o el visor a la vista suma también sus teclas (`l`, `v`,
+  `M`…), que actúan sobre lo que está elegido ahí; las que solo mueven la
+  selección quedan fuera. Una acción muestra su atajo a la derecha.
+  *Por qué:* con unas cinco tareas en paralelo, saltar a una por su nombre es lo
+  más usado y cuesta lo mismo que listar las acciones. Las teclas de una pantalla
+  no tienen sentido en otra.
+- **Un solo buscador, propio y sin dependencias,** para `⌘P` y `⌘O`: no distingue
+  mayúsculas ni tildes, las palabras van en cualquier orden y todas tienen que
+  estar. Gana lo que está en el nombre, después lo que está en la ruta y al
+  final las letras sueltas en orden; a igualdad, lo más corto.
+  *Por qué:* las bibliotecas que hacen esto traen hilos propios o pesan más que
+  el problema. Con 100.000 archivos basta un recorrido por tecla en el hilo de la
+  UI, y al seguir escribiendo solo se miran los que ya coincidían.
+- **`⌘O` lista con `git ls-files`** los archivos versionados y los nuevos que no
+  están ignorados. Se lee al abrir y se descarta al cerrar. Una carpeta sin Git
+  lo dice y no se recorre.
+  *Por qué:* respeta lo ignorado sin reglas propias, tarda 0,08 s en un repo de
+  100.000 archivos y no obliga a tener `rg`. Recorrer una carpeta cualquiera
+  podría leer todo el directorio personal.
+- **`⌘O` busca en la carpeta de lo que se ve:** la del visor si está abierto, el
+  worktree de la tarea si se está en una y, si no, la del proyecto. Admite
+  `archivo:línea`, y con el campo vacío muestra primero lo abierto hace poco.
+- **El archivo se abre directo en el editor, sin una vista de solo lectura.**
+  *Por qué:* Neovim ya es esa vista y queda dentro de Heavyweight; otra pantalla
+  sería un paso de más.
+- **Neovim se abre en una tab, no en un split,** en la tarea o en la principal
+  según dónde se esté. Hay uno por carpeta: el siguiente archivo se abre en el
+  mismo. Al salir de Neovim se cierra su tab.
+  *Por qué:* un split le quita la mitad del ancho al agente, y un Neovim por
+  archivo llena la barra de tabs y pierde los que ya estaban abiertos.
+- **`[editor] program` elige Neovim (por defecto), IntelliJ IDEA o Zed.** Estos
+  dos se buscan como app en `~/Applications` y en `/Applications`, no por su
+  comando del `PATH`.
+  *Por qué:* sus comandos solo existen si la persona los instaló aparte, y el de
+  IntelliJ puede quedarse en primer plano.
+- **`e` en el visor abre el archivo en la línea actual;** en una línea borrada,
+  en la más cercana que sigue existiendo.
+  *Por qué:* es la misma tecla que edita una tarea en la lista, y estaba libre.
+- **El diagnóstico se lee al abrir `⌘,` → Editor y al intentar abrir un archivo,**
+  sin vigilar nada. Dice si falta Neovim, si no tiene configuración (ofrece
+  LazyVim) o si ya tiene una propia, que no se toca.
+- **Instalar pide dos pulsaciones y corre a la vista,** en una terminal nueva con
+  el comando que se mostró antes. Neovim, y lo que LazyVim necesita, con Homebrew;
+  sin Homebrew solo se dice cómo conseguirlo.
+  *Por qué:* nada se instala sin confirmarlo en la app, y en una terminal se ve
+  qué hace y se puede cortar.
 
 ## 7. Ideas
 

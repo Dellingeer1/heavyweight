@@ -249,7 +249,9 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::MouseInput { state, button, .. } => self.mouse_input(state, button, el),
             WindowEvent::MouseWheel { delta, .. } => self.wheel(delta),
             WindowEvent::DroppedFile(path)
-                if self.settings.is_none() && self.task_modal.is_none() =>
+                if self.settings.is_none()
+                    && self.task_modal.is_none()
+                    && self.picker.is_none() =>
             {
                 if let Some(p) = self.session.focused_pane() {
                     let s = shell_quote(&path.display().to_string());
@@ -473,6 +475,10 @@ impl App {
     }
 
     fn update_ime_area(&mut self) {
+        if let Some(caret) = self.picker.as_ref().and_then(|p| p.caret) {
+            self.set_ime_area(caret.x, caret.y, caret.w, caret.h);
+            return;
+        }
         // Con la barra de búsqueda (y sin renombre de tab), la ventana de
         // candidatos va junto a su caret.
         if self.tab_edit.is_none()

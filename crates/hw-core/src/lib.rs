@@ -7,6 +7,7 @@ pub mod ci;
 pub mod config;
 pub mod diff;
 pub mod env;
+pub mod fuzzy;
 pub mod git;
 pub mod git_status;
 pub mod ipc;

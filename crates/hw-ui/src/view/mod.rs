@@ -18,6 +18,7 @@ mod find_bar;
 mod nav;
 mod note_editor;
 mod overlays;
+mod picker;
 mod project_git;
 mod review;
 mod settings;
@@ -97,6 +98,9 @@ pub enum Hit {
     TaskModalCancel,
     NoteBackdrop,
     NoteCard,
+    PickerBackdrop,
+    PickerCard,
+    PickerRow(usize),
     UpdateIndicator,
     TaskRow(TaskId),
     TaskNew,
@@ -163,6 +167,8 @@ impl Hit {
                 | Hit::TaskModalField(_)
                 | Hit::NoteBackdrop
                 | Hit::NoteCard
+                | Hit::PickerBackdrop
+                | Hit::PickerCard
                 | Hit::ReviewList
                 | Hit::ReviewDiff
                 | Hit::ReviewRow(_)
@@ -183,8 +189,13 @@ impl Hit {
             Hit::SettingsBackdrop
             | Hit::ShortcutsBackdrop
             | Hit::TaskModalBackdrop
-            | Hit::NoteBackdrop => 10,
-            Hit::SettingsCard | Hit::ShortcutsCard | Hit::TaskModalCard | Hit::NoteCard => 11,
+            | Hit::NoteBackdrop
+            | Hit::PickerBackdrop => 10,
+            Hit::SettingsCard
+            | Hit::ShortcutsCard
+            | Hit::TaskModalCard
+            | Hit::NoteCard
+            | Hit::PickerCard => 11,
             Hit::SettingsSection(_)
             | Hit::SettingsRow(_)
             | Hit::SettingsOpenConfig
@@ -194,7 +205,8 @@ impl Hit {
             | Hit::TaskModalKind(_)
             | Hit::TaskModalProfile(_)
             | Hit::TaskModalCreate
-            | Hit::TaskModalCancel => 12,
+            | Hit::TaskModalCancel
+            | Hit::PickerRow(_) => 12,
             Hit::SettingsStep { .. }
             | Hit::SettingsField(_)
             | Hit::SettingsChoice(_)
@@ -667,6 +679,7 @@ impl App {
         if self.tab_edit.is_none()
             && self.task_modal.is_none()
             && self.note_editor.is_none()
+            && self.picker.is_none()
             && self.find.is_none()
             && self.settings.is_none()
             && !self.keyboard_captured()
@@ -695,6 +708,10 @@ impl App {
             let mut modal = Layer::default();
             self.draw_note_editor(&mut modal, &mut hits);
             layers.push(modal);
+        } else if self.picker.is_some() {
+            let mut modal = Layer::default();
+            self.draw_picker(&mut modal, &mut hits);
+            layers.push(modal);
         } else if self.shortcuts.is_some() {
             let mut modal = Layer::default();
             self.draw_shortcuts(&mut modal, &mut hits);
@@ -708,6 +725,7 @@ impl App {
             if self.settings.is_some()
                 || self.task_modal.is_some()
                 || self.note_editor.is_some()
+                || self.picker.is_some()
                 || self.shortcuts.is_some()
             {
                 let mut top = Layer::default();
@@ -1197,6 +1215,27 @@ mod tests {
         assert_eq!(hit_test(&hits, 40.0, 40.0), Some(Hit::NoteCard));
         assert!(!Hit::NoteBackdrop.is_button());
         assert!(!Hit::NoteCard.is_button());
+    }
+
+    #[test]
+    fn hit_test_picker_capas_y_botones() {
+        let hits = vec![
+            hb(0.0, 0.0, 200.0, 140.0, Hit::Pane(PaneId(1))),
+            hb(130.0, 10.0, 60.0, 20.0, Hit::FindRegex),
+            hb(0.0, 0.0, 200.0, 140.0, Hit::PickerBackdrop),
+            hb(20.0, 10.0, 160.0, 120.0, Hit::PickerCard),
+            hb(28.0, 40.0, 144.0, 24.0, Hit::PickerRow(0)),
+            hb(28.0, 64.0, 144.0, 24.0, Hit::PickerRow(1)),
+        ];
+        assert_eq!(hit_test(&hits, 5.0, 5.0), Some(Hit::PickerBackdrop));
+        assert_eq!(hit_test(&hits, 190.0, 20.0), Some(Hit::PickerBackdrop));
+        assert_eq!(hit_test(&hits, 25.0, 20.0), Some(Hit::PickerCard));
+        assert_eq!(hit_test(&hits, 150.0, 20.0), Some(Hit::PickerCard));
+        assert_eq!(hit_test(&hits, 50.0, 50.0), Some(Hit::PickerRow(0)));
+        assert_eq!(hit_test(&hits, 50.0, 70.0), Some(Hit::PickerRow(1)));
+        assert!(!Hit::PickerBackdrop.is_button());
+        assert!(!Hit::PickerCard.is_button());
+        assert!(Hit::PickerRow(0).is_button());
     }
 
     #[test]

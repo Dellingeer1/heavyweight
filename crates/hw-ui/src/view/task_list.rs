@@ -1316,8 +1316,10 @@ impl App {
 
         let selected_id = self.task_list.selected;
         let pending_delete = self.task_list.pending_delete;
-        let allow_hover =
-            self.settings.is_none() && self.task_modal.is_none() && self.shortcuts.is_none();
+        let allow_hover = self.settings.is_none()
+            && self.task_modal.is_none()
+            && self.shortcuts.is_none()
+            && self.picker.is_none();
         let now = unix_now();
 
         let groups: Vec<(usize, String, Vec<TaskRowView>)> = self
@@ -2138,7 +2140,8 @@ impl App {
         }
         y += meta_h;
 
-        let allow_hover = self.settings.is_none() && self.shortcuts.is_none();
+        let allow_hover =
+            self.settings.is_none() && self.shortcuts.is_none() && self.picker.is_none();
         if !text_rows.is_empty() {
             y += desc_top_gap;
             for (i, line) in lines[text_rows.clone()].iter().enumerate() {

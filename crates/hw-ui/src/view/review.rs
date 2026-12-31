@@ -345,8 +345,10 @@ impl App {
             0
         };
         let range = review.list_window(capacity);
-        let allow_hover =
-            self.settings.is_none() && self.task_modal.is_none() && self.shortcuts.is_none();
+        let allow_hover = self.settings.is_none()
+            && self.task_modal.is_none()
+            && self.shortcuts.is_none()
+            && self.picker.is_none();
         let row_pad = 8.0 * s;
         let kind_slot = 16.0 * s;
 
@@ -621,8 +623,10 @@ impl App {
         };
 
         let hdr_h = bold_lh.max(small_lh);
-        let allow_hover =
-            self.settings.is_none() && self.task_modal.is_none() && self.shortcuts.is_none();
+        let allow_hover = self.settings.is_none()
+            && self.task_modal.is_none()
+            && self.shortcuts.is_none()
+            && self.picker.is_none();
 
         if content_w > 0.0 && y0 + hdr_h <= area.bottom() {
             let close_pad_x = 8.0 * s;

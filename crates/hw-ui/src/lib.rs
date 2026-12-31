@@ -25,7 +25,9 @@ mod mouse;
 mod nav;
 mod note_editor;
 mod note_send;
+mod palette;
 mod panes;
+mod picker;
 mod places;
 mod png;
 mod pr_merge;
@@ -84,6 +86,7 @@ use crate::keys::{AgentKeys, Keymap};
 use crate::mouse::{LinkHover, Press};
 use crate::nav::NavMode;
 use crate::note_editor::NoteEditor;
+use crate::picker::Picker;
 use crate::places::Places;
 use crate::pr_merge::MergeOps;
 use crate::pr_status::PrStates;
@@ -219,6 +222,7 @@ pub struct App {
     pub(crate) settings_section: Section,
     pub(crate) task_modal: Option<TaskModal>,
     pub(crate) note_editor: Option<NoteEditor>,
+    pub(crate) picker: Option<Picker>,
     pub(crate) nav: Option<NavMode>,
     pub(crate) shortcuts: Option<ShortcutsPanel>,
     pub(crate) task_list: TaskListState,
@@ -371,6 +375,7 @@ pub fn run(
         settings_section: Section::default(),
         task_modal: None,
         note_editor: None,
+        picker: None,
         nav: None,
         shortcuts: None,
         task_list: TaskListState::new(initial_ws),

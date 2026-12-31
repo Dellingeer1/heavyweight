@@ -600,6 +600,21 @@ impl App {
             }
             return;
         }
+        if self.picker.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_at(x, y) {
+                    Some(Hit::PickerRow(row)) => {
+                        if let Some(picker) = &mut self.picker {
+                            picker.list.select(row);
+                        }
+                        self.submit_picker(el);
+                    }
+                    Some(Hit::PickerCard) => {}
+                    _ => self.close_picker(),
+                }
+            }
+            return;
+        }
         if self.shortcuts.is_some() {
             if state == ElementState::Pressed
                 && !matches!(self.hit_at(x, y), Some(Hit::ShortcutsCard))
@@ -913,6 +928,9 @@ impl App {
                 | Hit::TaskModalCancel
                 | Hit::NoteBackdrop
                 | Hit::NoteCard
+                | Hit::PickerBackdrop
+                | Hit::PickerCard
+                | Hit::PickerRow(_)
                 | Hit::ReviewList
                 | Hit::ReviewDiff,
             )
@@ -1006,6 +1024,18 @@ impl App {
                 MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale,
             };
             self.scroll_settings(pt);
+            return;
+        }
+        if self.picker.is_some() {
+            let rows = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y,
+                MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / (24.0 * self.scale),
+            };
+            if let Some(picker) = &mut self.picker
+                && picker.list.scroll_by(rows)
+            {
+                self.needs_redraw = true;
+            }
             return;
         }
         if self.shortcuts.is_some() {

@@ -173,6 +173,7 @@ más de una vez por hora.
 | `⌘⌥V` | Ver los cambios de la carpeta principal del proyecto |
 | `⌘←` / `⌘→` | Ir atrás / adelante entre vistas visitadas (en campos de texto mueven el cursor) |
 | `⌘J` | Entrar o salir del modo navegación |
+| `⌘P` | Abrir o cerrar la paleta de comandos |
 | `⌘?` | Abrir o cerrar el panel de atajos |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
@@ -180,10 +181,12 @@ Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
 `task_list` para `⌘L`, `task_card` para `⌘I`, `dashboard` para `⌘⇧L`,
 `new_task` para `⌘⇧N`, `review_task` para `⌘⇧V`, `review_project` para
 `⌘⌥V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode` para `⌘J`,
-`shortcuts` para `⌘?`, y `finish_task` sin atajo por defecto); las teclas
-dentro del modo navegación, de la lista de tareas y del visor de cambios son
-fijas. El menú nativo y el panel de atajos se generan desde ese keymap; también
-se ven en `⌘,` → **Atajos**.
+`shortcuts` para `⌘?`, `palette` para `⌘P`, y `finish_task` sin atajo por
+defecto); las teclas dentro del modo navegación, de la lista de tareas y del
+visor de cambios son fijas. El menú nativo y el panel de atajos se generan
+desde ese keymap; también se ven en `⌘,` → **Atajos**. Como `⌘P` es un atajo
+de Heavyweight, ya no llega a los programas de la terminal; `"cmd+p" = "none"`
+lo devuelve.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -281,6 +284,20 @@ Los programas pueden mostrar hipervínculos (OSC 8) cuyo texto no coincide con
 el destino. Con `⌘` sobre uno, un tooltip muestra el destino real, y `⌘click`
 solo abre enlaces `http`, `https` y `mailto`: los `file://` o de otras apps no
 se abren.
+
+### Paleta de comandos
+
+`⌘P` (`palette` en `[keys]`, o **Ir → Paleta de comandos…**) abre una lista
+rápida con las acciones de la app y su atajo configurado, las tabs del
+proyecto activo, las tareas abiertas y los proyectos. Con la lista de tareas,
+la ficha de una tarea o el visor de cambios a la vista, incluye también las
+teclas de esa pantalla.
+
+Al escribir, busca partes del nombre (o de su sección, proyecto o tab) en
+cualquier orden, sin distinguir mayúsculas ni tildes, y muestra hasta 200
+resultados. Se recorre con `↑`/`↓`, `⌃N`/`⌃P` y `RePág`/`AvPág` (o la rueda del
+mouse); `↩` o un clic ejecutan la fila elegida, y `Esc`, `⌘P` o hacer clic
+fuera la cierran.
 
 ### Modo navegación
 
@@ -1341,10 +1358,11 @@ Heavyweight copia los de `~/.gemini/antigravity-cli/settings.json` (también
 leerlos, no pasa nada y Antigravity pregunta.
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
-activó el protocolo de teclado kitty (Claude Code lo hace), así funcionan
-bindings como `cmd+p` en `~/.claude/keybindings.json`. Como `⌘←` y `⌘→` son
-atajos de Heavyweight (`go_back` y `go_forward`), ya no llegan al programa; para
-devolverlas pon `"cmd+left" = "none"` y `"cmd+right" = "none"` en `[keys]`.
+activó el protocolo de teclado kitty (Claude Code lo hace); así funcionan los
+bindings con ⌘ de `~/.claude/keybindings.json`. Como `⌘P`, `⌘←` y `⌘→` son atajos de Heavyweight
+(`palette`, `go_back` y `go_forward`), ya no llegan al programa; para
+devolverlas pon `"cmd+p" = "none"`, `"cmd+left" = "none"` y `"cmd+right" =
+"none"` en `[keys]`.
 
 Los manifests propios de agentes van en `~/.config/heavyweight/agents/<agente>.toml`
 y tienen prioridad sobre los incluidos; si editas o agregas uno, hace falta

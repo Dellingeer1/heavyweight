@@ -63,6 +63,7 @@ pub enum Action {
     FinishTask,
     NavMode,
     Shortcuts,
+    Palette,
     Quit,
 }
 
@@ -129,6 +130,7 @@ impl Action {
             "finish_task" => Self::FinishTask,
             "nav_mode" => Self::NavMode,
             "shortcuts" => Self::Shortcuts,
+            "palette" => Self::Palette,
             "quit" => Self::Quit,
             _ => return None,
         })
@@ -187,6 +189,7 @@ impl Action {
             Self::FinishTask => "Terminar tarea".into(),
             Self::NavMode => "Modo navegación".into(),
             Self::Shortcuts => "Atajos de teclado".into(),
+            Self::Palette => "Paleta de comandos…".into(),
             Self::Quit => "Salir de Heavyweight".into(),
         }
     }
@@ -482,6 +485,7 @@ impl Keymap {
         bind("cmd+alt+v", Action::ReviewProject);
         bind("cmd+j", Action::NavMode);
         bind("cmd+shift+/", Action::Shortcuts);
+        bind("cmd+p", Action::Palette);
         bind("cmd+q", Action::Quit);
         for (chord, action) in overrides {
             let Some(c) = Chord::parse(chord) else {
@@ -1239,5 +1243,16 @@ mod tests {
         let ch = k.chord_for(Action::ReviewProject).unwrap();
         assert_eq!(ch.to_symbols(), "⌘⌥V");
         assert_eq!(ch.to_muda().unwrap(), "Cmd+Alt+V");
+    }
+
+    #[test]
+    fn palette_accion_y_atajo() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("palette"), Some(Action::Palette));
+        assert_eq!(Action::Palette.label(), "Paleta de comandos…");
+        assert_eq!(k.lookup(MOD_CMD, "p"), Some(Action::Palette));
+        let ch = k.chord_for(Action::Palette).unwrap();
+        assert_eq!(ch.to_symbols(), "⌘P");
+        assert_eq!(ch.to_muda().unwrap(), "Cmd+P");
     }
 }

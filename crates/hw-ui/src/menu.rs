@@ -115,6 +115,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &PredefinedMenuItem::separator(),
         &a(Action::Dashboard),
         &a(Action::TaskList),
+        &a(Action::Palette),
         &a(Action::NavMode),
         &PredefinedMenuItem::separator(),
         &a(Action::NextAttention),

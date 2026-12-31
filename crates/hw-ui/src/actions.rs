@@ -90,6 +90,7 @@ fn exits_nav(a: Action) -> bool {
             | Action::Dashboard
             | Action::TaskList
             | Action::NewTask
+            | Action::Palette
     )
 }
 
@@ -263,6 +264,14 @@ impl App {
                 self.submit_note_editor();
             }
             return;
+        }
+        if self.picker.is_some() {
+            if self.text_field_action(a) {
+                return;
+            }
+            if !matches!(a, Action::Palette | Action::Quit) {
+                self.close_picker();
+            }
         }
         // Con un campo de texto activo, ⌘C, ⌘V y ⌘A son del campo; las demás
         // acciones (salvo volver a renombrar) confirman el renombre. La barra
@@ -539,6 +548,13 @@ impl App {
                     self.close_shortcuts();
                 } else {
                     self.open_shortcuts();
+                }
+            }
+            Action::Palette => {
+                if self.picker.is_some() {
+                    self.close_picker();
+                } else {
+                    self.open_palette();
                 }
             }
             Action::Quit => self.quit(el),
@@ -878,6 +894,7 @@ mod tests {
         assert_eq!(viewed_task_tab_block(&session), None);
         assert!(exits_nav(Action::Dashboard));
         assert!(exits_nav(Action::NewTask));
+        assert!(exits_nav(Action::Palette));
         assert!(!exits_nav(Action::GoBack));
         assert!(!exits_nav(Action::GoForward));
     }
