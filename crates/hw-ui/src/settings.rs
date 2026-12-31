@@ -721,7 +721,7 @@ pub(crate) const SETTINGS: [Setting; 53] = [
         table: Some(EDITOR_TABLE),
         key: "program",
         label: "Editor",
-        help: "Abre los archivos de ⌘O y del visor de cambios",
+        help: "Abre los archivos de ⌘O, el árbol, la búsqueda y el visor",
         control: Control::Choice(ChoiceSpec {
             get: |c| c.config.editor.program.key().to_string(),
             options: ChoiceOptions::Fixed(&[
