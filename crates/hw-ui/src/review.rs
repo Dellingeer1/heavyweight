@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use hw_core::diff::{DiffLine, FileDiff, LineKind, parse_file_diff};
 use hw_core::git::{
-    ChangeKind, ChangedFile, DiffTarget, changed_files_args, file_diff_args, parse_changed_files,
-    parse_untracked_files, untracked_files_args,
+    ChangeKind, ChangedFile, DiffTarget, changed_files_args, diff_attributes, file_diff_args,
+    function_name_args, parse_changed_files, parse_untracked_files, untracked_files_args,
 };
+use hw_core::paths::{diff_attributes_file, home};
 use hw_core::{
     Importance, NoteSide, PaneCtx, PaneId, ReviewNote, ReviewTarget, Session, Task, TaskId,
 };
@@ -20,12 +21,14 @@ use crate::{App, keys};
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 const QUOTE_COMPARE_CHARS: usize = 300;
+const CHANGE_CONTEXT_ROWS: usize = 3;
 const NO_TASK_TOAST: &str =
     "Son los cambios del proyecto: aquí no hay tarea que comentar ni mergear";
 
 pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("↑↓  jk", "Mover la línea actual"),
-    ("←→  pn", "Archivo anterior o siguiente"),
+    ("n  p", "Cambio siguiente o anterior"),
+    ("←→", "Archivo anterior o siguiente"),
     ("m", "Marcar el archivo como visto y pasar al siguiente"),
     ("Espacio  ⇧Espacio", "Página siguiente o anterior"),
     ("g  G", "Ir al inicio o al final"),
@@ -84,6 +87,7 @@ pub(crate) fn prune_seen(
 pub(crate) enum ReviewKey {
     Close,
     File(isize),
+    Change(isize),
     ToggleSeen,
     Rows(isize),
     Page(isize),
@@ -191,8 +195,8 @@ pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Opt
         Some("q") => Some(ReviewKey::Close),
         Some("k") => Some(ReviewKey::Rows(-1)),
         Some("j") => Some(ReviewKey::Rows(1)),
-        Some("p") => Some(ReviewKey::File(-1)),
-        Some("n") => Some(ReviewKey::File(1)),
+        Some("p") => Some(ReviewKey::Change(-1)),
+        Some("n") => Some(ReviewKey::Change(1)),
         Some("m") => Some(ReviewKey::ToggleSeen),
         Some("M") => Some(ReviewKey::Merge),
         Some("g") => Some(ReviewKey::Top),
@@ -221,6 +225,21 @@ pub(crate) enum ReviewStep {
     Load(ChangedFile),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChangeMove {
+    Moved,
+    Load(ChangedFile),
+    Loading,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RevealCursor {
+    None,
+    Line,
+    Change,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitsToggle {
     Fixed,
@@ -234,6 +253,7 @@ pub(crate) struct ReviewState {
     pub workdir: PathBuf,
     pub base: Option<String>,
     own_base: bool,
+    attributes: Option<String>,
     pub files: Vec<ChangedFile>,
     pub seen: SeenFiles,
     pub selected: usize,
@@ -246,7 +266,8 @@ pub(crate) struct ReviewState {
     pub list_scroll: RowScroll,
     reveal: bool,
     cursor: Option<(usize, usize)>,
-    reveal_cursor: bool,
+    reveal_cursor: RevealCursor,
+    enter_at_end: Option<String>,
     diff_capacity: usize,
     rows: Vec<VisualRow>,
     rows_cols: Option<usize>,
@@ -266,6 +287,7 @@ impl ReviewState {
             workdir,
             base,
             own_base,
+            attributes: None,
             files: Vec::new(),
             seen: SeenFiles::new(),
             selected: 0,
@@ -278,7 +300,8 @@ impl ReviewState {
             list_scroll: RowScroll::default(),
             reveal: true,
             cursor: None,
-            reveal_cursor: false,
+            reveal_cursor: RevealCursor::None,
+            enter_at_end: None,
             diff_capacity: 0,
             rows: Vec::new(),
             rows_cols: None,
@@ -299,7 +322,18 @@ impl ReviewState {
         match cmd {
             ReviewCmd::Changed => changed_files_args(target),
             ReviewCmd::Untracked => untracked_files_args(),
-            ReviewCmd::File(file) => file_diff_args(target, file),
+            ReviewCmd::File(file) => {
+                let file_args = file_diff_args(target, file);
+                if file.kind != ChangeKind::Untracked
+                    && let Some(attrs) = self.attributes.as_deref()
+                {
+                    let mut args = function_name_args(attrs);
+                    args.extend(file_args);
+                    args
+                } else {
+                    file_args
+                }
+            }
         }
     }
 
@@ -311,7 +345,8 @@ impl ReviewState {
             self.base = None;
             self.scroll.reset();
             self.cursor = None;
-            self.reveal_cursor = false;
+            self.reveal_cursor = RevealCursor::None;
+            self.enter_at_end = None;
             return CommitsToggle::Off;
         }
         let Some(base) = base else {
@@ -320,7 +355,8 @@ impl ReviewState {
         self.base = Some(base);
         self.scroll.reset();
         self.cursor = None;
-        self.reveal_cursor = false;
+        self.reveal_cursor = RevealCursor::None;
+        self.enter_at_end = None;
         CommitsToggle::On
     }
 
@@ -488,8 +524,37 @@ impl ReviewState {
             }
         }
         self.cursor = Some((h, l));
-        self.reveal_cursor = true;
+        self.reveal_cursor = RevealCursor::Line;
         (h, l) != orig
+    }
+
+    pub(crate) fn move_change(&mut self, forward: bool) -> ChangeMove {
+        if self.files.is_empty() {
+            return ChangeMove::End;
+        }
+        if self.current_diff().is_none()
+            && self
+                .in_flight
+                .values()
+                .any(|cmd| matches!(cmd, ReviewCmd::File(_)))
+        {
+            return ChangeMove::Loading;
+        }
+        if let Some(diff) = self.current_diff()
+            && let Some(target) = change_target(diff, self.cursor(), forward)
+        {
+            self.cursor = Some(target);
+            self.reveal_cursor = RevealCursor::Change;
+            return ChangeMove::Moved;
+        }
+        let delta = if forward { 1 } else { -1 };
+        let Some(file) = self.move_selection(delta) else {
+            return ChangeMove::End;
+        };
+        if !forward {
+            self.enter_at_end = Some(file.path.clone());
+        }
+        ChangeMove::Load(file)
     }
 
     pub(crate) fn cursor_to_edge(&mut self, last: bool) -> bool {
@@ -505,7 +570,7 @@ impl ReviewState {
         };
         let changed = self.cursor != Some(target);
         self.cursor = Some(target);
-        self.reveal_cursor = true;
+        self.reveal_cursor = RevealCursor::Line;
         changed
     }
 
@@ -542,7 +607,7 @@ impl ReviewState {
             if let Some(pos) = self.rows[window].iter().find_map(row_line) {
                 self.cursor = Some(pos);
             }
-            self.reveal_cursor = false;
+            self.reveal_cursor = RevealCursor::None;
             true
         } else {
             self.cursor_to_edge(delta > 0)
@@ -553,25 +618,54 @@ impl ReviewState {
         self.diff_capacity = capacity;
         let total = self.rows.len();
         let window = self.scroll.window(total, capacity);
-        if !self.reveal_cursor || capacity == 0 {
+        if self.reveal_cursor == RevealCursor::None || capacity == 0 {
             return window;
         }
-        self.reveal_cursor = false;
+        let mode = self.reveal_cursor;
+        self.reveal_cursor = RevealCursor::None;
         let Some(cursor) = self.cursor() else {
             return window;
         };
-        let Some(cursor_rows) = self.cursor_row_range(cursor) else {
-            return window;
-        };
-        let target = if cursor_rows.len() > capacity || cursor_rows.start < window.start {
-            cursor_rows.start
-        } else if cursor_rows.end > window.end {
-            cursor_rows.end.saturating_sub(capacity)
-        } else {
-            return window;
+        let target = match mode {
+            RevealCursor::None => return window,
+            RevealCursor::Line => {
+                let Some(cursor_rows) = self.cursor_row_range(cursor) else {
+                    return window;
+                };
+                if cursor_rows.len() > capacity || cursor_rows.start < window.start {
+                    cursor_rows.start
+                } else if cursor_rows.end > window.end {
+                    cursor_rows.end.saturating_sub(capacity)
+                } else {
+                    return window;
+                }
+            }
+            RevealCursor::Change => {
+                let Some(change_rows) = self.change_row_range(cursor) else {
+                    return window;
+                };
+                if change_rows.start >= window.start && change_rows.end <= window.end {
+                    return window;
+                }
+                let context = CHANGE_CONTEXT_ROWS.min(capacity.saturating_sub(1));
+                change_rows.start.saturating_sub(context)
+            }
         };
         self.scroll.to(target);
         self.scroll.window(total, capacity)
+    }
+
+    fn change_row_range(&self, cursor: (usize, usize)) -> Option<Range<usize>> {
+        let diff = self.current_diff()?;
+        let (h, l) = cursor;
+        let hunk = diff.hunks.get(h)?;
+        let start = self.cursor_row_range((h, l))?.start;
+        let end_l = (l..hunk.lines.len())
+            .take_while(|&idx| is_change_line(hunk.lines[idx].kind))
+            .last()
+            .unwrap_or(l);
+        let end = self.cursor_row_range((h, end_l))?.end;
+        Some(start..end)
     }
 
     fn cursor_row_range(&self, cursor: (usize, usize)) -> Option<Range<usize>> {
@@ -640,7 +734,8 @@ impl ReviewState {
         self.reveal = true;
         self.scroll.reset();
         self.cursor = None;
-        self.reveal_cursor = false;
+        self.reveal_cursor = RevealCursor::None;
+        self.enter_at_end = None;
         self.files.get(index).cloned()
     }
 
@@ -685,6 +780,10 @@ impl ReviewState {
                 self.merge_lists()
             }
             ReviewCmd::File(file) => {
+                let from_end = self
+                    .enter_at_end
+                    .take()
+                    .is_some_and(|path| path == file.path);
                 let accepted = r.ok()
                     || (file.kind == ChangeKind::Untracked
                         && r.code == Some(1)
@@ -701,9 +800,14 @@ impl ReviewState {
                             Some(prev) => clamp_cursor(&diff, prev),
                             None => initial_cursor(&diff),
                         }
+                    } else if from_end {
+                        last_change_cursor(&diff)
                     } else {
                         initial_cursor(&diff)
                     };
+                    if !same_file && from_end {
+                        self.reveal_cursor = RevealCursor::Change;
+                    }
                     self.shown_mark = self
                         .loading_mark
                         .take()
@@ -736,7 +840,8 @@ impl ReviewState {
             self.diff = None;
             self.shown_mark = None;
             self.cursor = None;
-            self.reveal_cursor = false;
+            self.reveal_cursor = RevealCursor::None;
+            self.enter_at_end = None;
             if prev_path.is_some() {
                 self.reveal = true;
                 self.scroll.reset();
@@ -754,7 +859,8 @@ impl ReviewState {
             self.reveal = true;
             self.scroll.reset();
             self.cursor = None;
-            self.reveal_cursor = false;
+            self.reveal_cursor = RevealCursor::None;
+            self.enter_at_end = None;
         }
         ReviewStep::Load(self.files[self.selected].clone())
     }
@@ -894,15 +1000,45 @@ fn last_line(diff: &FileDiff) -> Option<(usize, usize)> {
         .find_map(|(h, hunk)| hunk.lines.len().checked_sub(1).map(|l| (h, l)))
 }
 
-fn initial_cursor(diff: &FileDiff) -> Option<(usize, usize)> {
-    for (h, hunk) in diff.hunks.iter().enumerate() {
-        for (l, line) in hunk.lines.iter().enumerate() {
-            if matches!(line.kind, LineKind::Added | LineKind::Removed) {
-                return Some((h, l));
+fn is_change_line(kind: LineKind) -> bool {
+    matches!(kind, LineKind::Added | LineKind::Removed)
+}
+
+fn is_change_start(lines: &[DiffLine], index: usize) -> bool {
+    is_change_line(lines[index].kind) && (index == 0 || !is_change_line(lines[index - 1].kind))
+}
+
+fn change_target(
+    diff: &FileDiff,
+    cursor: Option<(usize, usize)>,
+    forward: bool,
+) -> Option<(usize, usize)> {
+    if forward {
+        for (h, hunk) in diff.hunks.iter().enumerate() {
+            for l in 0..hunk.lines.len() {
+                if is_change_start(&hunk.lines, l) && cursor.is_none_or(|pos| (h, l) > pos) {
+                    return Some((h, l));
+                }
+            }
+        }
+    } else {
+        for (h, hunk) in diff.hunks.iter().enumerate().rev() {
+            for l in (0..hunk.lines.len()).rev() {
+                if is_change_start(&hunk.lines, l) && cursor.is_none_or(|pos| (h, l) < pos) {
+                    return Some((h, l));
+                }
             }
         }
     }
-    first_line(diff)
+    None
+}
+
+fn initial_cursor(diff: &FileDiff) -> Option<(usize, usize)> {
+    change_target(diff, None, true).or_else(|| first_line(diff))
+}
+
+fn last_change_cursor(diff: &FileDiff) -> Option<(usize, usize)> {
+    change_target(diff, None, false).or_else(|| last_line(diff))
 }
 
 fn clamp_cursor(diff: &FileDiff, (h, l): (usize, usize)) -> Option<(usize, usize)> {
@@ -965,6 +1101,41 @@ fn review_target_alive(session: &Session, target: ReviewTarget) -> bool {
     }
 }
 
+fn write_diff_attributes(user: &Path, target: &Path) -> Option<String> {
+    let target_str = target.to_str()?.to_string();
+    let user_rules = match std::fs::read_to_string(user) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    let content = diff_attributes(&user_rules);
+    if std::fs::read_to_string(target).ok().as_deref() == Some(content.as_str()) {
+        return Some(target_str);
+    }
+    let parent = target.parent()?;
+    let name = target.file_name()?.to_string_lossy();
+    let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
+    if std::fs::write(&tmp, &content).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    if std::fs::rename(&tmp, target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    Some(target_str)
+}
+
+fn prepare_diff_attributes() -> Option<String> {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"));
+    let user = config_home.join("git").join("attributes");
+    let target = diff_attributes_file();
+    write_diff_attributes(&user, &target)
+}
+
 impl App {
     fn show_review(&mut self, target: ReviewTarget, workdir: PathBuf, base: Option<String>) {
         if let Some(prev) = self.review.as_mut() {
@@ -974,6 +1145,7 @@ impl App {
         }
         self.session.open_review(target);
         let mut review = ReviewState::new(target, workdir, base);
+        review.attributes = prepare_diff_attributes();
         if let Some(seen) = self.review_seen.get(&target) {
             review.seen = seen.clone();
         }
@@ -1169,6 +1341,33 @@ impl App {
         }
     }
 
+    pub(crate) fn review_change(&mut self, forward: bool) {
+        let Some(step) = self
+            .review
+            .as_mut()
+            .map(|review| review.move_change(forward))
+        else {
+            return;
+        };
+        match step {
+            ChangeMove::Moved => {
+                self.needs_redraw = true;
+            }
+            ChangeMove::Load(file) => {
+                self.run_review_command(ReviewCmd::File(file));
+                self.needs_redraw = true;
+            }
+            ChangeMove::End => {
+                self.toast(if forward {
+                    "No hay más cambios"
+                } else {
+                    "No hay cambios antes"
+                });
+            }
+            ChangeMove::Loading => {}
+        }
+    }
+
     pub(crate) fn close_review(&mut self) {
         self.notes_confirm = None;
         if self.session.close_review() {
@@ -1246,6 +1445,7 @@ impl App {
         match action {
             ReviewKey::Close => self.close_review(),
             ReviewKey::File(delta) => self.review_move(delta),
+            ReviewKey::Change(delta) => self.review_change(delta > 0),
             ReviewKey::ToggleSeen => self.review_toggle_seen(),
             ReviewKey::Rows(delta) => {
                 if self
@@ -2023,11 +2223,11 @@ mod tests {
         );
         assert_eq!(
             review_key(0, Some("p"), Some("p")),
-            Some(ReviewKey::File(-1))
+            Some(ReviewKey::Change(-1))
         );
         assert_eq!(
             review_key(0, Some("n"), Some("n")),
-            Some(ReviewKey::File(1))
+            Some(ReviewKey::Change(1))
         );
         assert_eq!(review_key(0, Some("g"), Some("g")), Some(ReviewKey::Top));
         assert_eq!(
@@ -2975,8 +3175,16 @@ mod tests {
         }
         let pos_archivo = REVIEW_KEYS
             .iter()
-            .position(|(teclas, _)| *teclas == "←→  pn")
+            .position(|(teclas, _)| *teclas == "←→")
             .unwrap();
+        assert_eq!(
+            REVIEW_KEYS[pos_archivo - 1],
+            ("n  p", "Cambio siguiente o anterior")
+        );
+        assert_eq!(
+            REVIEW_KEYS[pos_archivo],
+            ("←→", "Archivo anterior o siguiente")
+        );
         assert_eq!(
             REVIEW_KEYS[pos_archivo + 1],
             ("m", "Marcar el archivo como visto y pasar al siguiente")
@@ -3167,5 +3375,348 @@ mod tests {
             REVIEW_KEYS[pos_refresh + 1],
             ("b", "Sumar o quitar los commits sin subir")
         );
+    }
+
+    #[test]
+    fn change_target_varios_grupos_y_fragmentos() {
+        let diff = parse_file_diff(
+            concat!(
+                "@@ -1,8 +1,9 @@\n",
+                " ctx0\n",
+                "-quitar1\n",
+                "+agregar1\n",
+                "+agregar2\n",
+                " ctx4\n",
+                "+solo_agregar\n",
+                " ctx6\n",
+                "@@ -20,4 +21,4 @@\n",
+                "-hunk2_a\n",
+                "-hunk2_b\n",
+                " ctx2\n",
+                "+hunk2_c\n",
+            ),
+            false,
+        );
+
+        assert_eq!(change_target(&diff, None, true), Some((0, 1)));
+        assert_eq!(change_target(&diff, None, false), Some((1, 3)));
+
+        assert_eq!(change_target(&diff, Some((0, 0)), true), Some((0, 1)));
+        assert_eq!(change_target(&diff, Some((0, 0)), false), None);
+
+        assert_eq!(change_target(&diff, Some((0, 1)), true), Some((0, 5)));
+        assert_eq!(change_target(&diff, Some((0, 1)), false), None);
+
+        assert_eq!(change_target(&diff, Some((0, 2)), true), Some((0, 5)));
+        assert_eq!(change_target(&diff, Some((0, 2)), false), Some((0, 1)));
+        assert_eq!(change_target(&diff, Some((0, 3)), false), Some((0, 1)));
+
+        assert_eq!(change_target(&diff, Some((0, 4)), true), Some((0, 5)));
+        assert_eq!(change_target(&diff, Some((0, 4)), false), Some((0, 1)));
+
+        assert_eq!(change_target(&diff, Some((0, 5)), true), Some((1, 0)));
+        assert_eq!(change_target(&diff, Some((0, 5)), false), Some((0, 1)));
+
+        assert_eq!(change_target(&diff, Some((1, 0)), true), Some((1, 3)));
+        assert_eq!(change_target(&diff, Some((1, 0)), false), Some((0, 5)));
+
+        assert_eq!(change_target(&diff, Some((1, 1)), true), Some((1, 3)));
+        assert_eq!(change_target(&diff, Some((1, 1)), false), Some((1, 0)));
+
+        assert_eq!(change_target(&diff, Some((1, 3)), true), None);
+        assert_eq!(change_target(&diff, Some((1, 3)), false), Some((1, 0)));
+    }
+
+    #[test]
+    fn change_target_sin_cambios_y_diff_vacio() {
+        let solo_contexto = parse_file_diff("@@ -1,3 +1,3 @@\n a\n b\n c\n", false);
+        assert_eq!(change_target(&solo_contexto, None, true), None);
+        assert_eq!(change_target(&solo_contexto, None, false), None);
+        assert_eq!(change_target(&solo_contexto, Some((0, 1)), true), None);
+        assert_eq!(change_target(&solo_contexto, Some((0, 1)), false), None);
+
+        let vacio = parse_file_diff("", false);
+        assert_eq!(change_target(&vacio, None, true), None);
+        assert_eq!(change_target(&vacio, None, false), None);
+        assert_eq!(change_target(&vacio, Some((0, 0)), true), None);
+        assert_eq!(change_target(&vacio, Some((0, 0)), false), None);
+    }
+
+    #[test]
+    fn move_change_dentro_del_archivo_y_entre_archivos() {
+        let diff_a = "@@ -1,5 +1,5 @@\n ctx\n-a1\n+a2\n ctx\n+a3\n";
+        let diff_b = "@@ -1,5 +1,5 @@\n ctx\n+b1\n ctx\n-b2\n+b3\n";
+        let mut state = load_single_diff(&["a.rs", "b.rs"], diff_a);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert_eq!(state.move_change(false), ChangeMove::End);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert_eq!(state.move_change(true), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 4)));
+
+        let ChangeMove::Load(file_b) = state.move_change(true) else {
+            panic!("se esperaba Load");
+        };
+        assert_eq!(file_b.path, "b.rs");
+        assert_eq!(state.selected, 1);
+
+        state.begin(10, ReviewCmd::File(file_b));
+        assert_eq!(state.move_change(true), ChangeMove::Loading);
+        assert_eq!(state.move_change(false), ChangeMove::Loading);
+        assert_eq!(state.selected, 1);
+
+        state.finish(10, ok_result(diff_b), false);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        assert_eq!(state.move_change(true), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 3)));
+
+        assert_eq!(state.move_change(true), ChangeMove::End);
+        assert_eq!(state.cursor(), Some((0, 3)));
+
+        assert_eq!(state.move_change(false), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        let ChangeMove::Load(file_a) = state.move_change(false) else {
+            panic!("se esperaba Load");
+        };
+        assert_eq!(file_a.path, "a.rs");
+        assert_eq!(state.selected, 0);
+
+        state.begin(11, ReviewCmd::File(file_a));
+        state.finish(11, ok_result(diff_a), false);
+        assert_eq!(state.cursor(), Some((0, 4)));
+    }
+
+    #[test]
+    fn move_change_entrar_por_el_final_se_descarta_al_elegir_otro_o_actualizar() {
+        let diff_a = "@@ -1,5 +1,5 @@\n ctx\n+a1\n ctx\n+a2\n";
+        let diff_b = "@@ -1,3 +1,3 @@\n ctx\n+b1\n ctx\n";
+        let diff_c = "@@ -1,5 +1,5 @@\n ctx\n+c1\n ctx\n+c2\n";
+
+        let mut state = load_single_diff(&["a.rs", "b.rs", "c.rs"], diff_a);
+        let file_b = state.select(1).unwrap();
+        state.begin(10, ReviewCmd::File(file_b));
+        state.finish(10, ok_result(diff_b), false);
+
+        let ChangeMove::Load(file_a) = state.move_change(false) else {
+            panic!("se esperaba Load");
+        };
+        assert_eq!(file_a.path, "a.rs");
+        state.begin(11, ReviewCmd::File(file_a));
+
+        let file_c = state.select(2).unwrap();
+        state.begin(12, ReviewCmd::File(file_c.clone()));
+        state.finish(12, ok_result(diff_c), false);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        let file_a_manual = state.select(0).unwrap();
+        state.begin(13, ReviewCmd::File(file_a_manual.clone()));
+        state.finish(13, ok_result(diff_a), false);
+        assert_eq!(state.cursor(), Some((0, 1)));
+
+        state.enter_at_end = Some(file_a_manual.path.clone());
+        state.begin(14, ReviewCmd::File(file_a_manual));
+        state.finish(14, ok_result(diff_a), false);
+        assert_eq!(state.cursor(), Some((0, 1)));
+    }
+
+    #[test]
+    fn move_change_en_extremos_sin_archivos_con_binario_y_con_error() {
+        let mut vacio = make_state(None);
+        assert_eq!(vacio.move_change(true), ChangeMove::End);
+        assert_eq!(vacio.move_change(false), ChangeMove::End);
+
+        let mut state = load_single_diff(
+            &["a.rs", "binario.png", "error.rs", "z.rs"],
+            "@@ -1,2 +1,2 @@\n ctx\n+uno\n",
+        );
+
+        let ChangeMove::Load(binario) = state.move_change(true) else {
+            panic!("se esperaba Load");
+        };
+        assert_eq!(binario.path, "binario.png");
+        state.begin(10, ReviewCmd::File(binario));
+        state.finish(
+            10,
+            ok_result("Binary files a/binario.png and b/binario.png differ\n"),
+            false,
+        );
+        assert!(state.current_diff().unwrap().binary);
+
+        let ChangeMove::Load(con_error) = state.move_change(true) else {
+            panic!("se esperaba Load");
+        };
+        assert_eq!(con_error.path, "error.rs");
+        state.begin(11, ReviewCmd::File(con_error));
+        state.finish(
+            11,
+            StepResult {
+                code: Some(128),
+                stdout: String::new(),
+                stderr: "fallo\n".to_string(),
+                timed_out: false,
+                cancelled: false,
+            },
+            false,
+        );
+        assert!(state.current_diff().is_none());
+
+        let ChangeMove::Load(ultimo) = state.move_change(true) else {
+            panic!("se esperaba Load");
+        };
+        assert_eq!(ultimo.path, "z.rs");
+        state.begin(12, ReviewCmd::File(ultimo));
+        state.finish(12, ok_result("@@ -1,2 +1,2 @@\n ctx\n+fin\n"), false);
+        assert_eq!(state.cursor(), Some((0, 1)));
+        assert_eq!(state.move_change(true), ChangeMove::End);
+    }
+
+    #[test]
+    fn diff_window_al_saltar_cambio_visible_abajo_arriba_y_mas_alto() {
+        let diff_raw = concat!(
+            "@@ -1,26 +1,26 @@\n",
+            " c00\n",
+            "+cambio1\n",
+            " c02\n",
+            "+cambio2\n",
+            " c04\n",
+            " c05\n",
+            " c06\n",
+            " c07\n",
+            " c08\n",
+            " c09\n",
+            "+cambio3_a\n",
+            "+cambio3_b\n",
+            " c12\n",
+            " c13\n",
+            " c14\n",
+            " c15\n",
+            " c16\n",
+            "+alto_1\n",
+            "+alto_2\n",
+            "+alto_3\n",
+            "+alto_4\n",
+            "+alto_5\n",
+            "+alto_6\n",
+            "+alto_7\n",
+            " c24\n",
+            " c25\n",
+        );
+        let mut state = load_single_diff(&["a.rs"], diff_raw);
+        state.prepare_rows(80);
+        assert_eq!(state.cursor(), Some((0, 1)));
+        assert_eq!(state.diff_window(6), 0..6);
+
+        assert_eq!(state.move_change(true), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 3)));
+        assert_eq!(state.diff_window(6), 0..6);
+
+        assert_eq!(state.move_change(true), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 10)));
+        assert_eq!(state.diff_window(6), 8..14);
+
+        assert_eq!(state.move_change(true), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 17)));
+        assert_eq!(state.diff_window(6), 15..21);
+
+        assert_eq!(state.move_change(false), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 10)));
+        assert_eq!(state.diff_window(6), 8..14);
+
+        assert_eq!(state.move_change(false), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 3)));
+        assert_eq!(state.diff_window(6), 1..7);
+
+        assert_eq!(state.move_change(false), ChangeMove::Moved);
+        assert_eq!(state.cursor(), Some((0, 1)));
+        assert_eq!(state.diff_window(6), 1..7);
+    }
+
+    #[test]
+    fn argumentos_con_y_sin_atributos_y_archivo_sin_seguimiento() {
+        let tracked = make_file("src/main.rs", ChangeKind::Modified);
+        let untracked = make_file("nuevo.rs", ChangeKind::Untracked);
+
+        let sin_atributos = make_state(Some("origin/main"));
+        assert_eq!(sin_atributos.attributes, None);
+        assert_eq!(
+            sin_atributos.args(&ReviewCmd::File(tracked.clone())),
+            file_diff_args(DiffTarget::MergeBase("origin/main"), &tracked)
+        );
+        assert_eq!(
+            sin_atributos.args(&ReviewCmd::File(untracked.clone())),
+            file_diff_args(DiffTarget::MergeBase("origin/main"), &untracked)
+        );
+
+        let mut con_atributos = make_state(Some("origin/main"));
+        con_atributos.attributes = Some("/tmp/diff-attributes".to_string());
+
+        let mut esperado = function_name_args("/tmp/diff-attributes");
+        esperado.extend(file_diff_args(
+            DiffTarget::MergeBase("origin/main"),
+            &tracked,
+        ));
+        assert_eq!(con_atributos.args(&ReviewCmd::File(tracked)), esperado);
+        assert_eq!(
+            con_atributos.args(&ReviewCmd::File(untracked.clone())),
+            file_diff_args(DiffTarget::MergeBase("origin/main"), &untracked)
+        );
+        assert_eq!(
+            con_atributos.args(&ReviewCmd::Changed),
+            changed_files_args(DiffTarget::MergeBase("origin/main"))
+        );
+        assert_eq!(
+            con_atributos.args(&ReviewCmd::Untracked),
+            untracked_files_args()
+        );
+    }
+
+    #[test]
+    fn write_diff_attributes_crea_conserva_y_agrega_reglas_de_la_persona() {
+        let dir = std::env::temp_dir().join(format!("hw-review-diff-attrs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let user = dir.join("user-attributes");
+        let target = dir.join("diff-attributes");
+
+        let path = write_diff_attributes(&user, &target).unwrap();
+        assert_eq!(path, target.to_str().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            diff_attributes("")
+        );
+
+        let fecha_inicial = std::fs::metadata(&target).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(write_diff_attributes(&user, &target), Some(path.clone()));
+        let fecha_despues = std::fs::metadata(&target).unwrap().modified().unwrap();
+        assert_eq!(fecha_inicial, fecha_despues);
+
+        let reglas = "*.custom diff=custom\n";
+        std::fs::write(&user, reglas).unwrap();
+        assert_eq!(write_diff_attributes(&user, &target), Some(path));
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            diff_attributes(reglas)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_diff_attributes_devuelve_none_si_no_existe_la_carpeta() {
+        let dir = std::env::temp_dir().join(format!(
+            "hw-review-diff-attrs-inexistente-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let user = dir.join("user-attributes");
+        let target = dir.join("no-existe").join("diff-attributes");
+        assert_eq!(write_diff_attributes(&user, &target), None);
+        assert!(!target.exists());
     }
 }

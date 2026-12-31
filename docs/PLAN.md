@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.4**.
+Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.5**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -276,7 +276,7 @@ esperar aprobación, y lo anota en §6 con su porqué.
 - [x] **E7.1** Leer el estado de Git de cada carpeta: rama, archivos sin commitear, commits sin subir y por bajar, con un solo comando por carpeta y sin timers
 - [x] **E7.2** Git a la vista: segunda línea de cada proyecto en la barra lateral, con el PR y sus checks, y lo mismo en la fila y en la ficha de cada tarea
 - [x] **E7.3** Cambios del proyecto en el visor, sin tarea: `⌘⇧V` según dónde se esté, `⌘⌥V` o un clic en la línea de Git, y `b` para sumar los commits sin subir
-- [ ] **E7.4** Saltar de un cambio al siguiente con `n` y `p`, también entre archivos, y la función real de cada cambio con las reglas por lenguaje de git
+- [x] **E7.4** Saltar de un cambio al siguiente con `n` y `p`, también entre archivos, y la función real de cada cambio con las reglas por lenguaje de git
 - [ ] **E7.5** Resaltar las palabras que cambiaron dentro de una línea, calculado al dibujar y solo en lo visible
 - [ ] **E7.6** Bloque de pruebas V en `docs/TEST_PLAN.md`, regresión e instalación
 

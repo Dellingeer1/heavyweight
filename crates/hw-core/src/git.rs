@@ -361,6 +361,88 @@ pub fn untracked_files_args() -> Vec<String> {
     ]
 }
 
+const DIFF_ATTRIBUTES: &[(&str, &str)] = &[
+    ("rs", "rust"),
+    ("py", "python"),
+    ("pyi", "python"),
+    ("go", "golang"),
+    ("java", "java"),
+    ("kt", "kotlin"),
+    ("kts", "kotlin"),
+    ("rb", "ruby"),
+    ("php", "php"),
+    ("c", "cpp"),
+    ("h", "cpp"),
+    ("cc", "cpp"),
+    ("cpp", "cpp"),
+    ("cxx", "cpp"),
+    ("hh", "cpp"),
+    ("hpp", "cpp"),
+    ("hxx", "cpp"),
+    ("mm", "cpp"),
+    ("m", "objc"),
+    ("cs", "csharp"),
+    ("swift", "swift"),
+    ("ex", "elixir"),
+    ("exs", "elixir"),
+    ("pl", "perl"),
+    ("pm", "perl"),
+    ("sh", "bash"),
+    ("bash", "bash"),
+    ("zsh", "bash"),
+    ("css", "css"),
+    ("scss", "css"),
+    ("less", "css"),
+    ("html", "html"),
+    ("htm", "html"),
+    ("md", "markdown"),
+    ("markdown", "markdown"),
+    ("tex", "tex"),
+    ("scm", "scheme"),
+    ("js", "heavyweight-js"),
+    ("jsx", "heavyweight-js"),
+    ("mjs", "heavyweight-js"),
+    ("cjs", "heavyweight-js"),
+    ("ts", "heavyweight-js"),
+    ("tsx", "heavyweight-js"),
+    ("mts", "heavyweight-js"),
+    ("cts", "heavyweight-js"),
+];
+
+pub fn diff_attributes(user: &str) -> String {
+    let mut out = String::with_capacity(DIFF_ATTRIBUTES.len() * 24 + user.len() + 1);
+    for (ext, lang) in DIFF_ATTRIBUTES {
+        out.push_str("*.");
+        out.push_str(ext);
+        out.push_str(" diff=");
+        out.push_str(lang);
+        out.push('\n');
+    }
+    if !user.is_empty() {
+        out.push_str(user);
+        if !user.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+const JS_XFUNCNAME: &str = concat!(
+    "!^[ \t]*(if|for|while|switch|catch|return|else|do|await|throw|new|typeof|with)([^A-Za-z0-9_$]|$)\n",
+    "^[ \t]*(((export|default|declare|abstract|async)[ \t]+)*(function|class|interface|enum|namespace)[^A-Za-z0-9_$].*)$\n",
+    "^[ \t]*(((export|declare)[ \t]+)*(const|let|var)[ \t]+[A-Za-z0-9_$]+.*(=>|[^A-Za-z0-9_$]function[^A-Za-z0-9_$]).*)$\n",
+    "^[ \t]*(((public|private|protected|static|async|override|readonly|get|set)[ \t]+)*[*#]?[A-Za-z0-9_$]+(<[^>]*>)?[(].*[{][ \t]*)$",
+);
+
+pub fn function_name_args(attributes_file: &str) -> Vec<String> {
+    vec![
+        "-c".into(),
+        format!("core.attributesFile={attributes_file}"),
+        "-c".into(),
+        format!("diff.heavyweight-js.xfuncname={JS_XFUNCNAME}"),
+    ]
+}
+
 pub fn file_diff_args(target: DiffTarget<'_>, file: &ChangedFile) -> Vec<String> {
     if file.kind == ChangeKind::Untracked {
         return vec![
@@ -1546,6 +1628,130 @@ https://github.com/acme/heavyweight/pull/42\n";
         assert_eq!(
             delete_branch_args("hw/arreglar-bug", "deadbeef"),
             vec!["update-ref", "-d", "refs/heads/hw/arreglar-bug", "deadbeef",]
+        );
+    }
+
+    #[test]
+    fn diff_attributes_sin_reglas_propias() {
+        let out = diff_attributes("");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 45);
+        assert!(out.ends_with('\n'));
+        assert_eq!(lines.first(), Some(&"*.rs diff=rust"));
+        assert!(lines.contains(&"*.pyi diff=python"));
+        assert!(lines.contains(&"*.go diff=golang"));
+        assert!(lines.contains(&"*.mm diff=cpp"));
+        assert!(lines.contains(&"*.m diff=objc"));
+        assert!(lines.contains(&"*.zsh diff=bash"));
+        assert!(lines.contains(&"*.scm diff=scheme"));
+        assert!(lines.contains(&"*.tsx diff=heavyweight-js"));
+        assert_eq!(lines.last(), Some(&"*.cts diff=heavyweight-js"));
+    }
+
+    #[test]
+    fn diff_attributes_con_reglas_propias_al_final() {
+        let base = diff_attributes("");
+        let con_salto = diff_attributes("*.rs diff=custom\n*.foo diff=bar\n");
+        assert_eq!(
+            con_salto,
+            format!("{base}*.rs diff=custom\n*.foo diff=bar\n")
+        );
+
+        let sin_salto = diff_attributes("*.rs diff=custom");
+        assert_eq!(sin_salto, format!("{base}*.rs diff=custom\n"));
+    }
+
+    #[test]
+    fn function_name_args_configura_atributos_y_regla_js() {
+        let args = function_name_args("/tmp/diff-attributes");
+        assert_eq!(args.len(), 4);
+        assert_eq!(args[0], "-c");
+        assert_eq!(args[1], "core.attributesFile=/tmp/diff-attributes");
+        assert_eq!(args[2], "-c");
+        let rule = args[3]
+            .strip_prefix("diff.heavyweight-js.xfuncname=")
+            .unwrap();
+        let lines: Vec<&str> = rule.split('\n').collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines.iter().all(|l| l.contains('\t')));
+        assert!(lines[0].starts_with("!^[ \t]*(if|for|while|"));
+        assert!(lines[3].ends_with("[(].*[{][ \t]*)$"));
+    }
+
+    #[test]
+    fn function_name_args_detecta_metodos_en_rust_y_typescript() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir =
+            TempDir(std::env::temp_dir().join(format!("hw-git-funcname-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+
+        let run_git = |args: &[String]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir.0)
+                .args(["-c", "user.name=qa", "-c", "user.email=qa@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} falló: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        let s = |a: &[&str]| a.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        run_git(&s(&["init", "-b", "main"]));
+
+        let rs_base = "struct App;\nimpl App {\n    fn render(&self) {\n        let a = 1;\n        let b = 2;\n        let c = 3;\n        let d = 4;\n        let _ = a + b + c + d;\n    }\n}\n";
+        let ts_base = "export class Vista {\n    async cargar(id: string) {\n        const a = 1;\n        const b = 2;\n        if (id) {\n            const c = 3;\n            return a + b + c;\n        }\n        return 0;\n    }\n}\n";
+        std::fs::write(dir.0.join("app.rs"), rs_base).unwrap();
+        std::fs::write(dir.0.join("vista.ts"), ts_base).unwrap();
+        run_git(&s(&["add", "."]));
+        run_git(&s(&["commit", "-m", "base"]));
+
+        std::fs::write(
+            dir.0.join("app.rs"),
+            rs_base.replace("let d = 4;", "let d = 5;"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.0.join("vista.ts"),
+            ts_base.replace("return a + b + c;", "return a + b + c + 1;"),
+        )
+        .unwrap();
+
+        let attrs = dir.0.join("diff-attributes");
+        std::fs::write(&attrs, diff_attributes("")).unwrap();
+        let prefix = function_name_args(attrs.to_str().unwrap());
+
+        let diff_de = |ruta: &str| {
+            let file = ChangedFile {
+                path: ruta.into(),
+                old_path: None,
+                kind: ChangeKind::Modified,
+                added: None,
+                removed: None,
+                binary: false,
+            };
+            let mut args = prefix.clone();
+            args.extend(file_diff_args(DiffTarget::Head, &file));
+            crate::diff::parse_file_diff(&run_git(&args), false)
+        };
+
+        assert_eq!(diff_de("app.rs").hunks[0].section, "fn render(&self) {");
+        assert_eq!(
+            diff_de("vista.ts").hunks[0].section,
+            "async cargar(id: string) {"
         );
     }
 }

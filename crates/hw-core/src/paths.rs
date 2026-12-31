@@ -124,6 +124,10 @@ pub fn update_file() -> PathBuf {
     config_dir().join("update.json")
 }
 
+pub fn diff_attributes_file() -> PathBuf {
+    config_dir().join("diff-attributes")
+}
+
 pub fn log_file() -> PathBuf {
     config_dir().join(format!("{APP_DIR}.log"))
 }
@@ -324,6 +328,11 @@ mod tests {
     #[test]
     fn projects_file_vive_dentro_de_config_dir() {
         assert_eq!(projects_file(), config_dir().join("projects.toml"));
+    }
+
+    #[test]
+    fn diff_attributes_file_vive_dentro_de_config_dir() {
+        assert_eq!(diff_attributes_file(), config_dir().join("diff-attributes"));
     }
 
     #[test]
