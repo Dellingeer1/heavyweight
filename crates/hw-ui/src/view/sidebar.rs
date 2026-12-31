@@ -85,6 +85,18 @@ fn sidebar_workspace_tooltip(git: Option<&ProjectGit>) -> Option<String> {
         .map(str::to_string)
 }
 
+fn project_git_tooltip(git: &ProjectGit, shortcut: Option<&str>) -> String {
+    let review = match shortcut {
+        Some(s) if !s.is_empty() => format!("Ver los cambios ({s})"),
+        _ => "Ver los cambios".to_string(),
+    };
+    if git.tooltip.is_empty() {
+        review
+    } else {
+        format!("{} · {review}", git.tooltip)
+    }
+}
+
 fn rail_workspace_tooltip(name: &str, git: Option<&ProjectGit>) -> String {
     match git.map(|g| g.tooltip.as_str()).filter(|t| !t.is_empty()) {
         Some(tip) => format!("{name} · {tip}"),
@@ -219,7 +231,7 @@ impl App {
         item: &WsItem,
         floating: bool,
         allow_hover: bool,
-    ) {
+    ) -> Option<Rect> {
         let s = self.scale;
         let t = self.theme.clone();
         let active = !self.session.dashboard && item.idx == self.session.active;
@@ -306,12 +318,22 @@ impl App {
             fg,
             r.w - av - 26.0 * s - right_w,
         );
+        let mut git_rect = None;
         if let Some(git) = &item.git {
             let right_edge = r.right() - 10.0 * s;
             let avail = (right_edge - name_x).max(0.0);
             let gap = 8.0 * s;
             let min_branch = 24.0 * s;
-            let git_base = (name_top + uh + line_gap + sa2).round();
+            let git_top = name_top + uh + line_gap;
+            let git_hit = Rect::new(
+                name_x,
+                git_top - 2.0 * s,
+                (r.right() - name_x).max(0.0),
+                sh2 + 4.0 * s,
+            );
+            let git_hover = allow_hover && self.hovered(git_hit);
+            git_rect = Some(git_hit);
+            let git_base = (git_top + sa2).round();
             let ts = self.ts();
             let branch_w = if git.branch.is_empty() {
                 0.0
@@ -331,13 +353,18 @@ impl App {
                 git_line_fit(branch_w, counters_w, pr_w, gap, min_branch, avail);
             let mut gx = name_x;
             if branch_fit > 0.0 {
+                let branch_color = if git_hover {
+                    c(t.text_bright)
+                } else {
+                    c(t.text_dim)
+                };
                 let w = l.text(
                     ts,
                     &git.branch,
                     gx,
                     git_base,
                     FontStyle::UiSmall,
-                    c(t.text_dim),
+                    branch_color,
                     branch_fit,
                 );
                 gx += w + gap;
@@ -392,6 +419,7 @@ impl App {
                 );
             }
         }
+        git_rect
     }
 
     fn draw_rail_workspace(
@@ -559,6 +587,10 @@ impl App {
 
         let layout = self.projects_layout(!agents.is_empty());
         let ws_list = self.workspace_items(layout.visible_count);
+        let review_shortcut = self
+            .keymap
+            .chord_for(Action::ReviewProject)
+            .map(|ch| ch.to_symbols());
         let mut dragged_item: Option<(WsItem, f32)> = None;
 
         for item in ws_list {
@@ -583,8 +615,14 @@ impl App {
                     ca(t.accent, 0.35),
                 );
                 dragged_item = Some((item, offset_y));
-            } else {
-                self.draw_workspace_row(l, r, &item, false, allow_hover);
+            } else if let Some(git_rect) = self.draw_workspace_row(l, r, &item, false, allow_hover)
+                && let Some(git) = &item.git
+            {
+                hits.push(HitBox {
+                    rect: git_rect,
+                    hit: Hit::ProjectGit(item.idx),
+                    tooltip: Some(project_git_tooltip(git, review_shortcut.as_deref())),
+                });
             }
         }
         if let Some((item, offset_y)) = dragged_item {
@@ -592,7 +630,7 @@ impl App {
                 layout.list_top + layout.visible_count.saturating_sub(1) as f32 * layout.pitch;
             let drag_y = (self.mouse.1 - offset_y).clamp(layout.list_top, max_y);
             let r = Rect::new(x + 6.0 * s, drag_y, inner_w - 12.0 * s, layout.item_h);
-            self.draw_workspace_row(l, r, &item, true, false);
+            let _ = self.draw_workspace_row(l, r, &item, true, false);
         }
 
         // Sección de agentes: comienza justo debajo de los proyectos y ocupa todo
@@ -911,8 +949,9 @@ mod tests {
     use hw_core::{AgentStatus, PaneId, PrChecks, PrInfo, PrPhase, PrStatus, Session, TaskStatus};
 
     use super::{
-        ProjectGit, agent_status_meta, dashboard_tooltip, open_tasks_count, rail_agent_tooltip,
-        rail_workspace_tooltip, sidebar_agent_tooltip, sidebar_workspace_tooltip, workspace_prs,
+        ProjectGit, agent_status_meta, dashboard_tooltip, open_tasks_count, project_git_tooltip,
+        rail_agent_tooltip, rail_workspace_tooltip, sidebar_agent_tooltip,
+        sidebar_workspace_tooltip, workspace_prs,
     };
     use crate::view::AgentRow;
 
@@ -1026,6 +1065,19 @@ mod tests {
             rail_workspace_tooltip("heavyweight", Some(&git)),
             "heavyweight · main · 2 archivos sin commitear"
         );
+        assert_eq!(
+            project_git_tooltip(&git, Some("⌘⌥V")),
+            "main · 2 archivos sin commitear · Ver los cambios (⌘⌥V)"
+        );
+        assert_eq!(
+            project_git_tooltip(&git, None),
+            "main · 2 archivos sin commitear · Ver los cambios"
+        );
+        assert_eq!(
+            project_git_tooltip(&empty_tip, Some("⌘⌥V")),
+            "Ver los cambios (⌘⌥V)"
+        );
+        assert_eq!(project_git_tooltip(&empty_tip, None), "Ver los cambios");
     }
 
     #[test]

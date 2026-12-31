@@ -8,7 +8,9 @@ use hw_core::git::{
     ChangeKind, ChangedFile, DiffTarget, changed_files_args, file_diff_args, parse_changed_files,
     parse_untracked_files, untracked_files_args,
 };
-use hw_core::{Importance, NoteSide, PaneId, ReviewNote, Task, TaskId};
+use hw_core::{
+    Importance, NoteSide, PaneCtx, PaneId, ReviewNote, ReviewTarget, Session, Task, TaskId,
+};
 use hw_term::CommandSpec;
 
 use crate::note_editor::note_anchor;
@@ -18,6 +20,8 @@ use crate::{App, keys};
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 const QUOTE_COMPARE_CHARS: usize = 300;
+const NO_TASK_TOAST: &str =
+    "Son los cambios del proyecto: aquí no hay tarea que comentar ni mergear";
 
 pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("↑↓  jk", "Mover la línea actual"),
@@ -30,6 +34,7 @@ pub(crate) const REVIEW_KEYS: &[(&str, &str)] = &[
     ("s", "Enviar los comentarios al agente"),
     ("M", "Aprobar y mergear el PR"),
     ("r", "Actualizar los cambios"),
+    ("b", "Sumar o quitar los commits sin subir"),
     ("Esc  q", "Cerrar el visor"),
 ];
 
@@ -85,6 +90,7 @@ pub(crate) enum ReviewKey {
     Top,
     Bottom,
     Refresh,
+    Commits,
     Comment,
     DeleteNote,
     Send,
@@ -192,6 +198,7 @@ pub(crate) fn review_key(mods: u8, key: Option<&str>, text: Option<&str>) -> Opt
         Some("g") => Some(ReviewKey::Top),
         Some("G") => Some(ReviewKey::Bottom),
         Some("r") => Some(ReviewKey::Refresh),
+        Some("b") => Some(ReviewKey::Commits),
         Some("c") => Some(ReviewKey::Comment),
         Some("d") => Some(ReviewKey::DeleteNote),
         Some("s") => Some(ReviewKey::Send),
@@ -214,10 +221,19 @@ pub(crate) enum ReviewStep {
     Load(ChangedFile),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommitsToggle {
+    Fixed,
+    NoBase,
+    On,
+    Off,
+}
+
 pub(crate) struct ReviewState {
-    pub task: TaskId,
+    pub target: ReviewTarget,
     pub workdir: PathBuf,
     pub base: Option<String>,
+    own_base: bool,
     pub files: Vec<ChangedFile>,
     pub seen: SeenFiles,
     pub selected: usize,
@@ -243,11 +259,13 @@ pub(crate) struct ReviewState {
 }
 
 impl ReviewState {
-    pub(crate) fn new(task: TaskId, workdir: PathBuf, base: Option<String>) -> Self {
+    pub(crate) fn new(target: ReviewTarget, workdir: PathBuf, base: Option<String>) -> Self {
+        let own_base = base.is_some();
         Self {
-            task,
+            target,
             workdir,
             base,
+            own_base,
             files: Vec::new(),
             seen: SeenFiles::new(),
             selected: 0,
@@ -283,6 +301,27 @@ impl ReviewState {
             ReviewCmd::Untracked => untracked_files_args(),
             ReviewCmd::File(file) => file_diff_args(target, file),
         }
+    }
+
+    pub(crate) fn toggle_commits(&mut self, base: Option<String>) -> CommitsToggle {
+        if self.own_base {
+            return CommitsToggle::Fixed;
+        }
+        if self.base.is_some() {
+            self.base = None;
+            self.scroll.reset();
+            self.cursor = None;
+            self.reveal_cursor = false;
+            return CommitsToggle::Off;
+        }
+        let Some(base) = base else {
+            return CommitsToggle::NoBase;
+        };
+        self.base = Some(base);
+        self.scroll.reset();
+        self.cursor = None;
+        self.reveal_cursor = false;
+        CommitsToggle::On
     }
 
     pub(crate) fn begin(&mut self, id: u64, cmd: ReviewCmd) -> Vec<u64> {
@@ -919,7 +958,32 @@ pub(crate) fn review_base(task: &Task, default_base: &str) -> Option<String> {
     Some(if base.is_empty() { default_base } else { base }.to_string())
 }
 
+fn review_target_alive(session: &Session, target: ReviewTarget) -> bool {
+    match target {
+        ReviewTarget::Task(id) => session.task(id).is_some_and(|task| !task.is_closed()),
+        ReviewTarget::Project(id) => session.workspaces.iter().any(|w| w.id == id),
+    }
+}
+
 impl App {
+    fn show_review(&mut self, target: ReviewTarget, workdir: PathBuf, base: Option<String>) {
+        if let Some(prev) = self.review.as_mut() {
+            for cmd_id in prev.cancel_all() {
+                self.reactor.cancel_command(cmd_id);
+            }
+        }
+        self.session.open_review(target);
+        let mut review = ReviewState::new(target, workdir, base);
+        if let Some(seen) = self.review_seen.get(&target) {
+            review.seen = seen.clone();
+        }
+        self.review = Some(review);
+        self.notes_confirm = None;
+        self.sync_review_notes();
+        self.refresh_review();
+        self.after_layout_change();
+    }
+
     pub(crate) fn open_review(&mut self, id: TaskId) {
         let workdir = match self.task_active_workdir(id) {
             Ok(dir) => dir,
@@ -935,30 +999,32 @@ impl App {
         else {
             return;
         };
-        if let Some(prev) = self.review.as_mut() {
-            for cmd_id in prev.cancel_all() {
-                self.reactor.cancel_command(cmd_id);
-            }
+        self.show_review(ReviewTarget::Task(id), workdir, base);
+    }
+
+    pub(crate) fn open_project_review(&mut self, index: usize) {
+        let Some((id, root)) = self
+            .session
+            .workspaces
+            .get(index)
+            .map(|ws| (ws.id, ws.root.clone()))
+        else {
+            return;
+        };
+        if !root.is_dir() {
+            self.toast("No se encuentra la carpeta del proyecto");
+            return;
         }
-        self.session.open_review(id);
-        let mut review = ReviewState::new(id, workdir, base);
-        if let Some(seen) = self.review_seen.get(&id) {
-            review.seen = seen.clone();
-        }
-        self.review = Some(review);
-        self.notes_confirm = None;
-        self.sync_review_notes();
-        self.refresh_review();
-        self.after_layout_change();
+        self.show_review(ReviewTarget::Project(id), root, None);
     }
 
     pub(crate) fn sync_review_notes(&mut self) {
-        let Some(task_id) = self.review.as_ref().map(|review| review.task) else {
+        let Some(target) = self.review.as_ref().map(|review| review.target) else {
             return;
         };
-        let notes = self
-            .session
-            .task(task_id)
+        let notes = target
+            .task()
+            .and_then(|task_id| self.session.task(task_id))
             .map(|task| task.notes.clone())
             .unwrap_or_default();
         if let Some(review) = self.review.as_mut() {
@@ -1032,13 +1098,13 @@ impl App {
                     let meta = std::fs::symlink_metadata(workdir.join(&file.path)).ok();
                     file_mark(file, meta.as_ref())
                 });
-                changed.then(|| (review.task, review.seen.clone()))
+                changed.then(|| (review.target, review.seen.clone()))
             });
-            if let Some((task_id, seen)) = update {
+            if let Some((target, seen)) = update {
                 if seen.is_empty() {
-                    self.review_seen.remove(&task_id);
+                    self.review_seen.remove(&target);
                 } else {
-                    self.review_seen.insert(task_id, seen);
+                    self.review_seen.insert(target, seen);
                 }
             }
         }
@@ -1058,7 +1124,7 @@ impl App {
         let Some(outcome) = self.review.as_mut().and_then(|review| {
             let path = review.current()?.path.clone();
             if review.seen.remove(&path).is_some() {
-                return Some(Ok((review.task, review.seen.clone(), None)));
+                return Some(Ok((review.target, review.seen.clone(), None)));
             }
             let Some(mark) = review.seen_mark().cloned() else {
                 return Some(Err(()));
@@ -1066,18 +1132,18 @@ impl App {
             review.seen.insert(path, mark);
             let next_unseen = ((review.selected + 1)..review.files.len())
                 .find(|&idx| !review.is_seen(&review.files[idx].path));
-            Some(Ok((review.task, review.seen.clone(), next_unseen)))
+            Some(Ok((review.target, review.seen.clone(), next_unseen)))
         }) else {
             return;
         };
-        let Ok((task_id, seen_copy, next_unseen)) = outcome else {
+        let Ok((target, seen_copy, next_unseen)) = outcome else {
             self.toast("Espera a que cargue el archivo");
             return;
         };
         if seen_copy.is_empty() {
-            self.review_seen.remove(&task_id);
+            self.review_seen.remove(&target);
         } else {
-            self.review_seen.insert(task_id, seen_copy);
+            self.review_seen.insert(target, seen_copy);
         }
         if let Some(index) = next_unseen {
             self.review_select(index);
@@ -1111,14 +1177,14 @@ impl App {
     }
 
     pub(crate) fn prune_review(&mut self) {
-        if let Some(id) = self.session.review
-            && self.session.task(id).is_none_or(Task::is_closed)
+        if let Some(target) = self.session.review
+            && !review_target_alive(&self.session, target)
         {
             self.session.close_review();
         }
         self.review_seen
-            .retain(|&id, _| self.session.task(id).is_some_and(|task| !task.is_closed()));
-        if self.review.as_ref().map(|r| r.task) != self.session.review {
+            .retain(|&target, _| review_target_alive(&self.session, target));
+        if self.review.as_ref().map(|r| r.target) != self.session.review {
             if let Some(review) = self.review.as_mut() {
                 for cmd_id in review.cancel_all() {
                     self.reactor.cancel_command(cmd_id);
@@ -1127,20 +1193,36 @@ impl App {
             self.review = None;
             self.notes_confirm = None;
         }
-        if self.review.as_ref().map(|r| r.task) != self.note_editor.as_ref().map(|e| e.task) {
+        if self.review.as_ref().and_then(|r| r.target.task())
+            != self.note_editor.as_ref().map(|e| e.task)
+        {
             self.note_editor = None;
         }
     }
 
     pub(crate) fn review_pane_settled(&mut self, pane: PaneId) {
-        let Some(task_id) = self.review.as_ref().map(|r| r.task) else {
+        let Some(target) = self.review.as_ref().map(|r| r.target) else {
             return;
         };
-        let in_task = self
-            .session
-            .task(task_id)
-            .is_some_and(|task| task.tabs.iter().any(|tab| tab.tree.contains(pane)));
-        if in_task {
+        let affected = match target {
+            ReviewTarget::Task(task_id) => self
+                .session
+                .task(task_id)
+                .is_some_and(|task| task.tabs.iter().any(|tab| tab.tree.contains(pane))),
+            ReviewTarget::Project(ws_id) => self.session.locate(pane).is_some_and(|loc| {
+                let ws = &self.session.workspaces[loc.workspace];
+                ws.id == ws_id
+                    && match loc.ctx {
+                        PaneCtx::Principal => true,
+                        PaneCtx::Task(ki) => ws
+                            .tasks
+                            .get(ki)
+                            .and_then(|task| task.workdir(&ws.root))
+                            .is_some_and(|dir| dir == ws.root.as_path()),
+                    }
+            }),
+        };
+        if affected {
             self.refresh_review();
         }
     }
@@ -1201,17 +1283,78 @@ impl App {
                     self.needs_redraw = true;
                 }
             }
-            ReviewKey::Refresh => self.refresh_review(),
-            ReviewKey::Comment => self.open_note_editor(),
-            ReviewKey::DeleteNote => self.review_delete_note(),
+            ReviewKey::Refresh => {
+                self.refresh_review();
+                self.refresh_git();
+            }
+            ReviewKey::Commits => {
+                let Some(workdir) = self.review.as_ref().map(|review| review.workdir.clone())
+                else {
+                    return;
+                };
+                let base = self
+                    .git_status(&workdir)
+                    .filter(|status| status.ahead.is_some())
+                    .map(|status| {
+                        status
+                            .upstream
+                            .clone()
+                            .unwrap_or_else(|| self.config.tasks.base.clone())
+                    });
+                let Some(toggle) = self
+                    .review
+                    .as_mut()
+                    .map(|review| review.toggle_commits(base))
+                else {
+                    return;
+                };
+                match toggle {
+                    CommitsToggle::Fixed => self.toast("Ya se ven los commits de la tarea"),
+                    CommitsToggle::NoBase => {
+                        self.toast("No hay una rama remota con la que comparar");
+                    }
+                    CommitsToggle::On | CommitsToggle::Off => {
+                        self.refresh_review();
+                        self.needs_redraw = true;
+                    }
+                }
+            }
+            ReviewKey::Comment => {
+                if self
+                    .review
+                    .as_ref()
+                    .is_some_and(|review| review.target.task().is_none())
+                {
+                    self.toast(NO_TASK_TOAST);
+                } else {
+                    self.open_note_editor();
+                }
+            }
+            ReviewKey::DeleteNote => {
+                if self
+                    .review
+                    .as_ref()
+                    .is_some_and(|review| review.target.task().is_none())
+                {
+                    self.toast(NO_TASK_TOAST);
+                } else {
+                    self.review_delete_note();
+                }
+            }
             ReviewKey::Send => {
-                if let Some(task) = self.review.as_ref().map(|review| review.task) {
-                    self.request_send_notes(task);
+                if let Some(review) = self.review.as_ref() {
+                    match review.target.task() {
+                        Some(task) => self.request_send_notes(task),
+                        None => self.toast(NO_TASK_TOAST),
+                    }
                 }
             }
             ReviewKey::Merge => {
-                if let Some(task) = self.review.as_ref().map(|review| review.task) {
-                    self.request_merge(task, "M otra vez");
+                if let Some(review) = self.review.as_ref() {
+                    match review.target.task() {
+                        Some(task) => self.request_merge(task, "M otra vez"),
+                        None => self.toast(NO_TASK_TOAST),
+                    }
                 }
             }
         }
@@ -1219,9 +1362,10 @@ impl App {
 
     fn review_delete_note(&mut self) {
         let Some((task_id, path, cursor)) = self.review.as_ref().and_then(|review| {
+            let task_id = review.target.task()?;
             let file = review.current()?;
             let cursor = review.cursor_line().and_then(note_anchor);
-            Some((review.task, file.path.clone(), cursor))
+            Some((task_id, file.path.clone(), cursor))
         }) else {
             if let Some(review) = self.review.as_mut() {
                 review.pending_delete = None;
@@ -1334,7 +1478,7 @@ mod tests {
 
     fn make_state(base: Option<&str>) -> ReviewState {
         ReviewState::new(
-            TaskId(1),
+            ReviewTarget::Task(TaskId(1)),
             PathBuf::from("/tmp/repo"),
             base.map(str::to_string),
         )
@@ -2961,5 +3105,67 @@ mod tests {
         state.finish(6, ok_result(""), false);
         assert_eq!(state.shown_mark, None);
         assert_eq!(state.seen_mark(), None);
+    }
+
+    #[test]
+    fn toggle_commits_en_sus_cuatro_casos() {
+        let mut fija = load_single_diff(&["a.rs"], "@@ -1,3 +1,3 @@\n uno\n+dos\n tres\n");
+        fija.base = Some("origin/main".to_string());
+        fija.own_base = true;
+        fija.scroll.window(20, 5);
+        fija.scroll.to(4);
+        assert_eq!(fija.cursor(), Some((0, 1)));
+        assert_eq!(
+            fija.toggle_commits(Some("origin/dev".to_string())),
+            CommitsToggle::Fixed
+        );
+        assert_eq!(fija.base.as_deref(), Some("origin/main"));
+        assert_eq!(fija.cursor(), Some((0, 1)));
+        assert_eq!(fija.scroll.top(), 4);
+
+        let mut proyecto = load_single_diff(&["a.rs"], "@@ -1,3 +1,3 @@\n uno\n+dos\n tres\n");
+        proyecto.scroll.window(20, 5);
+        proyecto.scroll.to(3);
+        assert_eq!(proyecto.cursor(), Some((0, 1)));
+        assert_eq!(proyecto.toggle_commits(None), CommitsToggle::NoBase);
+        assert_eq!(proyecto.base, None);
+        assert_eq!(proyecto.cursor(), Some((0, 1)));
+        assert_eq!(proyecto.scroll.top(), 3);
+
+        assert_eq!(
+            proyecto.toggle_commits(Some("origin/main".to_string())),
+            CommitsToggle::On
+        );
+        assert_eq!(proyecto.base.as_deref(), Some("origin/main"));
+        assert_eq!(proyecto.cursor(), None);
+        assert_eq!(proyecto.scroll.top(), 0);
+
+        proyecto.scroll.window(20, 5);
+        proyecto.scroll.to(5);
+        proyecto.cursor = Some((0, 2));
+        assert_eq!(proyecto.toggle_commits(None), CommitsToggle::Off);
+        assert_eq!(proyecto.base, None);
+        assert_eq!(proyecto.cursor(), None);
+        assert_eq!(proyecto.scroll.top(), 0);
+    }
+
+    #[test]
+    fn tecla_commits_sin_subir() {
+        assert_eq!(
+            review_key(0, Some("b"), Some("b")),
+            Some(ReviewKey::Commits)
+        );
+        assert_eq!(review_key(keys::MOD_SHIFT, Some("b"), Some("B")), None);
+        for mods in [keys::MOD_CMD, keys::MOD_CTRL, keys::MOD_ALT] {
+            assert_eq!(review_key(mods, Some("b"), Some("b")), None);
+        }
+        let pos_refresh = REVIEW_KEYS
+            .iter()
+            .position(|(teclas, _)| *teclas == "r")
+            .unwrap();
+        assert_eq!(
+            REVIEW_KEYS[pos_refresh + 1],
+            ("b", "Sumar o quitar los commits sin subir")
+        );
     }
 }

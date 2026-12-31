@@ -10,8 +10,8 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use hw_core::config::{Config, NewTabCwd};
 use hw_core::{
-    AgentState, AgentStatus, Direction, PaneId, Rect, Session, SplitDir, TaskId, WorkspaceView,
-    paths,
+    AgentState, AgentStatus, Direction, PaneId, Rect, ReviewTarget, Session, SplitDir, TaskId,
+    WorkspaceView, paths,
 };
 use winit::event_loop::ActiveEventLoop;
 
@@ -513,8 +513,19 @@ impl App {
                             self.toast(ALREADY_FINISHED);
                         }
                         Some(id) => self.open_review(id),
-                        None => self.toast("No hay una tarea para revisar"),
+                        None => self.open_project_review(self.session.active),
                     }
+                }
+            }
+            Action::ReviewProject => {
+                let showing_active_project = self
+                    .session
+                    .active_workspace()
+                    .is_some_and(|ws| self.session.review == Some(ReviewTarget::Project(ws.id)));
+                if showing_active_project {
+                    self.close_review();
+                } else {
+                    self.open_project_review(self.session.active);
                 }
             }
             Action::FinishTask => {

@@ -787,6 +787,7 @@ impl App {
                     }
                 }
             }
+            Some(Hit::ProjectGit(i)) => self.open_project_review(i),
             Some(Hit::Agent(p)) => {
                 if self.session.focus_pane(p) {
                     self.after_layout_change();
@@ -882,7 +883,7 @@ impl App {
                 }
             }
             Some(Hit::ReviewSend) => {
-                if let Some(id) = self.session.review {
+                if let Some(id) = self.session.review_task() {
                     self.request_send_notes(id);
                 }
             }

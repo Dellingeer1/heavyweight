@@ -62,7 +62,7 @@ use std::time::{Instant, SystemTime};
 use alacritty_terminal::event::WindowSize;
 use hw_core::config::{Config, OptionAsAlt};
 use hw_core::theme::Theme;
-use hw_core::{AgentState, AgentStatus, LaunchSpecs, PaneId, Session, TaskId, paths};
+use hw_core::{AgentState, AgentStatus, LaunchSpecs, PaneId, ReviewTarget, Session, TaskId, paths};
 use hw_render::Renderer;
 use hw_term::agents::Registry;
 use hw_term::palette::Palette;
@@ -236,7 +236,7 @@ pub struct App {
     pub(crate) reviewer: ReviewerOps,
     pub(crate) task_waiters: Vec<TaskWaiter>,
     pub(crate) review: Option<ReviewState>,
-    pub(crate) review_seen: HashMap<TaskId, SeenFiles>,
+    pub(crate) review_seen: HashMap<ReviewTarget, SeenFiles>,
     pub(crate) notes_queue: Vec<TaskId>,
     pub(crate) notes_confirm: Option<(TaskId, PaneId)>,
     pub(crate) notes_unconfirmed: Vec<(TaskId, PaneId, Vec<u64>)>,

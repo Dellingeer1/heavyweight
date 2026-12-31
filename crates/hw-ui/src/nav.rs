@@ -276,7 +276,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
             let ok = matches!(
                 (&h.hit, want),
                 (Hit::Dashboard, 0)
-                    | (Hit::Workspace(_), 1)
+                    | (Hit::Workspace(_) | Hit::ProjectGit(_), 1)
                     | (Hit::Agent(_), 2)
                     | (Hit::TaskCard(_) | Hit::Tab(_), 3)
                     | (Hit::DashboardProject(_), 4)
@@ -540,6 +540,7 @@ impl App {
                     self.after_layout_change();
                 }
             }
+            Hit::ProjectGit(i) => self.open_project_review(i),
             Hit::Agent(p) | Hit::Pane(p) => {
                 if self.session.focus_pane(p) {
                     self.after_layout_change();
@@ -603,7 +604,7 @@ impl App {
             Hit::BackToList => self.toggle_task_list(),
             Hit::ReviewFile(i) => self.review_select(i),
             Hit::ReviewSend => {
-                if let Some(id) = self.session.review {
+                if let Some(id) = self.session.review_task() {
                     self.request_send_notes(id);
                 }
             }
@@ -988,6 +989,33 @@ mod tests {
                 Hit::DashboardProject(0),
                 Hit::BackToList,
             ]
+        );
+    }
+
+    #[test]
+    fn collect_hint_targets_incluye_fila_y_linea_de_git_del_proyecto() {
+        use hw_core::Rect;
+
+        let hits = vec![
+            HitBox {
+                rect: Rect::new(6.0, 50.0, 180.0, 44.0),
+                hit: Hit::Workspace(0),
+                tooltip: None,
+            },
+            HitBox {
+                rect: Rect::new(46.0, 72.0, 140.0, 18.0),
+                hit: Hit::ProjectGit(0),
+                tooltip: None,
+            },
+            HitBox {
+                rect: Rect::new(6.0, 98.0, 180.0, 44.0),
+                hit: Hit::Workspace(1),
+                tooltip: None,
+            },
+        ];
+        assert_eq!(
+            collect_hint_targets(&hits),
+            vec![Hit::Workspace(0), Hit::ProjectGit(0), Hit::Workspace(1)]
         );
     }
 }

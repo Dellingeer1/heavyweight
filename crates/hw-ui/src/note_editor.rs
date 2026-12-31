@@ -113,13 +113,15 @@ impl App {
         let Some(review) = self.review.as_ref() else {
             return;
         };
+        let Some(task_id) = review.target.task() else {
+            return;
+        };
         let anchor = review
             .current()
             .zip(review.cursor_line())
             .and_then(|(file, line)| {
-                note_anchor(line).map(|(side, num)| {
-                    (review.task, file.path.clone(), side, num, line.text.clone())
-                })
+                note_anchor(line)
+                    .map(|(side, num)| (task_id, file.path.clone(), side, num, line.text.clone()))
             });
         let Some((task, path, side, line, quote)) = anchor else {
             self.toast(NO_LINE_TOAST);

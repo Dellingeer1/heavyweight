@@ -1,6 +1,8 @@
-use hw_core::Rect;
+use std::borrow::Cow;
+
 use hw_core::git::ChangeKind;
 use hw_core::theme::{Color, Theme};
+use hw_core::{Rect, ReviewTarget};
 use hw_render::{FontStyle, Layer};
 
 use super::{GAP, Hit, HitBox, RADIUS, c, ca};
@@ -108,28 +110,40 @@ fn clip_lines(
     lines
 }
 
-fn empty_message(review: &ReviewState) -> Option<&'static str> {
+fn empty_message(review: &ReviewState) -> Option<Cow<'static, str>> {
     if !review.loaded {
-        return review.error.is_none().then_some("Leyendo los cambios…");
+        return review
+            .error
+            .is_none()
+            .then_some(Cow::Borrowed("Leyendo los cambios…"));
     }
     if review.files.is_empty() {
-        return Some("La tarea no tiene cambios");
+        return Some(match review.target {
+            ReviewTarget::Task(_) => Cow::Borrowed("La tarea no tiene cambios"),
+            ReviewTarget::Project(_) => match review.base.as_deref() {
+                Some(base) => Cow::Owned(format!("No hay cambios respecto a {base}")),
+                None => Cow::Borrowed("No hay cambios sin commitear"),
+            },
+        });
     }
     let Some(diff) = review.current_diff() else {
-        return review.error.is_none().then_some("Leyendo el archivo…");
+        return review
+            .error
+            .is_none()
+            .then_some(Cow::Borrowed("Leyendo el archivo…"));
     };
     if diff.binary {
-        return Some("Archivo binario");
+        return Some(Cow::Borrowed("Archivo binario"));
     }
     if diff.hunks.is_empty() {
         let renamed_or_copied = review
             .current()
             .is_some_and(|file| matches!(file.kind, ChangeKind::Renamed | ChangeKind::Copied));
-        return Some(if renamed_or_copied {
+        return Some(Cow::Borrowed(if renamed_or_copied {
             "Solo cambió el nombre"
         } else {
             "Sin cambios de contenido"
-        });
+        }));
     }
     None
 }
@@ -280,9 +294,10 @@ impl App {
         let row_h = (ui_lh + 10.0 * s).round();
         let total_avail_h = (area.bottom() - pad - list_y).max(0.0);
 
-        let summary = self
-            .session
-            .task(review.task)
+        let summary = review
+            .target
+            .task()
+            .and_then(|id| self.session.task(id))
             .and_then(|task| task.summary.clone());
         let summary_top_gap = 8.0 * s;
         let summary_sep_gap = 8.0 * s;
@@ -656,15 +671,18 @@ impl App {
 
             let mut right_edge = close_x;
             let mut title_limit = (close_x - 8.0 * s).max(x0);
-            let task_id = review.task;
-            let show_merge = self.session.task(task_id).is_some_and(|task| {
-                offers_merge(
-                    task,
-                    self.pr_states.get(task_id),
-                    self.merge_ops.is_merging(task_id),
-                )
+            let merge_task = review.target.task().filter(|&task_id| {
+                self.session.task(task_id).is_some_and(|task| {
+                    offers_merge(
+                        task,
+                        self.pr_states.get(task_id),
+                        self.merge_ops.is_merging(task_id),
+                    )
+                })
             });
-            if show_merge && close_h > 0.0 {
+            if let Some(task_id) = merge_task
+                && close_h > 0.0
+            {
                 let merge_text_w = self.ts().measure(MERGE_LABEL, FontStyle::UiSmall);
                 let merge_pad_x = 10.0 * s;
                 let merge_w = (merge_text_w + merge_pad_x * 2.0).ceil();
@@ -835,7 +853,7 @@ impl App {
                 && avail_h >= ui_lh
             {
                 let ts = self.ts();
-                let msg_w = ts.measure(msg, FontStyle::Ui);
+                let msg_w = ts.measure(&msg, FontStyle::Ui);
                 let msg_x = if msg_w <= content_w {
                     (x0 + (content_w - msg_w) / 2.0).round()
                 } else {
@@ -844,7 +862,7 @@ impl App {
                 let msg_base = (body_y + (avail_h - ui_lh) / 2.0 + ui_a).round();
                 l.text(
                     ts,
-                    msg,
+                    &msg,
                     msg_x,
                     msg_base,
                     FontStyle::Ui,
@@ -1065,7 +1083,7 @@ mod tests {
 
     fn review_con_archivo(kind: ChangeKind) -> ReviewState {
         let mut review = ReviewState::new(
-            hw_core::TaskId(1),
+            ReviewTarget::Task(hw_core::TaskId(1)),
             std::path::PathBuf::from("/tmp/repo"),
             None,
         );
@@ -1084,28 +1102,66 @@ mod tests {
     #[test]
     fn mensaje_vacio_mientras_lee_cambios() {
         let review = ReviewState::new(
-            hw_core::TaskId(1),
+            ReviewTarget::Task(hw_core::TaskId(1)),
             std::path::PathBuf::from("/tmp/repo"),
             None,
         );
-        assert_eq!(empty_message(&review), Some("Leyendo los cambios…"));
+        assert_eq!(
+            empty_message(&review).as_deref(),
+            Some("Leyendo los cambios…")
+        );
     }
 
     #[test]
     fn mensaje_vacio_sin_cambios() {
         let mut review = ReviewState::new(
-            hw_core::TaskId(1),
+            ReviewTarget::Task(hw_core::TaskId(1)),
             std::path::PathBuf::from("/tmp/repo"),
             None,
         );
         review.loaded = true;
-        assert_eq!(empty_message(&review), Some("La tarea no tiene cambios"));
+        assert_eq!(
+            empty_message(&review).as_deref(),
+            Some("La tarea no tiene cambios")
+        );
+    }
+
+    #[test]
+    fn mensaje_vacio_proyecto_sin_cambios() {
+        let mut review = ReviewState::new(
+            ReviewTarget::Project(hw_core::WorkspaceId(1)),
+            std::path::PathBuf::from("/tmp/repo"),
+            None,
+        );
+        review.loaded = true;
+        assert_eq!(
+            empty_message(&review).as_deref(),
+            Some("No hay cambios sin commitear")
+        );
+    }
+
+    #[test]
+    fn mensaje_vacio_proyecto_con_commits() {
+        let mut review = ReviewState::new(
+            ReviewTarget::Project(hw_core::WorkspaceId(1)),
+            std::path::PathBuf::from("/tmp/repo"),
+            None,
+        );
+        review.loaded = true;
+        review.base = Some("origin/main".to_string());
+        assert_eq!(
+            empty_message(&review).as_deref(),
+            Some("No hay cambios respecto a origin/main")
+        );
     }
 
     #[test]
     fn mensaje_vacio_mientras_lee_archivo() {
         let review = review_con_archivo(ChangeKind::Modified);
-        assert_eq!(empty_message(&review), Some("Leyendo el archivo…"));
+        assert_eq!(
+            empty_message(&review).as_deref(),
+            Some("Leyendo el archivo…")
+        );
     }
 
     #[test]
@@ -1119,7 +1175,7 @@ mod tests {
                 truncated: false,
             },
         ));
-        assert_eq!(empty_message(&review), Some("Archivo binario"));
+        assert_eq!(empty_message(&review).as_deref(), Some("Archivo binario"));
     }
 
     #[test]
@@ -1127,7 +1183,10 @@ mod tests {
         for kind in [ChangeKind::Renamed, ChangeKind::Copied] {
             let mut review = review_con_archivo(kind);
             review.diff = Some(("src/lib.rs".to_string(), hw_core::diff::FileDiff::default()));
-            assert_eq!(empty_message(&review), Some("Solo cambió el nombre"));
+            assert_eq!(
+                empty_message(&review).as_deref(),
+                Some("Solo cambió el nombre")
+            );
         }
     }
 
@@ -1135,13 +1194,16 @@ mod tests {
     fn mensaje_vacio_sin_cambios_de_contenido() {
         let mut review = review_con_archivo(ChangeKind::Modified);
         review.diff = Some(("src/lib.rs".to_string(), hw_core::diff::FileDiff::default()));
-        assert_eq!(empty_message(&review), Some("Sin cambios de contenido"));
+        assert_eq!(
+            empty_message(&review).as_deref(),
+            Some("Sin cambios de contenido")
+        );
     }
 
     #[test]
     fn mensaje_vacio_ninguno_en_otros_casos() {
         let mut con_error_inicial = ReviewState::new(
-            hw_core::TaskId(1),
+            ReviewTarget::Task(hw_core::TaskId(1)),
             std::path::PathBuf::from("/tmp/repo"),
             None,
         );

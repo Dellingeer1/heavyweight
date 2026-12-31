@@ -1,7 +1,7 @@
 //! Barra de título: tabs del proyecto activo y sus nombres.
 
 use hw_core::agent::display_name;
-use hw_core::{AgentStatus, Rect, Session, TaskId, Workspace, WorkspaceView};
+use hw_core::{AgentStatus, Rect, ReviewTarget, Session, TaskId, Workspace, WorkspaceView};
 use hw_render::{FontStyle, Layer};
 
 use super::overlays::slice_around_cursor;
@@ -154,15 +154,28 @@ impl App {
         let review = self.session.review;
         let global = self.session.dashboard || review.is_some();
         let content_right = if global || ws.view == WorkspaceView::List {
-            let label = if let Some(id) = review {
-                match self
-                    .session
-                    .task(id)
-                    .map(|task| task.title.trim())
-                    .filter(|title| !title.is_empty())
-                {
-                    Some(title) => format!("Cambios · {title}"),
-                    None => "Cambios".to_string(),
+            let label = if let Some(target) = review {
+                let name = match target {
+                    ReviewTarget::Task(id) => self
+                        .session
+                        .task(id)
+                        .map(|task| task.title.trim())
+                        .filter(|title| !title.is_empty()),
+                    ReviewTarget::Project(id) => self
+                        .session
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == id)
+                        .map(|w| w.name.trim())
+                        .filter(|name| !name.is_empty()),
+                };
+                let with_commits = matches!(target, ReviewTarget::Project(_))
+                    && self.review.as_ref().is_some_and(|r| r.base.is_some());
+                match (name, with_commits) {
+                    (Some(name), true) => format!("Cambios · {name} · con los commits sin subir"),
+                    (Some(name), false) => format!("Cambios · {name}"),
+                    (None, true) => "Cambios · con los commits sin subir".to_string(),
+                    (None, false) => "Cambios".to_string(),
                 }
             } else if self.session.dashboard {
                 "Todas las tareas".to_string()

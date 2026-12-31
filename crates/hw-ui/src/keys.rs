@@ -59,6 +59,7 @@ pub enum Action {
     NewTask,
     TaskCard,
     ReviewTask,
+    ReviewProject,
     FinishTask,
     NavMode,
     Shortcuts,
@@ -124,6 +125,7 @@ impl Action {
             "new_task" => Self::NewTask,
             "task_card" => Self::TaskCard,
             "review_task" => Self::ReviewTask,
+            "review_project" => Self::ReviewProject,
             "finish_task" => Self::FinishTask,
             "nav_mode" => Self::NavMode,
             "shortcuts" => Self::Shortcuts,
@@ -181,6 +183,7 @@ impl Action {
             Self::NewTask => "Nueva tarea".into(),
             Self::TaskCard => "Ficha de la tarea".into(),
             Self::ReviewTask => "Ver cambios de la tarea".into(),
+            Self::ReviewProject => "Ver cambios del proyecto".into(),
             Self::FinishTask => "Terminar tarea".into(),
             Self::NavMode => "Modo navegación".into(),
             Self::Shortcuts => "Atajos de teclado".into(),
@@ -476,6 +479,7 @@ impl Keymap {
         bind("cmd+shift+n", Action::NewTask);
         bind("cmd+i", Action::TaskCard);
         bind("cmd+shift+v", Action::ReviewTask);
+        bind("cmd+alt+v", Action::ReviewProject);
         bind("cmd+j", Action::NavMode);
         bind("cmd+shift+/", Action::Shortcuts);
         bind("cmd+q", Action::Quit);
@@ -1221,5 +1225,19 @@ mod tests {
         let ch = k.chord_for(Action::ReviewTask).unwrap();
         assert_eq!(ch.to_symbols(), "⌘⇧V");
         assert_eq!(ch.to_muda().unwrap(), "Cmd+Shift+V");
+    }
+
+    #[test]
+    fn review_project_accion_y_atajo() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("review_project"), Some(Action::ReviewProject));
+        assert_eq!(Action::ReviewProject.label(), "Ver cambios del proyecto");
+        assert_eq!(
+            k.lookup(MOD_CMD | MOD_ALT, "v"),
+            Some(Action::ReviewProject)
+        );
+        let ch = k.chord_for(Action::ReviewProject).unwrap();
+        assert_eq!(ch.to_symbols(), "⌘⌥V");
+        assert_eq!(ch.to_muda().unwrap(), "Cmd+Alt+V");
     }
 }

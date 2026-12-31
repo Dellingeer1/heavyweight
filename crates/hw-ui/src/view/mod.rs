@@ -50,6 +50,7 @@ pub enum Hit {
     Dashboard,
     DashboardProject(usize),
     Workspace(usize),
+    ProjectGit(usize),
     Agent(PaneId),
     Tab(usize),
     CloseTab(usize),
@@ -1171,6 +1172,18 @@ mod tests {
         assert!(Hit::TaskModalKind(1).is_button());
         assert!(Hit::TaskModalCancel.is_button());
         assert!(Hit::TaskModalCreate.is_button());
+    }
+
+    #[test]
+    fn hit_test_elige_project_git_sobre_la_linea_y_workspace_en_el_resto() {
+        let hits = vec![
+            hb(10.0, 50.0, 180.0, 44.0, Hit::Workspace(0)),
+            hb(50.0, 72.0, 140.0, 18.0, Hit::ProjectGit(0)),
+        ];
+        assert_eq!(hit_test(&hits, 80.0, 80.0), Some(Hit::ProjectGit(0)));
+        assert_eq!(hit_test(&hits, 80.0, 60.0), Some(Hit::Workspace(0)));
+        assert_eq!(hit_test(&hits, 25.0, 80.0), Some(Hit::Workspace(0)));
+        assert!(Hit::ProjectGit(0).is_button());
     }
 
     #[test]

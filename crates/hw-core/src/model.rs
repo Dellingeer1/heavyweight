@@ -276,6 +276,21 @@ pub fn initials(name: &str) -> String {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReviewTarget {
+    Task(TaskId),
+    Project(WorkspaceId),
+}
+
+impl ReviewTarget {
+    pub fn task(self) -> Option<TaskId> {
+        match self {
+            Self::Task(id) => Some(id),
+            Self::Project(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub version: u32,
@@ -291,7 +306,7 @@ pub struct Session {
     #[serde(skip)]
     pub dashboard: bool,
     #[serde(skip)]
-    pub review: Option<TaskId>,
+    pub review: Option<ReviewTarget>,
 }
 
 fn default_next_id() -> u64 {
@@ -721,7 +736,7 @@ impl Session {
             }
         }
         if removed.is_some() {
-            if self.review == Some(id) {
+            if self.review == Some(ReviewTarget::Task(id)) {
                 self.review = None;
             }
             self.clear_task_cards();
@@ -799,13 +814,27 @@ impl Session {
         self.clear_task_cards();
     }
 
-    pub fn open_review(&mut self, id: TaskId) -> bool {
-        if self.task(id).is_none() {
-            return false;
+    pub fn open_review(&mut self, target: ReviewTarget) -> bool {
+        match target {
+            ReviewTarget::Task(id) => {
+                if self.task(id).is_none() {
+                    return false;
+                }
+            }
+            ReviewTarget::Project(id) => {
+                let Some(idx) = self.workspaces.iter().position(|w| w.id == id) else {
+                    return false;
+                };
+                self.active = idx;
+            }
         }
-        self.review = Some(id);
+        self.review = Some(target);
         self.clear_task_cards();
         true
+    }
+
+    pub fn review_task(&self) -> Option<TaskId> {
+        self.review.and_then(ReviewTarget::task)
     }
 
     pub fn close_review(&mut self) -> bool {
@@ -936,10 +965,12 @@ impl Session {
             return false;
         };
         let ws = self.workspaces.remove(idx);
-        if self
-            .review
-            .is_some_and(|tid| ws.tasks.iter().any(|t| t.id == tid))
-        {
+        let closes_review = match self.review {
+            Some(ReviewTarget::Project(wid)) => wid == id,
+            Some(ReviewTarget::Task(tid)) => ws.tasks.iter().any(|t| t.id == tid),
+            None => false,
+        };
+        if closes_review {
             self.review = None;
         }
         if !ws.tasks.is_empty() {
@@ -2589,7 +2620,7 @@ mod tests {
     fn vista_revision_abrir_cerrar_y_operaciones_bloqueadas() {
         let mut s = Session::new();
         assert_eq!(s.review, None);
-        assert!(!s.open_review(TaskId(999)));
+        assert!(!s.open_review(ReviewTarget::Task(TaskId(999))));
         assert!(!s.close_review());
 
         let _p1 = s.add_workspace("/tmp/alfa".into());
@@ -2599,12 +2630,12 @@ mod tests {
         assert_eq!(s.active, 1);
         assert_eq!(s.focused_pane(), Some(p_beta));
 
-        assert!(!s.open_review(TaskId(9999)));
+        assert!(!s.open_review(ReviewTarget::Task(TaskId(9999))));
         assert_eq!(s.review, None);
         assert_eq!(s.focused_pane(), Some(p_beta));
 
-        assert!(s.open_review(t_alfa));
-        assert_eq!(s.review, Some(t_alfa));
+        assert!(s.open_review(ReviewTarget::Task(t_alfa)));
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_alfa)));
         assert_eq!(s.active, 1);
         assert_eq!(s.workspaces[1].view, WorkspaceView::Principal);
         assert!(!s.dashboard);
@@ -2627,7 +2658,7 @@ mod tests {
 
         assert!(s.activate_workspace(0));
         assert_eq!(s.workspaces[0].active_tab, 1);
-        assert!(s.open_review(t_alfa));
+        assert!(s.open_review(ReviewTarget::Task(t_alfa)));
         s.cycle_tab(1);
         assert_eq!(s.workspaces[0].active_tab, 1);
         assert!(s.close_review());
@@ -2641,9 +2672,9 @@ mod tests {
         let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
 
         assert!(s.toggle_dashboard());
-        assert!(s.open_review(tid));
+        assert!(s.open_review(ReviewTarget::Task(tid)));
         assert!(s.dashboard);
-        assert_eq!(s.review, Some(tid));
+        assert_eq!(s.review, Some(ReviewTarget::Task(tid)));
         assert!(s.active_tab().is_none());
 
         assert!(s.close_review());
@@ -2661,66 +2692,66 @@ mod tests {
         let t_b = s.add_task("tb".into(), String::new(), 2).unwrap();
         let t_b2 = s.add_task("tb2".into(), String::new(), 3).unwrap();
 
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         s.set_view(WorkspaceView::Task(TaskId(9999)));
-        assert_eq!(s.review, Some(t_b));
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_b)));
         s.set_view(WorkspaceView::Task(t_b));
         assert_eq!(s.review, None);
         assert_eq!(s.workspaces[1].view, WorkspaceView::Task(t_b));
 
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         assert!(!s.activate_workspace(99));
-        assert_eq!(s.review, Some(t_b));
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_b)));
         assert!(s.activate_workspace(1));
         assert_eq!(s.review, None);
         assert_eq!(s.active, 1);
 
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         assert!(s.activate_workspace(0));
         assert_eq!(s.review, None);
         assert_eq!(s.active, 0);
 
-        assert!(s.open_review(t_a));
+        assert!(s.open_review(ReviewTarget::Task(t_a)));
         assert!(!s.open_task_view(TaskId(9999)));
-        assert_eq!(s.review, Some(t_a));
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_a)));
         assert!(s.open_task_view(t_b));
         assert_eq!(s.review, None);
         assert_eq!(s.active, 1);
         assert_eq!(s.workspaces[1].view, WorkspaceView::Task(t_b));
 
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         assert!(!s.focus_pane(PaneId(9999)));
-        assert_eq!(s.review, Some(t_b));
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_b)));
         assert!(s.focus_pane(p_a));
         assert_eq!(s.review, None);
         assert_eq!(s.active, 0);
         assert_eq!(s.focused_pane(), Some(p_a));
 
-        assert!(s.open_review(t_a));
+        assert!(s.open_review(ReviewTarget::Task(t_a)));
         s.cycle_workspace(1);
         assert_eq!(s.review, None);
         assert_eq!(s.active, 1);
 
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         assert_eq!(s.open_folder("/tmp/beta".into()), None);
         assert_eq!(s.review, None);
         assert_eq!(s.active, 1);
         assert_eq!(s.focused_pane(), Some(p_b));
 
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         let p_new = s.add_tab("/tmp/beta/sub".into()).unwrap();
         assert_eq!(s.review, None);
         assert_eq!(s.focused_pane(), Some(p_new));
 
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         let p_c = s.add_workspace("/tmp/gamma".into());
         assert_eq!(s.review, None);
         assert_eq!(s.active, 2);
         assert_eq!(s.focused_pane(), Some(p_c));
 
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         assert!(s.remove_task(t_b2).is_some());
-        assert_eq!(s.review, Some(t_b));
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_b)));
         assert!(s.remove_task(t_b).is_some());
         assert_eq!(s.review, None);
     }
@@ -2731,12 +2762,12 @@ mod tests {
         s.add_workspace("/tmp/alfa".into());
         let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
 
-        assert!(s.open_review(tid));
+        assert!(s.open_review(ReviewTarget::Task(tid)));
         assert!(s.toggle_dashboard());
         assert_eq!(s.review, None);
         assert!(s.dashboard);
 
-        assert!(s.open_review(tid));
+        assert!(s.open_review(ReviewTarget::Task(tid)));
         assert!(s.toggle_dashboard());
         assert_eq!(s.review, None);
         assert!(s.dashboard);
@@ -2745,14 +2776,14 @@ mod tests {
         assert!(!s.dashboard);
 
         s.set_view(WorkspaceView::Task(tid));
-        assert!(s.open_review(tid));
+        assert!(s.open_review(ReviewTarget::Task(tid)));
         assert!(s.toggle_task_list());
         assert_eq!(s.review, None);
         assert!(!s.dashboard);
         assert_eq!(s.workspaces[0].view, WorkspaceView::List);
         assert_eq!(s.workspaces[0].prev_view, WorkspaceView::Task(tid));
 
-        assert!(s.open_review(tid));
+        assert!(s.open_review(ReviewTarget::Task(tid)));
         assert!(s.toggle_task_list());
         assert_eq!(s.review, None);
         assert!(!s.dashboard);
@@ -2769,9 +2800,9 @@ mod tests {
         s.add_workspace("/tmp/alfa".into());
         let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
 
-        assert!(s.open_review(tid));
+        assert!(s.open_review(ReviewTarget::Task(tid)));
         let pane = s.add_task_tab(tid, "/tmp/wt".into()).unwrap();
-        assert_eq!(s.review, Some(tid));
+        assert_eq!(s.review, Some(ReviewTarget::Task(tid)));
         assert_eq!(s.task(tid).unwrap().tabs.len(), 1);
         assert_eq!(s.task(tid).unwrap().tabs[0].focused, pane);
         assert!(s.active_tab().is_none());
@@ -2782,14 +2813,152 @@ mod tests {
         let mut s = Session::new();
         s.add_workspace("/tmp/alfa".into());
         let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
-        assert!(s.open_review(tid));
-        assert_eq!(s.review, Some(tid));
+        assert!(s.open_review(ReviewTarget::Task(tid)));
+        assert_eq!(s.review, Some(ReviewTarget::Task(tid)));
 
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("review"));
 
         let loaded: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.review, None);
+    }
+
+    #[test]
+    fn vista_revision_proyecto_inexistente_no_abre() {
+        let mut s = Session::new();
+        assert!(!s.open_review(ReviewTarget::Project(WorkspaceId(999))));
+        assert_eq!(s.review, None);
+        assert_eq!(s.review_task(), None);
+
+        let p_a = s.add_workspace("/tmp/alfa".into());
+        let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
+        s.add_task_tab(tid, "/tmp/wt".into()).unwrap();
+        s.set_view(WorkspaceView::Task(tid));
+        assert!(s.workspaces[0].open_task_card());
+
+        assert!(!s.open_review(ReviewTarget::Project(WorkspaceId(9999))));
+        assert_eq!(s.review, None);
+        assert_eq!(s.review_task(), None);
+        assert_eq!(s.active, 0);
+        assert!(s.workspaces[0].task_card);
+
+        s.set_view(WorkspaceView::Principal);
+        assert_eq!(s.focused_pane(), Some(p_a));
+    }
+
+    #[test]
+    fn vista_revision_proyecto_inactivo_lo_deja_activo() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let id_alfa = s.workspaces[0].id;
+        s.set_view(WorkspaceView::List);
+
+        s.add_workspace("/tmp/beta".into());
+        let t_beta = s.add_task("tb".into(), String::new(), 1).unwrap();
+        s.add_task_tab(t_beta, "/tmp/wtb".into()).unwrap();
+        s.set_view(WorkspaceView::Task(t_beta));
+        assert!(s.workspaces[1].open_task_card());
+        assert_eq!(s.active, 1);
+
+        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert_eq!(s.active, 0);
+        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert_eq!(s.review_task(), None);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::List);
+        assert!(!s.dashboard);
+        assert!(!s.workspaces[1].task_card);
+        assert!(s.active_tab().is_none());
+        assert!(s.focused_pane().is_none());
+
+        assert!(s.open_review(ReviewTarget::Task(t_beta)));
+        assert_eq!(s.review_task(), Some(t_beta));
+    }
+
+    #[test]
+    fn vista_revision_proyecto_cerrar_vuelve_a_vista_anterior() {
+        let mut s = Session::new();
+        let p_a = s.add_workspace("/tmp/alfa".into());
+        let id_alfa = s.workspaces[0].id;
+        let t_a = s.add_task("ta".into(), String::new(), 1).unwrap();
+        s.add_workspace("/tmp/beta".into());
+
+        assert!(s.activate_workspace(0));
+        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert!(s.close_review());
+        assert_eq!(s.review, None);
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
+        assert_eq!(s.focused_pane(), Some(p_a));
+
+        s.set_view(WorkspaceView::List);
+        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert!(s.close_review());
+        assert_eq!(s.workspaces[0].view, WorkspaceView::List);
+
+        s.set_view(WorkspaceView::Task(t_a));
+        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert!(s.close_review());
+        assert_eq!(s.workspaces[0].view, WorkspaceView::Task(t_a));
+
+        assert!(s.activate_workspace(1));
+        assert!(s.toggle_dashboard());
+        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert!(s.dashboard);
+        assert_eq!(s.active, 0);
+        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert!(s.active_tab().is_none());
+
+        assert!(s.close_review());
+        assert_eq!(s.review, None);
+        assert!(s.dashboard);
+        assert_eq!(s.active, 0);
+        assert!(s.active_tab().is_none());
+    }
+
+    #[test]
+    fn vista_revision_se_cierra_al_quitar_proyecto_o_tarea_correspondiente() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let id_alfa = s.workspaces[0].id;
+        let t_a1 = s.add_task("ta1".into(), String::new(), 1).unwrap();
+        let t_a2 = s.add_task("ta2".into(), String::new(), 2).unwrap();
+        s.add_workspace("/tmp/beta".into());
+        let id_beta = s.workspaces[1].id;
+        let t_b = s.add_task("tb".into(), String::new(), 3).unwrap();
+
+        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert!(s.remove_task(t_a1).is_some());
+        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert!(s.remove_task(t_b).is_some());
+        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert!(s.remove_workspace(id_beta));
+        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert!(s.remove_workspace(id_alfa));
+        assert_eq!(s.review, None);
+
+        s.add_workspace("/tmp/gamma".into());
+        let id_gamma = s.workspaces[0].id;
+        let t_g1 = s.add_task("tg1".into(), String::new(), 4).unwrap();
+        let t_g2 = s.add_task("tg2".into(), String::new(), 5).unwrap();
+        s.add_workspace("/tmp/delta".into());
+        let id_delta = s.workspaces[1].id;
+
+        assert!(s.open_review(ReviewTarget::Task(t_g1)));
+        assert!(s.remove_task(t_g2).is_some());
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_g1)));
+        assert!(s.remove_workspace(id_delta));
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_g1)));
+        assert!(s.remove_workspace(id_gamma));
+        assert_eq!(s.review, None);
+
+        assert!(!s.open_review(ReviewTarget::Task(t_a2)));
+        s.add_workspace("/tmp/epsilon".into());
+        let t_e1 = s.add_task("te1".into(), String::new(), 6).unwrap();
+        let t_e2 = s.add_task("te2".into(), String::new(), 7).unwrap();
+        assert!(s.open_review(ReviewTarget::Task(t_e1)));
+        assert!(s.remove_task(t_e2).is_some());
+        assert_eq!(s.review, Some(ReviewTarget::Task(t_e1)));
+        assert!(s.remove_task(t_e1).is_some());
+        assert_eq!(s.review, None);
     }
 
     #[test]
@@ -2893,7 +3062,7 @@ mod tests {
         assert!(s.toggle_dashboard());
 
         assert!(s.workspaces[1].open_task_card());
-        assert!(s.open_review(t_b));
+        assert!(s.open_review(ReviewTarget::Task(t_b)));
         assert!(!s.workspaces[1].task_card);
         assert!(s.close_review());
 

@@ -79,6 +79,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &a(Action::CloseProject),
         &a(Action::TaskCard),
         &a(Action::ReviewTask),
+        &a(Action::ReviewProject),
         &a(Action::FinishTask),
     ]);
 

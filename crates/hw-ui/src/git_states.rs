@@ -222,8 +222,8 @@ impl App {
         if let Some(id) = self.viewed_task() {
             task_ids.push(id);
         }
-        if let Some(review) = &self.review {
-            task_ids.push(review.task);
+        if let Some(id) = self.review.as_ref().and_then(|review| review.target.task()) {
+            task_ids.push(id);
         }
         for id in task_ids {
             if let Some(target) = self.task_git_target(id, &default_base)
