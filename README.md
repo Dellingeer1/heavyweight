@@ -169,7 +169,8 @@ más de una vez por hora.
 | `⌘I` | Abrir o cerrar la ficha de la tarea |
 | `⌘⇧L` | Abrir o cerrar «Todas las tareas» |
 | `⌘⇧N` | Nueva tarea (desde cualquier lugar) |
-| `⌘⇧V` | Ver los cambios de la tarea |
+| `⌘⇧V` | Ver los cambios de la tarea (o del proyecto si no hay ninguna) |
+| `⌘⌥V` | Ver los cambios de la carpeta principal del proyecto |
 | `⌘←` / `⌘→` | Ir atrás / adelante entre vistas visitadas (en campos de texto mueven el cursor) |
 | `⌘J` | Entrar o salir del modo navegación |
 | `⌘?` | Abrir o cerrar el panel de atajos |
@@ -177,11 +178,12 @@ más de una vez por hora.
 
 Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
 `task_list` para `⌘L`, `task_card` para `⌘I`, `dashboard` para `⌘⇧L`,
-`new_task` para `⌘⇧N`, `review_task` para `⌘⇧V`, `go_back` y `go_forward`
-para `⌘←`/`⌘→`, `nav_mode` para `⌘J`, `shortcuts` para `⌘?`, y `finish_task`
-sin atajo por defecto); las teclas dentro del modo navegación, de la lista de
-tareas y del visor de cambios son fijas. El menú nativo y el panel de atajos
-se generan desde ese keymap; también se ven en `⌘,` → **Atajos**.
+`new_task` para `⌘⇧N`, `review_task` para `⌘⇧V`, `review_project` para
+`⌘⌥V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode` para `⌘J`,
+`shortcuts` para `⌘?`, y `finish_task` sin atajo por defecto); las teclas
+dentro del modo navegación, de la lista de tareas y del visor de cambios son
+fijas. El menú nativo y el panel de atajos se generan desde ese keymap; también
+se ven en `⌘,` → **Atajos**.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -227,9 +229,10 @@ lateral con su rama, su estado de Git y los PR abiertos de sus tareas:
   cuenta); lo que está en cero no se muestra.
 - `#9` con `✓`, `✗` o `…` según los checks si hay un PR abierto, o `3 PR` con
   la marca del peor si hay varios.
-- Al dejar el puntero encima se lee en palabras; un proyecto que no es un
-  repositorio no tiene esa línea, y es solo para ver (los commits, `push` y
-  `pull` se hacen en la terminal).
+- Al dejar el puntero encima se lee en palabras y un clic (o una etiqueta de
+  `f` en modo navegación) abre en el visor los cambios sin commitear de la
+  carpeta principal del proyecto (los commits, `push` y `pull` se hacen en la
+  terminal); un proyecto que no es un repositorio no tiene esa línea.
 
 Se actualiza sin timers al volver a la ventana, cambiar de vista o de tab,
 cuando un agente deja de trabajar o al lanzar, terminar o actualizar el PR de
@@ -641,34 +644,56 @@ lanzada sin tabs, `a` abre el agente en la carpeta de la tarea sin prompt.
 
 ### Ver los cambios y comentar
 
-Se abre con `v` en la lista de tareas o en una tarea lanzada sin terminales, con
-el botón `Cambios` en la barra de la tarea (a la izquierda de `Terminar`), con
-`⌘⇧V` (`review_task` en `[keys]`) desde dentro de la tarea o la lista, o en
-**Archivo → Ver cambios de la tarea**; se cierra con `Esc`, `q`, `⌘W`, `⌘←`,
-`⌘⇧V` o el botón `Cerrar` y vuelve a donde estabas. Compara la carpeta de
-trabajo con el punto donde la rama se separó de su base (incluye commits,
-cambios sin commitear y archivos nuevos), o contra `HEAD` si la tarea no usa
-worktree. A la izquierda muestra los archivos con su estado (`A` nuevo, `M`
-modificado, `D` borrado, `R` renombrado, `C` copiado, `T` cambio de tipo, `U` en
+Para revisar una tarea se abre con `v` en la lista o en una tarea lanzada sin
+terminales, con el botón `Cambios` en la barra de la tarea (a la izquierda de
+`Terminar`), con `⌘⇧V` (`review_task` en `[keys]`) o en **Archivo → Ver
+cambios de la tarea**; si no estás en ninguna tarea ni hay una elegida en la
+lista, `⌘⇧V` abre los cambios del proyecto. Para abrir los cambios sin
+commitear de la carpeta principal de un proyecto, usa `⌘⌥V` (`review_project`
+en `[keys]`), **Archivo → Ver cambios del proyecto** o un clic en la línea de
+Git del proyecto en la barra lateral (también con los hints de `f`). Se cierra
+con `Esc`, `q`, `⌘W`, `⌘←`, `⌘⇧V`, `⌘⌥V` (si muestra el proyecto) o el botón
+`Cerrar` y vuelve a donde estabas.
+
+En una tarea con worktree, compara la carpeta de trabajo con el punto donde la
+rama se separó de su base (sus commits ya se ven siempre, además de cambios
+sin commitear y archivos nuevos). En un proyecto o en una tarea que trabaja en
+su carpeta, compara contra `HEAD`; con `b` suma los commits sin subir (compara
+con el punto donde la rama se separó de su rama remota o, sin ella, de
+`[tasks] base`) y otra vez `b` los quita. Sin tarea no se comenta, no se envía
+ni se mergea: `c`, `d`, `s` y `M` lo avisan.
+
+A la izquierda muestra los archivos con su estado (`A` nuevo, `M` modificado,
+`D` borrado, `R` renombrado, `C` copiado, `T` cambio de tipo, `U` en
 conflicto, `N` sin seguimiento de git) y cantidades; a la derecha muestra el
-diff con números de línea y ajusta las líneas largas al ancho. Se actualiza al
-abrirlo, al volver a la ventana y cuando un agente de la tarea deja de trabajar
-(`r` lo actualiza a mano; sin timers). Las marcas de visto (`m`) duran mientras
+diff con números de línea y ajusta las líneas largas al ancho. El encabezado
+de cada fragmento dice la función donde está el cambio, con las reglas de git
+para cada lenguaje y una propia para JavaScript y TypeScript: la app escribe
+esas reglas en `diff-attributes`, en `~/.config/heavyweight`, y las pasa solo
+al comando que lee el diff sin tocar tu configuración de git
+(`~/.config/git/attributes` y `.gitattributes` tienen prioridad). En una línea
+modificada se resalta solo la parte que cambió (calculado al dibujar para las
+filas visibles; si las dos líneas no se parecen o alguna pasa de 2000 bytes, no
+se resalta). Se actualiza al abrirlo, al volver a la ventana, con `r` y cuando
+termina un agente de la tarea o que trabaja en esa carpeta (sin timers). Las
+marcas de visto (`m`) se guardan aparte para cada proyecto y cada tarea mientras
 la app está abierta y vuelven a quedar sin ver si el archivo cambia después.
 
 | Tecla | Acción |
 |---|---|
 | `↑`/`↓` o `k`/`j` | Mover la línea actual |
-| `←`/`→` o `p`/`n` | Archivo anterior o siguiente |
+| `n`/`p` | Cambio siguiente o anterior (pasa de archivo) |
+| `←`/`→` | Archivo anterior o siguiente |
 | `m` | Marcar el archivo como visto y pasar al siguiente sin ver |
 | `Espacio`/`⇧Espacio`, `AvPág`/`RePág` | Página siguiente o anterior |
 | `g`/`G`, `Inicio`/`Fin` | Ir al inicio o al final |
+| `b` | Sumar o quitar commits sin subir (proyecto o tarea sin worktree) |
 | `↩` o `c` | Comentar la línea actual (`↩` o `⌘↩` guarda, `⇧↩` agrega línea, `Esc` cancela) |
 | `⌫` o `d` | Borrar el comentario pendiente de la línea o fuera del diff (pide repetir) |
 | `s` | Enviar los comentarios pendientes al agente |
 | `M` | Aprobar y mergear el PR (pide repetir) |
 | `r` | Actualizar los cambios |
-| `Esc` o `q` | Cerrar el visor (también `⌘W`, `⌘←` y `⌘⇧V`) |
+| `Esc` o `q` | Cerrar el visor (también `⌘W`, `⌘←`, `⌘⇧V` y `⌘⌥V`) |
 
 Los comentarios se guardan con la tarea en `tasks.json`. Con `s` o el botón
 `Enviar N comentarios` (o `Enviar 1 comentario`) se mandan todos los
@@ -1464,9 +1489,11 @@ La escala (40 panes, 20 agentes y un soak de 4 h) está en [docs/ARCHITECTURE.md
   `Dellingeer` (otro con `SIGN_IDENTITY=nombre`; ad hoc si no existe), así
   macOS conserva los permisos entre versiones. No hay Developer ID ni
   notarización; la distribución queda fuera de la 1.0.
-- Visor de diffs: si hay texto a medio escribir en el prompt del agente, el envío
-  de comentarios se suma a ese texto; cada archivo se muestra hasta 1 MiB de
-  diff; no hay resaltado de sintaxis ni vista lado a lado.
+- Visor de diffs: si hay texto a medio escribir en el prompt del agente, el
+  envío de comentarios se suma a ese texto; cada archivo se muestra hasta 1 MiB
+  de diff; no hay resaltado de sintaxis ni vista lado a lado; si defines
+  `core.attributesFile` con otra ruta, el visor no lee ese archivo para los
+  nombres de función.
 
 ## Pruebas
 

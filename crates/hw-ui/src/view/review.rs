@@ -9,7 +9,7 @@ use super::{GAP, Hit, HitBox, RADIUS, c, ca};
 use crate::App;
 use crate::pr_merge::{MERGE_LABEL, MERGE_TIP, offers_merge};
 use crate::review::{ReviewState, row_line};
-use crate::review_rows::RowKind;
+use crate::review_rows::{LineMarks, RowKind};
 
 const SPLIT_MIN_W: f32 = 560.0;
 const LIST_MIN_W: f32 = 200.0;
@@ -880,7 +880,9 @@ impl App {
         };
         let range = review.diff_window(capacity);
         let cursor = review.cursor();
+        let diff = review.current_diff();
         let rows = review.rows();
+        let mut marks = LineMarks::new();
         let old_x = x0;
         let new_x = x0 + (d + 1) as f32 * cw;
         let sign_x = x0 + (2 * d + 2) as f32 * cw;
@@ -987,6 +989,25 @@ impl App {
             }
 
             if !row.text.is_empty() && text_avail >= cw {
+                if let Some(diff) = diff {
+                    let mark_color = match row.kind {
+                        RowKind::Added => Some(ca(t.done, 0.28)),
+                        RowKind::Removed => Some(ca(t.ansi[1], 0.28)),
+                        _ => None,
+                    };
+                    if let Some(color) = mark_color {
+                        for (col, width) in marks.spans(diff, row) {
+                            let mx = text_x + col as f32 * cw;
+                            if mx >= x1 {
+                                continue;
+                            }
+                            let mw = (width as f32 * cw).min(x1 - mx);
+                            if mw > 0.0 {
+                                l.rect(mx, ry, mw, ch, color);
+                            }
+                        }
+                    }
+                }
                 let (style, text_base, text_color) = if row.header {
                     let color = match row.kind {
                         RowKind::Comment => c(t.blocked),

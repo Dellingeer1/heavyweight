@@ -113,7 +113,10 @@ un tema:
   comentarios**).
 - `review_rows` (`review_rows.rs`): preparación y ajuste al ancho de las filas
   visuales del diff y los comentarios (`VisualRow`, `RowKind`, `RowNote`,
-  `visual_rows`, `number_digits`) y desplazamiento por filas (`RowScroll`).
+  `LineMarks`, `visual_rows`, `number_digits`) y desplazamiento por filas
+  (`RowScroll`).
+- `line_diff` (`line_diff.rs`): comparación dentro de una línea modificada para
+  resaltar solo los tramos que cambiaron al dibujar en `view/review.rs`.
 - `note_editor` (`note_editor.rs`): editor modal de comentarios sobre una línea
   del diff (`NoteEditor`, `NoteOutcome`, `note_anchor`), apoyado en `TextArea`.
 - `note_send` (`note_send.rs`): elección del pane del agente (`agent_pane`),
@@ -832,16 +835,32 @@ de las tareas abiertas visibles, sin timers ni hilos propios.
 ### Visor de cambios y comentarios
 
 `App::open_review` (`hw-ui/src/review.rs`) abre el visor sobre una tarea abierta
-cuya carpeta exista (`task_active_workdir`). Si usa worktree (`review_base`),
-compara contra el punto de separación (`--merge-base <base>`); si trabaja en la
-carpeta del proyecto, compara contra `HEAD`.
+(`ReviewTarget::Task`) cuya carpeta exista (`task_active_workdir`): si usa
+worktree (`review_base`), compara contra el punto de separación (`--merge-base
+<base>`); si trabaja en la carpeta del proyecto, compara contra `HEAD`.
+`App::open_project_review` lo abre sobre la carpeta raíz de un proyecto
+(`ReviewTarget::Project`, contra `HEAD`, con `base: None`), mediante
+`Action::ReviewProject` (`⌘⌥V` o **Archivo → Ver cambios del proyecto**),
+`Action::ReviewTask` (`⌘⇧V`) si no hay tarea abierta ni seleccionada en la
+lista (`actions.rs`), o al hacer clic (o usar `f`) en la línea de Git del
+proyecto en la barra lateral; `Action::ReviewProject` lo cierra si ya muestra
+ese proyecto.
 
 - **Vista por encima sin persistencia**: `Session::open_review` fija
-  `Session::review: Option<TaskId>` (`#[serde(skip)]`, no se guarda en disco) y
-  `Session::close_review` la limpia. Mientras está abierta,
+  `Session::review: Option<ReviewTarget>` (`#[serde(skip)]`, no se guarda en
+  disco) y `Session::close_review` la limpia. Mientras está abierta,
   `Session::active_tab()` devuelve `None` (no se dibujan panes ni les llegan
-  teclas, igual que con `dashboard`) y la barra superior muestra
-  `Cambios · <título>`.
+  teclas, igual que con `dashboard`) y la barra superior (`view/tabs.rs`)
+  muestra `Cambios · <título o proyecto>` (añadiendo ` · con los commits sin
+  subir` si un proyecto tiene `base` activa).
+- **Commits sin subir (`b`) y límites sin tarea**: con `b`
+  (`ReviewKey::Commits`), `ReviewState::toggle_commits` alterna la vista entre
+  `HEAD` y el punto de separación en proyectos o en tareas sin worktree
+  (`own_base == false`): usa `GitStatus::upstream` o, si falta,
+  `config.tasks.base` cuando `GitStatus::ahead` está definido. En tareas con
+  worktree (`own_base == true`) los commits ya se ven siempre. Con
+  `ReviewTarget::Project`, comentar, borrar, enviar o mergear (`c`, `↩`, `d`,
+  `⌫`, `s`, `M`) muestran `NO_TASK_TOAST` y no actúan.
 - **Comandos en el reactor y descarte de respuestas viejas**: `refresh_review`
   lanza dos comandos en paralelo vía `Reactor::run_command`, con
   `GIT_OPTIONAL_LOCKS=0` y un límite de `30 s` (`REVIEW_TIMEOUT`):
@@ -856,24 +875,48 @@ carpeta del proyecto, compara contra `HEAD`.
   `1`). La salida del diff se corta a `1 MiB` (`MAX_COMMAND_OUTPUT`) marcando
   `FileDiff::truncated`. `ReviewState::begin` cancela en el reactor cualquier
   comando en curso del mismo tipo (`same_kind`), y `ReviewState::finish`
-  descarta respuestas cuyo `id` ya no esté en `in_flight` (`ReviewStep::Ignored`);
-  `close_review` y `prune_review` cancelan todo (`cancel_all`).
+  descarta respuestas cuyo `id` ya no esté en `in_flight`
+  (`ReviewStep::Ignored`); `close_review` y `prune_review` cancelan todo
+  (`cancel_all`).
+- **Nombres de función en encabezados**: al abrir el visor,
+  `prepare_diff_attributes` escribe `diff-attributes` en la carpeta de
+  configuración, solo si cambió: asigna cada extensión a su lenguaje de git
+  (`diff_attributes`, en `hw-core/src/git.rs`) y termina con las reglas de
+  `~/.config/git/attributes`. `function_name_args` pasa ese archivo y una regla
+  propia para JavaScript y TypeScript con `-c`, solo al comando de
+  `ReviewCmd::File` de un archivo con seguimiento, así que la configuración de
+  git no cambia. Las reglas de la persona y `.gitattributes` tienen prioridad (si
+  se define `core.attributesFile` en otra ruta, el visor no lo lee). Si el
+  archivo no se puede escribir, el diff se lee sin esas reglas.
+- **Saltos entre cambios**: `←` y `→` pasan de archivo (`ReviewKey::File`),
+  mientras que `n` y `p` saltan al grupo siguiente o anterior de líneas
+  agregadas o quitadas seguidas (`ReviewState::move_change`) y pasan de un
+  archivo a otro: con `p` se entra por el último cambio (`enter_at_end`). Un
+  archivo sin nada que mostrar (binario, solo renombrado o con error) no los
+  traba: se ve su aviso y la pulsación siguiente sigue de largo. Mientras un
+  archivo carga, las pulsaciones no hacen nada.
 - **Cuándo se actualiza**: al abrir el visor, al pulsar `r`, al enfocar la
   ventana (`WindowEvent::Focused(true)` en `hw-ui/src/app.rs`) y cuando un pane
-  de la tarea sale de `Working` (`agent_changed` → `review_pane_settled` en
-  `hw-ui/src/panes.rs`), sin timers ni vigilancia de archivos.
-- **Filas cacheadas**: `ReviewState::prepare_rows(cols)` envuelve el código y
-  los comentarios mediante `review_rows::visual_rows` una sola vez por archivo,
-  conjunto de notas y ancho en columnas (`rows_cols`); `view/review` solo dibuja
-  las filas visibles en `diff_window`.
+  sale de `Working` (`agent_changed` → `review_pane_settled` en
+  `hw-ui/src/panes.rs`: en tareas, sus panes; en proyectos, los panes
+  principales o de tareas sin worktree en la raíz del proyecto), sin timers ni
+  vigilancia de archivos.
+- **Filas cacheadas y resaltado en la línea**: `ReviewState::prepare_rows(cols)`
+  envuelve el código y los comentarios mediante `review_rows::visual_rows` una
+  sola vez por archivo, conjunto de notas y ancho en columnas (`rows_cols`).
+  `view/review.rs` solo dibuja las filas visibles en `diff_window` y calcula
+  ahí el resaltado dentro de la línea (`line_diff.rs` y `LineMarks` en
+  `review_rows.rs`) emparejando líneas quitadas y agregadas contiguas; así no
+  procesa archivos grandes por adelantado y omite el resaltado si las líneas no
+  se parecen o alguna pasa de 2000 bytes.
 - **Marca de visto (`FileMark`)**: antes de lanzar `ReviewCmd::File`,
-  `run_review_command` guarda en `loading_mark` el `FileMark` del archivo (`kind`,
-  `added`, `removed`, tamaño y fecha vía `symlink_metadata`), que pasa a
+  `run_review_command` guarda en `loading_mark` el `FileMark` del archivo
+  (`kind`, `added`, `removed`, tamaño y fecha vía `symlink_metadata`), que pasa a
   `shown_mark` cuando llega el diff. Así `m` (`review_toggle_seen`) marca la
   versión mostrada aunque haya otra carga en curso y avanza al siguiente archivo
-  sin ver. Las marcas viven en memoria en `App::review_seen` y `prune_seen`
-  las quita al actualizar la lista si cambió el `FileMark` o desapareció el
-  archivo.
+  sin ver. Las marcas viven en memoria en `App::review_seen` por cada
+  `ReviewTarget`, `prune_seen` las quita al actualizar si cambió el `FileMark` o
+  desapareció el archivo, y `prune_review` limpia los objetivos cerrados.
 - **Comentarios (`Task::notes`)**: `hw-core/src/note.rs` define `ReviewNote`
   (`id`, `path`, `side: NoteSide::{Old, New}`, `line`, `quote`, `text`,
   `created`, `sent`, `reviewer: Option<Importance>`), `notes_message` y

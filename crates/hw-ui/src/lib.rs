@@ -16,6 +16,7 @@ mod git_states;
 mod ipc;
 mod keyboard;
 mod keys;
+mod line_diff;
 mod line_edit;
 mod links;
 mod macos;
