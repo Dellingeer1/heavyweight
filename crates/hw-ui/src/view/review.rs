@@ -54,7 +54,7 @@ fn split_path(path: &str) -> (&str, &str) {
     }
 }
 
-fn kind_letter(kind: ChangeKind) -> &'static str {
+pub(super) fn kind_letter(kind: ChangeKind) -> &'static str {
     match kind {
         ChangeKind::Added => "A",
         ChangeKind::Modified => "M",
@@ -67,7 +67,7 @@ fn kind_letter(kind: ChangeKind) -> &'static str {
     }
 }
 
-fn kind_color(kind: ChangeKind, theme: &Theme) -> Color {
+pub(super) fn kind_color(kind: ChangeKind, theme: &Theme) -> Color {
     match kind {
         ChangeKind::Added | ChangeKind::Untracked => theme.done,
         ChangeKind::Modified | ChangeKind::TypeChanged => theme.accent,

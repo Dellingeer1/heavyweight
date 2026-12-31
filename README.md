@@ -175,6 +175,7 @@ más de una vez por hora.
 | `⌘J` | Entrar o salir del modo navegación |
 | `⌘P` | Abrir o cerrar la paleta de comandos |
 | `⌘O` | Buscar un archivo del proyecto o de la tarea y abrirlo |
+| `⌘⇧O` | Abrir o cerrar el árbol de archivos (en la carpeta que usaría `⌘O`) |
 | `⌘?` | Abrir o cerrar el panel de atajos |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
@@ -182,12 +183,13 @@ Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
 `task_list` para `⌘L`, `task_card` para `⌘I`, `dashboard` para `⌘⇧L`,
 `new_task` para `⌘⇧N`, `review_task` para `⌘⇧V`, `review_project` para
 `⌘⌥V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode` para `⌘J`,
-`shortcuts` para `⌘?`, `palette` para `⌘P`, `open_file` para `⌘O`, y
-`finish_task` sin atajo por defecto); las teclas dentro del modo navegación,
-de la lista de tareas y del visor de cambios son fijas. El menú nativo y el
-panel de atajos se generan desde ese keymap; también se ven en `⌘,` →
-**Atajos**. Como `⌘P` y `⌘O` son atajos de Heavyweight, ya no llegan a los
-programas de la terminal; `"cmd+p" = "none"` y `"cmd+o" = "none"` los
+`shortcuts` para `⌘?`, `palette` para `⌘P`, `open_file` para `⌘O`,
+`file_tree` para `⌘⇧O`, y `finish_task` sin atajo por defecto); las teclas
+dentro del modo navegación, de la lista de tareas, del visor de cambios y del
+árbol de archivos son fijas. El menú nativo y el panel de atajos se generan
+desde ese keymap; también se ven en `⌘,` → **Atajos**. Como `⌘P`, `⌘O` y `⌘⇧O`
+son atajos de Heavyweight, ya no llegan a los programas de la terminal;
+`"cmd+p" = "none"`, `"cmd+o" = "none"` y `"cmd+shift+o" = "none"` los
 devuelven.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
@@ -292,8 +294,8 @@ se abren.
 `⌘P` (`palette` en `[keys]`, o **Ir → Paleta de comandos…**) abre una lista
 rápida con las acciones de la app y su atajo configurado, las tabs del
 proyecto activo, las tareas abiertas y los proyectos. Con la lista de tareas,
-la ficha de una tarea o el visor de cambios a la vista, incluye también las
-teclas de esa pantalla.
+la ficha de una tarea, el visor de cambios o el árbol de archivos a la vista,
+incluye también las teclas de esa pantalla.
 
 Al escribir, busca partes del nombre (o de su sección, proyecto o tab) en
 cualquier orden, sin distinguir mayúsculas ni tildes, y muestra hasta 200
@@ -305,9 +307,9 @@ fuera la cierran.
 
 `⌘O` (`open_file` en `[keys]`, o **Archivo → Abrir archivo…**) busca entre los
 archivos versionados y los nuevos que Git no ignora. Busca en la carpeta del
-visor de cambios si está abierto, si no en el worktree (o carpeta) de la tarea
-abierta, y si no en la raíz del proyecto activo; si esa carpeta no está en un
-repositorio de Git, lo dice.
+visor de cambios o del árbol de archivos si está abierto, si no en el worktree
+(o carpeta) de la tarea abierta, y si no en la raíz del proyecto activo; si esa
+carpeta no está en un repositorio de Git, lo dice.
 
 Al escribir, filtra por partes de la ruta en cualquier orden (hasta 200
 resultados) y admite `archivo:línea` para ir directo a una línea sin afectar
@@ -329,6 +331,54 @@ pide confirmación y lo corre a la vista en una terminal. Sin Homebrew, solo lo
 dice; una configuración propia de Neovim no se toca. Si instalas Homebrew con
 la app abierta, hay que reiniciarla para que lo encuentre (el `PATH` de la
 shell se lee una vez).
+
+### Árbol de archivos
+
+`⌘⇧O` (`file_tree` en `[keys]`, o **Archivo → Árbol de archivos**) abre el árbol
+en el área principal, como el visor de cambios. Muestra la carpeta que usaría
+`⌘O`: la del visor si está abierto, si no el worktree (o carpeta) de la tarea
+abierta, y si no la raíz del proyecto activo. Con el árbol abierto, `⌘O` busca
+en su carpeta. Si la tarea no tiene carpeta de trabajo o el proyecto ya no
+existe, lo dice y no abre nada. `⌘⇧O` lo cierra, y `⌘←` vuelve a la vista
+anterior; al volver, el árbol conserva las carpetas abiertas y la selección.
+
+Es de solo lectura. Cada carpeta se lee al abrirla, de a una. Lo que Git
+ignora no aparece; los archivos ya versionados sí, aunque coincidan con una
+regla. `.git` nunca aparece. Primero van las carpetas y después los archivos,
+en orden alfabético sin distinguir mayúsculas. Un enlace a una carpeta se ve
+con `→` y no se abre. Una carpeta vacía dice «Vacía», y una que no se puede
+leer, «No se pudo leer la carpeta».
+
+Los archivos con cambios llevan la letra del visor (ver
+[Ver los cambios y comentar](#ver-los-cambios-y-comentar)), y las carpetas con
+cambios dentro, aunque estén cerradas, un punto. En una tarea con worktree, los
+cambios son los que hay desde el punto donde su rama se separó de su base. En
+un proyecto, o en una tarea sin worktree, son los que no están commiteados
+(contra `HEAD`). El árbol no tiene `b`, así que no suma los commits sin subir.
+El encabezado dice cuántos archivos tienen cambios.
+
+| Tecla | Acción |
+|---|---|
+| `↑`/`↓` o `k`/`j` | Mover la selección |
+| `→` o `l` | Abrir la carpeta o entrar en ella |
+| `←` o `h` | Cerrar la carpeta o ir a la que la contiene |
+| `↩` o `e` | Abrir el archivo en el editor, o abrir y cerrar la carpeta |
+| `Espacio`/`⇧Espacio`, `AvPág`/`RePág` | Página siguiente o anterior |
+| `g`/`G`, `Inicio`/`Fin` | Ir al inicio o al final |
+| `r` | Volver a leer las carpetas abiertas |
+| `Esc` o `q` | Cerrar el árbol (también `⌘⇧O`) |
+
+Un clic en una fila la selecciona y hace lo mismo que `↩`; la rueda desplaza la
+lista. `↩` y `e` abren el archivo con el editor que elijas (ver
+[Abrir un archivo](#abrir-un-archivo)) y lo suman a los recientes de `⌘O`.
+
+Se vuelve a leer al abrirlo, con `r`, al volver a la ventana y cuando termina el
+turno de un agente de esa tarea o proyecto. Sin timers. Una carpeta muestra
+hasta 5.000 elementos; si tiene más, su última fila lo dice.
+
+En una carpeta que no está en un repositorio de Git, el árbol muestra todo lo
+que hay, también lo que Git ignoraría, y no marca nada. Si Git no responde a
+tiempo al pedir lo que ignora, la carpeta se muestra sin ese filtro.
 
 ### Modo navegación
 
@@ -1330,7 +1380,7 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
 - `[editor]`: editor que abre los archivos (`⌘O` y `e` en el visor de cambios):
 
   ```toml
-  # Editor que abre los archivos (⌘O y «e» en el visor de cambios).
+  # Editor que abre los archivos (⌘O, el árbol y «e» en el visor).
   [editor]
   program = "neovim"         # "neovim" (dentro de Heavyweight), "intellij" o "zed"
   ```
@@ -1400,9 +1450,10 @@ leerlos, no pasa nada y Antigravity pregunta.
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace); así funcionan los
-bindings con ⌘ de `~/.claude/keybindings.json`. Como `⌘P`, `⌘O`, `⌘←` y `⌘→` son
-atajos de Heavyweight (`palette`, `open_file`, `go_back` y `go_forward`), ya no
-llegan al programa; para devolverlas pon `"cmd+p" = "none"`, `"cmd+o" = "none"`,
+bindings con ⌘ de `~/.claude/keybindings.json`. Como `⌘P`, `⌘O`, `⌘⇧O`,
+`⌘←` y `⌘→` son atajos de Heavyweight (`palette`, `open_file`, `file_tree`,
+`go_back` y `go_forward`), ya no llegan al programa; para devolverlas pon
+`"cmd+p" = "none"`, `"cmd+o" = "none"`, `"cmd+shift+o" = "none"`,
 `"cmd+left" = "none"` y `"cmd+right" = "none"` en `[keys]`.
 
 Los manifests propios de agentes van en `~/.config/heavyweight/agents/<agente>.toml`

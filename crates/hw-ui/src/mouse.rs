@@ -903,7 +903,8 @@ impl App {
                 }
             }
             Some(Hit::ReviewEdit) => self.open_review_file(),
-            Some(Hit::ReviewClose) => self.close_review(),
+            Some(Hit::ReviewClose) => self.close_screen(),
+            Some(Hit::TreeRow(i)) => self.tree_click(i),
             Some(
                 Hit::SettingsBackdrop
                 | Hit::SettingsCard
@@ -933,7 +934,8 @@ impl App {
                 | Hit::PickerCard
                 | Hit::PickerRow(_)
                 | Hit::ReviewList
-                | Hit::ReviewDiff,
+                | Hit::ReviewDiff
+                | Hit::TreePanel,
             )
             | None => {}
         }
@@ -1050,7 +1052,7 @@ impl App {
         if self.task_modal.is_some() || self.note_editor.is_some() {
             return;
         }
-        if self.session.review.is_some() {
+        if self.session.review().is_some() {
             let over_list = match self.hit_at(self.mouse.0, self.mouse.1) {
                 Some(Hit::ReviewList | Hit::ReviewFile(_)) => true,
                 Some(Hit::ReviewDiff | Hit::ReviewRow(_)) => false,
@@ -1074,6 +1076,19 @@ impl App {
                 }
             };
             self.review_wheel(over_list, rows);
+            return;
+        }
+        if self.session.screen.is_some() {
+            if matches!(
+                self.hit_at(self.mouse.0, self.mouse.1),
+                Some(Hit::TreePanel | Hit::TreeRow(_))
+            ) {
+                let rows = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y,
+                    MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / (24.0 * self.scale),
+                };
+                self.tree_wheel(rows);
+            }
             return;
         }
         if self.in_task_list() {

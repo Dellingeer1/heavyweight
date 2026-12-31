@@ -1,7 +1,9 @@
 //! Barra de título: tabs del proyecto activo y sus nombres.
 
 use hw_core::agent::display_name;
-use hw_core::{AgentStatus, Rect, ReviewTarget, Session, TaskId, Workspace, WorkspaceView};
+use hw_core::{
+    AgentStatus, MainScreen, Rect, ReviewTarget, Session, TaskId, Workspace, WorkspaceView,
+};
 use hw_render::{FontStyle, Layer};
 
 use super::overlays::slice_around_cursor;
@@ -16,9 +18,26 @@ use crate::update::update_indicator;
 const BACK_TO_LIST_LABEL: &str = "← Tareas";
 const REVIEW_LABEL: &str = "Cambios";
 
+fn screen_label(screen: MainScreen, name: Option<&str>, with_commits: bool) -> String {
+    let mut label = match screen {
+        MainScreen::Review(_) => REVIEW_LABEL,
+        MainScreen::Files(_) => "Archivos",
+        MainScreen::Search(_) => "Buscar",
+    }
+    .to_string();
+    if let Some(name) = name {
+        label.push_str(" · ");
+        label.push_str(name);
+    }
+    if with_commits {
+        label.push_str(" · con los commits sin subir");
+    }
+    label
+}
+
 pub(crate) fn show_new_tab_button(session: &Session) -> bool {
     !session.dashboard
-        && session.review.is_none()
+        && session.screen.is_none()
         && session
             .active_workspace()
             .is_some_and(|ws| ws.view != WorkspaceView::List)
@@ -151,11 +170,11 @@ impl App {
         let close_w = 18.0 * s;
         let base_max_label_w = 150.0 * s;
 
-        let review = self.session.review;
-        let global = self.session.dashboard || review.is_some();
+        let screen = self.session.screen;
+        let global = self.session.dashboard || screen.is_some();
         let content_right = if global || ws.view == WorkspaceView::List {
-            let label = if let Some(target) = review {
-                let name = match target {
+            let label = if let Some(screen) = screen {
+                let name = match screen.target() {
                     ReviewTarget::Task(id) => self
                         .session
                         .task(id)
@@ -169,14 +188,9 @@ impl App {
                         .map(|w| w.name.trim())
                         .filter(|name| !name.is_empty()),
                 };
-                let with_commits = matches!(target, ReviewTarget::Project(_))
+                let with_commits = matches!(screen, MainScreen::Review(ReviewTarget::Project(_)))
                     && self.review.as_ref().is_some_and(|r| r.base.is_some());
-                match (name, with_commits) {
-                    (Some(name), true) => format!("Cambios · {name} · con los commits sin subir"),
-                    (Some(name), false) => format!("Cambios · {name}"),
-                    (None, true) => "Cambios · con los commits sin subir".to_string(),
-                    (None, false) => "Cambios".to_string(),
-                }
+                screen_label(screen, name, with_commits)
             } else if self.session.dashboard {
                 "Todas las tareas".to_string()
             } else {
@@ -814,13 +828,36 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use hw_core::{Session, TaskId, WorkspaceView};
+    use hw_core::{MainScreen, ReviewTarget, Session, TaskId, WorkspaceId, WorkspaceView};
 
     use super::{
         back_to_list_tooltip, bar_path, finishable_task, fit_path_tail, fit_task_bar_buttons,
-        review_task_tooltip, reviewable_task, show_new_tab_button, task_card_tooltip,
+        review_task_tooltip, reviewable_task, screen_label, show_new_tab_button, task_card_tooltip,
     };
     use crate::keys::Keymap;
+
+    #[test]
+    fn titulo_de_cada_pantalla_con_y_sin_nombre() {
+        let target = ReviewTarget::Project(WorkspaceId(1));
+        let review = MainScreen::Review(target);
+        let files = MainScreen::Files(target);
+        let search = MainScreen::Search(target);
+
+        assert_eq!(screen_label(files, Some("alfa"), false), "Archivos · alfa");
+        assert_eq!(screen_label(files, None, false), "Archivos");
+        assert_eq!(screen_label(search, Some("alfa"), false), "Buscar · alfa");
+        assert_eq!(screen_label(search, None, false), "Buscar");
+        assert_eq!(screen_label(review, Some("alfa"), false), "Cambios · alfa");
+        assert_eq!(screen_label(review, None, false), "Cambios");
+        assert_eq!(
+            screen_label(review, Some("alfa"), true),
+            "Cambios · alfa · con los commits sin subir"
+        );
+        assert_eq!(
+            screen_label(review, None, true),
+            "Cambios · con los commits sin subir"
+        );
+    }
 
     #[test]
     fn tooltip_volver_a_tareas_refleja_atajo_efectivo() {

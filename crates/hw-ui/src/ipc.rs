@@ -547,7 +547,7 @@ impl App {
         let busy = id.is_some_and(|id| self.task_busy(id));
         let viewing_terminal = id.is_some()
             && self.viewed_task() == id
-            && self.session.review.is_none()
+            && self.session.screen.is_none()
             && self.empty_task_view().is_none();
         let card_chord = viewing_terminal
             .then(|| self.keymap.chord_for(keys::Action::TaskCard))

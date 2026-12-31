@@ -291,6 +291,21 @@ impl ReviewTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MainScreen {
+    Review(ReviewTarget),
+    Files(ReviewTarget),
+    Search(ReviewTarget),
+}
+
+impl MainScreen {
+    pub fn target(self) -> ReviewTarget {
+        match self {
+            Self::Review(target) | Self::Files(target) | Self::Search(target) => target,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub version: u32,
@@ -306,7 +321,7 @@ pub struct Session {
     #[serde(skip)]
     pub dashboard: bool,
     #[serde(skip)]
-    pub review: Option<ReviewTarget>,
+    pub screen: Option<MainScreen>,
 }
 
 fn default_next_id() -> u64 {
@@ -359,7 +374,7 @@ impl Session {
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
-        if self.dashboard || self.review.is_some() {
+        if self.dashboard || self.screen.is_some() {
             return None;
         }
         let ws = self.active_workspace()?;
@@ -370,7 +385,7 @@ impl Session {
     }
 
     pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
-        if self.dashboard || self.review.is_some() {
+        if self.dashboard || self.screen.is_some() {
             return None;
         }
         let ws = self.active_workspace_mut()?;
@@ -458,7 +473,7 @@ impl Session {
         let root = project_root(&path);
         if let Some(i) = self.workspaces.iter().position(|w| w.root == root) {
             self.dashboard = false;
-            self.review = None;
+            self.screen = None;
             self.clear_task_cards();
             self.active = i;
             self.workspaces[i].view = WorkspaceView::Principal;
@@ -515,7 +530,7 @@ impl Session {
         });
         self.active = self.workspaces.len() - 1;
         self.dashboard = false;
-        self.review = None;
+        self.screen = None;
         self.clear_task_cards();
         if attached {
             self.sanitize();
@@ -569,7 +584,7 @@ impl Session {
         if from_dashboard {
             self.dashboard = false;
         }
-        self.review = None;
+        self.screen = None;
         self.clear_task_cards();
         let ws = self.active_workspace_mut()?;
         match target {
@@ -736,8 +751,8 @@ impl Session {
             }
         }
         if removed.is_some() {
-            if self.review == Some(ReviewTarget::Task(id)) {
-                self.review = None;
+            if self.screen.map(MainScreen::target) == Some(ReviewTarget::Task(id)) {
+                self.screen = None;
             }
             self.clear_task_cards();
         }
@@ -810,12 +825,12 @@ impl Session {
         }
         ws.view = view;
         self.dashboard = false;
-        self.review = None;
+        self.screen = None;
         self.clear_task_cards();
     }
 
-    pub fn open_review(&mut self, target: ReviewTarget) -> bool {
-        match target {
+    pub fn open_screen(&mut self, screen: MainScreen) -> bool {
+        match screen.target() {
             ReviewTarget::Task(id) => {
                 if self.task(id).is_none() {
                     return false;
@@ -828,24 +843,31 @@ impl Session {
                 self.active = idx;
             }
         }
-        self.review = Some(target);
+        self.screen = Some(screen);
         self.clear_task_cards();
         true
     }
 
-    pub fn review_task(&self) -> Option<TaskId> {
-        self.review.and_then(ReviewTarget::task)
+    pub fn review(&self) -> Option<ReviewTarget> {
+        match self.screen {
+            Some(MainScreen::Review(target)) => Some(target),
+            _ => None,
+        }
     }
 
-    pub fn close_review(&mut self) -> bool {
-        self.review.take().is_some()
+    pub fn review_task(&self) -> Option<TaskId> {
+        self.review().and_then(ReviewTarget::task)
+    }
+
+    pub fn close_screen(&mut self) -> bool {
+        self.screen.take().is_some()
     }
 
     pub fn toggle_dashboard(&mut self) -> bool {
         if self.workspaces.is_empty() {
             return false;
         }
-        if self.review.take().is_some() {
+        if self.screen.take().is_some() {
             self.dashboard = true;
             self.clear_task_cards();
             return true;
@@ -859,10 +881,10 @@ impl Session {
         if i >= self.workspaces.len() {
             return false;
         }
-        let changed = self.active != i || self.dashboard || self.review.is_some();
+        let changed = self.active != i || self.dashboard || self.screen.is_some();
         self.active = i;
         self.dashboard = false;
-        self.review = None;
+        self.screen = None;
         self.clear_task_cards();
         changed
     }
@@ -878,7 +900,7 @@ impl Session {
         self.active = wi;
         self.workspaces[wi].view = WorkspaceView::Task(id);
         self.dashboard = false;
-        self.review = None;
+        self.screen = None;
         self.clear_task_cards();
         if self
             .task(id)
@@ -890,7 +912,7 @@ impl Session {
     }
 
     pub fn toggle_task_list(&mut self) -> bool {
-        let was_overlay = self.dashboard || self.review.is_some();
+        let was_overlay = self.dashboard || self.screen.is_some();
         let Some(ws) = self.active_workspace_mut() else {
             return false;
         };
@@ -900,7 +922,7 @@ impl Session {
                 ws.view = WorkspaceView::List;
             }
             self.dashboard = false;
-            self.review = None;
+            self.screen = None;
             self.clear_task_cards();
             return true;
         }
@@ -965,13 +987,13 @@ impl Session {
             return false;
         };
         let ws = self.workspaces.remove(idx);
-        let closes_review = match self.review {
+        let closes_screen = match self.screen.map(MainScreen::target) {
             Some(ReviewTarget::Project(wid)) => wid == id,
             Some(ReviewTarget::Task(tid)) => ws.tasks.iter().any(|t| t.id == tid),
             None => false,
         };
-        if closes_review {
-            self.review = None;
+        if closes_screen {
+            self.screen = None;
         }
         if !ws.tasks.is_empty() {
             self.detached_tasks.push(ProjectTasks {
@@ -988,7 +1010,7 @@ impl Session {
         }
         if self.workspaces.is_empty() {
             self.dashboard = false;
-            self.review = None;
+            self.screen = None;
         }
         self.clear_task_cards();
         true
@@ -1000,7 +1022,7 @@ impl Session {
             return false;
         };
         self.dashboard = false;
-        self.review = None;
+        self.screen = None;
         self.clear_task_cards();
         self.active = loc.workspace;
         let ws = &mut self.workspaces[loc.workspace];
@@ -1031,7 +1053,7 @@ impl Session {
         if n > 0 {
             self.active = ((self.active as isize + delta).rem_euclid(n)) as usize;
             self.dashboard = false;
-            self.review = None;
+            self.screen = None;
             self.clear_task_cards();
         }
     }
@@ -1055,7 +1077,7 @@ impl Session {
     }
 
     pub fn cycle_tab(&mut self, delta: isize) {
-        if self.dashboard || self.review.is_some() {
+        if self.dashboard || self.screen.is_some() {
             return;
         }
         let Some(ws) = self.active_workspace_mut() else {
@@ -2619,9 +2641,9 @@ mod tests {
     #[test]
     fn vista_revision_abrir_cerrar_y_operaciones_bloqueadas() {
         let mut s = Session::new();
-        assert_eq!(s.review, None);
-        assert!(!s.open_review(ReviewTarget::Task(TaskId(999))));
-        assert!(!s.close_review());
+        assert_eq!(s.screen, None);
+        assert!(!s.open_screen(MainScreen::Review(ReviewTarget::Task(TaskId(999)))));
+        assert!(!s.close_screen());
 
         let _p1 = s.add_workspace("/tmp/alfa".into());
         let p2 = s.add_tab("/tmp/alfa/sub".into()).unwrap();
@@ -2630,12 +2652,15 @@ mod tests {
         assert_eq!(s.active, 1);
         assert_eq!(s.focused_pane(), Some(p_beta));
 
-        assert!(!s.open_review(ReviewTarget::Task(TaskId(9999))));
-        assert_eq!(s.review, None);
+        assert!(!s.open_screen(MainScreen::Review(ReviewTarget::Task(TaskId(9999)))));
+        assert_eq!(s.screen, None);
         assert_eq!(s.focused_pane(), Some(p_beta));
 
-        assert!(s.open_review(ReviewTarget::Task(t_alfa)));
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_alfa)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_alfa))));
+        assert_eq!(
+            s.screen,
+            Some(MainScreen::Review(ReviewTarget::Task(t_alfa)))
+        );
         assert_eq!(s.active, 1);
         assert_eq!(s.workspaces[1].view, WorkspaceView::Principal);
         assert!(!s.dashboard);
@@ -2651,17 +2676,17 @@ mod tests {
         );
         assert_eq!(s.next_id, next_before);
 
-        assert!(s.close_review());
-        assert_eq!(s.review, None);
-        assert!(!s.close_review());
+        assert!(s.close_screen());
+        assert_eq!(s.screen, None);
+        assert!(!s.close_screen());
         assert_eq!(s.focused_pane(), Some(p_beta));
 
         assert!(s.activate_workspace(0));
         assert_eq!(s.workspaces[0].active_tab, 1);
-        assert!(s.open_review(ReviewTarget::Task(t_alfa)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_alfa))));
         s.cycle_tab(1);
         assert_eq!(s.workspaces[0].active_tab, 1);
-        assert!(s.close_review());
+        assert!(s.close_screen());
         assert_eq!(s.focused_pane(), Some(p2));
     }
 
@@ -2672,13 +2697,13 @@ mod tests {
         let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
 
         assert!(s.toggle_dashboard());
-        assert!(s.open_review(ReviewTarget::Task(tid)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(tid))));
         assert!(s.dashboard);
-        assert_eq!(s.review, Some(ReviewTarget::Task(tid)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(tid))));
         assert!(s.active_tab().is_none());
 
-        assert!(s.close_review());
-        assert_eq!(s.review, None);
+        assert!(s.close_screen());
+        assert_eq!(s.screen, None);
         assert!(s.dashboard);
         assert!(s.active_tab().is_none());
     }
@@ -2692,68 +2717,68 @@ mod tests {
         let t_b = s.add_task("tb".into(), String::new(), 2).unwrap();
         let t_b2 = s.add_task("tb2".into(), String::new(), 3).unwrap();
 
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         s.set_view(WorkspaceView::Task(TaskId(9999)));
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_b)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(t_b))));
         s.set_view(WorkspaceView::Task(t_b));
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.workspaces[1].view, WorkspaceView::Task(t_b));
 
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert!(!s.activate_workspace(99));
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_b)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert!(s.activate_workspace(1));
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.active, 1);
 
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert!(s.activate_workspace(0));
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.active, 0);
 
-        assert!(s.open_review(ReviewTarget::Task(t_a)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_a))));
         assert!(!s.open_task_view(TaskId(9999)));
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_a)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(t_a))));
         assert!(s.open_task_view(t_b));
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.active, 1);
         assert_eq!(s.workspaces[1].view, WorkspaceView::Task(t_b));
 
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert!(!s.focus_pane(PaneId(9999)));
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_b)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert!(s.focus_pane(p_a));
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.active, 0);
         assert_eq!(s.focused_pane(), Some(p_a));
 
-        assert!(s.open_review(ReviewTarget::Task(t_a)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_a))));
         s.cycle_workspace(1);
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.active, 1);
 
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert_eq!(s.open_folder("/tmp/beta".into()), None);
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.active, 1);
         assert_eq!(s.focused_pane(), Some(p_b));
 
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         let p_new = s.add_tab("/tmp/beta/sub".into()).unwrap();
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.focused_pane(), Some(p_new));
 
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         let p_c = s.add_workspace("/tmp/gamma".into());
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert_eq!(s.active, 2);
         assert_eq!(s.focused_pane(), Some(p_c));
 
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert!(s.remove_task(t_b2).is_some());
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_b)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert!(s.remove_task(t_b).is_some());
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
     }
 
     #[test]
@@ -2762,30 +2787,30 @@ mod tests {
         s.add_workspace("/tmp/alfa".into());
         let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
 
-        assert!(s.open_review(ReviewTarget::Task(tid)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(tid))));
         assert!(s.toggle_dashboard());
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert!(s.dashboard);
 
-        assert!(s.open_review(ReviewTarget::Task(tid)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(tid))));
         assert!(s.toggle_dashboard());
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert!(s.dashboard);
 
         assert!(s.toggle_dashboard());
         assert!(!s.dashboard);
 
         s.set_view(WorkspaceView::Task(tid));
-        assert!(s.open_review(ReviewTarget::Task(tid)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(tid))));
         assert!(s.toggle_task_list());
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert!(!s.dashboard);
         assert_eq!(s.workspaces[0].view, WorkspaceView::List);
         assert_eq!(s.workspaces[0].prev_view, WorkspaceView::Task(tid));
 
-        assert!(s.open_review(ReviewTarget::Task(tid)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(tid))));
         assert!(s.toggle_task_list());
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
         assert!(!s.dashboard);
         assert_eq!(s.workspaces[0].view, WorkspaceView::List);
         assert_eq!(s.workspaces[0].prev_view, WorkspaceView::Task(tid));
@@ -2800,9 +2825,9 @@ mod tests {
         s.add_workspace("/tmp/alfa".into());
         let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
 
-        assert!(s.open_review(ReviewTarget::Task(tid)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(tid))));
         let pane = s.add_task_tab(tid, "/tmp/wt".into()).unwrap();
-        assert_eq!(s.review, Some(ReviewTarget::Task(tid)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(tid))));
         assert_eq!(s.task(tid).unwrap().tabs.len(), 1);
         assert_eq!(s.task(tid).unwrap().tabs[0].focused, pane);
         assert!(s.active_tab().is_none());
@@ -2813,21 +2838,22 @@ mod tests {
         let mut s = Session::new();
         s.add_workspace("/tmp/alfa".into());
         let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
-        assert!(s.open_review(ReviewTarget::Task(tid)));
-        assert_eq!(s.review, Some(ReviewTarget::Task(tid)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(tid))));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(tid))));
 
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("review"));
+        assert!(!json.contains("screen"));
 
         let loaded: Session = serde_json::from_str(&json).unwrap();
-        assert_eq!(loaded.review, None);
+        assert_eq!(loaded.screen, None);
     }
 
     #[test]
     fn vista_revision_proyecto_inexistente_no_abre() {
         let mut s = Session::new();
-        assert!(!s.open_review(ReviewTarget::Project(WorkspaceId(999))));
-        assert_eq!(s.review, None);
+        assert!(!s.open_screen(MainScreen::Review(ReviewTarget::Project(WorkspaceId(999)))));
+        assert_eq!(s.screen, None);
         assert_eq!(s.review_task(), None);
 
         let p_a = s.add_workspace("/tmp/alfa".into());
@@ -2836,8 +2862,8 @@ mod tests {
         s.set_view(WorkspaceView::Task(tid));
         assert!(s.workspaces[0].open_task_card());
 
-        assert!(!s.open_review(ReviewTarget::Project(WorkspaceId(9999))));
-        assert_eq!(s.review, None);
+        assert!(!s.open_screen(MainScreen::Review(ReviewTarget::Project(WorkspaceId(9999)))));
+        assert_eq!(s.screen, None);
         assert_eq!(s.review_task(), None);
         assert_eq!(s.active, 0);
         assert!(s.workspaces[0].task_card);
@@ -2860,9 +2886,12 @@ mod tests {
         assert!(s.workspaces[1].open_task_card());
         assert_eq!(s.active, 1);
 
-        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Project(id_alfa))));
         assert_eq!(s.active, 0);
-        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert_eq!(
+            s.screen,
+            Some(MainScreen::Review(ReviewTarget::Project(id_alfa)))
+        );
         assert_eq!(s.review_task(), None);
         assert_eq!(s.workspaces[0].view, WorkspaceView::List);
         assert!(!s.dashboard);
@@ -2870,7 +2899,7 @@ mod tests {
         assert!(s.active_tab().is_none());
         assert!(s.focused_pane().is_none());
 
-        assert!(s.open_review(ReviewTarget::Task(t_beta)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_beta))));
         assert_eq!(s.review_task(), Some(t_beta));
     }
 
@@ -2883,32 +2912,35 @@ mod tests {
         s.add_workspace("/tmp/beta".into());
 
         assert!(s.activate_workspace(0));
-        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
-        assert!(s.close_review());
-        assert_eq!(s.review, None);
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Project(id_alfa))));
+        assert!(s.close_screen());
+        assert_eq!(s.screen, None);
         assert_eq!(s.workspaces[0].view, WorkspaceView::Principal);
         assert_eq!(s.focused_pane(), Some(p_a));
 
         s.set_view(WorkspaceView::List);
-        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
-        assert!(s.close_review());
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Project(id_alfa))));
+        assert!(s.close_screen());
         assert_eq!(s.workspaces[0].view, WorkspaceView::List);
 
         s.set_view(WorkspaceView::Task(t_a));
-        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
-        assert!(s.close_review());
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Project(id_alfa))));
+        assert!(s.close_screen());
         assert_eq!(s.workspaces[0].view, WorkspaceView::Task(t_a));
 
         assert!(s.activate_workspace(1));
         assert!(s.toggle_dashboard());
-        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Project(id_alfa))));
         assert!(s.dashboard);
         assert_eq!(s.active, 0);
-        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert_eq!(
+            s.screen,
+            Some(MainScreen::Review(ReviewTarget::Project(id_alfa)))
+        );
         assert!(s.active_tab().is_none());
 
-        assert!(s.close_review());
-        assert_eq!(s.review, None);
+        assert!(s.close_screen());
+        assert_eq!(s.screen, None);
         assert!(s.dashboard);
         assert_eq!(s.active, 0);
         assert!(s.active_tab().is_none());
@@ -2925,15 +2957,24 @@ mod tests {
         let id_beta = s.workspaces[1].id;
         let t_b = s.add_task("tb".into(), String::new(), 3).unwrap();
 
-        assert!(s.open_review(ReviewTarget::Project(id_alfa)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Project(id_alfa))));
         assert!(s.remove_task(t_a1).is_some());
-        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert_eq!(
+            s.screen,
+            Some(MainScreen::Review(ReviewTarget::Project(id_alfa)))
+        );
         assert!(s.remove_task(t_b).is_some());
-        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert_eq!(
+            s.screen,
+            Some(MainScreen::Review(ReviewTarget::Project(id_alfa)))
+        );
         assert!(s.remove_workspace(id_beta));
-        assert_eq!(s.review, Some(ReviewTarget::Project(id_alfa)));
+        assert_eq!(
+            s.screen,
+            Some(MainScreen::Review(ReviewTarget::Project(id_alfa)))
+        );
         assert!(s.remove_workspace(id_alfa));
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
 
         s.add_workspace("/tmp/gamma".into());
         let id_gamma = s.workspaces[0].id;
@@ -2942,23 +2983,137 @@ mod tests {
         s.add_workspace("/tmp/delta".into());
         let id_delta = s.workspaces[1].id;
 
-        assert!(s.open_review(ReviewTarget::Task(t_g1)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_g1))));
         assert!(s.remove_task(t_g2).is_some());
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_g1)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(t_g1))));
         assert!(s.remove_workspace(id_delta));
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_g1)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(t_g1))));
         assert!(s.remove_workspace(id_gamma));
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
 
-        assert!(!s.open_review(ReviewTarget::Task(t_a2)));
+        assert!(!s.open_screen(MainScreen::Review(ReviewTarget::Task(t_a2))));
         s.add_workspace("/tmp/epsilon".into());
         let t_e1 = s.add_task("te1".into(), String::new(), 6).unwrap();
         let t_e2 = s.add_task("te2".into(), String::new(), 7).unwrap();
-        assert!(s.open_review(ReviewTarget::Task(t_e1)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_e1))));
         assert!(s.remove_task(t_e2).is_some());
-        assert_eq!(s.review, Some(ReviewTarget::Task(t_e1)));
+        assert_eq!(s.screen, Some(MainScreen::Review(ReviewTarget::Task(t_e1))));
         assert!(s.remove_task(t_e1).is_some());
-        assert_eq!(s.review, None);
+        assert_eq!(s.screen, None);
+    }
+
+    #[test]
+    fn pantallas_de_archivos_y_busqueda_tapan_la_terminal_sin_ser_el_visor() {
+        let mut s = Session::new();
+        let pane = s.add_workspace("/tmp/alfa".into());
+        let id_alfa = s.workspaces[0].id;
+        let tid = s.add_task("t1".into(), String::new(), 1).unwrap();
+
+        for target in [ReviewTarget::Project(id_alfa), ReviewTarget::Task(tid)] {
+            for screen in [MainScreen::Files(target), MainScreen::Search(target)] {
+                assert!(s.open_screen(screen));
+                assert_eq!(s.screen, Some(screen));
+                assert!(s.active_tab().is_none());
+                assert_eq!(s.focused_pane(), None);
+                assert_eq!(s.review(), None);
+                assert_eq!(s.review_task(), None);
+
+                assert!(s.close_screen());
+                assert_eq!(s.screen, None);
+                assert!(!s.close_screen());
+                assert_eq!(s.focused_pane(), Some(pane));
+            }
+        }
+    }
+
+    #[test]
+    fn abrir_busqueda_reemplaza_al_arbol_de_archivos() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let target = ReviewTarget::Project(s.workspaces[0].id);
+
+        assert!(s.open_screen(MainScreen::Files(target)));
+        assert!(s.open_screen(MainScreen::Search(target)));
+        assert_eq!(s.screen, Some(MainScreen::Search(target)));
+
+        assert!(s.close_screen());
+        assert_eq!(s.screen, None);
+    }
+
+    #[test]
+    fn archivos_y_busqueda_se_cierran_al_quitar_su_proyecto_o_tarea() {
+        for wrap in [MainScreen::Files, MainScreen::Search] {
+            let mut s = Session::new();
+            s.add_workspace("/tmp/alfa".into());
+            let id_alfa = s.workspaces[0].id;
+            let t_a1 = s.add_task("ta1".into(), String::new(), 1).unwrap();
+            let t_a2 = s.add_task("ta2".into(), String::new(), 2).unwrap();
+            let t_a3 = s.add_task("ta3".into(), String::new(), 3).unwrap();
+            s.add_workspace("/tmp/beta".into());
+            let id_beta = s.workspaces[1].id;
+            s.add_workspace("/tmp/gamma".into());
+            let id_gamma = s.workspaces[2].id;
+
+            let of_task = wrap(ReviewTarget::Task(t_a1));
+            assert!(s.open_screen(of_task));
+            assert!(s.remove_task(t_a2).is_some());
+            assert_eq!(s.screen, Some(of_task));
+            assert!(s.remove_task(t_a1).is_some());
+            assert_eq!(s.screen, None);
+
+            let of_task = wrap(ReviewTarget::Task(t_a3));
+            assert!(s.open_screen(of_task));
+            assert!(s.remove_workspace(id_beta));
+            assert_eq!(s.screen, Some(of_task));
+
+            let of_project = wrap(ReviewTarget::Project(id_gamma));
+            assert!(s.open_screen(of_project));
+            assert!(s.remove_task(t_a3).is_some());
+            assert_eq!(s.screen, Some(of_project));
+            assert!(s.remove_workspace(id_alfa));
+            assert_eq!(s.screen, Some(of_project));
+            s.add_workspace("/tmp/delta".into());
+            assert!(s.open_screen(of_project));
+            assert!(s.remove_workspace(id_gamma));
+            assert_eq!(s.screen, None);
+
+            let id_delta = s.workspaces[0].id;
+            let t_d = s.add_task("td".into(), String::new(), 4).unwrap();
+            s.add_workspace("/tmp/epsilon".into());
+            assert!(s.open_screen(wrap(ReviewTarget::Task(t_d))));
+            assert!(s.remove_workspace(id_delta));
+            assert_eq!(s.screen, None);
+        }
+    }
+
+    #[test]
+    fn abrir_pantalla_de_un_destino_inexistente_no_cambia_nada() {
+        let mut s = Session::new();
+        s.add_workspace("/tmp/alfa".into());
+        let id_alfa = s.workspaces[0].id;
+        s.add_workspace("/tmp/beta".into());
+        let missing = [
+            ReviewTarget::Task(TaskId(9999)),
+            ReviewTarget::Project(WorkspaceId(9999)),
+        ];
+        let wraps = [MainScreen::Review, MainScreen::Files, MainScreen::Search];
+
+        let closed = s.clone();
+        for wrap in wraps {
+            for target in missing {
+                assert!(!s.open_screen(wrap(target)));
+                assert_eq!(s, closed);
+            }
+        }
+
+        assert!(s.open_screen(MainScreen::Files(ReviewTarget::Project(id_alfa))));
+        let open = s.clone();
+        for wrap in wraps {
+            for target in missing {
+                assert!(!s.open_screen(wrap(target)));
+                assert_eq!(s, open);
+            }
+        }
     }
 
     #[test]
@@ -3062,9 +3217,9 @@ mod tests {
         assert!(s.toggle_dashboard());
 
         assert!(s.workspaces[1].open_task_card());
-        assert!(s.open_review(ReviewTarget::Task(t_b)));
+        assert!(s.open_screen(MainScreen::Review(ReviewTarget::Task(t_b))));
         assert!(!s.workspaces[1].task_card);
-        assert!(s.close_review());
+        assert!(s.close_screen());
 
         assert!(s.workspaces[1].open_task_card());
         s.add_task_tab(t_b, "/tmp/wtb2".into()).unwrap();

@@ -72,6 +72,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &a(Action::RenameTab),
         &a(Action::NewProject),
         &a(Action::OpenFile),
+        &a(Action::FileTree),
         &PredefinedMenuItem::separator(),
         &a(Action::SplitRight),
         &a(Action::SplitDown),

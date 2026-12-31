@@ -1,6 +1,7 @@
-use hw_core::{Session, TaskId, WorkspaceId, WorkspaceView};
+use hw_core::{MainScreen, ReviewTarget, Session, TaskId, WorkspaceId, WorkspaceView};
 
 use crate::App;
+use crate::review::review_target_alive;
 
 const MAX_BACK: usize = 50;
 
@@ -14,6 +15,7 @@ pub(crate) enum Place {
         view: WorkspaceView,
         finished: bool,
     },
+    Screen(MainScreen),
 }
 
 #[derive(Debug, Default)]
@@ -64,6 +66,10 @@ impl Places {
         }
     }
 
+    fn replace_current(&mut self, place: Place) {
+        self.current = Some(place);
+    }
+
     pub(crate) fn forget_task(&mut self, id: TaskId) {
         if self.current.is_some_and(|p| is_task(&p, id)) {
             self.current = None;
@@ -101,13 +107,14 @@ fn trim_back(back: &mut Vec<Place>) {
 }
 
 fn is_task(place: &Place, id: TaskId) -> bool {
-    matches!(
-        place,
+    match *place {
         Place::Project {
             view: WorkspaceView::Task(task_id),
             ..
-        } if *task_id == id
-    )
+        } => task_id == id,
+        Place::Screen(screen) => screen.target() == ReviewTarget::Task(id),
+        _ => false,
+    }
 }
 
 fn clean_stack(stack: &mut Vec<Place>, id: TaskId, current: Option<Place>) {
@@ -133,6 +140,7 @@ fn place_is_valid(session: &Session, place: &Place) -> bool {
                 WorkspaceView::Task(id) => w.tasks.iter().any(|t| t.id == id),
                 WorkspaceView::Principal | WorkspaceView::List => true,
             }),
+        Place::Screen(screen) => review_target_alive(session, screen.target()),
     }
 }
 
@@ -140,6 +148,9 @@ impl App {
     pub(crate) fn current_place(&self) -> Option<Place> {
         if self.session.workspaces.is_empty() {
             return None;
+        }
+        if let Some(screen @ (MainScreen::Files(_) | MainScreen::Search(_))) = self.session.screen {
+            return Some(Place::Screen(screen));
         }
         if self.session.dashboard {
             return Some(Place::Dashboard {
@@ -162,13 +173,21 @@ impl App {
     }
 
     pub(crate) fn go_back(&mut self) {
-        if self.session.review.is_some() {
-            self.close_review();
+        if self.session.review().is_some() {
+            self.close_screen();
             return;
         }
         let session = &self.session;
         if let Some(target) = self.places.back(|p| place_is_valid(session, p)) {
             self.show_place(target);
+            return;
+        }
+        if self.session.close_screen() {
+            self.prune_task_list();
+            if let Some(under) = self.current_place() {
+                self.places.go_up(under);
+            }
+            self.after_layout_change();
             return;
         }
         if !self.session.dashboard
@@ -186,7 +205,7 @@ impl App {
     }
 
     pub(crate) fn go_forward(&mut self) {
-        if self.session.review.is_some() {
+        if self.session.review().is_some() {
             return;
         }
         let session = &self.session;
@@ -198,6 +217,7 @@ impl App {
     fn show_place(&mut self, place: Place) {
         match place {
             Place::Dashboard { finished } => {
+                self.session.close_screen();
                 self.session.dashboard = true;
                 self.task_list.open_next_in(finished);
             }
@@ -220,8 +240,37 @@ impl App {
                     self.task_list.open_next_in(finished);
                 }
             }
+            Place::Screen(screen) => {
+                self.show_screen(screen);
+                return;
+            }
         }
         self.after_layout_change();
+    }
+
+    fn show_screen(&mut self, screen: MainScreen) {
+        let target = screen.target();
+        match target {
+            ReviewTarget::Task(id) => {
+                self.session.open_task_view(id);
+            }
+            ReviewTarget::Project(id) => {
+                if let Some(index) = self.session.workspaces.iter().position(|w| w.id == id) {
+                    self.session.activate_workspace(index);
+                }
+            }
+        }
+        let opened = match screen {
+            MainScreen::Files(_) => self.open_tree(target),
+            MainScreen::Review(_) | MainScreen::Search(_) => false,
+        };
+        if !opened {
+            self.prune_task_list();
+            if let Some(under) = self.current_place() {
+                self.places.replace_current(under);
+            }
+            self.after_layout_change();
+        }
     }
 }
 
@@ -255,6 +304,85 @@ mod tests {
             view: WorkspaceView::Task(TaskId(id)),
             finished: false,
         }
+    }
+
+    fn tree_of_project(ws: u64) -> Place {
+        Place::Screen(MainScreen::Files(ReviewTarget::Project(WorkspaceId(ws))))
+    }
+
+    fn tree_of_task(id: u64) -> Place {
+        Place::Screen(MainScreen::Files(ReviewTarget::Task(TaskId(id))))
+    }
+
+    #[test]
+    fn arbol_ida_y_vuelta_entre_proyecto_y_tarea() {
+        let mut p = Places::default();
+        p.visit(principal(1));
+        p.visit(tree_of_project(1));
+        p.visit(tree_of_project(1));
+        p.visit(task(1, 10));
+
+        assert_eq!(p.back(|_| true), Some(tree_of_project(1)));
+        p.visit(tree_of_project(1));
+        assert_eq!(p.back(|_| true), Some(principal(1)));
+        assert_eq!(p.forward(|_| true), Some(tree_of_project(1)));
+        assert_eq!(p.forward(|_| true), Some(task(1, 10)));
+        assert_eq!(p.forward(|_| true), None);
+    }
+
+    #[test]
+    fn forget_task_quita_las_pantallas_de_esa_tarea() {
+        let mut p = Places::default();
+        p.visit(principal(1));
+        p.visit(tree_of_task(10));
+        p.visit(tree_of_task(20));
+        p.visit(Place::Screen(MainScreen::Search(ReviewTarget::Task(
+            TaskId(10),
+        ))));
+        p.visit(tree_of_project(1));
+
+        p.forget_task(TaskId(10));
+
+        assert_eq!(p.current, Some(tree_of_project(1)));
+        assert_eq!(p.back, vec![principal(1), tree_of_task(20)]);
+
+        p.forget_task(TaskId(20));
+        assert_eq!(p.back, vec![principal(1)]);
+    }
+
+    #[test]
+    fn pantalla_que_no_se_pudo_abrir_no_deja_rastro_en_el_historial() {
+        let mut p = Places::default();
+        p.visit(principal(1));
+        p.visit(tree_of_task(10));
+        p.visit(principal(2));
+
+        assert_eq!(p.back(|_| true), Some(tree_of_task(10)));
+        p.replace_current(task(1, 10));
+        p.visit(task(1, 10));
+
+        assert_eq!(p.forward(|_| true), Some(principal(2)));
+        assert_eq!(p.back(|_| true), Some(task(1, 10)));
+        assert_eq!(p.back(|_| true), Some(principal(1)));
+        assert_eq!(p.back(|_| true), None);
+    }
+
+    #[test]
+    fn pantalla_valida_mientras_exista_su_proyecto_o_tarea_abierta() {
+        let mut session = Session::new();
+        session.add_workspace("/tmp/alfa".into());
+        let ws = session.workspaces[0].id;
+        let id = session.add_task("t".into(), String::new(), 1).unwrap();
+        let of_task = tree_of_task(id.0);
+        let of_project = tree_of_project(ws.0);
+
+        assert!(place_is_valid(&session, &of_task));
+        assert!(place_is_valid(&session, &of_project));
+
+        session.task_mut(id).unwrap().status = hw_core::TaskStatus::Closed;
+        assert!(!place_is_valid(&session, &of_task));
+        assert!(session.remove_workspace(ws));
+        assert!(!place_is_valid(&session, &of_project));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-31): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.11**.
+Estado (2026-12-31): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.12**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -289,7 +289,7 @@ esperar aprobación, y lo anota en §6 con su porqué.
 
 **Parte 3 · Árbol, búsqueda y cierre**
 
-- [ ] **E7.11** Árbol de archivos, de solo lectura
+- [x] **E7.11** Árbol de archivos, de solo lectura
 - [ ] **E7.12** Búsqueda en el código con `rg`
 - [ ] **E7.13** Bloque de pruebas, regresión, cierre de la épica e instalación
 
@@ -1145,6 +1145,49 @@ después en su tema:
   *Por qué:* nada se instala sin confirmarlo en la app, y en una terminal se ve
   qué hace y se puede cortar.
 
+- **El árbol y la búsqueda ocupan el área principal, como el visor,** no la barra
+  lateral. Se abren con `⌘⇧O` y `⌘⇧F`, en la misma carpeta que usaría `⌘O`.
+  *Por qué:* la barra lateral es angosta y es de los proyectos y los agentes. Se
+  consultan de a ratos: así no le quitan ancho a la terminal ni cuestan nada
+  cuando no se ven. `⌘⇧O` es la pareja de `⌘O`, y las dos teclas estaban libres.
+- **Las dos tienen su lugar en `⌘←` y `⌘→`.** Al volver, el árbol conserva las
+  carpetas abiertas y la búsqueda, su texto y el resultado elegido.
+  *Por qué:* recorrer resultados es abrir uno, mirarlo y volver al siguiente.
+- **Cada carpeta del árbol se lee al abrirla,** con una lectura del disco y un
+  `git check-ignore` de lo que hay en ella. Lo ignorado no se muestra. Se vuelve a
+  leer al abrir el árbol, al volver a la app, con `r` y cuando un agente de esa
+  carpeta termina su turno. Se muestran hasta 5.000 elementos por carpeta.
+  *Por qué:* `git ls-files` da la lista completa, pero para los archivos nuevos
+  recorre todo el disco del proyecto. El tope acota lo que se lee en el hilo de la
+  UI.
+- **El árbol marca los mismos archivos que muestra el visor:** en una tarea, lo que
+  cambió respecto a su base; en un proyecto, lo que está sin commitear. Una carpeta
+  con cambios dentro también se marca, aunque esté cerrada.
+  *Por qué:* que un archivo aparezca con cambios en una pantalla y sin ellos en la
+  otra confunde.
+- **La búsqueda corre mientras se escribe, con un solo proceso a la vez y sin
+  esperas:** otra letra corta la búsqueda en marcha y la siguiente empieza cuando
+  esa terminó.
+  *Por qué:* `↩` queda para abrir el resultado, y sin un temporizador no hay nada
+  que despierte la app.
+- **Se corta al llegar a 1 MB de resultados,** y a 200 líneas por archivo. La
+  pantalla dice que hay más.
+  *Por qué:* una letra sola en un repo grande da cientos de megas que nadie va a
+  leer; cortar el proceso ahí la vuelve instantánea.
+- **Mayúsculas como en `⌘F`:** se distinguen solo si el texto tiene alguna. Palabra
+  completa (`⌥⌘W`) y expresión regular (`⌥⌘R`) están desde el inicio.
+  *Por qué:* al buscar dónde se usa algo, la palabra completa quita casi todo el
+  ruido. Un botón para las mayúsculas sería otra opción para lo que el texto ya
+  dice.
+- **Sin `rg`, busca con `git grep`,** con el mismo resultado en pantalla. No se
+  ofrece instalar nada.
+  *Por qué:* Heavyweight ya necesita `git`, así que la búsqueda funciona siempre.
+  `rg` es más rápido, pero no vale interrumpir para pedirlo.
+- **Una carpeta sin Git se recorre en el árbol, pero no se busca en ella,** igual
+  que en `⌘O`.
+  *Por qué:* el árbol lee una carpeta por vez; buscar podría leer todo el
+  directorio personal.
+
 ## 7. Ideas
 
 Sin épica todavía. Pasan a una épica cuando se decidan.
@@ -1167,6 +1210,7 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
 - Ofrecer más agentes como refinador envolviéndolos con el sandbox de macOS (`sandbox-exec`), sin depender del modo de solo lectura de cada uno (E5.5).
 - Varias ventanas.
 - Comentar los cambios del proyecto y enviarlos a un agente abierto en su carpeta principal (E7).
+- Buscar en el código lo que está seleccionado en la terminal, y buscar solo dentro de una carpeta del árbol (E7).
 
 ## 8. Bitácora
 

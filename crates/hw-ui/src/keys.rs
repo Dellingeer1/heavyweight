@@ -65,6 +65,7 @@ pub enum Action {
     Shortcuts,
     Palette,
     OpenFile,
+    FileTree,
     Quit,
 }
 
@@ -133,6 +134,7 @@ impl Action {
             "shortcuts" => Self::Shortcuts,
             "palette" => Self::Palette,
             "open_file" => Self::OpenFile,
+            "file_tree" => Self::FileTree,
             "quit" => Self::Quit,
             _ => return None,
         })
@@ -193,6 +195,7 @@ impl Action {
             Self::Shortcuts => "Atajos de teclado".into(),
             Self::Palette => "Paleta de comandos…".into(),
             Self::OpenFile => "Abrir archivo…".into(),
+            Self::FileTree => "Árbol de archivos".into(),
             Self::Quit => "Salir de Heavyweight".into(),
         }
     }
@@ -490,6 +493,7 @@ impl Keymap {
         bind("cmd+shift+/", Action::Shortcuts);
         bind("cmd+p", Action::Palette);
         bind("cmd+o", Action::OpenFile);
+        bind("cmd+shift+o", Action::FileTree);
         bind("cmd+q", Action::Quit);
         for (chord, action) in overrides {
             let Some(c) = Chord::parse(chord) else {
@@ -1258,6 +1262,17 @@ mod tests {
         let ch = k.chord_for(Action::Palette).unwrap();
         assert_eq!(ch.to_symbols(), "⌘P");
         assert_eq!(ch.to_muda().unwrap(), "Cmd+P");
+    }
+
+    #[test]
+    fn file_tree_accion_y_atajo() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("file_tree"), Some(Action::FileTree));
+        assert_eq!(Action::FileTree.label(), "Árbol de archivos");
+        assert_eq!(k.lookup(MOD_CMD | MOD_SHIFT, "o"), Some(Action::FileTree));
+        let ch = k.chord_for(Action::FileTree).unwrap();
+        assert_eq!(ch.to_symbols(), "⌘⇧O");
+        assert_eq!(ch.to_muda().unwrap(), "Cmd+Shift+O");
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub mod resume;
 pub mod reviewer;
 pub mod task;
 pub mod theme;
+pub mod tree;
 pub mod update;
 pub mod verify;
 
@@ -39,8 +40,8 @@ pub use launch::{
 };
 pub use layout::{Direction, PaneTree, Rect, SplitDir};
 pub use model::{
-    PaneCtx, PaneId, PaneLoc, PaneMeta, ReviewTarget, Session, Tab, TabId, Workspace, WorkspaceId,
-    project_name, project_root,
+    MainScreen, PaneCtx, PaneId, PaneLoc, PaneMeta, ReviewTarget, Session, Tab, TabId, Workspace,
+    WorkspaceId, project_name, project_root,
 };
 pub use note::{NoteSide, ReviewNote, notes_message};
 pub use pr::{PrChecks, PrNeed, PrPhase, PrStatus};

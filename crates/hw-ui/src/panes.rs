@@ -494,6 +494,23 @@ impl App {
                         );
                         continue;
                     }
+                    if self
+                        .files_tree
+                        .as_ref()
+                        .is_some_and(|tree| tree.has_command(id))
+                    {
+                        self.tree_command_done(
+                            id,
+                            StepResult {
+                                code,
+                                stdout,
+                                stderr,
+                                timed_out,
+                                cancelled,
+                            },
+                        );
+                        continue;
+                    }
                     if self.has_files_command(id) {
                         self.files_command_done(
                             id,
@@ -787,6 +804,7 @@ impl App {
         self.needs_redraw = true;
         if settled {
             self.review_pane_settled(pane);
+            self.tree_pane_settled(pane);
             self.refresh_pane_git(pane);
         }
         if self.has_notes_tracking() {
@@ -863,6 +881,7 @@ impl App {
 
     pub(crate) fn after_layout_change(&mut self) {
         self.prune_review();
+        self.prune_tree();
         self.prune_tab_edit();
         self.prune_find();
         self.prune_task_list();

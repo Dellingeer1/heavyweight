@@ -53,6 +53,7 @@ mod task_modal;
 mod term_view;
 #[allow(dead_code)]
 mod text_area;
+mod tree;
 mod update;
 mod verify;
 mod verify_gate;
@@ -107,6 +108,7 @@ use crate::task_ipc::TaskWaiter;
 use crate::task_launch::Launches;
 use crate::task_list::TaskListState;
 use crate::task_modal::TaskModal;
+use crate::tree::{TreeMemory, TreeScreen};
 use crate::verify::VerifyOps;
 use crate::verify_gate::Gate;
 use crate::view::{Hit, HitBox};
@@ -248,6 +250,8 @@ pub struct App {
     pub(crate) task_waiters: Vec<TaskWaiter>,
     pub(crate) review: Option<ReviewState>,
     pub(crate) review_seen: HashMap<ReviewTarget, SeenFiles>,
+    pub(crate) files_tree: Option<TreeScreen>,
+    pub(crate) tree_memory: HashMap<ReviewTarget, TreeMemory>,
     pub(crate) notes_queue: Vec<TaskId>,
     pub(crate) notes_confirm: Option<(TaskId, PaneId)>,
     pub(crate) notes_unconfirmed: Vec<(TaskId, PaneId, Vec<u64>)>,
@@ -403,6 +407,8 @@ pub fn run(
         task_waiters: Vec::new(),
         review: None,
         review_seen: HashMap::new(),
+        files_tree: None,
+        tree_memory: HashMap::new(),
         notes_queue: Vec::new(),
         notes_confirm: None,
         notes_unconfirmed: Vec::new(),

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use hw_core::agent::display_name;
 use hw_core::theme::Color;
-use hw_core::{AgentStatus, PaneId, Rect, SplitDir, TaskId, WorkspaceView};
+use hw_core::{AgentStatus, MainScreen, PaneId, Rect, SplitDir, TaskId, WorkspaceView};
 use hw_render::{FontStyle, Layer, Rgba, Scene};
 
 use crate::App;
@@ -28,6 +28,7 @@ mod tabs;
 mod task_list;
 mod task_modal;
 mod titles;
+mod tree;
 
 pub(crate) use task_list::task_row_pitch;
 use titles::agent_chat_title;
@@ -149,6 +150,8 @@ pub enum Hit {
     ReviewSend,
     ReviewEdit,
     ReviewClose,
+    TreePanel,
+    TreeRow(usize),
 }
 
 impl Hit {
@@ -173,6 +176,7 @@ impl Hit {
                 | Hit::ReviewList
                 | Hit::ReviewDiff
                 | Hit::ReviewRow(_)
+                | Hit::TreePanel
         )
     }
 
@@ -183,7 +187,7 @@ impl Hit {
     fn priority(&self) -> u8 {
         match self {
             Hit::Titlebar => 0,
-            Hit::Pane(_) | Hit::ReviewList | Hit::ReviewDiff => 1,
+            Hit::Pane(_) | Hit::ReviewList | Hit::ReviewDiff | Hit::TreePanel => 1,
             Hit::Divider { .. } | Hit::ReviewRow(_) => 2,
             Hit::Tab(_) => 3,
             Hit::FindRegex => 5,
@@ -649,8 +653,12 @@ impl App {
         }
         if self.session.workspaces.is_empty() {
             self.draw_empty(&mut base, main);
-        } else if self.session.review.is_some() {
-            self.draw_review(&mut base, &mut hits, main);
+        } else if let Some(screen) = self.session.screen {
+            match screen {
+                MainScreen::Review(_) => self.draw_review(&mut base, &mut hits, main),
+                MainScreen::Files(_) => self.draw_tree(&mut base, &mut hits, main),
+                MainScreen::Search(_) => {}
+            }
         } else if self.session.dashboard {
             self.draw_task_list(&mut base, &mut hits, main);
         } else if let Some(ws) = self.session.active_workspace() {

@@ -10,8 +10,8 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use hw_core::config::{Config, NewTabCwd};
 use hw_core::{
-    AgentState, AgentStatus, Direction, PaneId, Rect, ReviewTarget, Session, SplitDir, TaskId,
-    WorkspaceView, paths,
+    AgentState, AgentStatus, Direction, MainScreen, PaneId, Rect, ReviewTarget, Session, SplitDir,
+    TaskId, WorkspaceView, paths,
 };
 use winit::event_loop::ActiveEventLoop;
 
@@ -93,6 +93,7 @@ fn exits_nav(a: Action) -> bool {
             | Action::NewTask
             | Action::Palette
             | Action::OpenFile
+            | Action::FileTree
     )
 }
 
@@ -293,7 +294,7 @@ impl App {
         match a {
             Action::NewTab => self.new_tab(),
             Action::RenameTab => {
-                if !self.session.dashboard && self.session.review.is_none() {
+                if !self.session.dashboard && self.session.screen.is_none() {
                     self.start_tab_rename_active();
                 }
             }
@@ -313,15 +314,15 @@ impl App {
                 }
             }
             Action::Close => {
-                if self.session.review.is_some() {
-                    self.close_review();
+                if self.session.screen.is_some() {
+                    self.close_screen();
                 } else if let Some(p) = self.session.focused_pane() {
                     self.close_pane(p);
                 }
             }
             Action::CloseProject => {
                 if !self.session.dashboard
-                    && self.session.review.is_none()
+                    && self.session.screen.is_none()
                     && let Some(ws) = self.session.active_workspace()
                 {
                     let ws_id = ws.id;
@@ -353,7 +354,7 @@ impl App {
             }
             Action::Tab(n) => {
                 if !self.session.dashboard
-                    && self.session.review.is_none()
+                    && self.session.screen.is_none()
                     && let Some(ws) = self.session.active_workspace_mut()
                 {
                     let i = if n == 9 {
@@ -499,7 +500,7 @@ impl App {
             Action::NewTask => self.capture_task(),
             Action::TaskCard => {
                 if !self.session.dashboard
-                    && self.session.review.is_none()
+                    && self.session.screen.is_none()
                     && let Some(ws) = self.session.active_workspace_mut()
                 {
                     let in_task = matches!(ws.view, WorkspaceView::Task(_));
@@ -510,10 +511,12 @@ impl App {
                     }
                 }
             }
-            Action::ReviewTask => {
-                if self.session.review.is_some() {
-                    self.close_review();
-                } else {
+            Action::ReviewTask => match self.session.screen {
+                Some(MainScreen::Review(_)) => self.close_screen(),
+                Some(MainScreen::Files(target) | MainScreen::Search(target)) => {
+                    self.open_target_review(target);
+                }
+                None => {
                     let id = self.viewed_task().or_else(|| {
                         self.in_task_list()
                             .then(|| self.selected_visible_task())
@@ -527,14 +530,13 @@ impl App {
                         None => self.open_project_review(self.session.active),
                     }
                 }
-            }
+            },
             Action::ReviewProject => {
-                let showing_active_project = self
-                    .session
-                    .active_workspace()
-                    .is_some_and(|ws| self.session.review == Some(ReviewTarget::Project(ws.id)));
+                let showing_active_project = self.session.active_workspace().is_some_and(|ws| {
+                    self.session.screen == Some(MainScreen::Review(ReviewTarget::Project(ws.id)))
+                });
                 if showing_active_project {
-                    self.close_review();
+                    self.close_screen();
                 } else {
                     self.open_project_review(self.session.active);
                 }
@@ -578,6 +580,7 @@ impl App {
                     self.open_files();
                 }
             }
+            Action::FileTree => self.toggle_tree(),
             Action::Quit => self.quit(el),
         }
     }
@@ -917,6 +920,7 @@ mod tests {
         assert!(exits_nav(Action::NewTask));
         assert!(exits_nav(Action::Palette));
         assert!(exits_nav(Action::OpenFile));
+        assert!(exits_nav(Action::FileTree));
         assert!(!exits_nav(Action::GoBack));
         assert!(!exits_nav(Action::GoForward));
     }

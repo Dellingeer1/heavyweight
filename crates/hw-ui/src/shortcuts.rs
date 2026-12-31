@@ -6,6 +6,7 @@ use crate::nav::{HINT_KEYS, NAV_KEYS, nav_token};
 use crate::review::REVIEW_KEYS;
 use crate::task_list::{TASK_DETAIL_KEYS, TASK_LIST_KEYS};
 use crate::task_modal::TASK_MODAL_KEYS;
+use crate::tree::TREE_KEYS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShortcutRow {
@@ -84,6 +85,7 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
         "Búsqueda",
         &[
             Item::One(Action::OpenFile),
+            Item::One(Action::FileTree),
             Item::One(Action::Find),
             Item::One(Action::FindNext),
             Item::One(Action::FindPrev),
@@ -226,6 +228,16 @@ pub(crate) fn sections(keymap: &Keymap) -> Vec<ShortcutSection> {
             })
             .collect(),
     });
+    out.push(ShortcutSection {
+        title: "Árbol de archivos".to_string(),
+        rows: TREE_KEYS
+            .iter()
+            .map(|(k, l)| ShortcutRow {
+                keys: k.to_string(),
+                label: l.to_string(),
+            })
+            .collect(),
+    });
     let nav_title = match keymap.chord_for(Action::NavMode) {
         Some(c) => format!("Modo navegación {}", c.to_symbols()),
         None => "Modo navegación".to_string(),
@@ -359,6 +371,7 @@ mod tests {
                 "Nueva tarea o editarla",
                 "Tarea sin terminales",
                 "Visor de cambios",
+                "Árbol de archivos",
                 "Modo navegación ⌘J",
                 "Hints",
             ]
@@ -366,6 +379,8 @@ mod tests {
         assert_eq!(find(&s, "Atajos de teclado").unwrap().keys, "⌘?");
         assert_eq!(s[3].rows[0].label, "Abrir archivo…");
         assert_eq!(s[3].rows[0].keys, "⌘O");
+        assert_eq!(s[3].rows[1].label, "Árbol de archivos");
+        assert_eq!(s[3].rows[1].keys, "⌘⇧O");
         assert_eq!(s[5].rows[0].label, "Paleta de comandos…");
         assert_eq!(s[5].rows[0].keys, "⌘P");
         assert_eq!(find(&s, "Atrás").unwrap().keys, "⌘←");
@@ -440,10 +455,15 @@ mod tests {
         assert_eq!(review.rows.len(), REVIEW_KEYS.len());
         assert_eq!(review.rows[0].keys, REVIEW_KEYS[0].0);
         assert_eq!(review.rows[0].label, REVIEW_KEYS[0].1);
-        let nav = &s[10];
+        let tree = &s[10];
+        assert_eq!(tree.title, "Árbol de archivos");
+        assert_eq!(tree.rows.len(), TREE_KEYS.len());
+        assert_eq!(tree.rows[0].keys, TREE_KEYS[0].0);
+        assert_eq!(tree.rows[0].label, TREE_KEYS[0].1);
+        let nav = &s[11];
         assert_eq!(nav.rows.len(), NAV_KEYS.len());
         assert_eq!(nav.rows[0].keys, "j");
-        assert_eq!(s[11].rows.len(), HINT_KEYS.len());
+        assert_eq!(s[12].rows.len(), HINT_KEYS.len());
     }
 
     #[test]

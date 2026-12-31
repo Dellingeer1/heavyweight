@@ -2,8 +2,8 @@
 //! simulada por IPC y reporte de foco.
 
 use alacritty_terminal::term::TermMode;
-use hw_core::TaskId;
 use hw_core::config::OptionAsAlt;
+use hw_core::{MainScreen, TaskId};
 use winit::event::{ElementState, KeyEvent};
 use winit::event_loop::ActiveEventLoop;
 
@@ -265,7 +265,7 @@ impl App {
                             &c,
                             &self.keymap,
                             self.text_field_active(),
-                            self.session.review.is_some(),
+                            self.session.screen,
                             self.in_task_list(),
                             self.empty_task_view(),
                         ) {
@@ -274,6 +274,10 @@ impl App {
                             PendingChordRoute::Review => {
                                 let text = keys::chord_text(&c);
                                 self.review_input(c.mods, Some(&c.key), text.as_deref());
+                            }
+                            PendingChordRoute::Tree => {
+                                let text = keys::chord_text(&c);
+                                self.tree_input(c.mods, Some(&c.key), text.as_deref());
                             }
                             PendingChordRoute::TaskList => {
                                 let text = keys::chord_text(&c);
@@ -396,9 +400,18 @@ impl App {
                 self.action(a, el);
                 return;
             }
-            if self.session.review.is_some() {
+            if let Some(screen) = self.session.screen {
+                let key = keys::chord_key(&event);
                 let text = keys::produced_text(&event);
-                self.review_input(mods, keys::chord_key(&event).as_deref(), text.as_deref());
+                match screen {
+                    MainScreen::Review(_) => {
+                        self.review_input(mods, key.as_deref(), text.as_deref());
+                    }
+                    MainScreen::Files(_) => {
+                        self.tree_input(mods, key.as_deref(), text.as_deref());
+                    }
+                    MainScreen::Search(_) => {}
+                }
                 return;
             }
             if self.in_task_list() {
@@ -431,7 +444,7 @@ impl App {
                 return;
             }
         }
-        if self.session.review.is_some() || self.in_task_list() || self.empty_task_view().is_some()
+        if self.session.screen.is_some() || self.in_task_list() || self.empty_task_view().is_some()
         {
             return;
         }
@@ -542,6 +555,7 @@ enum PendingChordRoute {
     TextField(EditKey),
     Action(Action),
     Review,
+    Tree,
     TaskList,
     TaskDetail(TaskId),
     Ignore,
@@ -551,7 +565,7 @@ fn route_pending_chord(
     chord: &Chord,
     keymap: &Keymap,
     text_field_active: bool,
-    in_review: bool,
+    screen: Option<MainScreen>,
     in_task_list: bool,
     empty_task_view: Option<TaskId>,
 ) -> PendingChordRoute {
@@ -566,8 +580,11 @@ fn route_pending_chord(
     if text_field_active {
         return PendingChordRoute::Ignore;
     }
-    if in_review {
-        return PendingChordRoute::Review;
+    match screen {
+        Some(MainScreen::Review(_)) => return PendingChordRoute::Review,
+        Some(MainScreen::Files(_)) => return PendingChordRoute::Tree,
+        Some(MainScreen::Search(_)) => return PendingChordRoute::Ignore,
+        None => {}
     }
     if in_task_list {
         return PendingChordRoute::TaskList;
@@ -582,11 +599,15 @@ fn route_pending_chord(
 mod tests {
     use std::collections::BTreeMap;
 
-    use hw_core::TaskId;
+    use hw_core::{MainScreen, ReviewTarget, TaskId};
 
     use super::{FindChordDecision, PendingChordRoute, decide_find_chord, route_pending_chord};
     use crate::keys::{Action, Chord, Keymap, MOD_ALT, MOD_CMD};
     use crate::line_edit::EditKey;
+
+    const REVIEW: Option<MainScreen> = Some(MainScreen::Review(ReviewTarget::Task(TaskId(1))));
+    const FILES: Option<MainScreen> = Some(MainScreen::Files(ReviewTarget::Task(TaskId(1))));
+    const SEARCH: Option<MainScreen> = Some(MainScreen::Search(ReviewTarget::Task(TaskId(1))));
 
     #[test]
     fn campo_activo_enruta_edicion_o_keymap_sin_caer_a_tareas() {
@@ -598,35 +619,35 @@ mod tests {
         let up = Chord::parse("up").unwrap();
 
         assert_eq!(
-            route_pending_chord(&paste, &keymap, true, false, true, Some(TaskId(1))),
+            route_pending_chord(&paste, &keymap, true, None, true, Some(TaskId(1))),
             PendingChordRoute::Action(Action::Paste)
         );
         assert_eq!(
-            route_pending_chord(&copy, &keymap, true, false, true, Some(TaskId(1))),
+            route_pending_chord(&copy, &keymap, true, None, true, Some(TaskId(1))),
             PendingChordRoute::Action(Action::Copy)
         );
         assert_eq!(
-            route_pending_chord(&select_all, &keymap, true, false, true, Some(TaskId(1))),
+            route_pending_chord(&select_all, &keymap, true, None, true, Some(TaskId(1))),
             PendingChordRoute::Action(Action::SelectAll)
         );
         assert_eq!(
-            route_pending_chord(&enter, &keymap, true, false, true, Some(TaskId(1))),
+            route_pending_chord(&enter, &keymap, true, None, true, Some(TaskId(1))),
             PendingChordRoute::TextField(EditKey::Submit { shift: false })
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, true, false, true, None),
+            route_pending_chord(&up, &keymap, true, None, true, None),
             PendingChordRoute::Ignore
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, true, false, false, Some(TaskId(1))),
+            route_pending_chord(&up, &keymap, true, None, false, Some(TaskId(1))),
             PendingChordRoute::Ignore
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, false, false, true, None),
+            route_pending_chord(&up, &keymap, false, None, true, None),
             PendingChordRoute::TaskList
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, false, false, false, Some(TaskId(1))),
+            route_pending_chord(&up, &keymap, false, None, false, Some(TaskId(1))),
             PendingChordRoute::TaskDetail(TaskId(1))
         );
     }
@@ -639,20 +660,44 @@ mod tests {
         let enter = Chord::parse("enter").unwrap();
 
         assert_eq!(
-            route_pending_chord(&up, &keymap, false, true, true, Some(TaskId(1))),
+            route_pending_chord(&up, &keymap, false, REVIEW, true, Some(TaskId(1))),
             PendingChordRoute::Review
         );
         assert_eq!(
-            route_pending_chord(&copy, &keymap, false, true, true, Some(TaskId(1))),
+            route_pending_chord(&copy, &keymap, false, REVIEW, true, Some(TaskId(1))),
             PendingChordRoute::Action(Action::Copy)
         );
         assert_eq!(
-            route_pending_chord(&up, &keymap, true, true, true, Some(TaskId(1))),
+            route_pending_chord(&up, &keymap, true, REVIEW, true, Some(TaskId(1))),
             PendingChordRoute::Ignore
         );
         assert_eq!(
-            route_pending_chord(&enter, &keymap, true, true, true, Some(TaskId(1))),
+            route_pending_chord(&enter, &keymap, true, REVIEW, true, Some(TaskId(1))),
             PendingChordRoute::TextField(EditKey::Submit { shift: false })
+        );
+    }
+
+    #[test]
+    fn arbol_de_archivos_recibe_las_teclas_y_la_busqueda_las_ignora() {
+        let keymap = Keymap::new(&BTreeMap::new());
+        let up = Chord::parse("up").unwrap();
+        let tree = Chord::parse("cmd+shift+o").unwrap();
+
+        assert_eq!(
+            route_pending_chord(&up, &keymap, false, FILES, true, Some(TaskId(1))),
+            PendingChordRoute::Tree
+        );
+        assert_eq!(
+            route_pending_chord(&tree, &keymap, false, FILES, true, Some(TaskId(1))),
+            PendingChordRoute::Action(Action::FileTree)
+        );
+        assert_eq!(
+            route_pending_chord(&up, &keymap, true, FILES, true, None),
+            PendingChordRoute::Ignore
+        );
+        assert_eq!(
+            route_pending_chord(&up, &keymap, false, SEARCH, true, Some(TaskId(1))),
+            PendingChordRoute::Ignore
         );
     }
 
@@ -663,19 +708,19 @@ mod tests {
         let cmd_right = Chord::parse("cmd+right").unwrap();
 
         assert_eq!(
-            route_pending_chord(&cmd_left, &keymap, true, false, true, None),
+            route_pending_chord(&cmd_left, &keymap, true, None, true, None),
             PendingChordRoute::TextField(EditKey::Left { to_start: true })
         );
         assert_eq!(
-            route_pending_chord(&cmd_right, &keymap, true, false, true, None),
+            route_pending_chord(&cmd_right, &keymap, true, None, true, None),
             PendingChordRoute::TextField(EditKey::Right { to_end: true })
         );
         assert_eq!(
-            route_pending_chord(&cmd_left, &keymap, false, false, true, None),
+            route_pending_chord(&cmd_left, &keymap, false, None, true, None),
             PendingChordRoute::Action(Action::GoBack)
         );
         assert_eq!(
-            route_pending_chord(&cmd_right, &keymap, false, false, false, None),
+            route_pending_chord(&cmd_right, &keymap, false, None, false, None),
             PendingChordRoute::Action(Action::GoForward)
         );
     }

@@ -10,7 +10,8 @@ use hw_core::git::{
 };
 use hw_core::paths::{diff_attributes_file, home};
 use hw_core::{
-    Importance, NoteSide, PaneCtx, PaneId, ReviewNote, ReviewTarget, Session, Task, TaskId,
+    Importance, MainScreen, NoteSide, PaneCtx, PaneId, ReviewNote, ReviewTarget, Session, Task,
+    TaskId,
 };
 use hw_term::CommandSpec;
 
@@ -23,6 +24,7 @@ use crate::{App, keys};
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 const QUOTE_COMPARE_CHARS: usize = 300;
 const CHANGE_CONTEXT_ROWS: usize = 3;
+pub(crate) const PROJECT_DIR_MISSING: &str = "No se encuentra la carpeta del proyecto";
 const NO_TASK_TOAST: &str =
     "Son los cambios del proyecto: aquí no hay tarea que comentar ni mergear";
 
@@ -1108,7 +1110,7 @@ pub(crate) fn review_base(task: &Task, default_base: &str) -> Option<String> {
     Some(if base.is_empty() { default_base } else { base }.to_string())
 }
 
-fn review_target_alive(session: &Session, target: ReviewTarget) -> bool {
+pub(crate) fn review_target_alive(session: &Session, target: ReviewTarget) -> bool {
     match target {
         ReviewTarget::Task(id) => session.task(id).is_some_and(|task| !task.is_closed()),
         ReviewTarget::Project(id) => session.workspaces.iter().any(|w| w.id == id),
@@ -1157,7 +1159,7 @@ impl App {
                 self.reactor.cancel_command(cmd_id);
             }
         }
-        self.session.open_review(target);
+        self.session.open_screen(MainScreen::Review(target));
         let mut review = ReviewState::new(target, workdir, base);
         review.attributes = prepare_diff_attributes();
         if let Some(seen) = self.review_seen.get(&target) {
@@ -1198,10 +1200,21 @@ impl App {
             return;
         };
         if !root.is_dir() {
-            self.toast("No se encuentra la carpeta del proyecto");
+            self.toast(PROJECT_DIR_MISSING);
             return;
         }
         self.show_review(ReviewTarget::Project(id), root, None);
+    }
+
+    pub(crate) fn open_target_review(&mut self, target: ReviewTarget) {
+        match target {
+            ReviewTarget::Task(id) => self.open_review(id),
+            ReviewTarget::Project(id) => {
+                if let Some(index) = self.session.workspaces.iter().position(|w| w.id == id) {
+                    self.open_project_review(index);
+                }
+            }
+        }
     }
 
     pub(crate) fn sync_review_notes(&mut self) {
@@ -1382,9 +1395,9 @@ impl App {
         }
     }
 
-    pub(crate) fn close_review(&mut self) {
+    pub(crate) fn close_screen(&mut self) {
         self.notes_confirm = None;
-        if self.session.close_review() {
+        if self.session.close_screen() {
             self.after_layout_change();
         }
     }
@@ -1416,14 +1429,14 @@ impl App {
     }
 
     pub(crate) fn prune_review(&mut self) {
-        if let Some(target) = self.session.review
+        if let Some(target) = self.session.screen.map(MainScreen::target)
             && !review_target_alive(&self.session, target)
         {
-            self.session.close_review();
+            self.session.close_screen();
         }
         self.review_seen
             .retain(|&target, _| review_target_alive(&self.session, target));
-        if self.review.as_ref().map(|r| r.target) != self.session.review {
+        if self.review.as_ref().map(|r| r.target) != self.session.review() {
             if let Some(review) = self.review.as_mut() {
                 for cmd_id in review.cancel_all() {
                     self.reactor.cancel_command(cmd_id);
@@ -1439,11 +1452,8 @@ impl App {
         }
     }
 
-    pub(crate) fn review_pane_settled(&mut self, pane: PaneId) {
-        let Some(target) = self.review.as_ref().map(|r| r.target) else {
-            return;
-        };
-        let affected = match target {
+    pub(crate) fn pane_in_target(&self, pane: PaneId, target: ReviewTarget) -> bool {
+        match target {
             ReviewTarget::Task(task_id) => self
                 .session
                 .task(task_id)
@@ -1460,8 +1470,15 @@ impl App {
                             .is_some_and(|dir| dir == ws.root.as_path()),
                     }
             }),
-        };
-        if affected {
+        }
+    }
+
+    pub(crate) fn review_pane_settled(&mut self, pane: PaneId) {
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|review| self.pane_in_target(pane, review.target))
+        {
             self.refresh_review();
         }
     }
@@ -1483,7 +1500,7 @@ impl App {
             self.notes_confirm = None;
         }
         match action {
-            ReviewKey::Close => self.close_review(),
+            ReviewKey::Close => self.close_screen(),
             ReviewKey::File(delta) => self.review_move(delta),
             ReviewKey::Change(delta) => self.review_change(delta > 0),
             ReviewKey::ToggleSeen => self.review_toggle_seen(),

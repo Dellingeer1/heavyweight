@@ -82,10 +82,10 @@ enum FilePlaceChoice {
 
 fn choose_file_place(
     session: &Session,
-    review: Option<(ReviewTarget, &Path)>,
+    shown: Option<(ReviewTarget, &Path)>,
     viewed_task: Option<TaskId>,
 ) -> Result<FilePlaceChoice, &'static str> {
-    if let Some((target, workdir)) = review {
+    if let Some((target, workdir)) = shown {
         match target {
             ReviewTarget::Project(workspace) => {
                 return Ok(FilePlaceChoice::Ready(FilePlace {
@@ -179,11 +179,16 @@ fn finish_files_picker(
 
 impl App {
     pub(crate) fn file_place(&mut self) -> Result<FilePlace, &'static str> {
-        let review = self
+        let shown = self
             .review
             .as_ref()
-            .map(|r| (r.target, r.workdir.as_path()));
-        match choose_file_place(&self.session, review, self.viewed_task())? {
+            .map(|r| (r.target, r.workdir.as_path()))
+            .or_else(|| {
+                self.files_tree
+                    .as_ref()
+                    .map(|tree| (tree.target, tree.place.root.as_path()))
+            });
+        match choose_file_place(&self.session, shown, self.viewed_task())? {
             FilePlaceChoice::Ready(place) => Ok(place),
             FilePlaceChoice::TaskWorkdir { workspace, task } => Ok(FilePlace {
                 root: self.task_active_workdir(task)?,

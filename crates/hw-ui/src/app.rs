@@ -170,6 +170,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.check_projects_changed();
                     self.mark_seen_visible();
                     self.refresh_review();
+                    self.refresh_tree();
                     self.refresh_pr_states();
                     self.refresh_git();
                     self.refresh_active_diagnosis();

@@ -1,11 +1,12 @@
 use hw_core::fuzzy::{FuzzyIndex, FuzzyQuery, match_positions};
-use hw_core::{Session, TaskId, WorkspaceId};
+use hw_core::{MainScreen, Session, TaskId, WorkspaceId};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::keys::{Action, Chord, Keymap};
 use crate::review::REVIEW_KEYS;
 use crate::shortcuts::app_actions;
 use crate::task_list::{TASK_DETAIL_KEYS, TASK_LIST_KEYS};
+use crate::tree::TREE_KEYS;
 use crate::{App, keys};
 
 const LIST_COMMANDS: &[(&str, &str)] = &[
@@ -54,11 +55,14 @@ const REVIEW_COMMANDS: &[(&str, &str)] = &[
     ("Esc  q", "escape"),
 ];
 
+const TREE_COMMANDS: &[(&str, &str)] = &[("↩  e", "enter"), ("r", "r"), ("Esc  q", "escape")];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     List,
     Card(TaskId),
     Review,
+    Tree,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +87,7 @@ pub(crate) fn screen_entries(screen: Screen) -> Vec<PaletteEntry> {
         Screen::List => (TASK_LIST_KEYS, LIST_COMMANDS, "Lista de tareas"),
         Screen::Card(_) => (TASK_DETAIL_KEYS, CARD_COMMANDS, "Ficha de la tarea"),
         Screen::Review => (REVIEW_KEYS, REVIEW_COMMANDS, "Visor de cambios"),
+        Screen::Tree => (TREE_KEYS, TREE_COMMANDS, "Árbol de archivos"),
     };
     commands
         .iter()
@@ -199,19 +204,19 @@ pub(crate) fn entry_highlights(
 impl App {
     pub(crate) fn palette_entries(&self) -> Vec<PaletteEntry> {
         let mut entries = Vec::new();
-        let screen = if self.session.review.is_some() {
-            Some(Screen::Review)
-        } else if self.in_task_list() {
-            Some(Screen::List)
-        } else {
-            self.empty_task_view().map(Screen::Card)
+        let screen = match self.session.screen {
+            Some(MainScreen::Review(_)) => Some(Screen::Review),
+            Some(MainScreen::Files(_)) => Some(Screen::Tree),
+            Some(MainScreen::Search(_)) => None,
+            None if self.in_task_list() => Some(Screen::List),
+            None => self.empty_task_view().map(Screen::Card),
         };
         if let Some(screen) = screen {
             entries.extend(screen_entries(screen));
         }
         entries.extend(action_entries(&self.keymap));
         if !self.session.dashboard
-            && self.session.review.is_none()
+            && self.session.screen.is_none()
             && let Some(ws) = self.session.active_workspace()
         {
             for (idx, tab) in ws.current_tabs().iter().enumerate() {
@@ -249,6 +254,7 @@ impl App {
                         self.task_detail_input(id, c.mods, Some(&c.key), text.as_deref())
                     }
                     Screen::Review => self.review_input(c.mods, Some(&c.key), text.as_deref()),
+                    Screen::Tree => self.tree_input(c.mods, Some(&c.key), text.as_deref()),
                 }
             }
             PaletteTarget::Tab(i) => {
@@ -458,6 +464,7 @@ mod tests {
     const OMITTED_LIST: &[&str] = &["↑↓  jk", "⌥↑  ⌥↓", "n"];
     const OMITTED_CARD: &[&str] = &["↑  ↓"];
     const OMITTED_REVIEW: &[&str] = &["↑↓  jk", "n  p", "←→", "Espacio  ⇧Espacio", "g  G"];
+    const OMITTED_TREE: &[&str] = &["↑↓  jk", "→  l", "←  h", "Espacio  ⇧Espacio", "g  G"];
 
     #[test]
     fn toda_accion_sale_primera_al_escribir_su_nombre() {
@@ -476,6 +483,7 @@ mod tests {
             ("lista", TASK_LIST_KEYS, LIST_COMMANDS, OMITTED_LIST),
             ("ficha", TASK_DETAIL_KEYS, CARD_COMMANDS, OMITTED_CARD),
             ("visor", REVIEW_KEYS, REVIEW_COMMANDS, OMITTED_REVIEW),
+            ("árbol", TREE_KEYS, TREE_COMMANDS, OMITTED_TREE),
         ];
 
         for (name, table, commands, omitted) in cases {
@@ -513,6 +521,7 @@ mod tests {
             .iter()
             .chain(CARD_COMMANDS)
             .chain(REVIEW_COMMANDS)
+            .chain(TREE_COMMANDS)
         {
             assert!(
                 Chord::parse(chord).is_some(),
@@ -542,6 +551,7 @@ mod tests {
                 REVIEW_KEYS,
                 REVIEW_COMMANDS,
             ),
+            (Screen::Tree, "Árbol de archivos", TREE_KEYS, TREE_COMMANDS),
         ];
 
         for (screen, detail, table, commands) in cases {

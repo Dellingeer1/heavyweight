@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use hw_core::git::parse_count;
 use hw_core::git_status::{self, GitStatus};
-use hw_core::{PaneCtx, PaneId, TabId, Task, TaskId, WorkspaceId, WorkspaceView};
+use hw_core::{MainScreen, PaneCtx, PaneId, TabId, Task, TaskId, WorkspaceId, WorkspaceView};
 use hw_term::CommandSpec;
 
 use crate::App;
@@ -39,7 +39,7 @@ pub(crate) enum GitDone {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GitView {
     pub dashboard: bool,
-    pub review: bool,
+    pub screen: Option<MainScreen>,
     pub workspace: Option<WorkspaceId>,
     pub view: Option<WorkspaceView>,
     pub tab: Option<TabId>,
@@ -222,7 +222,11 @@ impl App {
         if let Some(id) = self.viewed_task() {
             task_ids.push(id);
         }
-        if let Some(id) = self.review.as_ref().and_then(|review| review.target.task()) {
+        if let Some(id) = self
+            .session
+            .screen
+            .and_then(|screen| screen.target().task())
+        {
             task_ids.push(id);
         }
         for id in task_ids {
@@ -243,7 +247,7 @@ impl App {
         let active = self.session.active_workspace();
         let view = GitView {
             dashboard: self.session.dashboard,
-            review: self.session.review.is_some(),
+            screen: self.session.screen,
             workspace: active.map(|ws| ws.id),
             view: active.map(|ws| ws.view),
             tab: active.and_then(|ws| ws.active_tab()).map(|tab| tab.id),
@@ -331,6 +335,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use hw_core::ReviewTarget;
+
     use super::*;
 
     fn target(dir: &str, base: &str) -> GitTarget {
@@ -632,7 +638,7 @@ mod tests {
         let mut st = GitStates::default();
         let vista_a = GitView {
             dashboard: false,
-            review: false,
+            screen: None,
             workspace: Some(WorkspaceId(1)),
             view: Some(WorkspaceView::List),
             tab: None,
@@ -646,5 +652,18 @@ mod tests {
         assert!(!st.enter_view(vista_a));
         assert!(st.enter_view(vista_b));
         assert!(!st.enter_view(vista_b));
+
+        let target = ReviewTarget::Project(WorkspaceId(1));
+        let con_visor = GitView {
+            screen: Some(MainScreen::Review(target)),
+            ..vista_b
+        };
+        let con_arbol = GitView {
+            screen: Some(MainScreen::Files(target)),
+            ..vista_b
+        };
+        assert!(st.enter_view(con_visor));
+        assert!(st.enter_view(con_arbol));
+        assert!(!st.enter_view(con_arbol));
     }
 }

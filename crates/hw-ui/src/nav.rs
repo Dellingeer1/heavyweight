@@ -314,7 +314,7 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                         Hit::TaskListMode | Hit::TaskKindFilter | Hit::ProjectChecks,
                         11,
                     )
-                    | (Hit::ReviewFile(_), 12)
+                    | (Hit::ReviewFile(_) | Hit::TreeRow(_), 12)
                     | (Hit::ReviewSend | Hit::ReviewEdit | Hit::ReviewClose, 13)
             );
             if ok && !targets.contains(&h.hit) {
@@ -603,13 +603,14 @@ impl App {
             Hit::ProjectChecks => self.open_active_project_settings(),
             Hit::BackToList => self.toggle_task_list(),
             Hit::ReviewFile(i) => self.review_select(i),
+            Hit::TreeRow(i) => self.tree_click(i),
             Hit::ReviewSend => {
                 if let Some(id) = self.session.review_task() {
                     self.request_send_notes(id);
                 }
             }
             Hit::ReviewEdit => self.open_review_file(),
-            Hit::ReviewClose => self.close_review(),
+            Hit::ReviewClose => self.close_screen(),
             _ => {}
         }
         self.needs_redraw = true;
@@ -963,6 +964,29 @@ mod tests {
                 Hit::Pane(PaneId(1)),
                 Hit::Pane(PaneId(2)),
             ]
+        );
+    }
+
+    #[test]
+    fn collect_hint_targets_con_arbol_de_archivos_abierto() {
+        use hw_core::Rect;
+
+        let hb = |hit: Hit| HitBox {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            hit,
+            tooltip: None,
+        };
+        let hits = vec![
+            hb(Hit::TreePanel),
+            hb(Hit::TreeRow(3)),
+            hb(Hit::TreeRow(4)),
+            hb(Hit::Workspace(0)),
+        ];
+        assert!(Hit::TreeRow(3).is_button());
+        assert!(!Hit::TreePanel.is_button());
+        assert_eq!(
+            collect_hint_targets(&hits),
+            vec![Hit::Workspace(0), Hit::TreeRow(3), Hit::TreeRow(4)]
         );
     }
 

@@ -54,7 +54,8 @@ un tema:
   antes de ejecutarse) → teclado
   capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) → campo de
   texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) → visor
-  de cambios (`session.review`, vía `review_input`) → lista de tareas
+  de cambios (`session.screen` como `MainScreen::Review`, vía `review_input`) →
+  árbol de archivos (`MainScreen::Files`, vía `tree_input`) → lista de tareas
   (`task_list`, cuando `in_task_list()`, es decir, vista global o proyecto en
   `WorkspaceView::List`) → pantalla de tarea sin tabs o con la ficha abierta
   (`empty_task_view` / `task_detail_input`, donde `decide_task_detail_action` y
@@ -133,11 +134,16 @@ un tema:
   y para el botón `Terminar` de una tarea (`PendingClose::Task`, `confirm`,
   `is_armed`, `task_deadline`).
 - `places` (`places.rs`): historial en memoria de hasta 50 lugares visitados
-  (`Places`, `Place::Dashboard | Project`), actualizado en
+  (`Places`, `Place::Dashboard | Project | Screen`), actualizado en
   `App::after_layout_change` (`record_place`). `go_back` (⌘←) y `go_forward`
   (⌘→) recorren proyectos, listas, tareas y la vista global (sin contar tabs),
   olvidan tareas terminadas o borradas (`forget_task`) y, sin historial dentro
-  de una tarea, `go_back` sube a la lista de su proyecto.
+  de una tarea, `go_back` sube a la lista de su proyecto. `Place::Screen` guarda
+  el árbol como `MainScreen::Files(destino)`: `show_screen` lo vuelve a abrir con
+  `open_tree` y, si no puede, `replace_current` deja el lugar de abajo sin rastro
+  en el historial. `forget_task` lo quita al terminar o borrar su tarea, y
+  `place_is_valid` lo salta si su tarea ya no está abierta o su proyecto ya no
+  existe.
 - `nav` (`nav.rs`): modo navegación (⌘J) y hints (`f`). No usa timers (ni para
   `pending_g` en `gg` ni para hints); las teclas sueltas sin función se
   descartan y el clic del mouse sale del modo. Al pulsar `f`, `start_hints`
@@ -150,8 +156,8 @@ un tema:
 - `shortcuts` (`shortcuts.rs`): panel modal de atajos (⌘?, `?` en el modo o
   menú Ayuda). Genera sus secciones dinámicamente desde el `Keymap` efectivo y
   las tablas fijas `TASK_LIST_KEYS`, `TASK_MODAL_KEYS`, `TASK_DETAIL_KEYS`,
-  `REVIEW_KEYS`, `NAV_KEYS` y `HINT_KEYS`; al cerrarse conserva el estado de
-  `nav` si estaba activo.
+  `REVIEW_KEYS`, `TREE_KEYS`, `NAV_KEYS` y `HINT_KEYS`; al cerrarse conserva el
+  estado de `nav` si estaba activo.
 - `picker` (`picker.rs`): estado y entrada del selector modal (`Picker`,
   `PickerList`, `PickerContent::{Palette, Files}`, `MAX_ROWS` = 200,
   `VISIBLE_ROWS` = 12 y consulta de hasta 200 caracteres sobre `LineEdit`).
@@ -167,8 +173,9 @@ un tema:
 - `palette` (`palette.rs`): armado de entradas y ejecución de la paleta de
   comandos (`PaletteEntry`, `PaletteTarget`). `palette_entries` reúne las teclas
   de la pantalla a la vista (`screen_entries`: lista de tareas, ficha de la
-  tarea o visor de cambios), las acciones de `app_actions` con su atajo efectivo
-  (`action_entries`), las tabs del proyecto activo (fuera de vista global y
+  tarea, visor de cambios o árbol de archivos), las acciones de `app_actions` con
+  su atajo efectivo (`action_entries`), las tabs del proyecto activo (fuera de
+  vista global y
   visor), las tareas abiertas (`task_entries`) y los proyectos
   (`project_entries`); `palette_index` construye el índice, `entry_highlights`
   reparte los índices de resaltado entre etiqueta y detalle, y
@@ -177,13 +184,20 @@ un tema:
   `FilesState::{Loading, Ready { cut }, NoGit, Failed}` y `RecentFiles` en
   memoria hasta `MAX_RECENT` = 20 rutas por carpeta), apoyado en
   `hw_core::files`. `open_files` elige la carpeta con `choose_file_place`
-  (visor abierto → worktree o carpeta de la tarea abierta → raíz del proyecto
-  activo) y lanza `git ls-files -z -c -o --exclude-standard` mediante
+  (visor o árbol abiertos → worktree o carpeta de la tarea abierta → raíz del
+  proyecto activo) y lanza `git ls-files -z -c -o --exclude-standard` mediante
   `Reactor::run_command_with_limit` (`FILES_LIMIT` = 16 MiB, `FILES_TIMEOUT` =
   10 s); `files_command_done` parsea la salida con `FileList::parse`, antepone
   los recientes como `first`, arma el `FuzzyIndex` (midiendo su duración en
   `stats`) y usa `file_highlights` para repartir los resaltados entre nombre y
   carpeta.
+- `tree` (`tree.rs`): estado y teclado del árbol de archivos (`TreeScreen`,
+  `TreeMemory`, `TreeKey`, `tree_key` y `TREE_KEYS`), lectura de carpetas en cola
+  (`read_folders`, `check_ignored`, `tree_command_done`), filtro de lo ignorado
+  (`filter_ignored`), marcas de cambios (`read_tree_marks` y
+  `TreeScreen::finish_marks`) y apertura en el editor (`tree_activate`).
+  `App::open_tree`, `toggle_tree`, `drop_tree`, `prune_tree` y `refresh_tree` son
+  los puntos de entrada (ver **Árbol de archivos**).
 - `editor` (`editor.rs`): apertura de archivos (`EditorOps`, `FilePlace`,
   `OpenRequest`, `NvimPane`, `NvimAction`), diagnóstico (`EditorState`,
   `EditorView`) e instalación de Neovim/LazyVim, apoyado en `hw_core::editor`.
@@ -401,6 +415,12 @@ un tema:
 - `view/review` (`view/review.rs`): dibujo del visor de cambios (lista de
   archivos a la izquierda y diff con numeración y comentarios a la derecha),
   mensajes de estado vacío (`empty_message`), botones e hitboxes (`Hit::Review*`).
+- `view/tree` (`view/tree.rs`): dibujo del árbol de archivos en el área principal:
+  ruta con `~` y contador de archivos con cambios en el encabezado, filas con
+  sangría, letra de cambio o punto en las carpetas con cambios, avisos de
+  `note_text` (`Leyendo…`, `Vacía`, `No se pudo leer la carpeta` y el tope de
+  5.000), barra de desplazamiento y pie con las teclas (`draw_tree`,
+  `draw_tree_panel`, `Hit::TreePanel` y `Hit::TreeRow`).
 - `view/note_editor` (`view/note_editor.rs`): dibujo en capa propia del modal
   para escribir un comentario sobre una línea, con la cita de la línea y el
   `TextArea`.
@@ -415,6 +435,7 @@ un tema:
   si `cut` es cierto).
 - Lógica pura con tests, sin ventana: `close_guard` (`CloseGuard`,
   `PendingClose`, `CloseCheck`), `places` (`Places`, `Place`), `actions::viewed_task_tab_block`,
+  `tree` (`FileTree`, `ChangeMarks`, `parse_ignored`, `in_git_repo`, `tree_key`),
   `view::hit_test`, `view::most_urgent`, `view::agent_row_title`,
   `view::workspace_drag_target`, `view/sidebar::{dashboard_tooltip,
   open_tasks_count, rail_agent_tooltip, sidebar_agent_tooltip}`,
@@ -948,10 +969,11 @@ lista (`actions.rs`), o al hacer clic (o usar `f`) en la línea de Git del
 proyecto en la barra lateral; `Action::ReviewProject` lo cierra si ya muestra
 ese proyecto.
 
-- **Vista por encima sin persistencia**: `Session::open_review` fija
-  `Session::review: Option<ReviewTarget>` (`#[serde(skip)]`, no se guarda en
-  disco) y `Session::close_review` la limpia. Mientras está abierta,
-  `Session::active_tab()` devuelve `None` (no se dibujan panes ni les llegan
+- **Vista por encima sin persistencia**: `Session::open_screen` fija
+  `Session::screen: Option<MainScreen>` con `MainScreen::Review(target)`
+  (`#[serde(skip)]`, no se guarda en disco) y `Session::close_screen` la limpia.
+  Mientras está abierta, `Session::active_tab()` devuelve `None` (no se dibujan
+  panes ni les llegan
   teclas, igual que con `dashboard`) y la barra superior (`view/tabs.rs`)
   muestra `Cambios · <título o proyecto>` (añadiendo ` · con los commits sin
   subir` si un proyecto tiene `base` activa).
@@ -978,8 +1000,8 @@ ese proyecto.
   `FileDiff::truncated`. `ReviewState::begin` cancela en el reactor cualquier
   comando en curso del mismo tipo (`same_kind`), y `ReviewState::finish`
   descarta respuestas cuyo `id` ya no esté en `in_flight`
-  (`ReviewStep::Ignored`); `close_review` y `prune_review` cancelan todo
-  (`cancel_all`).
+  (`ReviewStep::Ignored`); `prune_review` cancela todo (`cancel_all`) cuando la
+  pantalla deja de ser el visor.
 - **Nombres de función en encabezados**: al abrir el visor,
   `prepare_diff_attributes` escribe `diff-attributes` en la carpeta de
   configuración, solo si cambió: asigna cada extensión a su lenguaje de git
@@ -1264,6 +1286,78 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
   `brew install neovim ...` e `install_lazyvim_command` arma la instalación
   opcional de herramientas con `brew install` más el clonado de
   `https://github.com/LazyVim/starter` sin `.git` y el arranque de `nvim`.
+
+## Árbol de archivos (`tree.rs`)
+
+`App::toggle_tree` (`hw-ui/src/tree.rs`) abre o cierra `MainScreen::Files(target)`
+sobre la carpeta de `App::file_place`, la misma que usa `⌘O`. `App::open_tree`
+resuelve el `FilePlace` con `screen_place` (worktree de la tarea con
+`task_active_workdir`, o `Workspace.root` si la carpeta existe), fija `in_git`
+con `in_git_repo` (busca `.git` en la carpeta o en un padre) y crea el
+`TreeScreen`.
+
+- **Pantalla por encima**: `Session.screen` (`#[serde(skip)]`, en
+  `hw-core/src/model.rs`) guarda la pantalla que tapa el área de terminales:
+  el visor de cambios o el árbol. `Session::open_screen` la fija y
+  `Session::close_screen` la quita. Con una abierta,
+  `Session::active_tab()` devuelve `None`, así que no se dibujan panes ni les
+  llegan teclas. `view/mod.rs` dibuja el árbol en el área principal, y la barra
+  superior muestra `Archivos · <título o proyecto>` (`screen_label` en
+  `view/tabs.rs`).
+- **Teclado**: `App::key` resuelve primero el keymap, así que `⌘⇧O`, `⌘←` y `⌘→`
+  funcionan dentro del árbol. Después `tree_input` pasa la tecla a `tree_key`
+  (las de `TREE_KEYS`) y consume las demás.
+- **Lectura en cola**: `FileTree` (`hw-core/src/tree.rs`) guarda las carpetas
+  abiertas (`open`) y el resultado de cada una (`FolderState::Listed` o
+  `Failed`), y arma las filas (`TreeRow`, con `RowKind`). `to_read` pide la raíz
+  y las carpetas abiertas cuyos padres también lo están. `read_folders` vacía la
+  cola en el hilo de la UI, de a una carpeta; con Git espera el `check-ignore` de
+  cada una antes de seguir. Lee con `read_folder` (`read_dir`; omite
+  `.git` y los nombres que no son UTF-8; corta en `MAX_ENTRIES` = 5.000 y marca
+  `Listing::cut`). Si `in_git` y la carpeta no está vacía, `check_ignored` lanza
+  `git -c core.quotePath=false check-ignore -- ./<nombre>…` en esa carpeta
+  (`ignored_args`, `IGNORED_TIMEOUT` = 10 s) por `run_tree_command`, que usa
+  `Reactor::run_command_with_limit` (`TREE_OUTPUT_LIMIT` = 4 MiB, con
+  `GIT_OPTIONAL_LOCKS=0`). `tree_command_done` llama a `TreeScreen::finish`, que
+  filtra con `parse_ignored` y `Listing::remove_ignored` y sigue con la siguiente
+  carpeta. Si `check-ignore` no sale con código 0 o 1, da timeout o se cancela, la
+  carpeta queda sin filtrar y se registra un `WARN`. Una carpeta abierta con el
+  teclado se lee primero (`queue_first`).
+- **Marcas**: `read_tree_marks` lanza en la raíz `changed_files_args` y
+  `untracked_files_args`, con `MARKS_TIMEOUT` = 30 s: los mismos comandos que
+  `ReviewCmd::Changed` y `ReviewCmd::Untracked` del visor (ver **Visor de cambios
+  y comentarios**). La base sale de `review_base`: `DiffTarget::MergeBase` en una
+  tarea con worktree, `DiffTarget::Head` en lo demás. `TreeScreen::finish_marks`
+  espera las dos respuestas y arma `ChangeMarks::new`, que marca cada archivo y
+  todas sus carpetas padre. `begin_marks` cancela las lecturas anteriores. Sin
+  `in_git` no se lanza ninguna.
+- **Memoria por destino**: `App.tree_memory: HashMap<ReviewTarget, TreeMemory>`
+  (en memoria, no se guarda en disco) conserva las carpetas abiertas y la fila
+  seleccionada al salir (`drop_tree`). `open_tree` la vuelve a usar: la selección
+  se busca al leer su carpeta y, si ya no existe, pasa a la fila más cercana
+  (`FileTree::new`). `prune_tree`, llamado desde `after_layout_change`, suelta el
+  árbol cuando la pantalla deja de ser `Files` de ese destino, y quita la memoria
+  de los destinos que ya no existen (`review_target_alive`).
+- **Cuándo se relee**: `refresh_tree` (encola las carpetas abiertas y llama a
+  `read_folders` y `read_tree_marks`) se llama desde `open_tree`, desde
+  `TreeKey::Refresh` (`r`), desde `WindowEvent::Focused(true)` en `app.rs` y
+  desde `panes.rs`, vía `tree_pane_settled`, cuando un pane sale de `Working` y
+  pertenece al destino. Sin timers ni vigilancia de archivos.
+- **Historial**: `App::current_place` devuelve
+  `Place::Screen(MainScreen::Files(target))` mientras el árbol está abierto.
+  `show_screen` lo vuelve a abrir al recorrer `⌘←`/`⌘→`; si `open_tree` falla,
+  `replace_current` deja el lugar de abajo sin rastro en el historial.
+- **Editor**: `tree_activate` (`↩`, `e` o un clic en un archivo) registra la ruta
+  en `recent_files` y llama a `open_in_editor` con `OpenRequest { place, file,
+  line: None }`. En un enlace a una carpeta muestra el aviso «Es un enlace a otra
+  carpeta».
+- **Contador**: `stats.record_tree` mide, en el hilo de la UI, la lectura de cada
+  carpeta y el procesado de las respuestas de `check-ignore` y de las marcas; no
+  incluye el tiempo de Git. `hw stats` lo muestra como `tree_us_max`, y `reset_maxima` lo pone en
+  cero con `--reset`.
+- **Hilos y timers**: ninguno nuevo. Los comandos `git` corren en el reactor que
+  ya existía; el dibujo (`view/tree.rs`) y el filtrado de lo ignorado, en el hilo
+  de la UI.
 
 ## Agentes
 
@@ -2068,12 +2162,13 @@ Las tareas y la vista activa de cada proyecto se guardan aparte en
 `~/.config/heavyweight/tasks.json` (`paths::tasks_file()`,
 `persist::{load_tasks, save_tasks}`, también con escritura atómica tmp +
 `sync_data` + rename junto a `session.json`), porque `Workspace.tasks`,
-`Workspace.view`, `Workspace.task_card`, `Session.dashboard`, `Session.review` y
+`Workspace.view`, `Workspace.task_card`, `Session.dashboard`, `Session.screen` y
 `Session.detached_tasks` llevan `#[serde(skip)]`: así una versión anterior que
 lea y reescriba `session.json` no borra las tareas, y la vista global
 (`dashboard`, alternada con `Session::toggle_dashboard` y desactivada por
 `Session::activate_workspace` y `Session::open_task_view`) y el visor de
-cambios (`review`) tampoco se guardan en disco. Cada `Task` en `tasks.json`
+cambios y el árbol de archivos (`screen`) tampoco se guardan en disco.
+Cada `Task` en `tasks.json`
 persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `worktree`, `base`, `tabs`, `active_tab`, `main_tab`, `pr`, `created`,
 `prompt_sent`, `finished`, `outcome`, `notes` (`Vec<ReviewNote>`, con

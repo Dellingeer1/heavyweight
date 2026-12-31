@@ -828,7 +828,7 @@ impl App {
     }
 
     pub(crate) fn can_open_task_view(&self, workspace: WorkspaceId, id: TaskId) -> bool {
-        let active = (!self.session.dashboard && self.session.review.is_none())
+        let active = (!self.session.dashboard && self.session.screen.is_none())
             .then(|| self.session.active_workspace().map(|ws| (ws.id, ws.view)))
             .flatten();
         should_open_task_view(active, workspace, id)
