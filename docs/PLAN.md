@@ -266,10 +266,12 @@ Heavyweight, creada al mergear el anterior.
 ### E7 · Git y código
 
 Diseño acordado el 2026-12-30 (§6, «E7 · Git y código»). Las piezas se hacen en
-este orden, con un commit por pieza y en tres PR; cada PR es una tarea de
-Heavyweight. Lo que falta decidir de los PR 2 y 3 se conversa al empezar cada uno.
+este orden, con un commit por pieza y en tres partes; cada parte es una tarea de
+Heavyweight que, al terminar y verificar, sube a `main` sin PR y lanza la
+siguiente. Lo que falta decidir de las partes 2 y 3 lo resuelve su agente, sin
+esperar aprobación, y lo anota en §6 con su porqué.
 
-**PR 1 · Git a la vista y cambios del proyecto**
+**Parte 1 · Git a la vista y cambios del proyecto**
 
 - [x] **E7.1** Leer el estado de Git de cada carpeta: rama, archivos sin commitear, commits sin subir y por bajar, con un solo comando por carpeta y sin timers
 - [ ] **E7.2** Git a la vista: segunda línea de cada proyecto en la barra lateral, con el PR y sus checks, y lo mismo en la fila y en la ficha de cada tarea
@@ -278,14 +280,14 @@ Heavyweight. Lo que falta decidir de los PR 2 y 3 se conversa al empezar cada un
 - [ ] **E7.5** Resaltar las palabras que cambiaron dentro de una línea, calculado al dibujar y solo en lo visible
 - [ ] **E7.6** Bloque de pruebas V en `docs/TEST_PLAN.md`, regresión e instalación
 
-**PR 2 · Paleta, archivos y editor**
+**Parte 2 · Paleta, archivos y editor**
 
 - [ ] **E7.7** Paleta de comandos `⌘P`
 - [ ] **E7.8** Buscar archivos con `⌘O`
 - [ ] **E7.9** Editor: sección en `⌘,`, abrir en la línea actual desde el visor, y diagnóstico de Neovim y LazyVim
 - [ ] **E7.10** Bloque de pruebas, regresión e instalación
 
-**PR 3 · Árbol, búsqueda y cierre**
+**Parte 3 · Árbol, búsqueda y cierre**
 
 - [ ] **E7.11** Árbol de archivos, de solo lectura
 - [ ] **E7.12** Búsqueda en el código con `rg`
@@ -1085,9 +1087,12 @@ después en su tema:
 - **Dentro de una línea se resaltan las palabras que cambiaron.** Si cambió casi
   toda la línea, no se resalta nada.
   *Por qué:* resaltar una línea entera no dice más que su color de fondo.
-- **Tres PR,** con el reparto de §4. Las preguntas abiertas de los PR 2 y 3 se
-  responden al empezar cada uno.
-  *Por qué:* es lo que funcionó en E6; la revisión es el cuello de botella.
+- **Tres partes,** con el reparto de §4, cada una en su tarea. Suben a `main` sin
+  PR cuando todo está verificado, y cada una lanza la siguiente. El agente de las
+  partes 2 y 3 decide lo que falta sin esperar aprobación y lo anota aquí.
+  *Por qué:* la persona prefirió que E7 avance de corrido y revisarla terminada.
+  Reemplaza lo acordado antes el mismo día, que eran tres PR con las preguntas
+  abiertas al empezar cada uno.
 
 ## 7. Ideas
 
