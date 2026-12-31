@@ -94,6 +94,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &a(Action::Find),
         &a(Action::FindNext),
         &a(Action::FindPrev),
+        &a(Action::SearchCode),
         &PredefinedMenuItem::separator(),
         &a(Action::Clear),
     ]);

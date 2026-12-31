@@ -369,7 +369,7 @@ impl TreeScreen {
 }
 
 impl App {
-    fn screen_place(&mut self, target: ReviewTarget) -> Result<FilePlace, &'static str> {
+    pub(crate) fn screen_place(&mut self, target: ReviewTarget) -> Result<FilePlace, &'static str> {
         match target {
             ReviewTarget::Task(id) => {
                 let root = self.task_active_workdir(id)?;
@@ -429,23 +429,28 @@ impl App {
     }
 
     pub(crate) fn toggle_tree(&mut self) {
-        let target = match self.session.screen {
-            Some(MainScreen::Files(_)) => {
-                self.close_screen();
-                return;
-            }
-            Some(screen) => screen.target(),
-            None => match self.file_place() {
-                Ok(place) => place
+        if let Some(MainScreen::Files(_)) = self.session.screen {
+            self.close_screen();
+        } else if let Some(target) = self.code_target() {
+            self.open_tree(target);
+        }
+    }
+
+    pub(crate) fn code_target(&mut self) -> Option<ReviewTarget> {
+        if let Some(screen) = self.session.screen {
+            return Some(screen.target());
+        }
+        match self.file_place() {
+            Ok(place) => Some(
+                place
                     .task
                     .map_or(ReviewTarget::Project(place.workspace), ReviewTarget::Task),
-                Err(msg) => {
-                    self.toast(msg);
-                    return;
-                }
-            },
-        };
-        self.open_tree(target);
+            ),
+            Err(msg) => {
+                self.toast(msg);
+                None
+            }
+        }
     }
 
     fn drop_tree(&mut self) {

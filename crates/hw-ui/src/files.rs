@@ -187,6 +187,11 @@ impl App {
                 self.files_tree
                     .as_ref()
                     .map(|tree| (tree.target, tree.place.root.as_path()))
+            })
+            .or_else(|| {
+                self.search
+                    .as_ref()
+                    .map(|search| (search.target, search.place.root.as_path()))
             });
         match choose_file_place(&self.session, shown, self.viewed_task())? {
             FilePlaceChoice::Ready(place) => Ok(place),

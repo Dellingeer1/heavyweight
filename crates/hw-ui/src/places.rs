@@ -262,7 +262,8 @@ impl App {
         }
         let opened = match screen {
             MainScreen::Files(_) => self.open_tree(target),
-            MainScreen::Review(_) | MainScreen::Search(_) => false,
+            MainScreen::Search(_) => self.open_search(target, false),
+            MainScreen::Review(_) => false,
         };
         if !opened {
             self.prune_task_list();

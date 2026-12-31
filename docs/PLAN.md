@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-31): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.12**.
+Estado (2026-12-31): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.13**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -290,7 +290,7 @@ esperar aprobación, y lo anota en §6 con su porqué.
 **Parte 3 · Árbol, búsqueda y cierre**
 
 - [x] **E7.11** Árbol de archivos, de solo lectura
-- [ ] **E7.12** Búsqueda en el código con `rg`
+- [x] **E7.12** Búsqueda en el código con `rg`
 - [ ] **E7.13** Bloque de pruebas, regresión, cierre de la épica e instalación
 
 ## 5. Arquitectura en breve
@@ -1179,10 +1179,14 @@ después en su tema:
   *Por qué:* al buscar dónde se usa algo, la palabra completa quita casi todo el
   ruido. Un botón para las mayúsculas sería otra opción para lo que el texto ya
   dice.
-- **Sin `rg`, busca con `git grep`,** con el mismo resultado en pantalla. No se
-  ofrece instalar nada.
+- **Sin `rg`, busca con `git grep`,** con el mismo resultado en pantalla; solo
+  cambia la sintaxis de las expresiones regulares. No se ofrece instalar nada.
   *Por qué:* Heavyweight ya necesita `git`, así que la búsqueda funciona siempre.
   `rg` es más rápido, pero no vale interrumpir para pedirlo.
+- **La búsqueda solo respeta lo que ignora Git,** no los `.ignore` propios de `rg`,
+  y sus resultados no se actualizan solos.
+  *Por qué:* así da lo mismo con las dos herramientas, y buscar otra vez cuando
+  nadie escribe gastaría en una pantalla que quizá nadie mira.
 - **Una carpeta sin Git se recorre en el árbol, pero no se busca en ella,** igual
   que en `⌘O`.
   *Por qué:* el árbol lee una carpeta por vez; buscar podría leer todo el

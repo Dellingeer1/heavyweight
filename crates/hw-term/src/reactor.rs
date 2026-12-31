@@ -269,6 +269,7 @@ pub enum Command {
         spec: Box<CommandSpec>,
         tail: bool,
         max_output: usize,
+        stop_at_limit: bool,
     },
     CancelCommand {
         id: u64,
@@ -443,6 +444,7 @@ impl Reactor {
             spec: Box::new(spec),
             tail: false,
             max_output: MAX_COMMAND_OUTPUT,
+            stop_at_limit: false,
         });
     }
 
@@ -452,6 +454,17 @@ impl Reactor {
             spec: Box::new(spec),
             tail: false,
             max_output,
+            stop_at_limit: false,
+        });
+    }
+
+    pub fn run_command_until(&self, id: u64, spec: CommandSpec, max_output: usize) {
+        self.send(Command::RunCommand {
+            id,
+            spec: Box::new(spec),
+            tail: false,
+            max_output,
+            stop_at_limit: true,
         });
     }
 
@@ -461,6 +474,7 @@ impl Reactor {
             spec: Box::new(spec),
             tail: true,
             max_output: MAX_COMMAND_OUTPUT,
+            stop_at_limit: false,
         });
     }
 
@@ -802,6 +816,8 @@ struct BgCommand {
     pid: i32,
     tail: bool,
     max_output: usize,
+    stop_at_limit: bool,
+    stopped: bool,
     stdout_pipe: Option<ChildStdout>,
     stderr_pipe: Option<ChildStderr>,
     stdout: Vec<u8>,
@@ -1087,7 +1103,8 @@ impl Inner {
                 spec,
                 tail,
                 max_output,
-            } => self.spawn_bg_command(id, *spec, tail, max_output),
+                stop_at_limit,
+            } => self.spawn_bg_command(id, *spec, tail, max_output, stop_at_limit),
             Command::CancelCommand { id } => self.cancel_bg_command(id),
             Command::SetPalette(p) => self.palette = *p,
             Command::Shutdown => {}
@@ -1777,7 +1794,14 @@ impl Inner {
         }
     }
 
-    fn spawn_bg_command(&mut self, id: u64, spec: CommandSpec, tail: bool, max_output: usize) {
+    fn spawn_bg_command(
+        &mut self,
+        id: u64,
+        spec: CommandSpec,
+        tail: bool,
+        max_output: usize,
+        stop_at_limit: bool,
+    ) {
         let mut proc_cmd = std::process::Command::new(&spec.program);
         proc_cmd
             .args(&spec.args)
@@ -1876,6 +1900,8 @@ impl Inner {
                 pid,
                 tail,
                 max_output,
+                stop_at_limit,
+                stopped: false,
                 stdout_pipe,
                 stderr_pipe,
                 stdout: Vec::new(),
@@ -1910,7 +1936,7 @@ impl Inner {
             .collect();
         for slot in slots {
             if let Some(cmd) = self.bg_cmds.get_mut(&slot) {
-                if cmd.timed_out || cmd.cancelled {
+                if cmd.timed_out || cmd.cancelled || cmd.stopped {
                     continue;
                 }
                 cmd.cancelled = true;
@@ -1969,6 +1995,22 @@ impl Inner {
                         }
                         if n > remaining {
                             cmd.truncated = true;
+                            if cmd.stop_at_limit
+                                && matches!(stream, CmdStream::Stdout)
+                                && !cmd.stopped
+                                && !cmd.timed_out
+                                && !cmd.cancelled
+                            {
+                                cmd.stopped = true;
+                                cmd.deadline = None;
+                                if cmd.exited {
+                                    if cmd.pid > 0 {
+                                        unsafe { libc::kill(-cmd.pid, libc::SIGKILL) };
+                                    }
+                                } else {
+                                    kill_process_tree(cmd.pid);
+                                }
+                            }
                         }
                     }
                     if total >= MAX_READ_PER_TURN {
@@ -3700,6 +3742,144 @@ mod tests {
         assert!(!res.cancelled);
         reactor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn process_gone(pid: i32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        false
+    }
+
+    #[test]
+    fn run_command_until_corta_el_proceso_al_llegar_al_tope() {
+        let (dir, reactor, _) = start_test_reactor("cmd-until-corta");
+        reactor.run_command_until(
+            40,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo $$; exec yes".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(20)),
+            },
+            64 * 1024,
+        );
+        let res = wait_command_done(&reactor, 40, Duration::from_secs(5));
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(res.code, None);
+        assert!(res.truncated);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        assert_eq!(res.stdout.len(), 64 * 1024);
+        let pid: i32 = res.stdout.lines().next().unwrap().parse().unwrap();
+        assert!(process_gone(pid));
+    }
+
+    #[test]
+    fn run_command_until_mata_tambien_a_los_hijos() {
+        let (dir, reactor, _) = start_test_reactor("cmd-until-hijos");
+        reactor.run_command_until(
+            41,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "(sleep 0.2; exec yes) & echo $!; wait".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(20)),
+            },
+            64 * 1024,
+        );
+        let res = wait_command_done(&reactor, 41, Duration::from_secs(5));
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(res.code, None);
+        assert!(res.truncated);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        assert_eq!(res.stdout.len(), 64 * 1024);
+        let pid: i32 = res.stdout.lines().next().unwrap().parse().unwrap();
+        assert!(process_gone(pid));
+    }
+
+    #[test]
+    fn run_command_until_ignora_una_cancelacion_despues_del_corte() {
+        let (dir, reactor, _) = start_test_reactor("cmd-until-cancela");
+        let main_file = dir.join("principal.pid");
+        let holder_file = dir.join("retiene.pid");
+        let script = format!(
+            "echo $$ > '{}'; (set -m; sleep 1 & echo $! > '{}'); exec yes",
+            main_file.display(),
+            holder_file.display()
+        );
+        reactor.run_command_until(
+            43,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(20)),
+            },
+            64 * 1024,
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let main_pid: i32 = loop {
+            if let Ok(raw) = std::fs::read_to_string(&main_file)
+                && let Ok(pid) = raw.trim().parse()
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(process_gone(main_pid));
+        assert!(reactor.take().events.is_empty());
+        reactor.cancel_command(43);
+        let res = wait_command_done(&reactor, 43, Duration::from_secs(5));
+        let holder_pid: i32 = std::fs::read_to_string(&holder_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(res.code, None);
+        assert!(res.truncated);
+        assert!(!res.cancelled);
+        assert!(!res.timed_out);
+        assert_eq!(res.stdout.len(), 64 * 1024);
+        assert!(process_gone(holder_pid));
+    }
+
+    #[test]
+    fn run_command_until_termina_normal_por_debajo_del_tope() {
+        let (dir, reactor, _) = start_test_reactor("cmd-until-normal");
+        reactor.run_command_until(
+            42,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo hola; exit 3".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(20)),
+            },
+            64 * 1024,
+        );
+        let res = wait_command_done(&reactor, 42, Duration::from_secs(5));
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(res.code, Some(3));
+        assert_eq!(res.stdout, "hola\n");
+        assert!(!res.truncated);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
     }
 
     #[test]

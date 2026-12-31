@@ -94,6 +94,7 @@ fn exits_nav(a: Action) -> bool {
             | Action::Palette
             | Action::OpenFile
             | Action::FileTree
+            | Action::SearchCode
     )
 }
 
@@ -581,6 +582,7 @@ impl App {
                 }
             }
             Action::FileTree => self.toggle_tree(),
+            Action::SearchCode => self.toggle_search(),
             Action::Quit => self.quit(el),
         }
     }
@@ -921,6 +923,7 @@ mod tests {
         assert!(exits_nav(Action::Palette));
         assert!(exits_nav(Action::OpenFile));
         assert!(exits_nav(Action::FileTree));
+        assert!(exits_nav(Action::SearchCode));
         assert!(!exits_nav(Action::GoBack));
         assert!(!exits_nav(Action::GoForward));
     }

@@ -27,6 +27,7 @@ pub mod recipe;
 pub mod refine;
 pub mod resume;
 pub mod reviewer;
+pub mod search;
 pub mod task;
 pub mod theme;
 pub mod tree;

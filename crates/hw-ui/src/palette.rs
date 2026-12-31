@@ -4,6 +4,7 @@ use winit::event_loop::ActiveEventLoop;
 
 use crate::keys::{Action, Chord, Keymap};
 use crate::review::REVIEW_KEYS;
+use crate::search::SEARCH_KEYS;
 use crate::shortcuts::app_actions;
 use crate::task_list::{TASK_DETAIL_KEYS, TASK_LIST_KEYS};
 use crate::tree::TREE_KEYS;
@@ -57,12 +58,20 @@ const REVIEW_COMMANDS: &[(&str, &str)] = &[
 
 const TREE_COMMANDS: &[(&str, &str)] = &[("↩  e", "enter"), ("r", "r"), ("Esc  q", "escape")];
 
+const SEARCH_COMMANDS: &[(&str, &str)] = &[
+    ("↩", "enter"),
+    ("⌥⌘W", "cmd+alt+w"),
+    ("⌥⌘R", "cmd+alt+r"),
+    ("Esc", "escape"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     List,
     Card(TaskId),
     Review,
     Tree,
+    Search,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +97,7 @@ pub(crate) fn screen_entries(screen: Screen) -> Vec<PaletteEntry> {
         Screen::Card(_) => (TASK_DETAIL_KEYS, CARD_COMMANDS, "Ficha de la tarea"),
         Screen::Review => (REVIEW_KEYS, REVIEW_COMMANDS, "Visor de cambios"),
         Screen::Tree => (TREE_KEYS, TREE_COMMANDS, "Árbol de archivos"),
+        Screen::Search => (SEARCH_KEYS, SEARCH_COMMANDS, "Buscar en el código"),
     };
     commands
         .iter()
@@ -207,7 +217,7 @@ impl App {
         let screen = match self.session.screen {
             Some(MainScreen::Review(_)) => Some(Screen::Review),
             Some(MainScreen::Files(_)) => Some(Screen::Tree),
-            Some(MainScreen::Search(_)) => None,
+            Some(MainScreen::Search(_)) => Some(Screen::Search),
             None if self.in_task_list() => Some(Screen::List),
             None => self.empty_task_view().map(Screen::Card),
         };
@@ -255,6 +265,7 @@ impl App {
                     }
                     Screen::Review => self.review_input(c.mods, Some(&c.key), text.as_deref()),
                     Screen::Tree => self.tree_input(c.mods, Some(&c.key), text.as_deref()),
+                    Screen::Search => self.search_input(c.mods, Some(&c.key), text.as_deref()),
                 }
             }
             PaletteTarget::Tab(i) => {
@@ -465,6 +476,7 @@ mod tests {
     const OMITTED_CARD: &[&str] = &["↑  ↓"];
     const OMITTED_REVIEW: &[&str] = &["↑↓  jk", "n  p", "←→", "Espacio  ⇧Espacio", "g  G"];
     const OMITTED_TREE: &[&str] = &["↑↓  jk", "→  l", "←  h", "Espacio  ⇧Espacio", "g  G"];
+    const OMITTED_SEARCH: &[&str] = &["↑  ↓", "⌥↑  ⌥↓", "⇞  ⇟"];
 
     #[test]
     fn toda_accion_sale_primera_al_escribir_su_nombre() {
@@ -484,6 +496,7 @@ mod tests {
             ("ficha", TASK_DETAIL_KEYS, CARD_COMMANDS, OMITTED_CARD),
             ("visor", REVIEW_KEYS, REVIEW_COMMANDS, OMITTED_REVIEW),
             ("árbol", TREE_KEYS, TREE_COMMANDS, OMITTED_TREE),
+            ("búsqueda", SEARCH_KEYS, SEARCH_COMMANDS, OMITTED_SEARCH),
         ];
 
         for (name, table, commands, omitted) in cases {
@@ -522,6 +535,7 @@ mod tests {
             .chain(CARD_COMMANDS)
             .chain(REVIEW_COMMANDS)
             .chain(TREE_COMMANDS)
+            .chain(SEARCH_COMMANDS)
         {
             assert!(
                 Chord::parse(chord).is_some(),
@@ -552,6 +566,12 @@ mod tests {
                 REVIEW_COMMANDS,
             ),
             (Screen::Tree, "Árbol de archivos", TREE_KEYS, TREE_COMMANDS),
+            (
+                Screen::Search,
+                "Buscar en el código",
+                SEARCH_KEYS,
+                SEARCH_COMMANDS,
+            ),
         ];
 
         for (screen, detail, table, commands) in cases {

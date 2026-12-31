@@ -14,6 +14,7 @@ use crate::settings::Section;
 use crate::task_modal::ModalFocus;
 use crate::term_view::{self, Ctx};
 
+mod field;
 mod find_bar;
 mod nav;
 mod note_editor;
@@ -21,6 +22,7 @@ mod overlays;
 mod picker;
 mod project_git;
 mod review;
+mod search;
 mod settings;
 mod shortcuts;
 mod sidebar;
@@ -152,6 +154,10 @@ pub enum Hit {
     ReviewClose,
     TreePanel,
     TreeRow(usize),
+    SearchPanel,
+    SearchRow(usize),
+    SearchWord,
+    SearchRegex,
 }
 
 impl Hit {
@@ -177,6 +183,7 @@ impl Hit {
                 | Hit::ReviewDiff
                 | Hit::ReviewRow(_)
                 | Hit::TreePanel
+                | Hit::SearchPanel
         )
     }
 
@@ -187,7 +194,11 @@ impl Hit {
     fn priority(&self) -> u8 {
         match self {
             Hit::Titlebar => 0,
-            Hit::Pane(_) | Hit::ReviewList | Hit::ReviewDiff | Hit::TreePanel => 1,
+            Hit::Pane(_)
+            | Hit::ReviewList
+            | Hit::ReviewDiff
+            | Hit::TreePanel
+            | Hit::SearchPanel => 1,
             Hit::Divider { .. } | Hit::ReviewRow(_) => 2,
             Hit::Tab(_) => 3,
             Hit::FindRegex => 5,
@@ -657,7 +668,7 @@ impl App {
             match screen {
                 MainScreen::Review(_) => self.draw_review(&mut base, &mut hits, main),
                 MainScreen::Files(_) => self.draw_tree(&mut base, &mut hits, main),
-                MainScreen::Search(_) => {}
+                MainScreen::Search(_) => self.draw_search(&mut base, &mut hits, main),
             }
         } else if self.session.dashboard {
             self.draw_task_list(&mut base, &mut hits, main);
@@ -690,6 +701,7 @@ impl App {
             && self.note_editor.is_none()
             && self.picker.is_none()
             && self.find.is_none()
+            && self.search.is_none()
             && self.settings.is_none()
             && !self.keyboard_captured()
             && let Some(text) = self.preedit.clone()

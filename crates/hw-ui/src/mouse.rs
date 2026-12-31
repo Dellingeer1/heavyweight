@@ -905,6 +905,9 @@ impl App {
             Some(Hit::ReviewEdit) => self.open_review_file(),
             Some(Hit::ReviewClose) => self.close_screen(),
             Some(Hit::TreeRow(i)) => self.tree_click(i),
+            Some(Hit::SearchRow(i)) => self.search_click(i),
+            Some(Hit::SearchWord) => self.toggle_search_word(),
+            Some(Hit::SearchRegex) => self.toggle_search_regex(),
             Some(
                 Hit::SettingsBackdrop
                 | Hit::SettingsCard
@@ -935,7 +938,8 @@ impl App {
                 | Hit::PickerRow(_)
                 | Hit::ReviewList
                 | Hit::ReviewDiff
-                | Hit::TreePanel,
+                | Hit::TreePanel
+                | Hit::SearchPanel,
             )
             | None => {}
         }
@@ -1079,15 +1083,14 @@ impl App {
             return;
         }
         if self.session.screen.is_some() {
-            if matches!(
-                self.hit_at(self.mouse.0, self.mouse.1),
-                Some(Hit::TreePanel | Hit::TreeRow(_))
-            ) {
-                let rows = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y,
-                    MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / (24.0 * self.scale),
-                };
-                self.tree_wheel(rows);
+            let rows = match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y,
+                MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / (24.0 * self.scale),
+            };
+            match self.hit_at(self.mouse.0, self.mouse.1) {
+                Some(Hit::TreePanel | Hit::TreeRow(_)) => self.tree_wheel(rows),
+                Some(Hit::SearchPanel | Hit::SearchRow(_)) => self.search_wheel(rows),
+                _ => {}
             }
             return;
         }

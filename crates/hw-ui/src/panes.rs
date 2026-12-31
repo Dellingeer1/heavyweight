@@ -511,6 +511,24 @@ impl App {
                         );
                         continue;
                     }
+                    if self
+                        .search
+                        .as_ref()
+                        .is_some_and(|search| search.has_command(id))
+                    {
+                        self.search_command_done(
+                            id,
+                            StepResult {
+                                code,
+                                stdout,
+                                stderr,
+                                timed_out,
+                                cancelled,
+                            },
+                            truncated,
+                        );
+                        continue;
+                    }
                     if self.has_files_command(id) {
                         self.files_command_done(
                             id,
@@ -882,6 +900,7 @@ impl App {
     pub(crate) fn after_layout_change(&mut self) {
         self.prune_review();
         self.prune_tree();
+        self.prune_search();
         self.prune_tab_edit();
         self.prune_find();
         self.prune_task_list();

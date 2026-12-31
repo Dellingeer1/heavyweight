@@ -314,8 +314,15 @@ pub(crate) fn collect_hint_targets(hits: &[HitBox]) -> Vec<Hit> {
                         Hit::TaskListMode | Hit::TaskKindFilter | Hit::ProjectChecks,
                         11,
                     )
-                    | (Hit::ReviewFile(_) | Hit::TreeRow(_), 12)
-                    | (Hit::ReviewSend | Hit::ReviewEdit | Hit::ReviewClose, 13)
+                    | (Hit::ReviewFile(_) | Hit::TreeRow(_) | Hit::SearchRow(_), 12,)
+                    | (
+                        Hit::ReviewSend
+                            | Hit::ReviewEdit
+                            | Hit::ReviewClose
+                            | Hit::SearchWord
+                            | Hit::SearchRegex,
+                        13,
+                    )
             );
             if ok && !targets.contains(&h.hit) {
                 targets.push(h.hit.clone());
@@ -604,6 +611,9 @@ impl App {
             Hit::BackToList => self.toggle_task_list(),
             Hit::ReviewFile(i) => self.review_select(i),
             Hit::TreeRow(i) => self.tree_click(i),
+            Hit::SearchRow(i) => self.search_click(i),
+            Hit::SearchWord => self.toggle_search_word(),
+            Hit::SearchRegex => self.toggle_search_regex(),
             Hit::ReviewSend => {
                 if let Some(id) = self.session.review_task() {
                     self.request_send_notes(id);
@@ -987,6 +997,37 @@ mod tests {
         assert_eq!(
             collect_hint_targets(&hits),
             vec![Hit::Workspace(0), Hit::TreeRow(3), Hit::TreeRow(4)]
+        );
+    }
+
+    #[test]
+    fn collect_hint_targets_con_la_busqueda_en_el_codigo_abierta() {
+        use hw_core::Rect;
+
+        let hb = |hit: Hit| HitBox {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            hit,
+            tooltip: None,
+        };
+        let hits = vec![
+            hb(Hit::SearchPanel),
+            hb(Hit::SearchRegex),
+            hb(Hit::SearchWord),
+            hb(Hit::SearchRow(1)),
+            hb(Hit::SearchRow(2)),
+            hb(Hit::Workspace(0)),
+        ];
+        assert!(Hit::SearchRow(1).is_button());
+        assert!(!Hit::SearchPanel.is_button());
+        assert_eq!(
+            collect_hint_targets(&hits),
+            vec![
+                Hit::Workspace(0),
+                Hit::SearchRow(1),
+                Hit::SearchRow(2),
+                Hit::SearchRegex,
+                Hit::SearchWord,
+            ]
         );
     }
 

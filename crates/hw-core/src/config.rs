@@ -320,7 +320,7 @@ allow_task_commands = true                 # los agentes de las tareas usan hw t
 verify_parallel = 1                        # verificaciones que corren a la vez; las demás esperan su turno
 verify_attempts = 3                        # veces que un fallo (de la verificación o del CI) vuelve al agente antes de avisarte
 
-# Editor que abre los archivos (⌘O, el árbol y «e» en el visor).
+# Editor que abre los archivos (⌘O, el árbol, la búsqueda y «e» en el visor).
 [editor]
 program = "neovim"         # "neovim" (dentro de Heavyweight), "intellij" o "zed"
 

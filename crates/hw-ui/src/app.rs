@@ -488,6 +488,12 @@ impl App {
             self.set_ime_area(caret.x, caret.y, caret.w, caret.h);
             return;
         }
+        if self.tab_edit.is_none()
+            && let Some(caret) = self.search.as_ref().and_then(|search| search.caret)
+        {
+            self.set_ime_area(caret.x, caret.y, caret.w, caret.h);
+            return;
+        }
         let (Some(p), Some(r)) = (self.session.focused_pane(), &self.renderer) else {
             return;
         };

@@ -1014,6 +1014,7 @@ impl App {
         self.resume_waiting_reviews();
         self.run_next_pr_status();
         self.resume_editor();
+        self.resume_search();
     }
 
     pub(crate) fn run_verify_actions(&mut self, actions: Vec<VerifyAction>) {

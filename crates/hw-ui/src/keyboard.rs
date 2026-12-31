@@ -10,6 +10,7 @@ use winit::event_loop::ActiveEventLoop;
 use crate::find_bar::is_regex_toggle;
 use crate::keys::{Action, Chord, EncodeOpts, Keymap};
 use crate::line_edit::EditKey;
+use crate::search::{is_search_toggle, search_key};
 use crate::{App, keys, macos};
 
 /// Entrada simulada por el IPC (`vord key`, `vord type`), en orden. Se procesa
@@ -36,6 +37,7 @@ impl App {
             || self.picker.is_some()
             || self.tab_edit.is_some()
             || self.find.is_some()
+            || self.search.is_some()
     }
 
     /// Tecla de edición para el campo de texto activo.
@@ -74,6 +76,8 @@ impl App {
             }
         } else if self.find.is_some() {
             self.find_insert(text);
+        } else if self.search.is_some() {
+            self.search_insert(text);
         }
     }
 
@@ -179,6 +183,8 @@ impl App {
                 return false;
             }
             &mut bar.line
+        } else if let Some(search) = &mut self.search {
+            &mut search.line
         } else {
             return false;
         };
@@ -260,6 +266,12 @@ impl App {
                     if self.tab_edit.is_none() && self.find.is_some() {
                         let edit = EditKey::from_chord(&c);
                         self.find_chord(c.mods, Some(c.key), edit, el);
+                    } else if self.search_has_keyboard() {
+                        let text = match c.key.as_str() {
+                            "space" => Some(" ".to_string()),
+                            _ => keys::chord_text(&c),
+                        };
+                        self.search_chord(c.mods, Some(&c.key), text.as_deref(), el);
                     } else {
                         match route_pending_chord(
                             &c,
@@ -312,6 +324,24 @@ impl App {
             FindChordDecision::Action(a) => self.action(a, el),
             FindChordDecision::Edit(e) => self.find_key(&e),
             FindChordDecision::Ignore => {}
+        }
+    }
+
+    fn search_has_keyboard(&self) -> bool {
+        self.search.is_some() && self.tab_edit.is_none() && self.find.is_none()
+    }
+
+    fn search_chord(
+        &mut self,
+        mods: u8,
+        key: Option<&str>,
+        text: Option<&str>,
+        el: &ActiveEventLoop,
+    ) {
+        match decide_search_chord(mods, key, text, &self.keymap) {
+            SearchChordDecision::Input => self.search_input(mods, key, text),
+            SearchChordDecision::Action(a) => self.action(a, el),
+            SearchChordDecision::Ignore => {}
         }
     }
 
@@ -379,6 +409,17 @@ impl App {
                 let mods = keys::mods_bits(self.modifiers);
                 let edit = EditKey::from_key(&event, self.modifiers);
                 self.find_chord(mods, keys::chord_key(&event), edit, el);
+            }
+            return;
+        }
+        if self.search_has_keyboard() {
+            if event.state == ElementState::Pressed {
+                self.search_chord(
+                    keys::mods_bits(self.modifiers),
+                    keys::chord_key(&event).as_deref(),
+                    event.text.as_deref(),
+                    el,
+                );
             }
             return;
         }
@@ -551,6 +592,32 @@ fn decide_find_chord(
 }
 
 #[derive(Debug, PartialEq, Eq)]
+enum SearchChordDecision {
+    Input,
+    Action(Action),
+    Ignore,
+}
+
+fn decide_search_chord(
+    mods: u8,
+    key: Option<&str>,
+    text: Option<&str>,
+    keymap: &Keymap,
+) -> SearchChordDecision {
+    if is_search_toggle(mods, key) {
+        return SearchChordDecision::Input;
+    }
+    let action = key.and_then(|k| keymap.lookup_with_text(mods, k, text));
+    let shortcut = mods & (keys::MOD_CMD | keys::MOD_CTRL) != 0;
+    match action {
+        Some(a) if shortcut => SearchChordDecision::Action(a),
+        _ if search_key(mods, key, text).is_some() => SearchChordDecision::Input,
+        Some(a) => SearchChordDecision::Action(a),
+        None => SearchChordDecision::Ignore,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum PendingChordRoute {
     TextField(EditKey),
     Action(Action),
@@ -601,8 +668,11 @@ mod tests {
 
     use hw_core::{MainScreen, ReviewTarget, TaskId};
 
-    use super::{FindChordDecision, PendingChordRoute, decide_find_chord, route_pending_chord};
-    use crate::keys::{Action, Chord, Keymap, MOD_ALT, MOD_CMD};
+    use super::{
+        FindChordDecision, PendingChordRoute, SearchChordDecision, decide_find_chord,
+        decide_search_chord, route_pending_chord,
+    };
+    use crate::keys::{Action, Chord, Keymap, MOD_ALT, MOD_CMD, chord_text};
     use crate::line_edit::EditKey;
 
     const REVIEW: Option<MainScreen> = Some(MainScreen::Review(ReviewTarget::Task(TaskId(1))));
@@ -699,6 +769,62 @@ mod tests {
             route_pending_chord(&up, &keymap, false, SEARCH, true, Some(TaskId(1))),
             PendingChordRoute::Ignore
         );
+    }
+
+    #[test]
+    fn busqueda_en_el_codigo_atiende_atajos_y_despues_el_campo() {
+        let overrides = BTreeMap::from([
+            ("cmd+alt+w".to_string(), "new_tab".to_string()),
+            ("up".to_string(), "new_tab".to_string()),
+            ("f5".to_string(), "file_tree".to_string()),
+        ]);
+        let keymap = Keymap::new(&overrides);
+        let decide = |chord: &str| {
+            let chord = Chord::parse(chord).unwrap();
+            let text = chord_text(&chord);
+            decide_search_chord(chord.mods, Some(&chord.key), text.as_deref(), &keymap)
+        };
+
+        for chord in [
+            "cmd+alt+w",
+            "cmd+alt+r",
+            "up",
+            "alt+down",
+            "pagedown",
+            "enter",
+            "escape",
+            "left",
+            "alt+left",
+            "cmd+backspace",
+            "cmd+x",
+            "a",
+            "shift+a",
+            "backspace",
+        ] {
+            assert_eq!(decide(chord), SearchChordDecision::Input, "{chord}");
+        }
+        for (chord, action) in [
+            ("cmd+left", Action::GoBack),
+            ("cmd+right", Action::GoForward),
+            ("cmd+c", Action::Copy),
+            ("cmd+v", Action::Paste),
+            ("cmd+a", Action::SelectAll),
+            ("cmd+f", Action::Find),
+            ("cmd+shift+f", Action::SearchCode),
+            ("cmd+shift+o", Action::FileTree),
+            ("cmd+j", Action::NavMode),
+            ("ctrl+tab", Action::NextTab),
+            ("f5", Action::FileTree),
+        ] {
+            assert_eq!(
+                decide(chord),
+                SearchChordDecision::Action(action),
+                "{chord}"
+            );
+        }
+        for chord in ["tab", "f7", "shift+up"] {
+            assert_eq!(decide(chord), SearchChordDecision::Ignore, "{chord}");
+        }
     }
 
     #[test]

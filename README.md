@@ -176,6 +176,7 @@ más de una vez por hora.
 | `⌘P` | Abrir o cerrar la paleta de comandos |
 | `⌘O` | Buscar un archivo del proyecto o de la tarea y abrirlo |
 | `⌘⇧O` | Abrir o cerrar el árbol de archivos (en la carpeta que usaría `⌘O`) |
+| `⌘⇧F` | Buscar en el código (en la carpeta que usaría `⌘O`) |
 | `⌘?` | Abrir o cerrar el panel de atajos |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
@@ -184,12 +185,13 @@ Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
 `new_task` para `⌘⇧N`, `review_task` para `⌘⇧V`, `review_project` para
 `⌘⌥V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode` para `⌘J`,
 `shortcuts` para `⌘?`, `palette` para `⌘P`, `open_file` para `⌘O`,
-`file_tree` para `⌘⇧O`, y `finish_task` sin atajo por defecto); las teclas
-dentro del modo navegación, de la lista de tareas, del visor de cambios y del
-árbol de archivos son fijas. El menú nativo y el panel de atajos se generan
-desde ese keymap; también se ven en `⌘,` → **Atajos**. Como `⌘P`, `⌘O` y `⌘⇧O`
-son atajos de Heavyweight, ya no llegan a los programas de la terminal;
-`"cmd+p" = "none"`, `"cmd+o" = "none"` y `"cmd+shift+o" = "none"` los
+`file_tree` para `⌘⇧O`, `search_code` para `⌘⇧F`, y `finish_task` sin atajo por
+defecto); las teclas dentro del modo navegación, de la lista de tareas, del
+visor de cambios, del árbol de archivos y de la búsqueda en el código son fijas.
+El menú nativo y el panel de atajos se generan desde ese keymap; también se ven
+en `⌘,` → **Atajos**. Como `⌘P`, `⌘O`, `⌘⇧O` y `⌘⇧F` son atajos de Heavyweight,
+ya no llegan a los programas de la terminal; `"cmd+p" = "none"`,
+`"cmd+o" = "none"`, `"cmd+shift+o" = "none"` y `"cmd+shift+f" = "none"` los
 devuelven.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
@@ -294,8 +296,8 @@ se abren.
 `⌘P` (`palette` en `[keys]`, o **Ir → Paleta de comandos…**) abre una lista
 rápida con las acciones de la app y su atajo configurado, las tabs del
 proyecto activo, las tareas abiertas y los proyectos. Con la lista de tareas,
-la ficha de una tarea, el visor de cambios o el árbol de archivos a la vista,
-incluye también las teclas de esa pantalla.
+la ficha de una tarea, el visor de cambios, el árbol de archivos o la búsqueda
+en el código a la vista, incluye también las teclas de esa pantalla.
 
 Al escribir, busca partes del nombre (o de su sección, proyecto o tab) en
 cualquier orden, sin distinguir mayúsculas ni tildes, y muestra hasta 200
@@ -307,9 +309,9 @@ fuera la cierran.
 
 `⌘O` (`open_file` en `[keys]`, o **Archivo → Abrir archivo…**) busca entre los
 archivos versionados y los nuevos que Git no ignora. Busca en la carpeta del
-visor de cambios o del árbol de archivos si está abierto, si no en el worktree
-(o carpeta) de la tarea abierta, y si no en la raíz del proyecto activo; si esa
-carpeta no está en un repositorio de Git, lo dice.
+visor de cambios, del árbol de archivos o de la búsqueda en el código si está
+abierto, si no en el worktree (o carpeta) de la tarea abierta, y si no en la raíz
+del proyecto activo; si esa carpeta no está en un repositorio de Git, lo dice.
 
 Al escribir, filtra por partes de la ruta en cualquier orden (hasta 200
 resultados) y admite `archivo:línea` para ir directo a una línea sin afectar
@@ -379,6 +381,58 @@ hasta 5.000 elementos; si tiene más, su última fila lo dice.
 En una carpeta que no está en un repositorio de Git, el árbol muestra todo lo
 que hay, también lo que Git ignoraría, y no marca nada. Si Git no responde a
 tiempo al pedir lo que ignora, la carpeta se muestra sin ese filtro.
+
+### Buscar en el código
+
+`⌘⇧F` (`search_code` en `[keys]`, o **Editar → Buscar en el código…**) abre la
+búsqueda en el área principal. Busca en la misma carpeta que `⌘O`: la del visor
+de cambios, del árbol o de la búsqueda si están abiertos; si no, el worktree (o
+carpeta) de la tarea abierta, y si no la raíz del proyecto activo. Con la
+búsqueda abierta, `⌘⇧F` selecciona el texto, y si ya está vacío o seleccionado,
+la cierra.
+
+Busca mientras escribes. Cada cambio del texto corta la búsqueda en marcha y la
+nueva empieza cuando esa termina, así que solo hay un proceso a la vez. Los resultados
+no se actualizan solos: si cambian archivos, escribe la consulta otra vez.
+
+Los resultados van por archivo, con su ruta y su número de coincidencias. Debajo
+va cada línea con su número y su texto, con la coincidencia resaltada. Un
+archivo que llega a 200 líneas muestra `200+`.
+
+- `⌥⌘W` busca la palabra completa, y `⌥⌘R` usa una expresión regular, como en
+  la barra de `⌘F`. Las mayúsculas se distinguen solo si la consulta tiene
+  alguna. En modo regex no cuentan las letras de los escapes (`\S`, `\W`,
+  `\x4E`) ni el nombre de una clase Unicode (`\p{Lu}`).
+- En una carpeta que no está en un repositorio de Git no busca, y lo dice.
+
+| Tecla | Acción |
+|---|---|
+| `↑`/`↓` | Resultado anterior o siguiente (salta los encabezados) |
+| `⌥↑`/`⌥↓` | Archivo anterior o siguiente |
+| `RePág`/`AvPág` | Página anterior o siguiente |
+| `↩` | Abrir el archivo en esa línea, con el editor que elijas (ver [Abrir un archivo](#abrir-un-archivo)) |
+| `⌥⌘W` | Buscar la palabra completa |
+| `⌥⌘R` | Buscar con una expresión regular |
+| `Esc` | Cerrar la búsqueda |
+
+Un clic en un resultado lo abre, y la rueda desplaza la lista. `⌘F` sigue
+buscando en el texto de la terminal (ver [Búsqueda](#búsqueda)); con la búsqueda
+en el código abierta no hay terminal enfocada, así que `⌘F` no hace nada.
+
+`⌘←` vuelve a la búsqueda con el texto, las opciones y el resultado elegido,
+pero sin seleccionar el texto. La última búsqueda se recuerda mientras la app
+está abierta, en cualquier carpeta; no se guarda en disco.
+
+Usa `rg` si está instalado en el `PATH` de la shell; si no, `git grep`. Los dos
+respetan `.gitignore` e incluyen los archivos nuevos y los ocultos. Los
+resultados son los mismos, salvo la sintaxis de las expresiones regulares (`rg`
+usa la de Rust y `git grep` la extendida de POSIX) y los archivos versionados que
+coinciden con una regla de `.gitignore`, que solo encuentra `git grep`.
+
+Se corta al llegar a 1 MB de resultados, y la pantalla lo dice («hay más: afina
+la búsqueda»). Si una búsqueda tarda más de 30 s, lo dice también. Una
+expresión regular no válida o un fallo de la herramienta se muestran en lugar de
+los resultados.
 
 ### Modo navegación
 
@@ -1380,7 +1434,7 @@ línea (clic para abrir el archivo) y no deja cambiar opciones hasta arreglarlo
 - `[editor]`: editor que abre los archivos (`⌘O` y `e` en el visor de cambios):
 
   ```toml
-  # Editor que abre los archivos (⌘O, el árbol y «e» en el visor).
+  # Editor que abre los archivos (⌘O, el árbol, la búsqueda y «e» en el visor).
   [editor]
   program = "neovim"         # "neovim" (dentro de Heavyweight), "intellij" o "zed"
   ```
@@ -1451,10 +1505,11 @@ leerlos, no pasa nada y Antigravity pregunta.
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace); así funcionan los
 bindings con ⌘ de `~/.claude/keybindings.json`. Como `⌘P`, `⌘O`, `⌘⇧O`,
-`⌘←` y `⌘→` son atajos de Heavyweight (`palette`, `open_file`, `file_tree`,
-`go_back` y `go_forward`), ya no llegan al programa; para devolverlas pon
-`"cmd+p" = "none"`, `"cmd+o" = "none"`, `"cmd+shift+o" = "none"`,
-`"cmd+left" = "none"` y `"cmd+right" = "none"` en `[keys]`.
+`⌘⇧F`, `⌘←` y `⌘→` son atajos de Heavyweight (`palette`, `open_file`,
+`file_tree`, `search_code`, `go_back` y `go_forward`), ya no llegan al programa;
+para devolverlas pon `"cmd+p" = "none"`, `"cmd+o" = "none"`,
+`"cmd+shift+o" = "none"`, `"cmd+shift+f" = "none"`, `"cmd+left" = "none"` y
+`"cmd+right" = "none"` en `[keys]`.
 
 Los manifests propios de agentes van en `~/.config/heavyweight/agents/<agente>.toml`
 y tienen prioridad sobre los incluidos; si editas o agregas uno, hace falta

@@ -40,6 +40,7 @@ mod review;
 mod review_rows;
 mod reviewer;
 mod reviewer_view;
+mod search;
 mod session_io;
 mod settings;
 mod shortcuts;
@@ -98,6 +99,7 @@ use crate::pr_status::PrStates;
 use crate::projects::{Projects, startup_notice};
 use crate::review::{ReviewState, SeenFiles};
 use crate::reviewer::ReviewerOps;
+use crate::search::{SearchMemory, SearchScreen};
 use crate::session_io::mtime;
 use crate::settings::{Section, SettingsModal};
 use crate::shortcuts::ShortcutsPanel;
@@ -252,6 +254,8 @@ pub struct App {
     pub(crate) review_seen: HashMap<ReviewTarget, SeenFiles>,
     pub(crate) files_tree: Option<TreeScreen>,
     pub(crate) tree_memory: HashMap<ReviewTarget, TreeMemory>,
+    pub(crate) search: Option<SearchScreen>,
+    pub(crate) search_memory: SearchMemory,
     pub(crate) notes_queue: Vec<TaskId>,
     pub(crate) notes_confirm: Option<(TaskId, PaneId)>,
     pub(crate) notes_unconfirmed: Vec<(TaskId, PaneId, Vec<u64>)>,
@@ -409,6 +413,8 @@ pub fn run(
         review_seen: HashMap::new(),
         files_tree: None,
         tree_memory: HashMap::new(),
+        search: None,
+        search_memory: SearchMemory::default(),
         notes_queue: Vec::new(),
         notes_confirm: None,
         notes_unconfirmed: Vec::new(),

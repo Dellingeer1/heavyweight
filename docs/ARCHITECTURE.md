@@ -52,8 +52,9 @@ un tema:
   `Copy`/`Paste`/`SelectAll` van al campo y el resto va a
   `PickerList::handle_key`; en `App::action`, cualquier otra acción lo cierra
   antes de ejecutarse) → teclado
-  capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) → campo de
-  texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) → visor
+  capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) → búsqueda
+  en el código (`search_chord`, si `search_has_keyboard`) → campo de texto
+  (`tab_edit`) → `keymap` (con respaldo por carácter producido) → visor
   de cambios (`session.screen` como `MainScreen::Review`, vía `review_input`) →
   árbol de archivos (`MainScreen::Files`, vía `tree_input`) → lista de tareas
   (`task_list`, cuando `in_task_list()`, es decir, vista global o proyecto en
@@ -139,8 +140,10 @@ un tema:
   (⌘→) recorren proyectos, listas, tareas y la vista global (sin contar tabs),
   olvidan tareas terminadas o borradas (`forget_task`) y, sin historial dentro
   de una tarea, `go_back` sube a la lista de su proyecto. `Place::Screen` guarda
-  el árbol como `MainScreen::Files(destino)`: `show_screen` lo vuelve a abrir con
-  `open_tree` y, si no puede, `replace_current` deja el lugar de abajo sin rastro
+  el árbol como `MainScreen::Files(destino)` y la búsqueda como
+  `MainScreen::Search(destino)`: `show_screen` las vuelve a abrir con
+  `open_tree` u `open_search(destino, false)` y, si no puede, `replace_current`
+  deja el lugar de abajo sin rastro
   en el historial. `forget_task` lo quita al terminar o borrar su tarea, y
   `place_is_valid` lo salta si su tarea ya no está abierta o su proyecto ya no
   existe.
@@ -156,8 +159,8 @@ un tema:
 - `shortcuts` (`shortcuts.rs`): panel modal de atajos (⌘?, `?` en el modo o
   menú Ayuda). Genera sus secciones dinámicamente desde el `Keymap` efectivo y
   las tablas fijas `TASK_LIST_KEYS`, `TASK_MODAL_KEYS`, `TASK_DETAIL_KEYS`,
-  `REVIEW_KEYS`, `TREE_KEYS`, `NAV_KEYS` y `HINT_KEYS`; al cerrarse conserva el
-  estado de `nav` si estaba activo.
+  `REVIEW_KEYS`, `TREE_KEYS`, `SEARCH_KEYS`, `NAV_KEYS` y `HINT_KEYS`; al
+  cerrarse conserva el estado de `nav` si estaba activo.
 - `picker` (`picker.rs`): estado y entrada del selector modal (`Picker`,
   `PickerList`, `PickerContent::{Palette, Files}`, `MAX_ROWS` = 200,
   `VISIBLE_ROWS` = 12 y consulta de hasta 200 caracteres sobre `LineEdit`).
@@ -173,7 +176,8 @@ un tema:
 - `palette` (`palette.rs`): armado de entradas y ejecución de la paleta de
   comandos (`PaletteEntry`, `PaletteTarget`). `palette_entries` reúne las teclas
   de la pantalla a la vista (`screen_entries`: lista de tareas, ficha de la
-  tarea, visor de cambios o árbol de archivos), las acciones de `app_actions` con
+  tarea, visor de cambios, árbol de archivos o búsqueda en el código), las
+  acciones de `app_actions` con
   su atajo efectivo (`action_entries`), las tabs del proyecto activo (fuera de
   vista global y
   visor), las tareas abiertas (`task_entries`) y los proyectos
@@ -184,8 +188,9 @@ un tema:
   `FilesState::{Loading, Ready { cut }, NoGit, Failed}` y `RecentFiles` en
   memoria hasta `MAX_RECENT` = 20 rutas por carpeta), apoyado en
   `hw_core::files`. `open_files` elige la carpeta con `choose_file_place`
-  (visor o árbol abiertos → worktree o carpeta de la tarea abierta → raíz del
-  proyecto activo) y lanza `git ls-files -z -c -o --exclude-standard` mediante
+  (visor, árbol o búsqueda abiertos → worktree o carpeta de la tarea abierta →
+  raíz del proyecto activo) y lanza `git ls-files -z -c -o --exclude-standard`
+  mediante
   `Reactor::run_command_with_limit` (`FILES_LIMIT` = 16 MiB, `FILES_TIMEOUT` =
   10 s); `files_command_done` parsea la salida con `FileList::parse`, antepone
   los recientes como `first`, arma el `FuzzyIndex` (midiendo su duración en
@@ -198,6 +203,13 @@ un tema:
   `TreeScreen::finish_marks`) y apertura en el editor (`tree_activate`).
   `App::open_tree`, `toggle_tree`, `drop_tree`, `prune_tree` y `refresh_tree` son
   los puntos de entrada (ver **Árbol de archivos**).
+- `search` (`search.rs`): estado y teclado de la búsqueda en el código
+  (`SearchScreen`, `SearchMemory`, `SearchRun`, `SearchRow`, `SearchKey`,
+  `search_key`, `search_again` y `SEARCH_KEYS`), lanzamiento del proceso
+  (`launch_search`, `resume_search`, `restart_search`), resultados
+  (`search_command_done`, `set_results`, `apply`) y apertura en el editor
+  (`open_search_hit`). `App::open_search`, `toggle_search`, `drop_search` y
+  `prune_search` son los puntos de entrada (ver **Buscar en el código**).
 - `editor` (`editor.rs`): apertura de archivos (`EditorOps`, `FilePlace`,
   `OpenRequest`, `NvimPane`, `NvimAction`), diagnóstico (`EditorState`,
   `EditorView`) e instalación de Neovim/LazyVim, apoyado en `hw_core::editor`.
@@ -421,6 +433,15 @@ un tema:
   `note_text` (`Leyendo…`, `Vacía`, `No se pudo leer la carpeta` y el tope de
   5.000), barra de desplazamiento y pie con las teclas (`draw_tree`,
   `draw_tree_panel`, `Hit::TreePanel` y `Hit::TreeRow`).
+- `view/search` (`view/search.rs`): dibujo de la búsqueda en el área principal:
+  campo con el texto y los botones `.*` y `W` (`draw_search_field`), encabezados
+  de archivo con su conteo (`count_label`, con `200+` en el tope), filas de
+  resultado con la coincidencia resaltada (`visible_text`), mensajes de estado
+  (`empty_text`) y pie con el conteo y el aviso de corte (`footer_count`). Usa
+  `Hit::SearchPanel`, `Hit::SearchRow`, `Hit::SearchWord` y `Hit::SearchRegex`.
+- `view/field` (`view/field.rs`): `draw_line_field` y `FieldText`, el dibujo del
+  campo de una línea que comparten la búsqueda en el código y el selector de
+  archivos (`view/picker.rs`).
 - `view/note_editor` (`view/note_editor.rs`): dibujo en capa propia del modal
   para escribir un comentario sobre una línea, con la cita de la línea y el
   `TextArea`.
@@ -436,6 +457,7 @@ un tema:
 - Lógica pura con tests, sin ventana: `close_guard` (`CloseGuard`,
   `PendingClose`, `CloseCheck`), `places` (`Places`, `Place`), `actions::viewed_task_tab_block`,
   `tree` (`FileTree`, `ChangeMarks`, `parse_ignored`, `in_git_repo`, `tree_key`),
+  `search` (`search_args`, `parse_results`, `search_key`, `search_outcome`),
   `view::hit_test`, `view::most_urgent`, `view::agent_row_title`,
   `view::workspace_drag_target`, `view/sidebar::{dashboard_tooltip,
   open_tasks_count, rail_agent_tooltip, sidebar_agent_tooltip}`,
@@ -621,6 +643,16 @@ trayendo la ventana al frente (`raise_window`).
     si no había vencido ni se canceló, envía `SIGTERM` al grupo de procesos
     (`-pid`). Evita quedar colgado hasta el timeout si un comando dejó un
     subproceso en segundo plano con los pipes abiertos.
+- `Reactor::run_command_until(id, CommandSpec, max_output)` (`Command::RunCommand`
+  con `stop_at_limit: true`, usado por la búsqueda en el código) se diferencia de
+  `run_command_with_limit` en lo que pasa al llegar al tope: cuando `stdout`
+  alcanza `max_output`, marca `truncated`, quita el `deadline` y mata el proceso
+  con `kill_process_tree` (o con `SIGKILL` a `-pid` si ya salió). El excedente se
+  descarta. El resultado llega con `code: None`, `truncated: true` y el `stdout`
+  hasta el tope. Una cancelación posterior se ignora (`stopped`), y `stderr` no
+  dispara el corte. Lo cubren los tests `run_command_until_*` de
+  `hw-term/src/reactor.rs`, que comprueban que el proceso y sus descendientes
+  desaparecen.
 
 ### Lanzar una tarea
 
@@ -1298,7 +1330,7 @@ con `in_git_repo` (busca `.git` en la carpeta o en un padre) y crea el
 
 - **Pantalla por encima**: `Session.screen` (`#[serde(skip)]`, en
   `hw-core/src/model.rs`) guarda la pantalla que tapa el área de terminales:
-  el visor de cambios o el árbol. `Session::open_screen` la fija y
+  el visor de cambios, el árbol o la búsqueda. `Session::open_screen` la fija y
   `Session::close_screen` la quita. Con una abierta,
   `Session::active_tab()` devuelve `None`, así que no se dibujan panes ni les
   llegan teclas. `view/mod.rs` dibuja el árbol en el área principal, y la barra
@@ -1358,6 +1390,95 @@ con `in_git_repo` (busca `.git` en la carpeta o en un padre) y crea el
 - **Hilos y timers**: ninguno nuevo. Los comandos `git` corren en el reactor que
   ya existía; el dibujo (`view/tree.rs`) y el filtrado de lo ignorado, en el hilo
   de la UI.
+
+## Búsqueda en el código (`search.rs`)
+
+`App::toggle_search` (`hw-ui/src/search.rs`) abre `MainScreen::Search(target)` o,
+si ya está abierta, selecciona el texto o la cierra (`search_again`). El destino
+sale de `App::code_target` (`tree.rs`): la pantalla abierta, o `file_place`, la
+misma carpeta que usa `⌘O`. `App::open_search` resuelve el `FilePlace` con
+`screen_place`, suelta la búsqueda anterior, cierra la barra de `⌘F` (`close_find`)
+y crea el `SearchScreen`.
+
+- **Lógica en `hw-core/src/search.rs`**: `SearchQuery`, `search_args`,
+  `parse_results`, `error_text` y los tipos `SearchResults`, `FileHits` y
+  `LineHit`. `SearchTool::{Ripgrep, GitGrep}` identifica la herramienta. El tope
+  por archivo es `MAX_PER_FILE` = 200.
+- **Pantalla por encima**: `Session.screen = MainScreen::Search(target)`
+  (`Session::open_screen`), con `Session::active_tab()` en `None`, y la barra
+  superior muestra `Buscar · <título o proyecto>` (`screen_label`). `App::key`
+  consulta `search_has_keyboard` (sin `tab_edit` ni barra `find`) antes del
+  keymap. `search_chord` llama a `decide_search_chord`: primero da prioridad a los
+  atajos con `⌘` o `⌃` del keymap (`cmd+left`, `cmd+f`, `cmd+shift+f`) y después a
+  las teclas de la búsqueda (`search_key` → `SearchKey` → `search_input`). Las
+  combinaciones `⌥⌘W` y `⌥⌘R` van a la búsqueda antes que el keymap
+  (`is_search_toggle`). Con la
+  búsqueda abierta, `⌘F` no hace nada: `open_find` necesita `focused_pane`, que es
+  `None` mientras hay una pantalla.
+- **Un solo proceso** (`SearchRun`, un `Option<RunningSearch>` con `id`,
+  `tool` y `OnFinish::{Apply, Relaunch, Discard}`): cada cambio del campo llama
+  a `search_edited` → `restart_search` → `SearchRun::restart`. Si no hay proceso,
+  lanza uno; si lo hay, lo cancela (`RunStep::Cancel`) y lanza el siguiente al
+  terminar (`OnFinish::Relaunch`). Vaciar el campo corta el proceso (`stop`) y
+  vacía los resultados. `search_command_done`, llamado desde `panes.rs` cuando
+  llega `CommandDone` con un id que `has_command` reconoce, aplica el resultado
+  solo si el id es el vigente (`finished`); los demás se ignoran.
+- **Lanzamiento** (`launch_search`): si `in_git_repo(root)` es falso, el estado
+  es `SearchState::NoGit` y no corre nada. Si el `PATH` de login aún no llegó
+  (`ensure_login_path`), queda `waiting_path` y `resume_search` lo lanza cuando
+  llega. La herramienta es `rg` si `find_program` lo encuentra en
+  `launches.effective_path()`; si no, `git`. Corre con `cwd` en la raíz,
+  `git_env` más `GIT_OPTIONAL_LOCKS=0`, `timeout` `SEARCH_TIMEOUT` (30 s) y
+  `Reactor::run_command_until` con `RESULTS_LIMIT` (1 MiB).
+- **Argumentos y formato** (`search_args`): `rg` recibe `--no-config`,
+  `--no-messages`, `--no-ignore-dot` (solo cuenta lo que ignora Git, no los
+  `.ignore` de `rg`), `--hidden`, `--glob !.git`, `--null`, `--line-number`,
+  `--no-heading`, colores fijos (la coincidencia en `38;2;1;2;3`),
+  `--max-columns 500 --max-columns-preview` y `--max-count 200`; su salida es
+  `ruta\0línea:texto`. `git grep` recibe `-c core.quotePath=false`, colores
+  vacíos salvo `color.grep.match=#010203`, `grep --untracked -I -n -z
+  --color=always` y `--max-count 200`; su salida es `ruta\0línea\0texto`. Las
+  dos llevan `--ignore-case` cuando la consulta no distingue mayúsculas (smart
+  case, `case_sensitive` en `find.rs`), y `rg` añade `--case-sensitive` en el
+  otro caso; `git grep` no necesita flag. Las dos añaden `--word-regexp` si
+  `word` y `--fixed-strings` salvo en regex. La regex es la de Rust en `rg` y
+  `--extended-regexp` (POSIX extendida) en `git grep`: esa es la única diferencia
+  de sintaxis entre las dos.
+- **Lectura de la salida** (`parse_results`, `split_line`, `clean_text`,
+  `line_hit`): quita los colores y guarda las marcas de coincidencia (`marks`); los
+  tabuladores pasan a cuatro espacios y los controles se descartan. `line_hit`
+  recorta el texto a `MAX_LINE_CHARS` (400) caracteres; si la coincidencia cae
+  más allá de ese punto, la ventana empieza `CHARS_BEFORE_MARK` (40) caracteres
+  antes de ella. También quita el aviso `[... N more matches]` de `rg`.
+- **Topes y errores** (`search_outcome`): si `truncated`, `parse_results(cut =
+  true)` descarta la última línea incompleta y `SearchResults.cut` activa el
+  pie «hay más: afina la búsqueda». `FileHits::full()` (200 líneas) muestra
+  `200+`. Sin `truncated`: `timed_out` da «tardó demasiado»; código 1 es sin
+  resultados; otro código con `stdout` se parsea; sin `stdout` ni `stderr` es
+  vacío; el resto usa `error_text` (prefijos `error: `, `rg: ` y `fatal: `).
+- **Filas y selección** (`SearchRow::{File, Hit}`, `result_rows`): `set_results`
+  elige la fila de `wanted` (`ruta`, `línea`) si aparece, o la primera
+  coincidencia. `move_by` salta encabezados, `move_file` va al primer resultado
+  del otro archivo y `window` mantiene visible la elegida con su encabezado.
+  `open_search_hit` registra la ruta en `recent_files` y llama a `open_in_editor`
+  con `OpenRequest { line: Some(line) }`.
+- **Memoria** (`App.search_memory: SearchMemory`, con `text`, `word`, `regex` y
+  `selected`): es una sola para toda la app, no por destino ni en disco. Se guarda
+  en `drop_search`. `SearchScreen::new(…, fresh)`: con `fresh` (`⌘⇧F`) el texto
+  queda seleccionado; con `fresh = false` (`show_screen` desde `⌘←`) no.
+- **Historial y poda**: `Place::Screen(MainScreen::Search(target))` en `places.rs`
+  (`show_screen` → `open_search(target, false)`). `prune_search`, desde
+  `after_layout_change`, suelta la búsqueda cuando la pantalla deja de ser
+  `Search` de ese destino; `drop_search` cancela el proceso.
+- **Contador**: `stats.record_search` mide, en el hilo de la UI, la conversión de
+  la salida y su aplicación (`search_outcome` más `apply`); no incluye el tiempo de
+  `rg` ni de `git`. `hw stats` lo muestra como `search_us_max`, y `reset_maxima` lo
+  pone en cero.
+- **Dibujo**: `view/search.rs` (`draw_search`, `draw_search_field`) y el campo de
+  `view/field.rs`.
+- **Sin timers ni hilos nuevos**: el proceso corre en el reactor. El tope y el
+  corte se comprueban al leer la salida, y no hay temporizador para relanzar: la
+  siguiente búsqueda sale cuando termina la anterior.
 
 ## Agentes
 
@@ -2167,7 +2288,8 @@ Las tareas y la vista activa de cada proyecto se guardan aparte en
 lea y reescriba `session.json` no borra las tareas, y la vista global
 (`dashboard`, alternada con `Session::toggle_dashboard` y desactivada por
 `Session::activate_workspace` y `Session::open_task_view`) y el visor de
-cambios y el árbol de archivos (`screen`) tampoco se guardan en disco.
+cambios, el árbol de archivos y la búsqueda en el código (`screen`) tampoco se
+guardan en disco.
 Cada `Task` en `tasks.json`
 persiste `id`, `title`, `description`, `status`, `use_worktree`, `branch`,
 `worktree`, `base`, `tabs`, `active_tab`, `main_tab`, `pr`, `created`,

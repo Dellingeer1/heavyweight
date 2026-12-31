@@ -3,7 +3,7 @@ use hw_core::theme::Color;
 use hw_core::{Rect, Session, project_name};
 use hw_render::{FontStyle, Layer, Rgba, TextSystem};
 
-use super::overlays::slice_around_cursor;
+use super::field::FieldText;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
 use crate::files::{FilesState, file_highlights};
@@ -167,7 +167,7 @@ pub(super) fn draw_marked(
     pen - x
 }
 
-fn clip_left(
+pub(super) fn clip_left(
     text: &str,
     marks: &[usize],
     max_w: f32,
@@ -318,70 +318,18 @@ impl App {
         let pad_x = CARD_PAD_X * s;
         let fx = layout.field.x + pad_x;
         let field_w = (layout.field.w - 2.0 * pad_x).max(0.0);
-        let field_base = (layout.field.y + (layout.field.h - ui_lh) / 2.0 + ui_a).round();
 
         let preedit = self.preedit.clone();
-        let mut composed = picker.list.line.text().to_string();
-        let mut caret = picker.list.line.cursor().min(composed.len());
-        if let Some(pre) = &preedit {
-            composed.insert_str(caret, pre);
-            caret += pre.len();
-        }
-        if field_w > 0.0 {
-            let placeholder = composed
-                .is_empty()
-                .then(|| placeholder_text(&picker.content, &self.session));
-            let ts = self.ts();
-            if let Some(placeholder) = &placeholder {
-                l.text(
-                    ts,
-                    placeholder,
-                    fx,
-                    field_base,
-                    FontStyle::Ui,
-                    c(t.text_dim),
-                    field_w,
-                );
-            }
-            let (vis, caret_x) =
-                slice_around_cursor(ts, &composed, caret, (field_w - 2.0 * s).max(0.0));
-            let caret_h = (ui_lh + 4.0 * s).min((layout.field.h - 4.0 * s).max(1.0));
-            let caret_y = (layout.field.y + (layout.field.h - caret_h) / 2.0).round();
-            if picker.list.line.is_all_selected() && !vis.is_empty() && preedit.is_none() {
-                let selw = ts.measure(vis, FontStyle::Ui).min(field_w);
-                l.rounded(
-                    fx - 1.0 * s,
-                    caret_y,
-                    selw + 2.0 * s,
-                    caret_h,
-                    3.0 * s,
-                    ca(t.accent, 0.28),
-                );
-            }
-            let mut pen = fx;
-            for ch in vis.chars() {
-                let Some(g) = ts.glyph(ch, FontStyle::Ui) else {
-                    continue;
-                };
-                if pen + g.advance > fx + field_w {
-                    break;
-                }
-                l.glyph(&g, pen, field_base, c(t.text_bright));
-                pen += g.advance;
-            }
-            let cx = (fx + caret_x.min((field_w - 1.0 * s).max(0.0))).round();
-            let caret_rect = Rect::new(cx, caret_y, (1.5 * s).max(1.0), caret_h);
-            l.rect(
-                caret_rect.x,
-                caret_rect.y,
-                caret_rect.w,
-                caret_rect.h,
-                c(t.accent),
-            );
-            picker.caret = Some(caret_rect);
-        } else {
-            picker.caret = None;
-        }
+        let placeholder = placeholder_text(&picker.content, &self.session);
+        picker.caret = self.draw_line_field(
+            l,
+            Rect::new(fx, layout.field.y, field_w, layout.field.h),
+            FieldText {
+                line: &picker.list.line,
+                preedit: preedit.as_deref(),
+                placeholder: &placeholder,
+            },
+        );
 
         let sep_h = (1.0 * s).max(1.0);
         l.rect(
