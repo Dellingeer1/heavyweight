@@ -459,6 +459,17 @@ mod tests {
     const OMITTED_REVIEW: &[&str] = &["↑↓  jk", "n  p", "←→", "Espacio  ⇧Espacio", "g  G"];
 
     #[test]
+    fn toda_accion_sale_primera_al_escribir_su_nombre() {
+        let entries = action_entries(&Keymap::new(&BTreeMap::new()));
+        let index = palette_index(&entries);
+        for entry in &entries {
+            let hits = index.search(&FuzzyQuery::new(&entry.label), None, 1);
+            let first = &entries[hits.top[0] as usize];
+            assert_eq!(first.label, entry.label);
+        }
+    }
+
+    #[test]
     fn cada_fila_de_las_tablas_esta_en_comandos_u_omitidas() {
         let cases = [
             ("lista", TASK_LIST_KEYS, LIST_COMMANDS, OMITTED_LIST),

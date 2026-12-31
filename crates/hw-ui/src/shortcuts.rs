@@ -83,6 +83,7 @@ const APP_SECTIONS: &[(&str, &[Item])] = &[
     (
         "Búsqueda",
         &[
+            Item::One(Action::OpenFile),
             Item::One(Action::Find),
             Item::One(Action::FindNext),
             Item::One(Action::FindPrev),
@@ -363,6 +364,8 @@ mod tests {
             ]
         );
         assert_eq!(find(&s, "Atajos de teclado").unwrap().keys, "⌘?");
+        assert_eq!(s[3].rows[0].label, "Abrir archivo…");
+        assert_eq!(s[3].rows[0].keys, "⌘O");
         assert_eq!(s[5].rows[0].label, "Paleta de comandos…");
         assert_eq!(s[5].rows[0].keys, "⌘P");
         assert_eq!(find(&s, "Atrás").unwrap().keys, "⌘←");
@@ -530,6 +533,7 @@ mod tests {
     #[test]
     fn app_actions_contiene_palette_y_quit_sin_duplicados() {
         let items: Vec<(&'static str, Action)> = app_actions().collect();
+        assert!(items.iter().any(|(_, a)| *a == Action::OpenFile));
         assert!(items.iter().any(|(_, a)| *a == Action::Palette));
         assert!(items.iter().any(|(_, a)| *a == Action::Quit));
         let mut seen = std::collections::HashSet::new();

@@ -268,6 +268,7 @@ pub enum Command {
         id: u64,
         spec: Box<CommandSpec>,
         tail: bool,
+        max_output: usize,
     },
     CancelCommand {
         id: u64,
@@ -441,6 +442,16 @@ impl Reactor {
             id,
             spec: Box::new(spec),
             tail: false,
+            max_output: MAX_COMMAND_OUTPUT,
+        });
+    }
+
+    pub fn run_command_with_limit(&self, id: u64, spec: CommandSpec, max_output: usize) {
+        self.send(Command::RunCommand {
+            id,
+            spec: Box::new(spec),
+            tail: false,
+            max_output,
         });
     }
 
@@ -449,6 +460,7 @@ impl Reactor {
             id,
             spec: Box::new(spec),
             tail: true,
+            max_output: MAX_COMMAND_OUTPUT,
         });
     }
 
@@ -789,6 +801,7 @@ struct BgCommand {
     child: Child,
     pid: i32,
     tail: bool,
+    max_output: usize,
     stdout_pipe: Option<ChildStdout>,
     stderr_pipe: Option<ChildStderr>,
     stdout: Vec<u8>,
@@ -1069,7 +1082,12 @@ impl Inner {
                 self.reply(client, &response);
                 self.resume_client(client);
             }
-            Command::RunCommand { id, spec, tail } => self.spawn_bg_command(id, *spec, tail),
+            Command::RunCommand {
+                id,
+                spec,
+                tail,
+                max_output,
+            } => self.spawn_bg_command(id, *spec, tail, max_output),
             Command::CancelCommand { id } => self.cancel_bg_command(id),
             Command::SetPalette(p) => self.palette = *p,
             Command::Shutdown => {}
@@ -1759,7 +1777,7 @@ impl Inner {
         }
     }
 
-    fn spawn_bg_command(&mut self, id: u64, spec: CommandSpec, tail: bool) {
+    fn spawn_bg_command(&mut self, id: u64, spec: CommandSpec, tail: bool, max_output: usize) {
         let mut proc_cmd = std::process::Command::new(&spec.program);
         proc_cmd
             .args(&spec.args)
@@ -1857,6 +1875,7 @@ impl Inner {
                 child,
                 pid,
                 tail,
+                max_output,
                 stdout_pipe,
                 stderr_pipe,
                 stdout: Vec::new(),
@@ -1937,13 +1956,13 @@ impl Inner {
                     };
                     if cmd.tail {
                         out.extend_from_slice(&self.buf[..n]);
-                        if out.len() >= MAX_COMMAND_OUTPUT * 2 {
-                            let drop_len = out.len() - MAX_COMMAND_OUTPUT;
+                        if out.len() >= cmd.max_output.saturating_mul(2) {
+                            let drop_len = out.len() - cmd.max_output;
                             out.drain(..drop_len);
                             cmd.truncated = true;
                         }
                     } else {
-                        let remaining = MAX_COMMAND_OUTPUT.saturating_sub(out.len());
+                        let remaining = cmd.max_output.saturating_sub(out.len());
                         if remaining > 0 {
                             let take = n.min(remaining);
                             out.extend_from_slice(&self.buf[..take]);
@@ -2055,20 +2074,20 @@ impl Inner {
             return;
         }
         if let Some(mut cmd) = self.bg_cmds.remove(&slot) {
-            let stdout_bytes = if cmd.tail && cmd.stdout.len() > MAX_COMMAND_OUTPUT {
+            let stdout = if cmd.tail && cmd.stdout.len() > cmd.max_output {
                 cmd.truncated = true;
-                &cmd.stdout[cmd.stdout.len() - MAX_COMMAND_OUTPUT..]
+                String::from_utf8_lossy(&cmd.stdout[cmd.stdout.len() - cmd.max_output..])
+                    .into_owned()
             } else {
-                &cmd.stdout[..]
+                bytes_to_string(std::mem::take(&mut cmd.stdout))
             };
-            let stderr_bytes = if cmd.tail && cmd.stderr.len() > MAX_COMMAND_OUTPUT {
+            let stderr = if cmd.tail && cmd.stderr.len() > cmd.max_output {
                 cmd.truncated = true;
-                &cmd.stderr[cmd.stderr.len() - MAX_COMMAND_OUTPUT..]
+                String::from_utf8_lossy(&cmd.stderr[cmd.stderr.len() - cmd.max_output..])
+                    .into_owned()
             } else {
-                &cmd.stderr[..]
+                bytes_to_string(std::mem::take(&mut cmd.stderr))
             };
-            let stdout = String::from_utf8_lossy(stdout_bytes).into_owned();
-            let stderr = String::from_utf8_lossy(stderr_bytes).into_owned();
             self.shared.emit(|ob| {
                 ob.events.push(ReactorEvent::CommandDone {
                     id: cmd.id,
@@ -2081,6 +2100,13 @@ impl Inner {
                 });
             });
         }
+    }
+}
+
+fn bytes_to_string(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
     }
 }
 
@@ -3613,6 +3639,87 @@ mod tests {
         assert_eq!(res.stdout.len(), MAX_COMMAND_OUTPUT);
         assert!(res.stdout.starts_with("INICIO\n"));
         assert!(!res.stdout.contains("FINAL"));
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_with_limit_keeps_output_within_custom_limit() {
+        let (dir, reactor, _) = start_test_reactor("cmd-limit-full");
+        let output_bytes = 3 * 1024 * 1024;
+        let limit = 4 * 1024 * 1024;
+        reactor.run_command_with_limit(
+            18,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "dd if=/dev/zero bs=65536 count=48 2>/dev/null".into(),
+                ],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(5)),
+            },
+            limit,
+        );
+        let res = wait_command_done(&reactor, 18, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert!(!res.truncated);
+        assert_eq!(res.stdout.len(), output_bytes);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_with_limit_truncates_at_custom_limit() {
+        let (dir, reactor, _) = start_test_reactor("cmd-limit-trunc");
+        let limit = 2 * 1024 * 1024;
+        reactor.run_command_with_limit(
+            19,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "dd if=/dev/zero bs=65536 count=48 2>/dev/null".into(),
+                ],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(5)),
+            },
+            limit,
+        );
+        let res = wait_command_done(&reactor, 19, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert!(res.truncated);
+        assert_eq!(res.stdout.len(), limit);
+        assert!(!res.timed_out);
+        assert!(!res.cancelled);
+        reactor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bg_command_invalid_utf8_uses_replacement_char() {
+        let (dir, reactor, _) = start_test_reactor("cmd-invalid-utf8");
+        reactor.run_command_with_limit(
+            20,
+            CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "printf 'hola\\377mundo'".into()],
+                cwd: None,
+                env: Vec::new(),
+                timeout: Some(Duration::from_secs(5)),
+            },
+            4 * 1024 * 1024,
+        );
+        let res = wait_command_done(&reactor, 20, Duration::from_secs(5));
+        assert_eq!(res.code, Some(0));
+        assert!(!res.truncated);
+        assert_eq!(res.stdout, "hola\u{FFFD}mundo");
         assert!(!res.timed_out);
         assert!(!res.cancelled);
         reactor.shutdown();

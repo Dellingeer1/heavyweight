@@ -9,6 +9,8 @@ mod ci;
 mod ci_view;
 mod close_guard;
 mod conversations;
+mod editor;
+mod files;
 mod find;
 mod find_bar;
 #[allow(dead_code)]
@@ -79,6 +81,8 @@ use winit::window::Window;
 pub use crate::find::REGEX_TOO_COMPLEX;
 
 use crate::close_guard::CloseGuard;
+use crate::editor::EditorOps;
+use crate::files::RecentFiles;
 use crate::find_bar::{FindBar, FindMemory};
 use crate::git_states::GitStates;
 use crate::keyboard::PendingInput;
@@ -223,6 +227,7 @@ pub struct App {
     pub(crate) task_modal: Option<TaskModal>,
     pub(crate) note_editor: Option<NoteEditor>,
     pub(crate) picker: Option<Picker>,
+    pub(crate) recent_files: RecentFiles,
     pub(crate) nav: Option<NavMode>,
     pub(crate) shortcuts: Option<ShortcutsPanel>,
     pub(crate) task_list: TaskListState,
@@ -232,6 +237,7 @@ pub struct App {
     pub(crate) pr_ops: PrOps,
     pub(crate) pr_states: PrStates,
     pub(crate) git_states: GitStates,
+    pub(crate) editor: EditorOps,
     pub(crate) ci: ci::CiOps,
     pub(crate) projects: Projects,
     pub(crate) merge_ops: MergeOps,
@@ -376,6 +382,7 @@ pub fn run(
         task_modal: None,
         note_editor: None,
         picker: None,
+        recent_files: RecentFiles::default(),
         nav: None,
         shortcuts: None,
         task_list: TaskListState::new(initial_ws),
@@ -385,6 +392,7 @@ pub fn run(
         pr_ops: PrOps::default(),
         pr_states: PrStates::default(),
         git_states: GitStates::default(),
+        editor: EditorOps::default(),
         ci: ci::CiOps::default(),
         projects,
         merge_ops: MergeOps::default(),

@@ -1,12 +1,16 @@
 use std::ops::Range;
+use std::time::Instant;
 
 use hw_core::Rect;
+use hw_core::files::line_suffix;
 use hw_core::fuzzy::{FuzzyIndex, FuzzyQuery};
 use winit::event_loop::ActiveEventLoop;
 
+use crate::editor::OpenRequest;
+use crate::files::{FilePicker, FilesState};
 use crate::keys::{Action, MOD_CMD, MOD_CTRL};
 use crate::line_edit::{EditKey, EditOutcome, LineEdit};
-use crate::palette::{PaletteEntry, palette_index};
+use crate::palette::{PaletteEntry, PaletteTarget, palette_index};
 use crate::{App, macos};
 
 pub(crate) const MAX_ROWS: usize = 200;
@@ -24,6 +28,7 @@ pub(crate) enum PickerKey {
 
 pub(crate) enum PickerContent {
     Palette(Vec<PaletteEntry>),
+    Files(FilePicker),
 }
 
 pub(crate) struct Picker {
@@ -45,6 +50,11 @@ pub(crate) struct PickerList {
     first: Vec<u32>,
     matched: Option<Vec<u32>>,
     scroll_acc: f32,
+    clean: fn(&str) -> &str,
+}
+
+fn identity(text: &str) -> &str {
+    text
 }
 
 impl PickerList {
@@ -61,9 +71,24 @@ impl PickerList {
             first,
             matched: None,
             scroll_acc: 0.0,
+            clean: identity,
         };
         list.fill_empty();
         list
+    }
+
+    pub fn with_clean(mut self, clean: fn(&str) -> &str) -> Self {
+        self.clean = clean;
+        self.update_query();
+        self
+    }
+
+    pub fn set_index(&mut self, index: FuzzyIndex, first: Vec<u32>) {
+        self.index = index;
+        self.first = first;
+        self.matched = None;
+        self.query = FuzzyQuery::new((self.clean)(self.line.text()));
+        self.run_search(false);
     }
 
     pub fn insert(&mut self, text: &str) -> bool {
@@ -207,7 +232,7 @@ impl PickerList {
     }
 
     fn update_query(&mut self) {
-        let next = FuzzyQuery::new(self.line.text());
+        let next = FuzzyQuery::new((self.clean)(self.line.text()));
         if next == self.query {
             return;
         }
@@ -275,8 +300,42 @@ impl PickerList {
     }
 }
 
+enum PickerSubmission {
+    Palette(PaletteTarget),
+    File {
+        request: OpenRequest,
+        relative: String,
+    },
+}
+
+fn picker_submission(picker: &Picker) -> Option<PickerSubmission> {
+    let idx = picker.list.selected_item()? as usize;
+    match &picker.content {
+        PickerContent::Palette(entries) => entries
+            .get(idx)
+            .map(|e| PickerSubmission::Palette(e.target.clone())),
+        PickerContent::Files(fp) => {
+            if matches!(fp.state, FilesState::Loading(_)) {
+                return None;
+            }
+            let relative = fp.files.get(idx)?.to_string();
+            let file = fp.place.root.join(&relative);
+            let line = line_suffix(picker.list.line.text());
+            Some(PickerSubmission::File {
+                request: OpenRequest {
+                    place: fp.place.clone(),
+                    file,
+                    line,
+                },
+                relative,
+            })
+        }
+    }
+}
+
 impl App {
     pub(crate) fn open_palette(&mut self) {
+        self.close_picker();
         self.press = None;
         self.link_hover = None;
         self.preedit = None;
@@ -291,8 +350,27 @@ impl App {
     }
 
     pub(crate) fn close_picker(&mut self) {
-        if self.picker.take().is_some() {
+        if let Some(picker) = self.picker.take() {
+            if let PickerContent::Files(FilePicker {
+                state: FilesState::Loading(id),
+                ..
+            }) = picker.content
+            {
+                self.reactor.cancel_command(id);
+            }
             self.preedit = None;
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn picker_insert(&mut self, text: &str) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let started = Instant::now();
+        if picker.list.insert(text) {
+            self.stats
+                .record_picker(started.elapsed().as_micros() as u64);
             self.needs_redraw = true;
         }
     }
@@ -308,7 +386,7 @@ impl App {
             && let Some(a) = self.keymap.lookup_with_text(mods, k, text)
         {
             match a {
-                Action::Quit | Action::Palette => {
+                Action::Quit | Action::Palette | Action::OpenFile => {
                     self.action(a, el);
                     return;
                 }
@@ -326,11 +404,16 @@ impl App {
         let Some(picker) = &mut self.picker else {
             return;
         };
+        let started = Instant::now();
         match picker.list.handle_key(mods, key, text) {
             PickerKey::Redraw => {
+                self.stats
+                    .record_picker(started.elapsed().as_micros() as u64);
                 self.needs_redraw = true;
             }
             PickerKey::Copy(t) => {
+                self.stats
+                    .record_picker(started.elapsed().as_micros() as u64);
                 macos::clipboard_set(&t);
                 self.needs_redraw = true;
             }
@@ -341,17 +424,17 @@ impl App {
     }
 
     pub(crate) fn submit_picker(&mut self, el: &ActiveEventLoop) {
-        let target = self.picker.as_ref().and_then(|picker| {
-            let idx = picker.list.selected_item()? as usize;
-            match &picker.content {
-                PickerContent::Palette(entries) => entries.get(idx).map(|e| e.target.clone()),
-            }
-        });
-        let Some(target) = target else {
+        let Some(submission) = self.picker.as_ref().and_then(picker_submission) else {
             return;
         };
         self.close_picker();
-        self.run_palette_target(target, el);
+        match submission {
+            PickerSubmission::Palette(target) => self.run_palette_target(target, el),
+            PickerSubmission::File { request, relative } => {
+                self.recent_files.add(&request.place.root, &relative);
+                self.open_in_editor(request);
+            }
+        }
     }
 }
 
@@ -596,6 +679,25 @@ mod tests {
     }
 
     #[test]
+    fn set_index_conserva_el_texto() {
+        let mut lista = PickerList::new(indice_de_rutas(&["src/uno.rs", "src/dos.rs"]), Vec::new());
+        escribir(&mut lista, "tres");
+        assert!(lista.rows.is_empty());
+        assert_eq!(lista.selected_item(), None);
+
+        lista.set_index(
+            indice_de_rutas(&["src/uno.rs", "src/tres.rs", "src/cuatro.rs"]),
+            Vec::new(),
+        );
+        assert_eq!(lista.line.text(), "tres");
+        assert_eq!(lista.rows, vec![1]);
+        assert_eq!(lista.total, 1);
+        assert_eq!(lista.selected, 0);
+        assert_eq!(lista.top, 0);
+        assert_eq!(lista.selected_item(), Some(1));
+    }
+
+    #[test]
     fn teclas_especiales_enter_esc_ctrl_np_tab_y_cmd_x() {
         let mut lista = PickerList::new(
             indice_de_rutas(&["src/alfa.rs", "src/beta.rs", "src/gama.rs"]),
@@ -655,5 +757,86 @@ mod tests {
         assert!(!lista.move_by(-1));
         assert_eq!(lista.handle_key(0, Some("down"), None), PickerKey::Ignored);
         assert_eq!(lista.handle_key(0, Some("up"), None), PickerKey::Ignored);
+    }
+
+    #[test]
+    fn with_clean_ignora_sufijo_de_linea_y_no_mueve_seleccion() {
+        let rutas = [
+            "crates/hw-ui/src/keys.rs",
+            "crates/hw-core/src/keys.rs",
+            "crates/hw-ui/src/picker.rs",
+        ];
+        let mut con_sufijo = PickerList::new(indice_de_rutas(&rutas), Vec::new())
+            .with_clean(hw_core::files::split_line_suffix);
+        let mut sin_sufijo = PickerList::new(indice_de_rutas(&rutas), Vec::new())
+            .with_clean(hw_core::files::split_line_suffix);
+
+        escribir(&mut sin_sufijo, "keys.rs");
+        escribir(&mut con_sufijo, "keys.rs");
+        assert_eq!(con_sufijo.rows.len(), 2);
+        assert!(con_sufijo.move_by(1));
+        assert_eq!(con_sufijo.selected, 1);
+
+        escribir(&mut con_sufijo, ":12");
+        assert_eq!(con_sufijo.line.text(), "keys.rs:12");
+        assert_eq!(con_sufijo.rows, sin_sufijo.rows);
+        assert_eq!(con_sufijo.total, sin_sufijo.total);
+        assert_eq!(con_sufijo.query, sin_sufijo.query);
+        assert_eq!(con_sufijo.selected, 1);
+
+        let mut directo = PickerList::new(indice_de_rutas(&rutas), Vec::new())
+            .with_clean(hw_core::files::split_line_suffix);
+        assert!(directo.insert("keys.rs:12"));
+        assert_eq!(directo.rows, sin_sufijo.rows);
+        assert_eq!(directo.total, sin_sufijo.total);
+        assert_eq!(directo.query, sin_sufijo.query);
+
+        directo.set_index(indice_de_rutas(&rutas), Vec::new());
+        assert_eq!(directo.rows, sin_sufijo.rows);
+        assert_eq!(directo.query, sin_sufijo.query);
+    }
+
+    #[test]
+    fn picker_submission_con_archivos_respeta_estado_y_sufijo_de_linea() {
+        let place = crate::editor::FilePlace {
+            root: std::path::PathBuf::from("/tmp/repo"),
+            workspace: hw_core::WorkspaceId(3),
+            task: None,
+        };
+        let files = hw_core::files::FileList::parse("src/main.rs\0src/lib.rs\0".to_string(), false);
+
+        let mut cargando = Picker {
+            list: PickerList::new(files.index(), Vec::new())
+                .with_clean(hw_core::files::split_line_suffix),
+            content: PickerContent::Files(FilePicker {
+                place: place.clone(),
+                files: files.clone(),
+                state: FilesState::Loading(1),
+            }),
+            caret: None,
+        };
+        assert!(picker_submission(&cargando).is_none());
+
+        let PickerContent::Files(fp) = &mut cargando.content else {
+            panic!("se esperaba picker de archivos");
+        };
+        fp.state = FilesState::Ready { cut: false };
+        cargando.list.insert("lib.rs:42:7");
+
+        match picker_submission(&cargando) {
+            Some(PickerSubmission::File { request, relative }) => {
+                assert_eq!(relative, "src/lib.rs");
+                assert_eq!(request.place, place);
+                assert_eq!(
+                    request.file,
+                    std::path::PathBuf::from("/tmp/repo/src/lib.rs")
+                );
+                assert_eq!(request.line, Some(42));
+            }
+            _ => panic!("se esperaba PickerSubmission::File"),
+        }
+
+        cargando.list.insert("zzzz");
+        assert!(picker_submission(&cargando).is_none());
     }
 }

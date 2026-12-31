@@ -71,6 +71,7 @@ pub fn build(keymap: &Keymap) -> AppMenu {
         &a(Action::NewTask),
         &a(Action::RenameTab),
         &a(Action::NewProject),
+        &a(Action::OpenFile),
         &PredefinedMenuItem::separator(),
         &a(Action::SplitRight),
         &a(Action::SplitDown),

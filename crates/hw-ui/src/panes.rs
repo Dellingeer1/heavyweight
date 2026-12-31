@@ -494,6 +494,33 @@ impl App {
                         );
                         continue;
                     }
+                    if self.has_files_command(id) {
+                        self.files_command_done(
+                            id,
+                            StepResult {
+                                code,
+                                stdout,
+                                stderr,
+                                timed_out,
+                                cancelled,
+                            },
+                            truncated,
+                        );
+                        continue;
+                    }
+                    if self.editor.has_command(id) {
+                        self.editor_command_done(
+                            id,
+                            StepResult {
+                                code,
+                                stdout,
+                                stderr,
+                                timed_out,
+                                cancelled,
+                            },
+                        );
+                        continue;
+                    }
                     match command_owner(
                         self.launches.has_command(id),
                         self.pr_ops.has_command(id),

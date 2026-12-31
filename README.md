@@ -174,6 +174,7 @@ más de una vez por hora.
 | `⌘←` / `⌘→` | Ir atrás / adelante entre vistas visitadas (en campos de texto mueven el cursor) |
 | `⌘J` | Entrar o salir del modo navegación |
 | `⌘P` | Abrir o cerrar la paleta de comandos |
+| `⌘O` | Buscar un archivo del proyecto o de la tarea y abrirlo |
 | `⌘?` | Abrir o cerrar el panel de atajos |
 | `⌘click` | Abrir URL (con `⌘` sobre un hipervínculo se ve su destino real) |
 
@@ -181,12 +182,13 @@ Todos los atajos se pueden cambiar en `[keys]` del config (incluidos
 `task_list` para `⌘L`, `task_card` para `⌘I`, `dashboard` para `⌘⇧L`,
 `new_task` para `⌘⇧N`, `review_task` para `⌘⇧V`, `review_project` para
 `⌘⌥V`, `go_back` y `go_forward` para `⌘←`/`⌘→`, `nav_mode` para `⌘J`,
-`shortcuts` para `⌘?`, `palette` para `⌘P`, y `finish_task` sin atajo por
-defecto); las teclas dentro del modo navegación, de la lista de tareas y del
-visor de cambios son fijas. El menú nativo y el panel de atajos se generan
-desde ese keymap; también se ven en `⌘,` → **Atajos**. Como `⌘P` es un atajo
-de Heavyweight, ya no llega a los programas de la terminal; `"cmd+p" = "none"`
-lo devuelve.
+`shortcuts` para `⌘?`, `palette` para `⌘P`, `open_file` para `⌘O`, y
+`finish_task` sin atajo por defecto); las teclas dentro del modo navegación,
+de la lista de tareas y del visor de cambios son fijas. El menú nativo y el
+panel de atajos se generan desde ese keymap; también se ven en `⌘,` →
+**Atajos**. Como `⌘P` y `⌘O` son atajos de Heavyweight, ya no llegan a los
+programas de la terminal; `"cmd+p" = "none"` y `"cmd+o" = "none"` los
+devuelven.
 
 El nombre de un tab es, en este orden: el que le pongas, el título del chat que
 emite el agente (OSC 0/2, sin spinners, sufijos del harness, rutas ni
@@ -298,6 +300,24 @@ cualquier orden, sin distinguir mayúsculas ni tildes, y muestra hasta 200
 resultados. Se recorre con `↑`/`↓`, `⌃N`/`⌃P` y `RePág`/`AvPág` (o la rueda del
 mouse); `↩` o un clic ejecutan la fila elegida, y `Esc`, `⌘P` o hacer clic
 fuera la cierran.
+
+### Abrir un archivo
+
+`⌘O` (`open_file` en `[keys]`, o **Archivo → Abrir archivo…**) busca entre los
+archivos versionados y los nuevos que Git no ignora. Busca en la carpeta del
+visor de cambios si está abierto, si no en el worktree (o carpeta) de la tarea
+abierta, y si no en la raíz del proyecto activo; si esa carpeta no está en un
+repositorio de Git, lo dice.
+
+Al escribir, filtra por partes de la ruta en cualquier orden (hasta 200
+resultados) y admite `archivo:línea` para ir directo a una línea sin afectar
+la búsqueda. Con el campo vacío salen primero los archivos abiertos hace poco
+en esa carpeta. Se recorre con `↑`/`↓`, `⌃N`/`⌃P`, `RePág`/`AvPág` o la rueda
+del mouse, y se cierra con `Esc`, `⌘O` o haciendo clic fuera.
+
+`↩` o un clic abren el archivo elegido en Neovim, dentro de una tab de la
+tarea o del proyecto. Al abrir otro archivo de la misma carpeta, Heavyweight
+enfoca y reutiliza ese Neovim; si no responde, abre uno nuevo.
 
 ### Modo navegación
 
@@ -1359,10 +1379,10 @@ leerlos, no pasa nada y Antigravity pregunta.
 
 Las combinaciones con ⌘ que no son atajos de Heavyweight llegan al programa si éste
 activó el protocolo de teclado kitty (Claude Code lo hace); así funcionan los
-bindings con ⌘ de `~/.claude/keybindings.json`. Como `⌘P`, `⌘←` y `⌘→` son atajos de Heavyweight
-(`palette`, `go_back` y `go_forward`), ya no llegan al programa; para
-devolverlas pon `"cmd+p" = "none"`, `"cmd+left" = "none"` y `"cmd+right" =
-"none"` en `[keys]`.
+bindings con ⌘ de `~/.claude/keybindings.json`. Como `⌘P`, `⌘O`, `⌘←` y `⌘→` son
+atajos de Heavyweight (`palette`, `open_file`, `go_back` y `go_forward`), ya no
+llegan al programa; para devolverlas pon `"cmd+p" = "none"`, `"cmd+o" = "none"`,
+`"cmd+left" = "none"` y `"cmd+right" = "none"` en `[keys]`.
 
 Los manifests propios de agentes van en `~/.config/heavyweight/agents/<agente>.toml`
 y tienen prioridad sobre los incluidos; si editas o agregas uno, hace falta

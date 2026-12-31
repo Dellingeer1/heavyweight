@@ -19,6 +19,7 @@ use crate::close_guard::{CloseCheck, PendingClose};
 use crate::find::Dir;
 use crate::keys::Action;
 use crate::mouse::Press;
+use crate::picker::{Picker, PickerContent};
 use crate::task_close::{ALREADY_FINISHED, REPEAT_CLICK};
 use crate::{App, macos};
 
@@ -91,6 +92,7 @@ fn exits_nav(a: Action) -> bool {
             | Action::TaskList
             | Action::NewTask
             | Action::Palette
+            | Action::OpenFile
     )
 }
 
@@ -269,7 +271,7 @@ impl App {
             if self.text_field_action(a) {
                 return;
             }
-            if !matches!(a, Action::Palette | Action::Quit) {
+            if !matches!(a, Action::Palette | Action::OpenFile | Action::Quit) {
                 self.close_picker();
             }
         }
@@ -551,10 +553,29 @@ impl App {
                 }
             }
             Action::Palette => {
-                if self.picker.is_some() {
+                if matches!(
+                    self.picker,
+                    Some(Picker {
+                        content: PickerContent::Palette(_),
+                        ..
+                    })
+                ) {
                     self.close_picker();
                 } else {
                     self.open_palette();
+                }
+            }
+            Action::OpenFile => {
+                if matches!(
+                    self.picker,
+                    Some(Picker {
+                        content: PickerContent::Files(_),
+                        ..
+                    })
+                ) {
+                    self.close_picker();
+                } else {
+                    self.open_files();
                 }
             }
             Action::Quit => self.quit(el),
@@ -895,6 +916,7 @@ mod tests {
         assert!(exits_nav(Action::Dashboard));
         assert!(exits_nav(Action::NewTask));
         assert!(exits_nav(Action::Palette));
+        assert!(exits_nav(Action::OpenFile));
         assert!(!exits_nav(Action::GoBack));
         assert!(!exits_nav(Action::GoForward));
     }

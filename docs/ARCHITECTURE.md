@@ -47,10 +47,11 @@ un tema:
   campo abierto, el teclado, ⌘C/⌘V/⌘A/⌘X y el IME van al campo y nunca al
   pane. `App::key` enruta el teclado en este orden: modal de configuración
   (`settings`) → modal de nueva tarea (`task_modal`) → editor de comentarios
-  (`note_editor`) → paleta de comandos (`picker`, vía `picker_input`, donde solo
-  `Action::Quit` y `Action::Palette` pasan a `App::action`, `Copy`/`Paste`/
-  `SelectAll` van al campo y el resto va a `PickerList::handle_key`; en
-  `App::action`, cualquier otra acción la cierra antes de ejecutarse) → teclado
+  (`note_editor`) → selector modal (`picker`, vía `picker_input`, donde solo
+  `Action::Quit`, `Action::Palette` y `Action::OpenFile` pasan a `App::action`,
+  `Copy`/`Paste`/`SelectAll` van al campo y el resto va a
+  `PickerList::handle_key`; en `App::action`, cualquier otra acción lo cierra
+  antes de ejecutarse) → teclado
   capturado (`shortcuts`, luego `nav`) → barra de búsqueda (`find`) → campo de
   texto (`tab_edit`) → `keymap` (con respaldo por carácter producido) → visor
   de cambios (`session.review`, vía `review_input`) → lista de tareas
@@ -152,12 +153,17 @@ un tema:
   `REVIEW_KEYS`, `NAV_KEYS` y `HINT_KEYS`; al cerrarse conserva el estado de
   `nav` si estaba activo.
 - `picker` (`picker.rs`): estado y entrada del selector modal (`Picker`,
-  `PickerList`, `PickerContent::Palette`, `MAX_ROWS` = 200, `VISIBLE_ROWS` = 12
-  y consulta de hasta 200 caracteres sobre `LineEdit`). Mantiene el
-  `FuzzyIndex`, el conjunto previo `matched` para filtrar solo sobre lo que ya
-  coincidía cuando `FuzzyQuery::narrows` es cierto, selección circular con
-  `move_by`, scroll por rueda con `scroll_by`, y `open_palette`, `close_picker`,
-  `picker_input` y `submit_picker`.
+  `PickerList`, `PickerContent::{Palette, Files}`, `MAX_ROWS` = 200,
+  `VISIBLE_ROWS` = 12 y consulta de hasta 200 caracteres sobre `LineEdit`).
+  Mantiene el `FuzzyIndex`, la lista `first` de elementos mostrados al inicio
+  con la consulta vacía (`fill_empty`), la función `clean` (`with_clean`, como
+  `split_line_suffix` para separar `:línea` sin alterar la búsqueda), el
+  conjunto previo `matched` para filtrar solo sobre lo que ya coincidía cuando
+  `FuzzyQuery::narrows` es cierto, selección circular con `move_by`, scroll por
+  rueda con `scroll_by`, y `open_palette`, `close_picker` (cancela en el
+  reactor cualquier listado de archivos en curso), `picker_input`,
+  `picker_submission` y `submit_picker` (ejecuta la paleta o guarda en
+  `recent_files` y llama a `open_in_editor`).
 - `palette` (`palette.rs`): armado de entradas y ejecución de la paleta de
   comandos (`PaletteEntry`, `PaletteTarget`). `palette_entries` reúne las teclas
   de la pantalla a la vista (`screen_entries`: lista de tareas, ficha de la
@@ -167,6 +173,30 @@ un tema:
   (`project_entries`); `palette_index` construye el índice, `entry_highlights`
   reparte los índices de resaltado entre etiqueta y detalle, y
   `run_palette_target` ejecuta la elección.
+- `files` (`files.rs`): estado y listado de archivos del selector (`FilePicker`,
+  `FilesState::{Loading, Ready { cut }, NoGit, Failed}` y `RecentFiles` en
+  memoria hasta `MAX_RECENT` = 20 rutas por carpeta), apoyado en
+  `hw_core::files`. `open_files` elige la carpeta con `choose_file_place`
+  (visor abierto → worktree o carpeta de la tarea abierta → raíz del proyecto
+  activo) y lanza `git ls-files -z -c -o --exclude-standard` mediante
+  `Reactor::run_command_with_limit` (`FILES_LIMIT` = 16 MiB, `FILES_TIMEOUT` =
+  10 s); `files_command_done` parsea la salida con `FileList::parse`, antepone
+  los recientes como `first`, arma el `FuzzyIndex` (midiendo su duración en
+  `stats`) y usa `file_highlights` para repartir los resaltados entre nombre y
+  carpeta.
+- `editor` (`editor.rs`): apertura y reutilización de Neovim (`EditorOps`,
+  `FilePlace`, `OpenRequest`, `NvimPane`, `NvimAction`), apoyado en
+  `hw_core::editor`. Comprueba carpeta y archivo, espera el `PATH` del shell de
+  login si falta (`ensure_login_path` / `resume_editor`) y busca `nvim`
+  (`find_program`). Guarda un socket por carpeta en `nvims` (`socket_path` en
+  `std::env::temp_dir()` con forma `hw-nvim-<pid>-<n>.sock`, dentro del límite
+  de 104 bytes de macOS): si el pane y el socket existen (`Reuse`), enfoca el
+  pane y ejecuta `nvim --server <socket> --remote-expr` (`NVIM_REMOTE_TIMEOUT`
+  = 2 s); si el pane existe pero el socket aún no (`Starting`), enfoca el pane
+  y pide reintentar; si no hay instancia o `--remote-expr` falla
+  (`editor_command_done` quita la entrada), abre una tab nueva en la tarea o en
+  `Principal` del proyecto (`open_command_tab` / `open_nvim_tab`) con
+  `nvim --listen <socket> [+<línea>] -- <archivo> && exit`.
 - `find` (motor, lógica pura) y `find_bar` (estado de la barra ⌘F y sus
   pasadas): búsqueda en el scrollback (ver **Búsqueda**).
 - `settings` (`settings.rs`): estado del modal ⌘, (`SettingsModal` con `section`,
@@ -347,9 +377,13 @@ un tema:
   `TextArea`.
 - `view/picker` (`view/picker.rs`): dibujo en capa propia del selector modal
   (`draw_picker`): fondo traslúcido (`Hit::PickerBackdrop`), tarjeta
-  (`Hit::PickerCard`, `card_layout`), campo con soporte de `preedit` y selección
-  completa, filas visibles (`Hit::PickerRow`) con coincidencias resaltadas vía
-  `draw_marked`, barra de scroll y pie con el conteo (`count_text`).
+  (`Hit::PickerCard`, `card_layout`), campo con `placeholder_text`, soporte de
+  `preedit` y selección completa, mensajes de estado vacío (`empty_text`: carga,
+  carpeta sin Git, error o sin resultados), filas visibles (`Hit::PickerRow`) con
+  coincidencias resaltadas vía `draw_marked` (en archivos, nombre a la izquierda
+  y carpeta a la derecha recortada desde la izquierda con `clip_left`), barra de
+  scroll y pie con `footer_hint` y `footer_count` (añade `· lista recortada`
+  si `cut` es cierto).
 - Lógica pura con tests, sin ventana: `close_guard` (`CloseGuard`,
   `PendingClose`, `CloseCheck`), `places` (`Places`, `Place`), `actions::viewed_task_tab_block`,
   `view::hit_test`, `view::most_urgent`, `view::agent_row_title`,
@@ -390,7 +424,11 @@ un tema:
   `resolve_review_end`, `ReviewEnd`, `ReviewResolution`, `ReviewSave`,
   `parse_prepared`, `quote_at`, `failure_reason`, `reviewer_label`,
   `copies_root`, `copy_path`, `create_copies_root`, `prepare_spec`,
-  `review_spec`, `cleanup_spec` y `sweep_spec`).
+  `review_spec`, `cleanup_spec` y `sweep_spec`), `files` (`RecentFiles`,
+  `file_highlights`, `choose_file_place`, `finish_files_picker`), `editor`
+  (`find_program`, `socket_path`, `nvim_action`) y `view/picker` (`card_layout`,
+  `clip_left`, `count_text`, `placeholder_text`, `footer_hint`, `footer_count`,
+  `empty_text`).
 
 Al abrir carpetas (`hw CARPETA`, `hw open` o el servicio de Finder),
 `App::open_folders` actualiza antes los directorios reales de los panes vivos
@@ -489,8 +527,16 @@ trayendo la ventana al frente (`raise_window`).
   un slot interno monotónico) y en su propio grupo de procesos
   (`process_group(0)`).
 - Cada stream (`stdout` y `stderr`) acumula como máximo `MAX_COMMAND_OUTPUT`
-  (1 MiB); el excedente se sigue drenando (hasta `MAX_READ_PER_TURN` por vuelta
-  para mantener equidad con los PTY) y se descarta marcando `truncated = true`.
+  (1 MiB) con `run_command`; el excedente se sigue drenando (hasta
+  `MAX_READ_PER_TURN` por vuelta para mantener equidad con los PTY) y se descarta
+  marcando `truncated = true`.
+- `Reactor::run_command_with_limit(id, spec, max_output)` (`Command::RunCommand`
+  con otro tope en lugar de `MAX_COMMAND_OUTPUT`) sirve para salidas más
+  grandes sin subir el límite general: la lista de archivos de un repo de
+  100.000 archivos ocupa unos 6 MB, así que `files.rs` pasa `FILES_LIMIT`
+  (16 MiB). Si aun así se alcanza el tope (`truncated = true`), `FileList::parse`
+  descarta el último tramo incompleto tras `\0` y el selector muestra
+  `· lista recortada`.
 - Sin hilos ni timers nuevos: `Inner::next_deadline` solo incluye el `deadline`
   de los comandos en curso. Al vencer el plazo, al cancelar con
   `Command::CancelCommand`, en `Command::Shutdown` o al soltar `BgCommand` si
@@ -1149,6 +1195,23 @@ tiene una operación en curso"` si se está lanzando, creando su PR o cerrándos
   (`FuzzyHits::all`) para filtrar solo lo que ya coincidía.
 - Corre en el hilo de la UI, sin hilos ni timers: 100.000 rutas se indexan en
   unos 14 ms y una consulta completa tarda entre 2 y 12 ms (medido en release).
+
+### Archivos y editor (`files.rs`, `editor.rs`)
+
+- `hw_core::files` (`crates/hw-core/src/files.rs`): `FileList` guarda la salida
+  separada por `\0` de `git ls-files -z -c -o --exclude-standard` (`LIST_ARGS`)
+  en un único `String` y `Vec<(u32, u32)>`, descartando entradas vacías,
+  carpetas terminadas en `/`, duplicados contiguos y el último tramo incompleto
+  si `cut` es cierto; `FileList::index` construye un `FuzzyIndex` con
+  `push_path`, `split_name` separa carpeta y nombre, y `split_line_suffix` /
+  `line_suffix` extraen `:línea` positivo (admitiendo `:línea:columna` al
+  limpiar el filtro).
+- `hw_core::editor` (`crates/hw-core/src/editor.rs`): `nvim_command` arma
+  `nvim --listen <socket> [+<línea>] -- <archivo> && exit` (con
+  `git::shell_quote`), y `nvim_open_expr` arma la expresión Vimscript
+  `execute(['drop ' .. fnameescape(...), ...])` con `call cursor(<línea>, 1)` y
+  `normal! zvzz` cuando hay número de línea, escapando comillas simples para
+  reutilizar una instancia abierta vía `--server … --remote-expr`.
 
 ## Agentes
 

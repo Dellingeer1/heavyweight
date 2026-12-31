@@ -1,10 +1,12 @@
-use hw_core::Rect;
+use hw_core::files::split_name;
 use hw_core::theme::Color;
+use hw_core::{Rect, Session, project_name};
 use hw_render::{FontStyle, Layer, Rgba, TextSystem};
 
 use super::overlays::slice_around_cursor;
 use super::{Hit, HitBox, c, ca};
 use crate::App;
+use crate::files::{FilesState, file_highlights};
 use crate::palette::entry_highlights;
 use crate::picker::{MAX_ROWS, Picker, PickerContent, VISIBLE_ROWS};
 
@@ -27,9 +29,10 @@ const FOOTER_GAP: f32 = 12.0;
 const CARD_BG: Color = Color::hex(0x111318);
 const BACKDROP_BG: Color = Color::hex(0x000000);
 
-const PLACEHOLDER: &str = "Buscar una acción, una tarea o un proyecto";
+const PALETTE_PLACEHOLDER: &str = "Buscar una acción, una tarea o un proyecto";
 const EMPTY_TEXT: &str = "Sin resultados";
-const FOOTER_HINT: &str = "↑↓ elegir · ↩ ejecutar · esc cerrar";
+const PALETTE_FOOTER_HINT: &str = "↑↓ elegir · ↩ ejecutar · esc cerrar";
+const FILES_FOOTER_HINT: &str = "↑↓ elegir · ↩ abrir · esc cerrar";
 
 pub(super) struct CardLayout {
     pub card: Rect,
@@ -164,6 +167,43 @@ pub(super) fn draw_marked(
     pen - x
 }
 
+fn clip_left(
+    text: &str,
+    marks: &[usize],
+    max_w: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> (String, Vec<usize>) {
+    if text.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let ellipsis_w = measure("…");
+    if max_w < ellipsis_w {
+        return (String::new(), Vec::new());
+    }
+    if measure(text) <= max_w {
+        return (text.to_string(), marks.to_vec());
+    }
+    let total_chars = text.chars().count();
+    let budget = (max_w - ellipsis_w).max(0.0);
+    let mut kept_byte = text.len();
+    let mut dropped = total_chars;
+    for (rev_idx, (byte_idx, _)) in text.char_indices().rev().enumerate() {
+        if measure(&text[byte_idx..]) > budget {
+            break;
+        }
+        kept_byte = byte_idx;
+        dropped = total_chars - 1 - rev_idx;
+    }
+    let mut clipped = String::with_capacity('…'.len_utf8() + (text.len() - kept_byte));
+    clipped.push('…');
+    clipped.push_str(&text[kept_byte..]);
+    let shifted = marks
+        .iter()
+        .filter_map(|&m| m.checked_sub(dropped).map(|idx| idx + 1))
+        .collect();
+    (clipped, shifted)
+}
+
 fn count_text(total: usize, one: &str, many: &str) -> String {
     if total == 1 {
         format!("1 {one}")
@@ -171,6 +211,60 @@ fn count_text(total: usize, one: &str, many: &str) -> String {
         format!("{MAX_ROWS} de {total} {many}")
     } else {
         format!("{total} {many}")
+    }
+}
+
+fn placeholder_text(content: &PickerContent, session: &Session) -> String {
+    match content {
+        PickerContent::Palette(_) => PALETTE_PLACEHOLDER.to_string(),
+        PickerContent::Files(fp) => {
+            let task_title = fp
+                .place
+                .task
+                .and_then(|id| session.task(id))
+                .map(|task| task.title.as_str())
+                .filter(|title| !title.is_empty());
+            match task_title {
+                Some(title) => format!("Buscar un archivo en {title}"),
+                None => format!("Buscar un archivo en {}", project_name(&fp.place.root)),
+            }
+        }
+    }
+}
+
+fn footer_hint(content: &PickerContent) -> &'static str {
+    match content {
+        PickerContent::Palette(_) => PALETTE_FOOTER_HINT,
+        PickerContent::Files(_) => FILES_FOOTER_HINT,
+    }
+}
+
+fn footer_count(content: &PickerContent, total: usize) -> String {
+    match content {
+        PickerContent::Palette(_) => count_text(total, "resultado", "resultados"),
+        PickerContent::Files(fp) => match fp.state {
+            FilesState::Ready { cut } => {
+                let mut text = count_text(total, "archivo", "archivos");
+                if cut {
+                    text.push_str(" · lista recortada");
+                }
+                text
+            }
+            FilesState::Loading(_) | FilesState::NoGit | FilesState::Failed => String::new(),
+        },
+    }
+}
+
+fn empty_text(content: &PickerContent) -> &'static str {
+    match content {
+        PickerContent::Palette(_) => EMPTY_TEXT,
+        PickerContent::Files(fp) => match fp.state {
+            FilesState::Loading(_) => "Leyendo los archivos…",
+            FilesState::NoGit => "Esta carpeta no está en un repositorio de Git",
+            FilesState::Failed => "No se pudo leer la lista de archivos",
+            FilesState::Ready { .. } if fp.files.is_empty() => "No hay archivos",
+            FilesState::Ready { .. } => EMPTY_TEXT,
+        },
     }
 }
 
@@ -234,11 +328,14 @@ impl App {
             caret += pre.len();
         }
         if field_w > 0.0 {
+            let placeholder = composed
+                .is_empty()
+                .then(|| placeholder_text(&picker.content, &self.session));
             let ts = self.ts();
-            if composed.is_empty() {
+            if let Some(placeholder) = &placeholder {
                 l.text(
                     ts,
-                    PLACEHOLDER,
+                    placeholder,
                     fx,
                     field_base,
                     FontStyle::Ui,
@@ -301,10 +398,11 @@ impl App {
         if window.is_empty() {
             if right > left {
                 let base = (layout.list_top + (layout.row_h - ui_lh) / 2.0 + ui_a).round();
+                let message = empty_text(&picker.content);
                 let ts = self.ts();
                 l.text(
                     ts,
-                    EMPTY_TEXT,
+                    message,
                     left,
                     base,
                     FontStyle::Ui,
@@ -349,64 +447,116 @@ impl App {
                     continue;
                 }
                 let item_idx = picker.list.rows[row_idx] as usize;
-                let PickerContent::Palette(entries) = &picker.content;
-                let Some(entry) = entries.get(item_idx) else {
-                    continue;
-                };
-                let (label_marks, detail_marks) = entry_highlights(&picker.list.query, entry);
                 let ui_base = (row_rect.y + (row_rect.h - ui_lh) / 2.0 + ui_a).round();
                 let sm_base = (row_rect.y + (row_rect.h - sm_lh) / 2.0 + sm_a).round();
-                let ts = self.ts();
-
-                let right_limit = if !entry.keys.is_empty() {
-                    let keys_w = ts.measure(&entry.keys, FontStyle::UiSmall);
-                    let keys_avail = (right - left).max(0.0);
-                    let keys_x = (right - keys_w).max(left).round();
-                    l.text(
-                        ts,
-                        &entry.keys,
-                        keys_x,
-                        sm_base,
-                        FontStyle::UiSmall,
-                        c(t.text_dim),
-                        keys_avail.min(keys_w + 1.0),
-                    );
-                    (keys_x - KEYS_GAP * s).max(left)
-                } else {
-                    right
-                };
-
                 let label_color = c(if selected { t.text_bright } else { t.text });
-                let label_max_w = (right_limit - left).max(0.0);
-                let drawn_label_w = draw_marked(
-                    l,
-                    ts,
-                    &entry.label,
-                    &label_marks,
-                    left,
-                    ui_base,
-                    FontStyle::Ui,
-                    label_color,
-                    c(t.accent),
-                    label_max_w,
-                );
 
-                if !entry.detail.is_empty() {
-                    let detail_x = left + drawn_label_w + DETAIL_GAP * s;
-                    let detail_max_w = right_limit - detail_x;
-                    if detail_max_w >= DETAIL_MIN_W * s {
-                        draw_marked(
+                match &picker.content {
+                    PickerContent::Palette(entries) => {
+                        let Some(entry) = entries.get(item_idx) else {
+                            continue;
+                        };
+                        let (label_marks, detail_marks) =
+                            entry_highlights(&picker.list.query, entry);
+                        let ts = self.ts();
+
+                        let right_limit = if !entry.keys.is_empty() {
+                            let keys_w = ts.measure(&entry.keys, FontStyle::UiSmall);
+                            let keys_avail = (right - left).max(0.0);
+                            let keys_x = (right - keys_w).max(left).round();
+                            l.text(
+                                ts,
+                                &entry.keys,
+                                keys_x,
+                                sm_base,
+                                FontStyle::UiSmall,
+                                c(t.text_dim),
+                                keys_avail.min(keys_w + 1.0),
+                            );
+                            (keys_x - KEYS_GAP * s).max(left)
+                        } else {
+                            right
+                        };
+
+                        let label_max_w = (right_limit - left).max(0.0);
+                        let drawn_label_w = draw_marked(
                             l,
                             ts,
-                            &entry.detail,
-                            &detail_marks,
-                            detail_x,
-                            sm_base,
-                            FontStyle::UiSmall,
-                            c(t.text_dim),
+                            &entry.label,
+                            &label_marks,
+                            left,
+                            ui_base,
+                            FontStyle::Ui,
+                            label_color,
                             c(t.accent),
-                            detail_max_w,
+                            label_max_w,
                         );
+
+                        if !entry.detail.is_empty() {
+                            let detail_x = left + drawn_label_w + DETAIL_GAP * s;
+                            let detail_max_w = right_limit - detail_x;
+                            if detail_max_w >= DETAIL_MIN_W * s {
+                                draw_marked(
+                                    l,
+                                    ts,
+                                    &entry.detail,
+                                    &detail_marks,
+                                    detail_x,
+                                    sm_base,
+                                    FontStyle::UiSmall,
+                                    c(t.text_dim),
+                                    c(t.accent),
+                                    detail_max_w,
+                                );
+                            }
+                        }
+                    }
+                    PickerContent::Files(fp) => {
+                        let Some(path) = fp.files.get(item_idx) else {
+                            continue;
+                        };
+                        let (dir, name) = split_name(path);
+                        let (name_marks, dir_marks) = file_highlights(&picker.list.query, path);
+                        let ts = self.ts();
+
+                        let label_max_w = (right - left).max(0.0);
+                        let drawn_label_w = draw_marked(
+                            l,
+                            ts,
+                            name,
+                            &name_marks,
+                            left,
+                            ui_base,
+                            FontStyle::Ui,
+                            label_color,
+                            c(t.accent),
+                            label_max_w,
+                        );
+
+                        if !dir.is_empty() {
+                            let detail_x = left + drawn_label_w + DETAIL_GAP * s;
+                            let detail_max_w = right - detail_x;
+                            if detail_max_w >= DETAIL_MIN_W * s {
+                                let (clipped, clipped_marks) =
+                                    clip_left(dir, &dir_marks, detail_max_w, |text| {
+                                        ts.measure(text, FontStyle::UiSmall)
+                                    });
+                                if !clipped.is_empty() {
+                                    draw_marked(
+                                        l,
+                                        ts,
+                                        &clipped,
+                                        &clipped_marks,
+                                        detail_x,
+                                        sm_base,
+                                        FontStyle::UiSmall,
+                                        c(t.text_dim),
+                                        c(t.accent),
+                                        f32::INFINITY,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -434,25 +584,37 @@ impl App {
         if right > left {
             let footer_h = (layout.card.bottom() - layout.footer_top).max(0.0);
             let footer_base = (layout.footer_top + (footer_h - sm_lh) / 2.0 + sm_a).round();
-            let count = count_text(picker.list.total, "resultado", "resultados");
+            let count = footer_count(&picker.content, picker.list.total);
+            let hint = footer_hint(&picker.content);
             let avail = right - left;
             let ts = self.ts();
-            let count_w = ts.measure(&count, FontStyle::UiSmall);
-            let hint_w = ts.measure(FOOTER_HINT, FontStyle::UiSmall);
-            let count_x = (right - count_w).max(left).round();
-            l.text(
-                ts,
-                &count,
-                count_x,
-                footer_base,
-                FontStyle::UiSmall,
-                c(t.text_dim),
-                avail.min(count_w + 1.0),
-            );
-            if hint_w + FOOTER_GAP * s + count_w <= avail {
+            let count_w = if count.is_empty() {
+                0.0
+            } else {
+                ts.measure(&count, FontStyle::UiSmall)
+            };
+            let hint_w = ts.measure(hint, FontStyle::UiSmall);
+            if !count.is_empty() {
+                let count_x = (right - count_w).max(left).round();
                 l.text(
                     ts,
-                    FOOTER_HINT,
+                    &count,
+                    count_x,
+                    footer_base,
+                    FontStyle::UiSmall,
+                    c(t.text_dim),
+                    avail.min(count_w + 1.0),
+                );
+            }
+            let needed = if count.is_empty() {
+                hint_w
+            } else {
+                hint_w + FOOTER_GAP * s + count_w
+            };
+            if needed <= avail {
+                l.text(
+                    ts,
+                    hint,
                     left,
                     footer_base,
                     FontStyle::UiSmall,
@@ -541,6 +703,166 @@ mod tests {
         assert_eq!(
             count_text(1240, "resultado", "resultados"),
             "200 de 1240 resultados"
+        );
+    }
+
+    fn ancho_fijo(texto: &str) -> f32 {
+        texto.chars().count() as f32 * 10.0
+    }
+
+    #[test]
+    fn clip_left_entra_entero() {
+        let (texto, marcas) = clip_left("crates/hw-ui/src", &[0, 7, 13], 200.0, ancho_fijo);
+        assert_eq!(texto, "crates/hw-ui/src");
+        assert_eq!(marcas, vec![0, 7, 13]);
+
+        let (justo, marcas_justo) = clip_left("src/view", &[0, 4], 80.0, ancho_fijo);
+        assert_eq!(justo, "src/view");
+        assert_eq!(marcas_justo, vec![0, 4]);
+    }
+
+    #[test]
+    fn clip_left_se_recorta_y_corre_resaltados() {
+        let (texto, marcas) = clip_left("crates/hw-ui/src", &[2, 7, 10, 15], 100.0, ancho_fijo);
+        assert_eq!(texto, "…hw-ui/src");
+        assert_eq!(marcas, vec![1, 4, 9]);
+
+        let (solo_elipsis, marcas_vacias) = clip_left("crates/hw-ui", &[0, 11], 10.0, ancho_fijo);
+        assert_eq!(solo_elipsis, "…");
+        assert!(marcas_vacias.is_empty());
+    }
+
+    #[test]
+    fn clip_left_ancho_menor_que_elipsis() {
+        let (texto, marcas) = clip_left("crates/hw-ui/src", &[0, 15], 5.0, ancho_fijo);
+        assert_eq!(texto, "");
+        assert!(marcas.is_empty());
+
+        let (cero, marcas_cero) = clip_left("src", &[0], 0.0, ancho_fijo);
+        assert_eq!(cero, "");
+        assert!(marcas_cero.is_empty());
+    }
+
+    #[test]
+    fn clip_left_con_tildes() {
+        let (texto, marcas) =
+            clip_left("mis notas/café/árbol", &[10, 13, 15, 19], 110.0, ancho_fijo);
+        assert_eq!(texto, "…café/árbol");
+        assert_eq!(marcas, vec![1, 4, 6, 10]);
+
+        let (corto, marcas_corto) =
+            clip_left("mis notas/café/árbol", &[10, 13, 15, 19], 60.0, ancho_fijo);
+        assert_eq!(corto, "…árbol");
+        assert_eq!(marcas_corto, vec![1, 5]);
+    }
+
+    fn contenido_archivos(
+        root: &str,
+        task: Option<hw_core::TaskId>,
+        files: hw_core::files::FileList,
+        state: FilesState,
+    ) -> PickerContent {
+        PickerContent::Files(crate::files::FilePicker {
+            place: crate::editor::FilePlace {
+                root: std::path::PathBuf::from(root),
+                workspace: hw_core::WorkspaceId(1),
+                task,
+            },
+            files,
+            state,
+        })
+    }
+
+    #[test]
+    fn textos_de_paleta_y_archivos() {
+        let mut session = Session::new();
+        session.add_workspace(std::path::PathBuf::from("/tmp/heavyweight"));
+        let task_id = session
+            .add_task("Paleta de archivos".into(), String::new(), 0)
+            .unwrap();
+
+        let paleta = PickerContent::Palette(Vec::new());
+        assert_eq!(
+            placeholder_text(&paleta, &session),
+            "Buscar una acción, una tarea o un proyecto"
+        );
+        assert_eq!(footer_hint(&paleta), "↑↓ elegir · ↩ ejecutar · esc cerrar");
+        assert_eq!(footer_count(&paleta, 1), "1 resultado");
+        assert_eq!(footer_count(&paleta, 300), "200 de 300 resultados");
+        assert_eq!(empty_text(&paleta), "Sin resultados");
+
+        let en_carpeta = contenido_archivos(
+            "/tmp/heavyweight",
+            None,
+            hw_core::files::FileList::default(),
+            FilesState::Loading(1),
+        );
+        assert_eq!(
+            placeholder_text(&en_carpeta, &session),
+            "Buscar un archivo en heavyweight"
+        );
+        assert_eq!(footer_hint(&en_carpeta), "↑↓ elegir · ↩ abrir · esc cerrar");
+        assert_eq!(footer_count(&en_carpeta, 10), "");
+        assert_eq!(empty_text(&en_carpeta), "Leyendo los archivos…");
+
+        let en_tarea = contenido_archivos(
+            "/tmp/wt-paleta",
+            Some(task_id),
+            hw_core::files::FileList::default(),
+            FilesState::NoGit,
+        );
+        assert_eq!(
+            placeholder_text(&en_tarea, &session),
+            "Buscar un archivo en Paleta de archivos"
+        );
+        assert_eq!(footer_count(&en_tarea, 10), "");
+        assert_eq!(
+            empty_text(&en_tarea),
+            "Esta carpeta no está en un repositorio de Git"
+        );
+
+        let fallo = contenido_archivos(
+            "/tmp/heavyweight",
+            None,
+            hw_core::files::FileList::default(),
+            FilesState::Failed,
+        );
+        assert_eq!(footer_count(&fallo, 10), "");
+        assert_eq!(empty_text(&fallo), "No se pudo leer la lista de archivos");
+
+        let vacia = contenido_archivos(
+            "/tmp/heavyweight",
+            None,
+            hw_core::files::FileList::default(),
+            FilesState::Ready { cut: false },
+        );
+        assert_eq!(footer_count(&vacia, 0), "0 archivos");
+        assert_eq!(empty_text(&vacia), "No hay archivos");
+
+        let lista = hw_core::files::FileList::parse("src/main.rs\0src/lib.rs\0".to_string(), false);
+        let lista_lista = contenido_archivos(
+            "/tmp/heavyweight",
+            None,
+            lista.clone(),
+            FilesState::Ready { cut: false },
+        );
+        assert_eq!(footer_count(&lista_lista, 1), "1 archivo");
+        assert_eq!(footer_count(&lista_lista, 250), "200 de 250 archivos");
+        assert_eq!(empty_text(&lista_lista), "Sin resultados");
+
+        let recortada = contenido_archivos(
+            "/tmp/heavyweight",
+            None,
+            lista,
+            FilesState::Ready { cut: true },
+        );
+        assert_eq!(
+            footer_count(&recortada, 42),
+            "42 archivos · lista recortada"
+        );
+        assert_eq!(
+            footer_count(&recortada, 500),
+            "200 de 500 archivos · lista recortada"
         );
     }
 }

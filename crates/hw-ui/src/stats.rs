@@ -31,6 +31,7 @@ pub(crate) struct UiStats {
     find_us_last: u64,
     find_us_max: u64,
     find_passes: u64,
+    picker_us_max: u64,
 }
 
 /// Cuántas muestras de latencia de entrada se guardan para calcular percentiles.
@@ -72,6 +73,10 @@ impl UiStats {
         self.find_passes += 1;
     }
 
+    pub(crate) fn record_picker(&mut self, us: u64) {
+        self.picker_us_max = self.picker_us_max.max(us);
+    }
+
     pub(crate) fn record_lock_wait(&mut self, us: u64) {
         self.lock_wait_us_max = self.lock_wait_us_max.max(us);
     }
@@ -101,6 +106,7 @@ impl UiStats {
         self.render_us_max = 0;
         self.lock_wait_us_max = 0;
         self.find_us_max = 0;
+        self.picker_us_max = 0;
         self.input_latency.clear();
     }
 }
@@ -187,6 +193,7 @@ impl App {
         m.insert("find_us_last".into(), json!(self.stats.find_us_last));
         m.insert("find_us_max".into(), json!(self.stats.find_us_max));
         m.insert("find_passes".into(), json!(self.stats.find_passes));
+        m.insert("picker_us_max".into(), json!(self.stats.picker_us_max));
         m.insert(
             "focused_display_offset".into(),
             json!(
@@ -229,9 +236,15 @@ mod tests {
         assert_eq!(st.input_latency_count, 100 + INPUT_LATENCY_SAMPLES as u64);
         st.build_us_max = 9;
         st.lock_wait_us_max = 3;
+        st.record_picker(15);
+        st.record_picker(4);
+        assert_eq!(st.picker_us_max, 15);
         st.reset_maxima();
         assert_eq!(st.input_latency_summary(), (0, 0, 0));
-        assert_eq!((st.build_us_max, st.lock_wait_us_max), (0, 0));
+        assert_eq!(
+            (st.build_us_max, st.lock_wait_us_max, st.picker_us_max),
+            (0, 0, 0)
+        );
         assert_eq!(st.input_latency_count, 100 + INPUT_LATENCY_SAMPLES as u64);
     }
 }

@@ -64,6 +64,7 @@ pub enum Action {
     NavMode,
     Shortcuts,
     Palette,
+    OpenFile,
     Quit,
 }
 
@@ -131,6 +132,7 @@ impl Action {
             "nav_mode" => Self::NavMode,
             "shortcuts" => Self::Shortcuts,
             "palette" => Self::Palette,
+            "open_file" => Self::OpenFile,
             "quit" => Self::Quit,
             _ => return None,
         })
@@ -190,6 +192,7 @@ impl Action {
             Self::NavMode => "Modo navegación".into(),
             Self::Shortcuts => "Atajos de teclado".into(),
             Self::Palette => "Paleta de comandos…".into(),
+            Self::OpenFile => "Abrir archivo…".into(),
             Self::Quit => "Salir de Heavyweight".into(),
         }
     }
@@ -486,6 +489,7 @@ impl Keymap {
         bind("cmd+j", Action::NavMode);
         bind("cmd+shift+/", Action::Shortcuts);
         bind("cmd+p", Action::Palette);
+        bind("cmd+o", Action::OpenFile);
         bind("cmd+q", Action::Quit);
         for (chord, action) in overrides {
             let Some(c) = Chord::parse(chord) else {
@@ -1254,5 +1258,24 @@ mod tests {
         let ch = k.chord_for(Action::Palette).unwrap();
         assert_eq!(ch.to_symbols(), "⌘P");
         assert_eq!(ch.to_muda().unwrap(), "Cmd+P");
+    }
+
+    #[test]
+    fn open_file_accion_atajo_y_reasignacion() {
+        let k = Keymap::new(&BTreeMap::new());
+        assert_eq!(Action::parse("open_file"), Some(Action::OpenFile));
+        assert_eq!(Action::OpenFile.label(), "Abrir archivo…");
+        assert_eq!(k.lookup(MOD_CMD, "o"), Some(Action::OpenFile));
+        let ch = k.chord_for(Action::OpenFile).unwrap();
+        assert_eq!(ch.to_symbols(), "⌘O");
+        assert_eq!(ch.to_muda().unwrap(), "Cmd+O");
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("cmd+o".to_string(), "none".to_string());
+        overrides.insert("cmd+shift+o".to_string(), "open_file".to_string());
+        let kr = Keymap::new(&overrides);
+        assert_eq!(kr.lookup(MOD_CMD, "o"), None);
+        assert_eq!(kr.lookup(MOD_CMD | MOD_SHIFT, "o"), Some(Action::OpenFile));
+        assert_eq!(kr.chord_for(Action::OpenFile).unwrap().to_symbols(), "⌘⇧O");
     }
 }

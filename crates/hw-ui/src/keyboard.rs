@@ -66,10 +66,8 @@ impl App {
             if editor.insert(text) {
                 self.needs_redraw = true;
             }
-        } else if let Some(picker) = &mut self.picker {
-            if picker.list.insert(text) {
-                self.needs_redraw = true;
-            }
+        } else if self.picker.is_some() {
+            self.picker_insert(text);
         } else if let Some(edit) = &mut self.tab_edit {
             if edit.line.insert(text) {
                 self.needs_redraw = true;
