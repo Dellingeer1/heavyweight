@@ -1151,11 +1151,11 @@ $H cli key N; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # ('p3'
 $H cli key "?"; sleep 0.3; $H snapshot e7-8-atajos
 $H cli key escape; sleep 0.2                                             # cierra panel y vuelve al modo
 $H cli key f; sleep 0.3; $H snapshot e7-8-hints
-$H cli key d; sleep 0.3; $H cli panes --json | python3 -I -c "$FOC"      # salta a p2 y sale del modo
+$H cli key f; sleep 0.3; $H cli panes --json | python3 -I -c "$FOC"      # salta a p2 y sale del modo (d es la línea de Git del proyecto 1)
 $H cli key j; sleep 0.2; $H cli panes --json | python3 -I -c "$FOC"      # sigue en p2 (ya salió)
 $H cli key "cmd+j escape"; sleep 0.2; $H log 300 | grep -c ERROR
 ```
-PASS: cada paso enfoca el workspace, tab y pane indicados (`A1` y `A2` son los ids impresos al lanzar los agentes falsos); `e7-8-nav` muestra la píldora `NAVEGACIÓN` y el borde de acento; `e7-8-atajos` muestra el panel modal de atajos; `e7-8-hints` muestra las etiquetas sobre proyectos, agentes y tabs; tras pulsar `d` enfoca `p2` y `j` ya no cambia de proyecto porque salió a la terminal; el log no tiene ERROR (`0`).
+PASS: cada paso enfoca el workspace, tab y pane indicados (`A1` y `A2` son los ids impresos al lanzar los agentes falsos); `e7-8-nav` muestra la píldora `NAVEGACIÓN` y el borde de acento; `e7-8-atajos` muestra el panel modal de atajos; `e7-8-hints` muestra las etiquetas sobre proyectos, su línea de Git, agentes y tabs; tras pulsar `f` enfoca `p2` y `j` ya no cambia de proyecto porque salió a la terminal; el log no tiene ERROR (`0`).
 
 ### E7.9 Actualizador de punta a punta
 **No la ejecuta QA** (el script llama a `scripts/bundle.sh` y firma con el llavero, prohibido en §0): la corre quien integra el cambio antes de instalar. Corre los 7 casos de `hw update` en una carpeta temporal aislada (requiere el certificado de firma en el llavero, por defecto `Dellingeer` o `SIGN_IDENTITY`).
@@ -1988,8 +1988,7 @@ $H log 50 | grep "aviso: Tarea terminada: Sin worktree"
 git -C $D/fx/proj status --short                            # vacío
 git -C $D/fx/proj worktree list
 git -C $D/fx/proj branch --list
-$H cli key 'cmd+,'; sleep 0.5                               # abre preferencias
-for _ in $(seq 1 8); do $H cli key down; sleep 0.1; done    # 9.º interruptor: «Worktree en tareas nuevas»
+$H cli key 'cmd+,' cmd+down; sleep 0.5                       # sección Tareas: «Worktree en tareas nuevas»
 $H cli key space; sleep 0.5; $H cli key escape; sleep 0.5
 grep -A 4 '^\[tasks\]' $D/cfg/heavyweight/config.toml
 $H cli key n; sleep 0.5; $H snapshot j14-modal-apagado      # «Crear worktree» nace apagado
@@ -5753,8 +5752,10 @@ $H start --keep-session --config "$FK/config.toml" >/dev/null; sleep 4; echo "al
 $H kill9 >/dev/null; $H start --keep-session --config "$FK/config.toml" >/dev/null; sleep 4; L0=0; avisos >/dev/null
 ci CI/test:FAILURE:7; avisa 4; tarea Catorce; avisos; echo "esperas=$(esperas)"
 ```
-PASS: `esperas=1`; al cerrar 0; al volver 1 con `vigila` `true`; tras el crash se
-entera del fallo y avisa que el agente no está abierto; `esperas=0`.
+PASS: `esperas=1`; al cerrar 0; al volver 6 con `vigila` `true`, una por cada PR
+abierto del bloque: al abrir la app se leen todos, porque se ven en la barra
+lateral, y el `gh` simulado los da en curso; tras el crash se entera del fallo y
+avisa que el agente no está abierto; `esperas=0`.
 
 ### U13 Terminar la tarea y un proyecto sin CI
 ```sh
@@ -5797,6 +5798,252 @@ Hasta confirmar no hay tarea (0), ni archivos nuevos en el repo (0), ni
 ```sh
 $H stop; rm -rf "$FK"
 ```
+
+## Bloque V: Git a la vista y cambios del proyecto (E7)
+
+Prueba el estado de Git en la barra lateral, en la lista y en la ficha; los
+cambios de la carpeta principal en el visor, sin tarea; los saltos de un cambio
+al siguiente, la función de cada fragmento y las palabras resaltadas; y que todo
+eso no agregue timers. El `gh` es simulado: **nunca uses un repositorio real de
+GitHub**.
+
+**Reglas:** las del §0. Cada caso empieza donde dejó el anterior y se pega en el
+mismo zsh. Las capturas quedan en `test-results/`.
+
+### V0 Preparación
+Cuatro proyectos: `proj` (con remoto, un archivo de Rust, uno de TypeScript y uno
+de texto), `dos` (sin remoto), `vacio` (repositorio sin commits) y `suelto` (sin
+Git). Auxiliares: `git_vivos` cuenta los procesos de git de la instancia y
+`aviso` muestra los avisos nuevos del log.
+
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=$PWD/test-results/input/v; CTL=$FK/ctl; CFG=$D/cfg/heavyweight
+wt() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["worktree"] for t in json.load(sys.stdin) if t["title"]==sys.argv[1]][0])' "$1"; }
+pane_t() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if (p.get("task") or "")==sys.argv[1]][0])' "$1"; }
+pane_p() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]==sys.argv[1] and not p.get("task")][0])' "$1"; }
+git_vivos() { pgrep -P $($H status | grep -o '[0-9]\+' | head -1) git | wc -l | tr -d ' '; }
+L0=0; aviso() { local n=$(wc -l < "$CFG/heavyweight.log"); tail -n +$((L0+1)) "$CFG/heavyweight.log" | grep -o 'aviso: .*'; L0=$n; }
+foto() { sleep ${2:-0.6}; $H snapshot $1 >/dev/null; }
+checks() { python3 -I - "$CTL/checks$1" "$2" <<'PY'
+import json,sys
+r=sys.argv[2]
+run=r=="EN_CURSO"
+json.dump([] if r=="NINGUNO" else [{"__typename":"CheckRun","name":"test","workflowName":"CI","status":"IN_PROGRESS" if run else "COMPLETED","conclusion":"" if run else r,"startedAt":"2026-12-30T00:00:00Z","detailsUrl":"https://github.com/acme/proj/actions/runs/1/job/1"}],open(sys.argv[1],"w"))
+PY
+}
+
+$H stop >/dev/null 2>&1; rm -rf "$FK"; mkdir -p "$CTL"
+cat > "$FK/gh" <<FIN
+#!/usr/bin/python3 -I
+import json,os,subprocess,sys
+C="$CTL"; G="$D/fx/origin.git"; a=sys.argv[1:]
+def rd(n,d=""):
+    try: return open(C+"/"+n).read().strip()
+    except FileNotFoundError: return d
+def wr(n,v): open(C+"/"+n,"w").write(v)
+if a[:2]==["pr","create"]:
+    n=str(int(rd("n","10"))+1); wr("n",n); wr("rama"+n,a[a.index("--head")+1]); wr("estado"+n,"OPEN")
+    print("https://github.com/acme/proj/pull/"+n)
+elif a[:2]==["pr","view"]:
+    n=a[2].rsplit("/",1)[1]; head=subprocess.run(["git","--git-dir",G,"rev-parse","refs/heads/"+rd("rama"+n)],capture_output=True,text=True).stdout.strip()
+    print(json.dumps({"state":rd("estado"+n),"isDraft":True,"reviewDecision":"","mergeable":"MERGEABLE","statusCheckRollup":json.loads(rd("checks"+n,"[]") or "[]"),"headRefOid":head}))
+else: sys.exit(1)
+FIN
+printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/zsh -f "$@"\n' "$FK" > "$FK/zsh"
+chmod +x "$FK/gh" "$FK/zsh"
+printf 'notify_sound = false\nnotify_bounce = false\nconfirm_quit = false\nconfirm_close_working = false\ncheck_updates = false\nshell = "%s/zsh"\n\n[tasks]\nagent = "ninguno"\nworktrees_dir = "%s/wt"\n' "$FK" "$D" > "$FK/config.toml"
+FX=$D/fx; P=$FX/proj
+commit() { git -C $1 add -A; git -C $1 commit -q -m "$2"; }
+nuevo() { git init -q -b main $1; git -C $1 config user.name qa; git -C $1 config user.email qa@example.invalid; }
+prepara() {
+  mkdir -p $FX; nuevo $P
+  python3 -I - $P <<'PY'
+import sys
+p=sys.argv[1]
+rs=["struct Caja {","    total: u32,","}","","impl Caja {"]
+for n in ("abrir","cerrar","contar"):
+    rs+=["    fn %s(&self) -> u32 {"%n]+["        let paso_%d = %d;"%(i,i) for i in range(12)]+["        let valor = self.total + 1;","        valor","    }",""]
+rs+=["}"]
+open(p+"/caja.rs","w").write("\n".join(rs)+"\n")
+ts=["export class Lista {"]
+for n in ("agregar","quitar"):
+    ts+=["  async %s(id: string): Promise<void> {"%n]+["    const paso%d = %d"%(i,i) for i in range(12)]+["    this.guardar(id)","  }",""]
+ts+=["}"]
+open(p+"/lista.ts","w").write("\n".join(ts)+"\n")
+open(p+"/notas.txt","w").write("".join("nota %d\n"%i for i in range(1,61)))
+PY
+  commit $P "chore: inicio"
+  git init -q --bare $FX/origin.git; git -C $P remote add origin $FX/origin.git; git -C $P push -q -u origin main
+  nuevo $FX/dos; echo a > $FX/dos/a.txt; commit $FX/dos "chore: inicio"
+  nuevo $FX/vacio; echo a > $FX/vacio/a.txt
+  mkdir -p $FX/suelto; echo a > $FX/suelto/a.txt
+}
+$H start --config "$FK/config.toml" --open ""; prepara
+for x in proj dos vacio suelto; do $H cli open $FX/$x; sleep 0.8; done
+$H cli key cmd+alt+1; sleep 0.3; $H cli key cmd+shift+w; sleep 0.5; $H cli key cmd+alt+1; $H raise; foto v0
+```
+(La app abre primero la carpeta desde donde se lanza; se quita para que `proj` sea
+el proyecto 1.)
+
+PASS: `v0` muestra los cuatro proyectos: `proj` con `main` y nada más, `dos` con
+`main`, `vacio` con `main ±1` y `suelto` sin segunda línea y con el nombre
+centrado.
+
+### V1 Rama, sin commitear, sin subir y por bajar
+```sh
+git clone -q $FX/origin.git $FX/otro 2>/dev/null; git -C $FX/otro config user.name qa; git -C $FX/otro config user.email qa@example.invalid
+echo otro > $FX/otro/otro.txt; commit $FX/otro "feat: otro"; git -C $FX/otro push -q
+echo uno >> $P/notas.txt; commit $P "feat: uno"; echo dos >> $P/notas.txt; commit $P "feat: dos"; git -C $P fetch -q
+echo tres >> $P/notas.txt; mkdir $P/carpeta; echo x > $P/carpeta/x; echo y > $P/carpeta/y
+foto v1-antes 1; $H cli key cmd+alt+2; sleep 0.4; $H cli key cmd+alt+1; foto v1-despues
+git -C $FX/dos checkout -q --detach; $H cli key cmd+alt+2; foto v1-suelta; git -C $FX/dos checkout -q main; $H cli key cmd+alt+1
+```
+PASS: `v1-antes` sigue sin contadores (no hay vigilancia de archivos);
+`v1-despues` muestra `main ±3 ↑2 ↓1` (cuenta los dos archivos de la carpeta
+nueva); `v1-suelta` muestra en `dos` los 7 primeros caracteres del commit.
+
+### V2 Un agente termina y el estado se lee solo
+```sh
+PP=$(pane_p proj); $H cli report --pane $PP --state working --agent claude; sleep 0.5
+echo z > $P/carpeta/z; sleep 1.5; foto v2-trabajando
+$H cli report --pane $PP --state idle --agent claude; foto v2-termino 1; $H cli clear --pane $PP; rm $P/carpeta/z
+```
+PASS: `v2-trabajando` sigue en `±3` y `v2-termino`, sin tocar nada, en `±4`.
+
+### V3 Las tareas: fila, ficha y PR en la barra lateral
+```sh
+para_lanzar() { git -C $P remote set-url origin $FX/origin.git; }
+para_pr() { git -C $P remote set-url origin https://github.com/acme/proj.git; git -C $P remote set-url --push origin $FX/origin.git; }
+para_lanzar; for t in Uno Dos; do $H cli task new --pane $PP --title $t --description "Tarea de prueba" --launch >/dev/null; sleep 3; done
+W1=$(wt Uno); W2=$(wt Dos)
+echo a >> $W1/notas.txt; commit $W1 "feat: a"; echo b >> $W1/notas.txt
+$H cli key cmd+l; foto v3-lista 1; $H cli focus --pane $(pane_t Uno); $H cli key cmd+i; foto v3-ficha 1
+para_pr; checks 11 FAILURE; checks 12 SUCCESS; git -C $W1 commit -qam "feat: b"
+$H cli task pr --pane $(pane_t Uno) --title Uno; foto v3-un-pr 2
+echo c >> $W2/notas.txt; commit $W2 "feat: c"; $H cli task pr --pane $(pane_t Dos) --title Dos; foto v3-dos-pr 2
+$H cli key cmd+l; foto v3-lista-pr 1
+```
+PASS: `v3-lista` muestra `±1 ↑1` en la fila de «Uno» y nada en «Dos»;
+`v3-ficha`, la sección «Git» con «1 archivo sin commitear · 1 commit sin subir»;
+`v3-un-pr`, `#11 ✗` en la línea de `proj` y la ficha con «Todo commiteado
+y subido»; `v3-dos-pr`, `2 PR ✗`; `v3-lista-pr`, las dos filas sin contadores.
+
+### V4 Un PR cerrado deja de contarse
+```sh
+echo CLOSED > $CTL/estado11; sleep 61; $H cli key cmd+alt+2; sleep 0.3; $H cli key cmd+alt+1; foto v4 2
+$H cli focus --pane $PP
+```
+PASS: `v4` muestra `#12 ✓` en la línea de `proj`.
+
+### V5 Los cambios del proyecto en el visor
+```sh
+aviso >/dev/null; $H cli key cmd+alt+v; foto v5-proyecto 1; $H cli key "c d s M"; sleep 0.3; aviso
+$H cli key b; foto v5-commits 1; $H cli key b; foto v5-sin-commits 1; $H cli key escape; foto v5-cerrado
+$H cli key cmd+shift+v; foto v5-segun-lugar 1; $H cli key cmd+shift+v; sleep 0.4
+$H cli focus --pane $(pane_t Uno); $H cli key cmd+shift+v; foto v5-tarea 1; $H cli key b; sleep 0.3; aviso
+$H cli key cmd+alt+v; foto v5-de-tarea-a-proyecto 1; $H cli key cmd+alt+v; sleep 0.4
+$H cli key cmd+j; sleep 0.3; $H cli key f; foto v5-hints; $H cli key "escape escape"
+$H cli key cmd+alt+2; $H cli key cmd+alt+v; foto v5-limpio 1; $H cli key b; sleep 0.5; aviso; $H cli key escape
+$H cli key cmd+alt+4; $H cli key cmd+alt+v; foto v5-sin-git 1; $H cli key escape; $H cli key cmd+alt+1
+```
+PASS: `v5-proyecto` se titula «Cambios · proj» y lista `carpeta/x`, `carpeta/y`
+y `notas.txt`, este con una sola línea agregada; `c`, `d`, `s` y `M` avisan que
+no hay tarea; `v5-commits` se titula «… · con los commits sin subir» y `notas.txt`
+suma los dos commits; `v5-sin-commits` es igual a `v5-proyecto`; `v5-cerrado`
+vuelve a la terminal. `v5-segun-lugar` abre el proyecto desde su terminal y
+`v5-tarea`, la tarea; ahí `b` avisa que sus commits ya se ven. `v5-hints` tiene
+un hint para cada proyecto y otro para su línea de Git. `v5-limpio` dice «No hay
+cambios sin commitear» y `b` avisa que no hay rama remota. `v5-sin-git` muestra
+el error y no traba la app.
+
+### V6 De un cambio al siguiente
+```sh
+python3 -I - $P <<'PY'
+import re,sys
+p=sys.argv[1]
+t=open(p+"/caja.rs").read(); t=t.replace("self.total + 1","self.total + 2"); open(p+"/caja.rs","w").write(t)
+t=open(p+"/lista.ts").read(); i=t.rindex("this.guardar(id)"); t=t[:i]+"this.guardar(id, true)"+t[i+16:]; open(p+"/lista.ts","w").write(t)
+PY
+aviso >/dev/null; $H cli key cmd+alt+v; sleep 1; $H cli key "left left left left left left"; sleep 0.6; foto v6-primero
+$H cli key n; foto v6-segundo; $H cli key "n"; $H cli key n; foto v6-otro-archivo 1; $H cli key p; foto v6-vuelve-al-ultimo 1
+for i in 1 2 3 4 5 6 7 8; do $H cli key n; sleep 0.3; done; aviso; foto v6-final
+for i in $(seq 1 10); do $H cli key p; sleep 0.3; done; aviso; foto v6-inicio
+```
+PASS: `v6-primero` está en `caja.rs`, en su primer cambio; `v6-segundo`, en el
+segundo, con contexto arriba; `v6-otro-archivo` llega a `carpeta/x`;
+`v6-vuelve-al-ultimo`, al tercer cambio de `caja.rs`; al final avisa «No hay más
+cambios» en el último de `notas.txt` y al volver «No hay cambios antes» en el
+primero de `caja.rs`.
+
+### V7 Función real y palabras cambiadas
+```sh
+foto v7-rust; $H cli key "right right right"; foto v7-ts 1
+mkdir -p $D/cfg/git; echo '*.rs diff=python' > $D/cfg/git/attributes; $H cli key escape; $H cli key cmd+alt+v; foto v7-regla-propia 1; tail -1 "$CFG/diff-attributes"
+rm $D/cfg/git/attributes; $H cli key escape
+python3 -I - $P <<'PY'
+import sys
+p=sys.argv[1]
+t=open(p+"/notas.txt").read().split("\n")
+t[4]="nota cinco, con un cambio"; t[9:11]=["nota 10 corregida","una línea nueva en medio","nota 11 también corregida"]; t[19]="esto no se parece en nada"
+t[29]="\tnota 30"; t[39]="nota 40 "+"palabra "*60+"final"
+open(p+"/notas.txt","w").write("\n".join(t))
+PY
+commit $P "chore: base"; python3 -I - $P <<'PY'
+import sys
+p=sys.argv[1]
+t=open(p+"/notas.txt").read()
+t=t.replace("palabra final","palabra última").replace("nota 11 también","nota 11 además").replace("nota 45","日本 nota 45 🦀")
+open(p+"/notas.txt","w").write(t)
+PY
+$H cli key cmd+alt+v; sleep 1; $H cli key b; sleep 1; $H cli key right; sleep 0.4; $H cli key right; foto v7-palabras 1; $H cli key "right"; $H cli key G; foto v7-palabras-fin
+$H cli key b; foto v7-linea-larga 1; $H cli key escape
+```
+PASS: `v7-rust` dice `fn abrir`, `fn cerrar` o `fn contar` en cada fragmento, no
+`impl Caja {`, y resalta solo el `2`; `v7-ts` dice `async quitar(id: string)` y
+resalta `, true`; con un atributo propio manda el de la persona (la última línea
+del archivo es la suya). En las de palabras se resalta solo lo que cambió, cada
+línea con su pareja correcta, sin resaltar las que no se parecen, y en la línea
+partida en varias filas, en la fila que corresponde.
+
+### V8 Reposo
+```sh
+$H cli key cmd+alt+1; sleep 20; for i in 1 2 3; do $H metrics 6; done
+$H cli key cmd+alt+v; sleep 20; for i in 1 2 3; do $H metrics 6; done; echo "git=$(git_vivos)"; $H cli key escape
+```
+PASS (mediana de cada grupo): `frames` 0, `cpu_pct` ≤ 0,5, `idle_wakeups_per_s`
+≤ 2, `threads` ≤ 8, `zombies` 0 y `git=0`.
+
+### V9 Repositorio grande y muchos cambios de vista
+```sh
+G=$FX/grande; nuevo $G; python3 -I - $G <<'PY'
+import os,sys
+for i in range(50000):
+    d=f"{sys.argv[1]}/d{i%500}"; os.makedirs(d,exist_ok=True); open(f"{d}/f{i}.txt","w").write(f"{i}\n")
+PY
+commit $G "chore: inicio"; python3 -I -c "
+import sys
+for i in range(3000): open(f'$G/d{i%500}/f{i}.txt','a').write('x\n')"
+$H cli open $G; foto v9-grande 2; M=0
+for i in $(seq 1 30); do $H cli key cmd+alt+1; $H cli key cmd+alt+5; n=$(git_vivos); [ $n -gt $M ] && M=$n; done; echo "máximo de git a la vez: $M"
+$H cli focus --pane $(pane_p grande); $H latency $(pane_p grande) 60
+$H cli key cmd+alt+v; sleep 3; for i in $(seq 1 40); do $H cli key n; done; sleep 1; $H cli ping; foto v9-visor; $H cli key escape; sleep 3; $H metrics 6
+```
+PASS: `v9-grande` muestra `±999+`; nunca hay más de un git leyendo el estado a la
+vez; la latencia p95 queda en su rango habitual (bloque C); el visor abre los
+3.000 archivos, avanza y responde al `ping`; después, `frames` 0 y `zombies` 0.
+
+### V10 Carpetas que desaparecen, sesión y cierre
+Se borra la carpeta: si solo se mueve, el proyecto sigue a su terminal.
+```sh
+rm -rf $FX/dos; $H cli key cmd+alt+3; sleep 0.4; $H cli key cmd+alt+1; foto v10-sin-carpeta 1; aviso >/dev/null; $H cli key cmd+alt+2; $H cli key cmd+alt+v; sleep 0.4; aviso
+$H cli key cmd+alt+1; $H cli key cmd+alt+v; sleep 0.5; $H cli key cmd+shift+w; $H cli key cmd+shift+w; foto v10-no-se-quita; aviso
+$H stop; pgrep -fl "git.*$D" || echo "sin git colgados"
+$H start --keep-session --open "" --config "$FK/config.toml"; foto v10-reinicio 2; grep -c review "$CFG/session.json"; $H stop
+```
+PASS: `v10-sin-carpeta` deja a `dos` sin segunda línea y abrir sus cambios avisa
+que no se encuentra la carpeta; con el visor abierto `⌘⇧W` no quita el proyecto;
+no quedan git colgados; tras reiniciar la barra lateral muestra el estado sin
+hacer nada y el visor no se restaura (`0`).
 
 ## Pruebas manuales
 
@@ -5874,8 +6121,16 @@ ejecutar; explicar por qué) y **OBS**.
 | S | Puerta de `hw task done` (E6): comandos aprobados, cambios sin commit, 3 intentos, espera de 90 s, entrega en reposo/borrador, cancelación, cola, `hw task wait`, fila y ficha de la tarea, `t`, `s`, `g`, falta de comandos aprobados, aprobar desde `⌘,` → Proyectos, cierre limpio, reposo y arreglos de E6.15 (S24 a S28) | ~6 min hasta S20; S21 a S23 suman ~2 min y S24 a S28, ~2 min |
 | T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, arreglos de E6.17 (T26 a T31), revisores reales y límite de 15 min | ~14 min; T25 suma 15 min |
 | U | CI del PR (E6): checks en la ficha, espera sin timers, vuelta del fallo al agente, tres intentos, envío a mano, cancelados, mensaje sin enviar, agente cerrado o sin hooks, `gh` sin eventos, cierre y crash, proyecto sin CI, reposo y «Lo que le falta» | ~5 min |
+| V | Git a la vista y cambios del proyecto (E7): rama y contadores en la barra lateral, fila y ficha, PR y checks, visor sin tarea, `b`, saltos con `n`/`p`, función real, palabras resaltadas, reposo, repo de 50.000 archivos y carpetas que desaparecen | ~7 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
-Como todos usan la misma instancia aislada, los bloques se ejecutan uno detrás
-de otro, nunca en paralelo.
+Con la misma instancia aislada, los bloques se ejecutan uno detrás de otro, nunca
+en paralelo.
+
+Para correr varios a la vez, cada uno necesita su propia instancia: otra
+`HEAVYWEIGHT_TEST_DIR` y otra `HEAVYWEIGHT_RESULTS`, y cambiar en sus comandos las
+rutas fijas `/tmp/hw-test-$USER`, `/tmp/hw-test-fake-$USER` y `test-results/`. Si
+no, un bloque borra lo del otro. Sirve para los que comprueban comportamiento (J a
+N y R a V). Los que miden (A, C, D y las pruebas de reposo) van solos: al traer
+otra ventana al frente, la app redibuja una vez y la medición ya no da 0 frames.

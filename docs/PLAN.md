@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.6**.
+Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.7**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -278,7 +278,7 @@ esperar aprobación, y lo anota en §6 con su porqué.
 - [x] **E7.3** Cambios del proyecto en el visor, sin tarea: `⌘⇧V` según dónde se esté, `⌘⌥V` o un clic en la línea de Git, y `b` para sumar los commits sin subir
 - [x] **E7.4** Saltar de un cambio al siguiente con `n` y `p`, también entre archivos, y la función real de cada cambio con las reglas por lenguaje de git
 - [x] **E7.5** Resaltar las palabras que cambiaron dentro de una línea, calculado al dibujar y solo en lo visible
-- [ ] **E7.6** Bloque de pruebas V en `docs/TEST_PLAN.md`, regresión e instalación
+- [x] **E7.6** Bloque de pruebas V en `docs/TEST_PLAN.md`, regresión e instalación. Resultado (2026-12-30): PASS en V0 a V10 y en los bloques J, K, L, M, N, P, Q, R, S, T y U; del A, E1.1, E1.2, E1.4 a E1.6, E1.8 y E1.11; del C, E3.1 a E3.4 y E3.6 a E3.8; del D, E4.1 a E4.3 y E4.5; y del F, E7.8. En reposo, 0 fps y 0 % de CPU en todas las mediciones a solas, también con el visor de un proyecto abierto; el primer frame sale en unos 100 ms. No se corrieron Q8, R7, T24 y T25 (agentes reales y la espera de 15 minutos) ni E3.5 (usa el portapapeles): esta parte no toca nada de eso. Falta ver los checks del PR en la barra lateral con un PR real: hasta ahora solo con un `gh` simulado
 
 **Parte 2 · Paleta, archivos y editor**
 
@@ -1084,6 +1084,10 @@ después en su tema:
   configuración de git.
   *Por qué:* sin ellas git muestra la última línea sin sangría. En los archivos
   Rust del PR #8, 77 bloques decían solo `impl App {` o `mod tests {`.
+  *Agregado al hacerlo (E7.4):* git no trae reglas para JavaScript ni
+  TypeScript, así que Heavyweight suma una. Las reglas van en `diff-attributes`,
+  en su carpeta de configuración, y las de la persona siguen mandando. No se lee
+  un `core.attributesFile` propio en otra ruta.
 - **Dentro de una línea se resaltan las palabras que cambiaron.** Si cambió casi
   toda la línea, no se resalta nada.
   *Por qué:* resaltar una línea entera no dice más que su color de fondo.
@@ -1162,3 +1166,11 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   seis fallos del revisor (E6.17) y que, al abrir la app desde Finder, el estado
   del PR se pidiera sin el `PATH` de la shell. Pasa solo hasta aquí: mergear sigue
   siendo de la persona.
+- 2026-12-30: primera parte de E7, Git a la vista y cambios del proyecto. La barra
+  lateral muestra la rama de cada proyecto, lo que falta commitear o subir y el
+  estado de sus PR, y cada tarea lo muestra en su fila y en su ficha. El visor
+  abre los cambios de un proyecto sin una tarea, salta de un cambio al siguiente
+  con `n` y `p`, dice en qué función está cada uno y resalta las palabras que
+  cambiaron. Todo se lee en momentos concretos, con un git a la vez y sin timers.
+  Faltan la paleta, los archivos y el editor (parte 2), y el árbol y la búsqueda
+  (parte 3).
