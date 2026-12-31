@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-31): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.13**.
+Estado (2026-12-31): E0 a E7 hechas. **Siguiente: E8** (Atención y continuidad): conversar su diseño y escribir sus piezas.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -135,7 +135,7 @@ con Jira, Linear o GitHub Issues; una base de datos propia.
 | E4 | Agentes | Agente por defecto configurable, perfiles, perfil por rol (orquestador, refinador, agente de la tarea, revisor), Antigravity CLI, Pi, Codex y OpenCode, conversaciones de cada agente guardadas en la tarea | hecha |
 | E5 | Backlog | Captura rápida, tipo de tarea (idea, feature, fix), orden manual, refinar con un agente | hecha |
 | E6 | Verificación y revisión | Diagnóstico del proyecto, comandos de verificación, puerta de `hw task done`, verificación visible, agente revisor, CI que vuelve al agente | hecha |
-| E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | en curso |
+| E7 | Git y código | Git a la vista, visor de cambios del proyecto, función y cambio dentro de la línea en el visor, paleta `⌘P`, archivos `⌘O`, árbol, búsqueda, abrir en Neovim | hecha |
 | E8 | Atención y continuidad | Atajo «siguiente que necesita atención», Dock que cuenta todo, reanudar mejor, reiniciar en reposo, el Mac no se duerme | pendiente |
 | E9 | Planes y orquestador | La app entiende planes, tarea desde una pieza, orquestador de nivel 2 con sus frenos | pendiente |
 
@@ -291,7 +291,7 @@ esperar aprobación, y lo anota en §6 con su porqué.
 
 - [x] **E7.11** Árbol de archivos, de solo lectura
 - [x] **E7.12** Búsqueda en el código con `rg`
-- [ ] **E7.13** Bloque de pruebas, regresión, cierre de la épica e instalación
+- [x] **E7.13** Bloque de pruebas X en `docs/TEST_PLAN.md`, regresión, cierre de la épica e instalación. Resultado (2026-12-31): PASS en X0 a X11 y en los bloques J, K, L, M, N, P, Q, R, S, T, U, V y W; del A, E1.1, E1.2, E1.4 a E1.6, E1.8 y E1.11; del C, E3.1 a E3.4 y E3.6 a E3.8; del D, E4.1 a E4.3 y E4.5; y del F, E7.8. En reposo, 0 fps y 0 % de CPU en todas las mediciones a solas, también con el árbol y la búsqueda abiertos; en un repo de 46.000 archivos con 40.000 cambios, abrir una carpeta ocupa la UI 8,5 ms como mucho y mostrar una búsqueda, 3,8 ms. No se corrieron Q8, R7, T24 y T25 (agentes reales y la espera de 15 minutos) ni E3.5 (usa el portapapeles): esta parte no toca nada de eso. Falta probar a mano el mouse y las teclas muertas en la búsqueda (M15), y el editor con los programas de verdad
 
 ## 5. Arquitectura en breve
 
@@ -1276,3 +1276,11 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   `e` en el visor lo abre en la línea que se mira. Si falta Neovim o LazyVim, la
   app lo dice y ofrece instalarlos con confirmación. Falta probarlo con los
   editores de verdad, y el árbol y la búsqueda (parte 3).
+- 2026-12-31: se cierra E7 con el árbol y la búsqueda en el código. `⌘⇧O` recorre
+  los archivos del proyecto o del worktree de la tarea, marca los que tienen
+  cambios y lee cada carpeta al abrirla. `⌘⇧F` busca con `rg` mientras se escribe,
+  o con `git grep` si no está, y `↩` abre el archivo en esa línea. Una búsqueda
+  nueva corta la anterior y nunca queda un proceso suelto. De paso se corrigió que
+  la app no reconociera los avisos de `git` en español: `⌘O` fuera de un
+  repositorio daba un error y una tarea sin worktree no se podía terminar. Falta
+  usar todo esto con los editores de verdad.

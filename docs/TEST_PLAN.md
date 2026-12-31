@@ -5,7 +5,7 @@ memoria, descriptores, hilos) y encontrar bugs. Las pruebas de eficiencia van
 primero y tienen umbrales concretos; las funcionales buscan errores visibles.
 
 Lo ejecuta el subagente `hw-qa` (`.claude/agents/hw-qa.md`)
-por bloques (A–U). Cada prueba tiene ID, pasos con comandos exactos, qué medir
+por bloques (A–X). Cada prueba tiene ID, pasos con comandos exactos, qué medir
 y criterio de PASS. Lo que no se puede automatizar está en la sección
 "Pruebas manuales", que hace una persona. Las metas de escala del bloque I
 vienen de [PLAN_1.0.md](PLAN_1.0.md) §3.
@@ -6276,6 +6276,193 @@ paleta no se restaura y la tab de Neovim vuelve como una terminal normal. Los
 sockets que deja un Neovim cortado llevan el PID de la instancia de prueba: se
 borran solo esos, porque los demás pueden ser de tu Heavyweight.
 
+## Bloque X: Árbol y búsqueda en el código (E7)
+
+Prueba el árbol de archivos `⌘⇧O` y la búsqueda en el código `⌘⇧F`. Neovim es
+simulado: anota qué archivo y qué línea le piden, y termina con `$CTL/salir`.
+`git` y `rg` son los reales, detrás de un envoltorio que anota cada lectura de una
+carpeta (`lee …`), cada búsqueda y el PID de cada `rg`; con `$CTL/lento`, `rg` se
+queda 30 s sin responder.
+
+**Reglas:** las del §0. Necesita `rg` instalado. Cada caso empieza donde dejó el
+anterior y se pega en el mismo zsh. Las capturas quedan en `test-results/`.
+
+### X0 Preparación
+Dos proyectos: `proj` (con archivos ignorados, tildes, una comilla, un enlace a una
+carpeta, una carpeta vacía y dos archivos con cambios) y `suelto` (sin Git). La tarea
+«Con worktree» tiene un archivo commiteado en su rama y otro sin commitear.
+Auxiliares: `teclas` pulsa una por una, `escribe` reemplaza el texto del campo,
+`nuevas` muestra las líneas nuevas de un registro y `rg_vivos` cuenta los `rg` que
+siguen corriendo.
+
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=$PWD/test-results/input/x; CTL=$FK/ctl; CFG=$D/cfg/heavyweight; HM=$FK/home; RG=$(command -v rg); GR=$(command -v git)
+npanes() { $H cli panes --json | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["panes"]))'; }
+pane_p() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]==sys.argv[1] and not p.get("task")][0])' "$1"; }
+pane_t() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if (p.get("task") or "")==sys.argv[1]][0])' "$1"; }
+wt() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["worktree"] for t in json.load(sys.stdin) if t["title"]==sys.argv[1]][0])' "$1"; }
+L0=0; aviso() { local n=$(wc -l < "$CFG/heavyweight.log"); tail -n +$((L0+1)) "$CFG/heavyweight.log" | grep -o 'aviso: .*'; L0=$n; }
+typeset -A VISTO; nuevas() { local n; touch $CTL/$1.log; n=$(wc -l < $CTL/$1.log); tail -n +$((${VISTO[$1]:-0}+1)) $CTL/$1.log; VISTO[$1]=$n; }
+foto() { sleep ${2:-0.6}; $H snapshot $1 >/dev/null; }
+teclas() { local k; for k in "$@"; do $H cli key $k; done; sleep 0.4; }
+escribe() { $H cli key cmd+a; $H cli type "$1"; sleep ${2:-0.8}; }
+rg_vivos() { awk '{print $2}' $CTL/rg.log | while read p; do ps -o pid= -p $p; done | wc -l | tr -d ' '; }
+maximo() { $H cli stats | grep -E "$1|\"build_us_max" | tr -d '\n'; echo; }
+
+$H stop >/dev/null 2>&1; rm -rf "$FK"; mkdir -p "$CTL" "$HM"; touch $CTL/rg.log
+printf '#!/bin/sh\necho "abre $@" >> %s/nvim.log\necho "NEOVIM SIMULADO $@"; rm -f %s/salir; until [ -e %s/salir ]; do sleep 0.3; done\n' "$CTL" "$CTL" "$CTL" > "$FK/nvim"
+printf '#!/bin/sh\nfor x in "$@"; do [ "$x" = check-ignore ] && echo "lee ${PWD##*/fx/}" >> %s/git.log; [ "$x" = grep ] && echo "busca" >> %s/git.log; done\nexec %s "$@"\n' "$CTL" "$CTL" "$GR" > "$FK/git"
+printf '#!/bin/sh\necho "inicio $$" >> %s/rg.log\n[ -e %s/lento ] && exec sleep 30\nexec %s "$@"\n' "$CTL" "$CTL" "$RG" > "$FK/rg"
+printf '#!/bin/sh\nPATH=%s:/usr/bin:/bin:/usr/sbin:/sbin exec /bin/zsh -f "$@"\n' "$FK" > "$FK/zsh"
+chmod +x "$FK"/{nvim,git,rg,zsh}
+printf 'notify_sound = false\nnotify_bounce = false\nconfirm_quit = false\nconfirm_close_working = false\ncheck_updates = false\nshell = "%s/zsh"\n\n[tasks]\nagent = "ninguno"\nworktrees_dir = "%s/wt"\n\n[editor]\nprogram = "neovim"\n' "$FK" "$D" > "$FK/config.toml"
+FX=$D/fx; P=$FX/proj
+prepara() {
+  mkdir -p $FX/suelto/dentro $P/src/módulos/profundo $P/docs $P/ignorado $P/cerrada $P/.github; echo aguja > $FX/suelto/dentro/a.txt
+  git init -q -b main $P; git -C $P config user.name qa; git -C $P config user.email qa@example.invalid
+  printf 'ignorado/\n*.log\n' > $P/.gitignore; echo aguja > $P/ignorado/secreto.txt; echo aguja > $P/secreto.log; echo 'on: aguja' > $P/.github/ci.yml; echo c > $P/cerrada/c.txt
+  for f in src/principal.rs src/módulos/camión.rs src/módulos/profundo/hoja.rs "docs/con 'comilla y espacio.md"; do seq -f 'línea %g' 1 80 > "$P/$f"; done
+  sed -i '' '42s/.*/	let Aguja = "año"; \/\/ aguja/' "$P/src/módulos/camión.rs"; sed -i '' '7s/.*/una agujas y una aguja/' "$P/docs/con 'comilla y espacio.md"
+  ln -s src $P/enlace; git -C $P add -A; git -C $P commit -qm "chore: inicio"
+  git init -q --bare $FX/origin.git; git -C $P remote add origin $FX/origin.git; git -C $P push -q -u origin main
+  echo otra >> $P/src/módulos/profundo/hoja.rs; echo 'aguja nueva' > $P/nuevo.md; mkdir $P/vacia
+}
+HOME=$HM $H start --config "$FK/config.toml" --open ""; prepara
+for x in proj suelto; do $H cli open $FX/$x; sleep 0.8; done
+$H cli key cmd+alt+1; sleep 0.3; $H cli key cmd+shift+w; sleep 0.5; $H cli key cmd+alt+1; $H raise
+PP=$(pane_p proj); $H cli task new --pane $PP --title "Con worktree" --description "Prueba" --launch --worktree >/dev/null; sleep 3; W=$(wt "Con worktree")
+[ -d "$W/src" ] && { echo 'aguja de la rama' > $W/src/de-la-rama.rs; git -C $W add -A; git -C $W commit -qm "feat: rama"; echo 'aguja suelta' > $W/sin-commitear.rs; } || echo "SIN WORKTREE: no seguir"
+$H cli focus --pane $PP; foto x0; aviso >/dev/null; nuevas git >/dev/null
+```
+PASS: `x0` muestra los dos proyectos y no sale «SIN WORKTREE».
+
+### X1 Árbol: abrir, recorrer y qué se lee
+```sh
+$H cli key cmd+shift+o; foto x1-raiz; nuevas git
+teclas down down down down right; nuevas git; teclas right right; nuevas git; teclas right; foto x1-adentro; teclas right; nuevas git
+teclas end up up right; foto x1-vacia; nuevas git; teclas left left; foto x1-cerrada; $H cli stats | grep tree_us_max
+```
+PASS: `x1-raiz` tiene, en orden, `.github`, `cerrada`, `docs`, `enlace →`, `src`,
+`vacia`, `.gitignore` y `nuevo.md`; no aparecen `ignorado` ni `secreto.log`; abrirlo
+solo dice `lee proj` y cada carpeta se anota al abrirla (`proj/src`,
+`proj/src/módulos`, `proj/src/módulos/profundo`), nunca `cerrada` ni `docs`;
+`nuevo.md` lleva `N`, `hoja.rs` lleva `M` y las carpetas que lo contienen, un punto;
+`x1-vacia` dice «Vacía»; `←` cierra la carpeta y no hace nada más en la raíz.
+
+### X2 Un agente termina, carpetas raras y enlaces
+```sh
+mkdir $P/creada; rmdir $P/vacia; chmod 000 $P/cerrada; echo x >> $P/src/principal.rs; nuevas git >/dev/null
+$H cli report --pane $PP --state working --agent claude; sleep 0.5; $H cli report --pane $PP --state idle --agent claude; sleep 1; nuevas git; foto x2-turno
+teclas home down right; foto x2-sin-permiso; chmod 755 $P/cerrada; $H cli key r; foto x2-releida
+aviso >/dev/null; teclas left down down down enter; aviso; $H cli key cmd+alt+2; $H cli key cmd+shift+o; teclas right; foto x2-sin-git; $H cli key escape
+```
+PASS: al terminar el agente se releen solo las carpetas abiertas; `x2-turno` muestra
+`creada`, ya no `vacia`, y `principal.rs` con `M`; `x2-sin-permiso` dice «No se pudo
+leer la carpeta» y, tras `r`, muestra `c.txt`; el enlace avisa «Es un enlace a otra
+carpeta»; `suelto` se recorre sin marcas.
+
+### X3 Memoria, tarea y volver
+```sh
+$H cli focus --pane $PP; $H cli key cmd+shift+o; foto x3-recordado 1; $H cli focus --pane $(pane_t "Con worktree"); $H cli key cmd+shift+o; foto x3-tarea 1
+$H cli key cmd+left; foto x3-atras1; $H cli key cmd+left; foto x3-atras2 1; teclas cmd+right cmd+right; foto x3-adelante 1
+$H cli key cmd+shift+v; foto x3-cambios 1; $H cli key cmd+shift+o; foto x3-otra-vez 1; $H cli key cmd+shift+o; foto x3-cerrado
+```
+PASS: `x3-recordado` conserva las carpetas abiertas; `x3-tarea` dice «2 archivos con
+cambios», con `sin-commitear.rs` y un punto en `src` por el commit de la rama;
+`⌘←` pasa por la terminal de la tarea y vuelve al árbol de `proj`, y `⌘→` recorre lo
+mismo al revés; `⌘⇧V` abre los cambios de la misma tarea y `⌘⇧O` vuelve a su árbol;
+otro `⌘⇧O` lo cierra.
+
+### X4 Abrir un archivo, hints, paleta y `⌘?`
+```sh
+$H cli focus --pane $PP; $H cli key cmd+shift+o; sleep 0.6; nuevas nvim >/dev/null; $H cli key 'cmd+j f'; foto x4-hints; $H cli key 'escape cmd+j'
+$H cli key cmd+p; foto x4-paleta; $H cli key escape; $H cli key 'cmd+shift+/'; foto x4-atajos; $H cli key escape
+n=$(npanes); teclas end enter; sleep 1; nuevas nvim; echo "panes $n -> $(npanes)"; $H cli key cmd+left; foto x4-vuelta 1; $H cli key cmd+o; foto x4-recientes; teclas escape escape
+```
+PASS: cada fila del árbol tiene su hint; la paleta empieza por las teclas del árbol;
+`⌘?` lista «Árbol de archivos» y «Buscar en el código…»; Neovim abre `nuevo.md` en
+una tab nueva; `⌘←` vuelve al árbol y `⌘O` lo muestra entre los recientes.
+
+### X5 Búsqueda: resultados, opciones y errores
+```sh
+$H cli focus --pane $PP; $H cli key cmd+shift+f; foto x5-vacia; escribe aguja; foto x5-aguja; $H cli key cmd+alt+w; foto x5-palabra 1; $H cli key cmd+alt+w
+escribe Aguja; foto x5-mayuscula; escribe 'a.o"'; foto x5-literal; $H cli key cmd+alt+r; foto x5-regex 1; escribe '(mal'; foto x5-invalida; $H cli key cmd+alt+r; escribe zzzz; foto x5-nada
+python3 -I -c "
+p='$P'; open(p+'/largo.js','w').write('w'*200+' aguja '+'v'*3000+'\n'); open(p+'/binario.bin','wb').write(b'\0\1aguja\n'); open(p+'/colores.txt','w').write('\x1b[31mrojo\x1b[0m aguja\r\n')"
+escribe aguja; foto x5-raros; $H cli key 'cmd+j f'; foto x5-hints; $H cli key 'escape cmd+j'; $H cli key cmd+p; foto x5-paleta; $H cli key escape
+```
+PASS: `x5-aguja` da 4 resultados en 4 archivos (`ci.yml`, el de la comilla, `nuevo.md`
+y `camión.rs` en la 42) con las coincidencias resaltadas, y nada ignorado; con `W`
+deja de resaltar «agujas»; «Aguja» da solo `camión.rs`; `a.o"` da «Sin resultados» y,
+como regex, `camión.rs`; `x5-invalida` explica el error; `x5-raros` suma `largo.js`,
+recortado con la coincidencia a la vista, y `colores.txt` sin caracteres extraños,
+pero no el binario; hay un hint por resultado y otros en `W` y `.*`.
+
+### X6 Abrir en la línea y volver
+```sh
+touch $CTL/salir; sleep 1.5; nuevas nvim >/dev/null; teclas alt+down alt+down alt+down alt+down alt+down alt+down enter; sleep 1; nuevas nvim; $H cli key cmd+left; foto x6-vuelta 1
+$H cli key cmd+shift+f; foto x6-seleccionado; $H cli type nueva; foto x6-reemplazado 1; teclas cmd+shift+f cmd+shift+f; foto x6-cerrada; $H cli key cmd+shift+f; foto x6-reabierta 1; $H cli key escape
+$H cli focus --pane $(pane_t "Con worktree"); $H cli key cmd+shift+f; escribe aguja; foto x6-tarea; $H cli key escape; $H cli focus --pane $PP; $H cli key cmd+f; $H cli type proj; foto x6-terminal; $H cli key escape
+```
+PASS: Neovim recibe `+42 -- …/camión.rs`; `⌘←` vuelve con el mismo texto y ese
+resultado elegido; `⌘⇧F` selecciona el texto y, con todo seleccionado, cierra; al
+reabrir el texto sigue ahí; en la tarea aparecen `de-la-rama.rs` y
+`sin-commitear.rs`; `⌘F` sigue buscando en la terminal.
+
+### X7 Un solo proceso, y ninguno al cerrar
+```sh
+touch $CTL/lento; $H cli key cmd+shift+f; escribe ab 0.4; echo "una: $(rg_vivos)"; for c in c d e f g; do $H cli type $c; done; sleep 0.6; echo "tras cinco letras: $(rg_vivos)"; foto x7-buscando
+teclas cmd+a backspace; echo "vacía: $(rg_vivos)"; $H cli type hola; sleep 0.5; echo "otra: $(rg_vivos)"; teclas escape; echo "cerrada: $(rg_vivos)"
+$H cli key cmd+shift+f; sleep 0.5; echo "reabierta: $(rg_vivos)"; $H cli key cmd+alt+2; sleep 0.5; echo "otro proyecto: $(rg_vivos)"; rm $CTL/lento; $H metrics 3
+```
+PASS: `una: 1`, `tras cinco letras: 1`, `vacía: 0`, `otra: 1`, `cerrada: 0`,
+`reabierta: 1`, `otro proyecto: 0`; `x7-buscando` dice «Buscando…»; `zombies` 0.
+
+### X8 Sin `rg` y sin Git
+```sh
+$H cli key cmd+alt+1; $H cli focus --pane $PP; mv $FK/rg $CTL/rg.guardado; nuevas git >/dev/null; $H cli key cmd+shift+f; escribe aguja 1; nuevas git | grep -c busca; foto x8-git; $H cli key cmd+alt+r; escribe '(mal' 1; foto x8-git-invalida; $H cli key cmd+alt+r; teclas escape
+mv $CTL/rg.guardado $FK/rg; nuevas rg >/dev/null; $H cli key cmd+alt+2; $H cli key cmd+shift+f; escribe aguja; foto x8-sin-git; nuevas rg; $H cli key cmd+o; foto x8-abrir; teclas escape escape
+```
+PASS: sin `rg` busca con `git grep` (al menos 1) y `x8-git` da lo mismo que
+`x5-raros`; el error de la regex se explica; en `suelto`, la búsqueda y `⌘O` dicen
+«Esta carpeta no está en un repositorio de Git» y no se lanza ningún `rg`.
+
+### X9 Cuarenta y seis mil archivos
+```sh
+G=$FX/grande; git init -q -b main $G; python3 -I - $G <<'PY'
+import os,sys
+g=sys.argv[1]; os.makedirs(g+"/zona")
+for i in range(6000): open(f"{g}/zona/componente_con_un_nombre_bastante_largo_{i}.rs","w").write(f"fn componente_{i}() {{}}\n")
+for i in range(40000):
+    d=f"{g}/paquete{i%400}"; os.makedirs(d,exist_ok=True); open(f"{d}/módulo_{i}.rs","w").write("".join(f"let valor_{j} = {i+j}; // línea de relleno\n" for j in range(40)))
+PY
+git -C $G config user.name qa; git -C $G config user.email qa@example.invalid; git -C $G add -A; git -C $G commit -qm "chore: inicio"; for f in $G/paquete*/*.rs; do echo x >> $f; done
+$H cli open $G; sleep 3; $H cli stats --reset >/dev/null; $H cli key cmd+shift+o; sleep 3; maximo tree_us_max; foto x9-raiz; teclas end right; sleep 1; maximo tree_us_max; foto x9-arbol; teclas end; foto x9-final
+$H cli stats --reset >/dev/null; $H cli key cmd+shift+f; teclas cmd+a; for c in v a l o r _ 3; do $H cli type $c; done; sleep 1.5; maximo search_us_max; foto x9-valor; escribe l 1; maximo search_us_max; echo "vivos: $(rg_vivos)"; foto x9-letra
+$H cli stats --reset >/dev/null; for i in $(seq 1 60); do $H cli key pagedown; done; maximo search_us_max; $H cli ping
+```
+PASS: `tree_us_max` y `search_us_max` ≤ 16 ms, un cuadro a 60 Hz; `x9-raiz` dice
+«40000 archivos con cambios»; la carpeta `zona` termina en «Hay más de 5.000
+elementos: se muestran los primeros»; las búsquedas dicen «hay más: afina la
+búsqueda» y no dejan ningún `rg`; recorrer resultados no pasa de 16 ms por cuadro.
+
+### X10 Reposo
+Sin otra ventana abriéndose: las mediciones van a solas.
+```sh
+$H cli key cmd+alt+1; $H cli focus --pane $PP; $H raise; $H cli key cmd+shift+o; sleep 20; echo árbol; for i in 1 2 3; do $H metrics 6; done
+$H cli key cmd+shift+f; escribe aguja; sleep 20; echo búsqueda; for i in 1 2 3; do $H metrics 6; done
+```
+PASS (mediana de cada grupo): `frames` 0, `cpu_pct` ≤ 0,5, `idle_wakeups_per_s`
+≤ 2, `threads` ≤ 8 y `zombies` 0.
+
+### X11 Sesión y cierre
+```sh
+touch $CTL/lento; escribe otra 0.5; echo "antes: $(rg_vivos)"; $H stop; sleep 0.5; echo "después: $(rg_vivos)"; rm $CTL/lento; pgrep -fl "git.*$D" || echo "sin git colgados"
+grep -c '"screen"' "$CFG/session.json"; HOME=$HM $H start --keep-session --open "" --config "$FK/config.toml"; foto x11-reinicio 2; $H stop
+```
+PASS: `antes: 1` y `después: 0`; la pantalla no se guarda (`0`) y al volver se ve la
+terminal.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -6298,6 +6485,7 @@ ejecuta el subagente. Anotar el resultado en el reporte con el ID.
 | M10 | `⌘click` en una URL y en un hipervínculo OSC 8 (`printf '\e]8;;https://example.com\e\\enlace\e]8;;\e\\\n'`); luego en uno a `file:///etc/hosts` | Los dos primeros abren el navegador; el de `file://` no abre nada y muestra el aviso "No se abren enlaces file" |
 | M13 | Servicio de Finder "Abrir en Heavyweight" (con `Heavyweight.app` instalada tras `./scripts/bundle.sh --install`, actúa sobre la instancia real): clic derecho en una carpeta nueva, en la misma otra vez, en una subcarpeta de un repo abierto, y con la app cerrada (arranque en frío) | En todos los casos Heavyweight pasa al frente; la carpeta nueva crea proyecto, la repetida solo lo activa, la subcarpeta agrega un tab, y en frío abre la app y aplica la carpeta al aparecer la ventana |
 | M14 | Proyecto sin terminales: cerrar el único pane de un proyecto (verlo en el panel expandido y en el minimizado con `⌘B`), pasar el mouse sobre `⌘T  nueva terminal` en la pantalla vacía y hacer clic | El proyecto se ve atenuado (avatar e iniciales más tenues, sin número de tabs ni punto) en ambos modos del panel; `⌘T  nueva terminal` resalta al pasar el mouse y al hacer clic abre una terminal en la raíz del proyecto |
+| M15 | En la búsqueda en el código (`⌘⇧F`): teclas muertas (`´` + `e`), IME japonés (`nihongo`), clic en un resultado, en `W` y en `.*`, y la rueda; en el árbol (`⌘⇧O`), clic en una carpeta y en un archivo | El texto en composición se ve en el campo y busca al confirmarse; el clic abre el resultado o el archivo y abre o cierra la carpeta; la rueda desplaza la lista sin cambiar lo elegido |
 
 ---
 
@@ -6354,6 +6542,7 @@ ejecutar; explicar por qué) y **OBS**.
 | U | CI del PR (E6): checks en la ficha, espera sin timers, vuelta del fallo al agente, tres intentos, envío a mano, cancelados, mensaje sin enviar, agente cerrado o sin hooks, `gh` sin eventos, cierre y crash, proyecto sin CI, reposo y «Lo que le falta» | ~5 min |
 | V | Git a la vista y cambios del proyecto (E7): rama y contadores en la barra lateral, fila y ficha, PR y checks, visor sin tarea, `b`, saltos con `n`/`p`, función real, palabras resaltadas, reposo, repo de 50.000 archivos y carpetas que desaparecen | ~7 min |
 | W | Paleta, archivos y editor (E7): `⌘P`, `⌘O`, Neovim, Zed e IntelliJ simulados, `e` en el visor, sección Editor, instalación con confirmación, repo de 100.000 archivos, reposo y cierre | ~6 min |
+| X | Árbol y búsqueda en el código (E7): carpetas leídas al abrirlas, marcas, enlaces, sin permiso, memoria, `⌘←`/`⌘→`, hints y paleta, resultados y errores, abrir en la línea, un solo proceso, `git grep` sin `rg`, sin Git, repo de 46.000 archivos, reposo y cierre | ~4 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
@@ -6364,5 +6553,5 @@ Para correr varios a la vez, cada uno necesita su propia instancia: otra
 `HEAVYWEIGHT_TEST_DIR` y otra `HEAVYWEIGHT_RESULTS`, y cambiar en sus comandos las
 rutas fijas `/tmp/hw-test-$USER`, `/tmp/hw-test-fake-$USER` y `test-results/`. Si
 no, un bloque borra lo del otro. Sirve para los que comprueban comportamiento (J a
-N y R a W). Los que miden (A, C, D y las pruebas de reposo) van solos: al traer
+N y R a X). Los que miden (A, C, D y las pruebas de reposo) van solos: al traer
 otra ventana al frente, la app redibuja una vez y la medición ya no da 0 frames.
