@@ -1,6 +1,6 @@
 # Plan maestro de Heavyweight
 
-Estado (2026-12-30): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.10**.
+Estado (2026-12-31): E0 a E6 hechas y E7 (Git y código) en curso. **Siguiente: E7.11**.
 
 Este documento fija el rumbo del proyecto: hacia dónde va, cómo se trabaja y
 qué sigue. Los diseños detallados de lo ya construido están en
@@ -285,7 +285,7 @@ esperar aprobación, y lo anota en §6 con su porqué.
 - [x] **E7.7** Paleta de comandos `⌘P`
 - [x] **E7.8** Buscar archivos con `⌘O`
 - [x] **E7.9** Editor: sección en `⌘,`, abrir en la línea actual desde el visor, y diagnóstico de Neovim y LazyVim
-- [ ] **E7.10** Bloque de pruebas, regresión e instalación
+- [x] **E7.10** Bloque de pruebas W en `docs/TEST_PLAN.md`, regresión e instalación. Resultado (2026-12-31): PASS en W0 a W10 y en los bloques J, K, L, M, N, P, Q, R, S, T, U y V; del A, E1.1, E1.2, E1.4 a E1.6, E1.8 y E1.11; del C, E3.1 a E3.4 y E3.6 a E3.8; del D, E4.1 a E4.3 y E4.5; y del F, E7.8. En reposo, 0 fps y 0 % de CPU en todas las mediciones a solas, también con `⌘P`, `⌘O` y la sección Editor abiertos; en un repo de 100.000 archivos la búsqueda tarda como mucho 4,6 ms por tecla. No se corrieron Q8, R7, T24 y T25 (agentes reales y la espera de 15 minutos) ni E3.5 (usa el portapapeles): esta parte no toca nada de eso. Falta probar el editor con los programas de verdad: hasta ahora, Neovim, LazyVim, Zed e IntelliJ IDEA solo se han abierto simulados
 
 **Parte 3 · Árbol, búsqueda y cierre**
 
@@ -1221,3 +1221,10 @@ Sin épica todavía. Pasan a una épica cuando se decidan.
   cambiaron. Todo se lee en momentos concretos, con un git a la vez y sin timers.
   Faltan la paleta, los archivos y el editor (parte 2), y el árbol y la búsqueda
   (parte 3).
+- 2026-12-31: segunda parte de E7, paleta, archivos y editor. `⌘P` encuentra y
+  ejecuta cualquier acción, tab, tarea o proyecto por su nombre, y `⌘O` busca los
+  archivos del proyecto o del worktree de la tarea. El archivo se abre en Neovim,
+  dentro de Heavyweight, o en IntelliJ IDEA o Zed si se eligen en `⌘,` → Editor, y
+  `e` en el visor lo abre en la línea que se mira. Si falta Neovim o LazyVim, la
+  app lo dice y ofrece instalarlos con confirmación. Falta probarlo con los
+  editores de verdad, y el árbol y la búsqueda (parte 3).

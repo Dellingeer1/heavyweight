@@ -6045,6 +6045,237 @@ que no se encuentra la carpeta; con el visor abierto `⌘⇧W` no quita el proye
 no quedan git colgados; tras reiniciar la barra lateral muestra el estado sin
 hacer nada y el visor no se restaura (`0`).
 
+## Bloque W: Paleta, archivos y editor (E7)
+
+Prueba la paleta `⌘P`, la búsqueda de archivos `⌘O`, abrir en Neovim, Zed e
+IntelliJ (también desde el visor, con `e`), la sección Editor de `⌘,` y la
+instalación de Neovim y LazyVim. **Los editores, `brew`, `open` y la descarga de
+LazyVim son simulados: nada de este bloque instala ni abre un programa real.**
+Por eso la instancia arranca con otro `HOME`, donde están las apps falsas.
+
+**Reglas:** las del §0. Cada caso empieza donde dejó el anterior y se pega en el
+mismo zsh. Las capturas quedan en `test-results/`.
+
+### W0 Preparación
+Tres proyectos: `proj` (con archivos ignorados, tildes, espacios y una comilla),
+`dos` (sin remoto) y `suelto` (sin Git). El `nvim` simulado anota en `nvim.log`
+qué archivo abre y las órdenes que recibe por su socket; termina con `salir_nvim CARPETA`.
+Auxiliares: `busca` abre un selector y escribe, `nuevas` muestra las líneas nuevas
+de un registro y `aviso`, los avisos nuevos del log.
+
+```sh
+H=./scripts/hw-test.sh; D=/tmp/hw-test-$USER; FK=$PWD/test-results/input/w; CTL=$FK/ctl; CFG=$D/cfg/heavyweight; HM=$FK/home
+npanes() { $H cli panes --json | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["panes"]))'; }
+pane_p() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if p["workspace"]==sys.argv[1] and not p.get("task")][0])' "$1"; }
+pane_t() { $H cli panes --json | python3 -I -c 'import json,sys; print([p["pane"] for p in json.load(sys.stdin)["panes"] if (p.get("task") or "")==sys.argv[1]][0])' "$1"; }
+wt() { $H cli task list --json | python3 -I -c 'import json,sys; print([t["worktree"] for t in json.load(sys.stdin) if t["title"]==sys.argv[1]][0])' "$1"; }
+L0=0; aviso() { local n=$(wc -l < "$CFG/heavyweight.log"); tail -n +$((L0+1)) "$CFG/heavyweight.log" | grep -o 'aviso: .*'; L0=$n; }
+typeset -A VISTO; nuevas() { local n; touch $CTL/$1.log; n=$(wc -l < $CTL/$1.log); tail -n +$((${VISTO[$1]:-0}+1)) $CTL/$1.log; VISTO[$1]=$n; }
+foto() { sleep ${2:-0.6}; $H snapshot $1 >/dev/null; }
+busca() { $H cli key $1; sleep ${3:-0.5}; $H cli type "$2"; sleep 0.3; }
+salir_nvim() { touch $CTL/salir-$1; sleep 1.5; }
+editor() { sed -i '' "s/^program = .*/program = \"$1\"/" "$CFG/config.toml"; $H cli key cmd+shift+r; sleep 0.5; }
+
+$H stop >/dev/null 2>&1; rm -rf "$FK"; mkdir -p "$CTL" "$HM/Applications/Zed.app/Contents/MacOS" "$HM/Applications/IntelliJ IDEA.app"
+cat > "$FK/nvim" <<FIN
+#!/usr/bin/python3 -I
+import os,socket,sys
+C="$CTL"; a=sys.argv[1:]
+def log(t): open(C+"/nvim.log","a").write(t+"\n")
+if not a: log("abre sin archivo"); print("NEOVIM SIMULADO",flush=True); sys.exit(0)
+if a[0]=="--server":
+    s=socket.socket(socket.AF_UNIX)
+    try: s.connect(a[1])
+    except OSError: log("sin servidor"); sys.exit(1)
+    s.close(); log("orden "+a[3]); sys.exit(0)
+d=os.path.basename(os.getcwd()); fin=C+"/salir-"+d; log("abre "+" ".join(a[2:])+" en "+d)
+s=socket.socket(socket.AF_UNIX); s.bind(a[1]); s.listen(8); s.settimeout(0.3)
+print("\033[2J\033[HNEOVIM SIMULADO "+a[-1],flush=True)
+while not os.path.exists(fin):
+    try: s.accept()[0].close()
+    except socket.timeout: pass
+os.remove(a[1]); os.remove(fin); log("sale "+d)
+FIN
+printf '#!/bin/sh\necho "$@" >> %s/brew.log; echo "brew simulado: $@"\nmv %s/nvim.guardado %s/nvim 2>/dev/null; true\n' "$CTL" "$CTL" "$FK" > "$FK/brew"
+printf '#!/bin/sh\nif [ "$1" = clone ]; then echo "$@" >> %s/clone.log; mkdir -p "$3/.git"; echo "{}" > "$3/lazyvim.json"; exit 0; fi\nexec /usr/bin/git "$@"\n' "$CTL" > "$FK/git"
+printf '#!/bin/sh\nfor x in "$@"; do printf "[%%s]" "$x"; done >> %s/open.log; echo >> %s/open.log\n' "$CTL" "$CTL" > "$FK/open"
+printf '#!/bin/sh\nfor x in "$@"; do printf "[%%s]" "$x"; done >> %s/zed.log; echo >> %s/zed.log\n[ ! -e %s/falla ]\n' "$CTL" "$CTL" "$CTL" > "$HM/Applications/Zed.app/Contents/MacOS/cli"
+printf '#!/bin/sh\nPATH=%s:/usr/bin:/bin:/usr/sbin:/sbin exec /bin/zsh -f "$@"\n' "$FK" > "$FK/zsh"
+chmod +x "$FK"/{nvim,brew,git,open,zsh} "$HM/Applications/Zed.app/Contents/MacOS/cli"
+printf 'notify_sound = false\nnotify_bounce = false\nconfirm_quit = false\nconfirm_close_working = false\ncheck_updates = false\nshell = "%s/zsh"\n\n[tasks]\nagent = "ninguno"\nworktrees_dir = "%s/wt"\n\n[editor]\nprogram = "neovim"\n' "$FK" "$D" > "$FK/config.toml"
+FX=$D/fx; P=$FX/proj
+prepara() {
+  mkdir -p $FX/suelto $P/src/módulos $P/docs $P/ignorado; echo a > $FX/suelto/a.txt
+  for x in proj dos; do git init -q -b main $FX/$x; git -C $FX/$x config user.name qa; git -C $FX/$x config user.email qa@example.invalid; done
+  printf 'ignorado/\n*.log\n' > $P/.gitignore; echo a > $FX/dos/a.txt; echo s > $P/ignorado/secreto.txt; echo s > $P/secreto.log
+  for f in src/principal.rs src/módulos/camión.rs "docs/con 'comilla y espacio.md" docs/viejo.md; do seq -f 'línea %g' 1 80 > "$P/$f"; done
+  for x in proj dos; do git -C $FX/$x add -A; git -C $FX/$x commit -qm "chore: inicio"; done
+  git init -q --bare $FX/origin.git; git -C $P remote add origin $FX/origin.git; git -C $P push -q -u origin main
+  echo n > $P/nuevo-sin-versionar.md
+}
+HOME=$HM $H start --config "$FK/config.toml" --open ""; prepara
+for x in proj dos suelto; do $H cli open $FX/$x; sleep 0.8; done
+$H cli key cmd+alt+1; sleep 0.3; $H cli key cmd+shift+w; sleep 0.5; $H cli key cmd+alt+1; $H raise
+PP=$(pane_p proj); $H cli task new --pane $PP --title "Arreglar el camión" --description "Prueba" >/dev/null
+$H cli task new --pane $PP --title "Con worktree" --description "Prueba" --launch --worktree >/dev/null; sleep 3
+$H cli focus --pane $PP; foto w0; aviso >/dev/null
+```
+(La app abre primero la carpeta desde donde se lanza; se quita para que `proj` sea
+el proyecto 1.)
+
+PASS: `w0` muestra los tres proyectos y `wt "Con worktree"` imprime una carpeta
+que existe.
+
+### W1 Paleta: encontrar y ejecutar
+```sh
+$H cli key cmd+p; foto w1-vacia; $H cli key "down down up up up"; foto w1-vuelta
+$H cli key escape; busca cmd+p "terminal nueva"; foto w1-accion; n=$(npanes); $H cli key enter; sleep 0.8; echo "panes $n -> $(npanes)"
+busca cmd+p "camion"; foto w1-tarea; $H cli key enter; foto w1-ficha
+$H cli key cmd+p; foto w1-teclas-ficha; $H cli key escape; $H cli key cmd+l; $H cli key cmd+p; foto w1-teclas-lista; $H cli key escape
+busca cmd+p "dos proyecto"; $H cli key enter; foto w1-proyecto
+busca cmd+p "zzzz"; $H cli key enter; foto w1-nada; $H cli key cmd+p; foto w1-cerrada
+busca cmd+p "atajos de teclado"; $H cli key enter; foto w1-atajos; $H cli key escape
+printf '\n[keys]\n"cmd+p" = "none"\n"cmd+shift+p" = "palette"\n' >> "$CFG/config.toml"; $H cli key cmd+shift+r; sleep 0.5
+$H cli key cmd+p; foto w1-sin-atajo; $H cli key cmd+shift+p; foto w1-otro-atajo; $H cli key escape
+sed -i '' '/^\[keys\]/,$d' "$CFG/config.toml"; $H cli key cmd+shift+r; sleep 0.5
+```
+PASS: `w1-vacia` lista acciones con su atajo a la derecha; `w1-vuelta` queda en la
+última fila, un proyecto; «terminal nueva» propone primero «Nueva terminal» y `↩`
+suma un pane; «camion», sin tilde, encuentra la tarea y `↩` abre su ficha; en la
+ficha y en la lista las primeras filas son las teclas de esa pantalla;
+`w1-proyecto` está en `dos`; sin resultados `↩` no hace nada y `⌘P` cierra;
+`w1-atajos` es el panel `⌘?`, con «Paleta de comandos…» y «Abrir archivo…». Con el
+atajo cambiado, `⌘P` no abre nada y la paleta muestra `⌘⇧P` en su propia fila.
+
+### W2 Archivos: qué lista y dónde busca
+```sh
+$H cli key cmd+alt+1; sleep 0.4; $H cli focus --pane $PP
+$H cli key cmd+o; foto w2-vacia; $H cli type "secreto"; foto w2-ignorado; $H cli key cmd+a; $H cli type "sin versionar"; foto w2-nuevo
+$H cli key cmd+a; $H cli type "modulos cam:42"; foto w2-linea; $H cli key escape
+W=$(wt "Con worktree"); seq 1 30 > $W/solo-en-tarea.rs
+$H cli focus --pane $(pane_t "Con worktree"); busca cmd+o "solo"; foto w2-tarea; $H cli key escape
+$H cli key cmd+alt+1; $H cli focus --pane $PP; busca cmd+o "solo"; foto w2-no-en-proyecto
+$H cli key cmd+p; foto w2-a-paleta; $H cli key cmd+o; foto w2-a-archivos; $H cli key cmd+o; foto w2-cerrado
+$H cli key cmd+alt+3; $H cli key cmd+o; foto w2-sin-git; $H cli key enter; $H cli key escape; $H cli key cmd+alt+1
+```
+PASS: `w2-vacia` lista los 6 archivos (el nuevo también) y ninguno ignorado;
+«secreto» no da resultados; `w2-linea` encuentra `camión.rs` con sus letras
+resaltadas; `solo-en-tarea.rs` aparece solo dentro de la tarea; `⌘P` y `⌘O` se
+reemplazan entre sí; `w2-sin-git` dice que la carpeta no está en un repositorio.
+
+### W3 Neovim: abrir, reutilizar y salir
+```sh
+$H cli focus --pane $PP; n=$(npanes); busca cmd+o "camion:42"; $H cli key enter; sleep 2; foto w3-abierto; nuevas nvim; echo "panes $n -> $(npanes)"
+$H cli focus --pane $PP; busca cmd+o "comilla:7"; $H cli key enter; sleep 1.5; foto w3-reutilizado; nuevas nvim; echo "panes $(npanes)"
+$H cli key cmd+o; foto w3-recientes; $H cli key escape
+$H cli focus --pane $(pane_t "Con worktree"); busca cmd+o "solo"; $H cli key enter; sleep 2; foto w3-en-tarea; nuevas nvim; echo "panes $(npanes)"
+salir_nvim con-worktree; nuevas nvim; echo "panes $(npanes)"
+pkill -9 -f "$FK/nvim --listen"; sleep 0.5; $H cli key cmd+alt+1; $H cli focus --pane $PP; busca cmd+o "principal"; $H cli key enter; sleep 3; nuevas nvim; salir_nvim proj; nuevas nvim
+rm $P/docs/viejo.md; $H cli focus --pane $PP; aviso >/dev/null; busca cmd+o "viejo"; $H cli key enter; sleep 0.4; aviso
+```
+(`pkill` corta solo el `nvim` simulado que queda, el de `proj`.)
+
+PASS: el primero dice `abre +42 -- …/camión.rs en proj` y suma un pane; el segundo
+llega como `orden execute(['drop …comilla…', 'call cursor(7, 1)', …])`, sin otro
+pane; `w3-recientes` empieza por esos dos; en la tarea se abre otro, en una tab de
+la tarea; al salir de Neovim su tab se cierra; si Neovim murió sin salir, la
+primera orden dice `sin servidor` y se abre uno nuevo; un archivo borrado avisa
+«El archivo ya no existe».
+
+### W4 Desde el visor, en la línea actual
+```sh
+rm -f $P/docs/viejo.md
+python3 -I - $P <<'PY'
+import sys
+f=sys.argv[1]+"/src/principal.rs"; l=open(f).read().split("\n"); l[39]="línea 40 cambiada"; del l[9:12]; open(f,"w").write("\n".join(l))
+PY
+visor() { $H cli key cmd+alt+v; sleep 1; for i in 1 2 3 4 5 6; do $H cli key left; done; sleep 0.3; }
+$H cli focus --pane $PP; aviso >/dev/null; visor; foto w4-borrado; $H cli key e; sleep 0.5; aviso; nuevas nvim
+$H cli key "right right"; sleep 0.6; $H cli key "cmd+j f"; foto w4-hints; $H cli key "escape cmd+j"; $H cli key cmd+o; foto w4-archivos; $H cli key escape
+foto w4-quitada; $H cli key e; sleep 2; foto w4-abierto; nuevas nvim
+visor; $H cli key "right right"; sleep 0.6; $H cli key "n down"; foto w4-cambiada; $H cli key e; sleep 1; nuevas nvim; salir_nvim proj; nuevas nvim
+```
+PASS: con `docs/viejo.md` avisa «El archivo se borró en estos cambios» y no abre
+nada; `w4-hints` tiene un hint en «Editor»; `⌘O` con el visor abierto busca en la
+carpeta del visor; sobre la primera línea quitada, `e` abre `principal.rs` en la 10,
+la siguiente que existe, y sobre `línea 40 cambiada`, en la 37; con Neovim, el visor
+deja lugar a su tab.
+
+### W5 Sección Editor y diagnóstico
+```sh
+abre_editor() { $H cli key 'cmd+,'; sleep 0.4; $H cli key cmd+down cmd+down cmd+down; sleep 0.4; }
+cierra_editor() { $H cli key cmd+up cmd+up cmd+up escape; sleep 0.3; }
+abre_editor; foto w5-listo-sin-config; cierra_editor
+mkdir -p $D/cfg/nvim; echo 'set number' > $D/cfg/nvim/init.vim; abre_editor; foto w5-config-propia; cierra_editor; rm -r $D/cfg/nvim
+mv $FK/nvim $CTL/nvim.guardado; abre_editor; foto w5-sin-neovim; cierra_editor
+mv $FK/brew $CTL/brew.guardado; abre_editor; foto w5-sin-brew; cierra_editor; mv $CTL/brew.guardado $FK/brew
+abre_editor; $H cli key space down down enter; sleep 0.4; grep -A1 '^\[editor\]' "$CFG/config.toml"; foto w5-zed
+$H cli key space up enter; sleep 0.4; grep -A1 '^\[editor\]' "$CFG/config.toml"; foto w5-intellij
+$H cli key space up enter; sleep 0.4; grep -A1 '^\[editor\]' "$CFG/config.toml"; cierra_editor
+```
+PASS: el estado dice «Listo, sin configuración» (con el comando de LazyVim y su
+botón), «Listo, con tu configuración» (sin botón), «Neovim no está instalado» (con
+el comando y su botón) y, sin Homebrew, que falta Homebrew (sin botón); Zed e
+IntelliJ muestran la ruta de su app dentro de `test-results`; el archivo guarda
+`zed`, `intellij` y `neovim` sin tocar el resto.
+
+### W6 Instalar Neovim y LazyVim
+```sh
+aviso >/dev/null; $H cli focus --pane $PP; busca cmd+o "principal"; $H cli key enter; sleep 0.8; aviso; foto w6-falta; ls $CTL/brew.log 2>&1
+$H cli key down down enter; foto w6-confirma; ls $CTL/brew.log 2>&1; n=$(npanes); $H cli key enter; sleep 2; foto w6-instalando; nuevas brew; echo "panes $n -> $(npanes)"
+$H cli key 'cmd+,'; sleep 0.5; foto w6-lazyvim; $H cli key down down enter; sleep 0.3; ls $CTL/clone.log 2>&1; $H cli key enter; sleep 2; foto w6-clonando; nuevas clone; nuevas nvim; ls -A $D/cfg/nvim
+$H cli key 'cmd+,'; sleep 0.5; foto w6-listo; cierra_editor
+```
+PASS: sin Neovim, abrir un archivo no abre nada: avisa y lleva a la sección Editor;
+una sola pulsación solo pide confirmar (`brew.log` y `clone.log` no existen); la
+segunda corre el comando a la vista en una tab nueva; `brew.log` dice `install
+neovim tree-sitter-cli ripgrep fd`; la de LazyVim clona el starter en la carpeta de
+configuración, sin su `.git`, y abre Neovim; `w6-listo` dice «Listo, con LazyVim».
+
+### W7 Zed e IntelliJ
+```sh
+$H cli focus --pane $PP; editor zed; aviso >/dev/null; n=$(npanes); busca cmd+o "camion:42"; $H cli key enter; sleep 1; nuevas zed; aviso; echo "panes $n -> $(npanes)"
+visor; $H cli key "right right"; sleep 0.6; $H cli key e; sleep 1; nuevas zed; foto w7-visor-sigue; $H cli key escape
+touch $CTL/falla; busca cmd+o "principal"; $H cli key enter; sleep 1; aviso; rm $CTL/falla; nuevas zed
+editor intellij; busca cmd+o "comilla:7"; $H cli key enter; sleep 1; nuevas open; aviso; busca cmd+o "principal"; $H cli key enter; sleep 1; nuevas open; echo "panes $(npanes)"; nuevas nvim; editor neovim
+```
+PASS: Zed recibe `[…/proj][…/camión.rs:42]` e IntelliJ,
+`[-na][…/IntelliJ IDEA.app][--args][…/proj][--line][7][…comilla…]`, sin `--line`
+cuando no hay línea; no se abre ningún pane ni Neovim; el visor sigue abierto; si
+Zed falla, avisa «No se pudo abrir Zed».
+
+### W8 Cien mil archivos
+```sh
+G=$FX/grande; git init -q -b main $G; echo x > $G/real.txt; git -C $G add real.txt; B=$(git -C $G hash-object real.txt)
+python3 -I -c "
+for i in range(100000): print('100644 $B 0\tpaquete%d/módulo_%d/componente_%d.rs'%(i%200,i%977,i))" | git -C $G update-index --index-info
+$H cli open $G; sleep 3; $H cli stats --reset >/dev/null; $H cli key cmd+o; sleep 1.5; $H cli stats | grep picker_us_max; foto w8-vacia; $H cli stats --reset >/dev/null
+for c in c o m p o n e n t e _ 9 9 ' ' m o d; do $H cli type "$c"; done; for i in 1 2 3 4 5 6; do $H cli key backspace; done; $H cli stats | grep -E 'picker_us_max|"build_us_max'; foto w8-resultados
+$H cli key escape; for i in $(seq 1 20); do $H cli key cmd+o; $H cli key cmd+o; done; sleep 1; pgrep -P $($H status | grep -o '[0-9]\+' | head -1) git | wc -l; $H cli ping
+```
+PASS: preparar la lista tarda ≤ 30 ms (`picker_us_max` del primero) y cada tecla
+≤ 16 ms, un cuadro a 60 Hz; `w8-vacia` dice «200 de 100001 archivos»; abrir y
+cerrar seguido no deja procesos de git.
+
+### W9 Reposo
+Con `proj` a la vista y sin otra ventana abriéndose: las mediciones van a solas.
+```sh
+$H cli key cmd+alt+1; $H raise; for t in cmd+p cmd+o 'cmd+,'; do $H cli key $t; sleep 20; echo "$t"; for i in 1 2 3; do $H metrics 6; done; $H cli key escape; done
+```
+PASS (mediana de cada grupo): `frames` 0, `cpu_pct` ≤ 0,5, `idle_wakeups_per_s`
+≤ 2, `threads` ≤ 8 y `zombies` 0.
+
+### W10 Sesión y cierre
+```sh
+$H cli focus --pane $PP; busca cmd+o "principal"; $H cli key enter; sleep 2; nuevas nvim; $H cli key cmd+p
+I=$($H status | grep -o '[0-9]\+' | head -1); $H stop; sleep 1; pgrep -fl "$FK/nvim|git.*$D" || echo "nada colgado"; rm -f ${TMPDIR%/}/hw-nvim-$I-*(N)
+HOME=$HM $H start --keep-session --open "" --config "$FK/config.toml"; foto w10-reinicio 2; $H cli key cmd+o; foto w10-archivos; $H cli key escape; $H stop
+```
+PASS: al cerrar con Neovim y la paleta abiertos no queda nada colgado; al volver, la
+paleta no se restaura y la tab de Neovim vuelve como una terminal normal. Los
+sockets que deja un Neovim cortado llevan el PID de la instancia de prueba: se
+borran solo esos, porque los demás pueden ser de tu Heavyweight.
+
 ## Pruebas manuales
 
 Las hace una persona sobre la instancia de prueba (`$H start`); no las
@@ -6122,6 +6353,7 @@ ejecutar; explicar por qué) y **OBS**.
 | T | Revisor de cada tarea (E6): copia desechable, vuelta automática de comentarios importantes, espera de `hw task wait`, cortes por commits/mensaje/`u`/cierre/Dock/crash, pane cerrado con comentarios esperando, visor y hints, mismo modelo o perfil faltante, sin comandos aprobados, desactualizada, reposo, arreglos de E6.17 (T26 a T31), revisores reales y límite de 15 min | ~14 min; T25 suma 15 min |
 | U | CI del PR (E6): checks en la ficha, espera sin timers, vuelta del fallo al agente, tres intentos, envío a mano, cancelados, mensaje sin enviar, agente cerrado o sin hooks, `gh` sin eventos, cierre y crash, proyecto sin CI, reposo y «Lo que le falta» | ~5 min |
 | V | Git a la vista y cambios del proyecto (E7): rama y contadores en la barra lateral, fila y ficha, PR y checks, visor sin tarea, `b`, saltos con `n`/`p`, función real, palabras resaltadas, reposo, repo de 50.000 archivos y carpetas que desaparecen | ~7 min |
+| W | Paleta, archivos y editor (E7): `⌘P`, `⌘O`, Neovim, Zed e IntelliJ simulados, `e` en el visor, sección Editor, instalación con confirmación, repo de 100.000 archivos, reposo y cierre | ~6 min |
 | — | Pruebas manuales | ~20 min |
 
 Se pueden lanzar por bloques: "ejecuta los bloques A y B de docs/TEST_PLAN.md".
@@ -6132,5 +6364,5 @@ Para correr varios a la vez, cada uno necesita su propia instancia: otra
 `HEAVYWEIGHT_TEST_DIR` y otra `HEAVYWEIGHT_RESULTS`, y cambiar en sus comandos las
 rutas fijas `/tmp/hw-test-$USER`, `/tmp/hw-test-fake-$USER` y `test-results/`. Si
 no, un bloque borra lo del otro. Sirve para los que comprueban comportamiento (J a
-N y R a V). Los que miden (A, C, D y las pruebas de reposo) van solos: al traer
+N y R a W). Los que miden (A, C, D y las pruebas de reposo) van solos: al traer
 otra ventana al frente, la app redibuja una vez y la medición ya no da 0 frames.
