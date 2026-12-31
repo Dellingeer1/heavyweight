@@ -18,6 +18,7 @@ mod find_bar;
 mod nav;
 mod note_editor;
 mod overlays;
+mod project_git;
 mod review;
 mod settings;
 mod shortcuts;
@@ -39,6 +40,7 @@ pub const PAD_X: f32 = 10.0;
 pub const PAD_Y: f32 = 6.0;
 const TRAFFIC_W: f32 = 78.0;
 pub(super) const SIDEBAR_ITEM_H: f32 = 30.0;
+const SIDEBAR_PROJECT_H: f32 = 44.0;
 pub(super) const DASHBOARD_GAP: f32 = 14.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -441,7 +443,7 @@ impl App {
                 .as_ref()
                 .map_or(14.0 * s, |r| r.text.ui_line(FontStyle::UiSmallBold).1);
             let list_top = sb.y + 12.0 * s + dash_offset + hh + 10.0 * s;
-            let item_h = SIDEBAR_ITEM_H * s;
+            let item_h = SIDEBAR_PROJECT_H * s;
             let pitch = item_h + 4.0 * s;
             let max_bottom = (sb.bottom() - 60.0 * s - 8.0 * s).max(list_top);
             let max_fit = ((max_bottom - list_top) / pitch).floor().max(0.0) as usize;

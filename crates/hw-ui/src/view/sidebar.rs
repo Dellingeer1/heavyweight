@@ -2,9 +2,12 @@
 
 use std::time::Instant;
 
-use hw_core::{AgentStatus, PaneId, Rect, Session, WorkspaceId};
+use hw_core::{
+    AgentStatus, PaneId, PrStatus, Rect, Session, TaskId, TaskStatus, Workspace, WorkspaceId,
+};
 use hw_render::{FontStyle, Layer, Rgba};
 
+use super::project_git::{ProjectGit, git_line_fit, project_git};
 use super::{
     AgentRow, DASHBOARD_GAP, Hit, HitBox, SIDEBAR_ITEM_H, c, ca, elapsed, spinner, status_color,
     subagents_label,
@@ -76,6 +79,30 @@ fn rail_agent_tooltip(a: &AgentRow) -> String {
     }
 }
 
+fn sidebar_workspace_tooltip(git: Option<&ProjectGit>) -> Option<String> {
+    git.map(|g| g.tooltip.as_str())
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+fn rail_workspace_tooltip(name: &str, git: Option<&ProjectGit>) -> String {
+    match git.map(|g| g.tooltip.as_str()).filter(|t| !t.is_empty()) {
+        Some(tip) => format!("{name} · {tip}"),
+        None => name.to_string(),
+    }
+}
+
+fn workspace_prs<'a>(
+    ws: &Workspace,
+    pr_status: impl Fn(TaskId) -> Option<&'a PrStatus>,
+) -> Vec<(u64, Option<&'a PrStatus>)> {
+    ws.tasks
+        .iter()
+        .filter(|task| task.status == TaskStatus::WithPr)
+        .filter_map(|task| task.pr.as_ref().map(|pr| (pr.number, pr_status(task.id))))
+        .collect()
+}
+
 struct WsItem {
     id: WorkspaceId,
     idx: usize,
@@ -83,6 +110,7 @@ struct WsItem {
     initials: String,
     panes: Vec<PaneId>,
     ntabs: usize,
+    git: Option<ProjectGit>,
 }
 
 impl App {
@@ -247,7 +275,12 @@ impl App {
             if empty { ca(col, 0.45) } else { c(col) },
             av,
         );
-        let (ua, uh) = self.ts().ui_line(FontStyle::Ui);
+        let (ua, uh, sa2, sh2) = {
+            let ts = self.ts();
+            let (ua, uh) = ts.ui_line(FontStyle::Ui);
+            let (sa2, sh2) = ts.ui_line(FontStyle::UiSmall);
+            (ua, uh, sa2, sh2)
+        };
         let fg = if active || floating {
             c(t.text_bright)
         } else if empty {
@@ -255,29 +288,95 @@ impl App {
         } else {
             c(t.text)
         };
-        let base = (r.y + (r.h - uh) / 2.0 + ua).round();
+        let line_gap = 1.0 * s;
+        let name_top = if item.git.is_some() {
+            r.y + (r.h - (uh + line_gap + sh2)) / 2.0
+        } else {
+            r.y + (r.h - uh) / 2.0
+        };
+        let name_x = ax + av + 10.0 * s;
         let right_w = if empty { 0.0 } else { 40.0 * s };
         let ts = self.ts();
         l.text(
             ts,
             &item.name,
-            ax + av + 10.0 * s,
-            base,
+            name_x,
+            (name_top + ua).round(),
             FontStyle::Ui,
             fg,
             r.w - av - 26.0 * s - right_w,
         );
+        if let Some(git) = &item.git {
+            let right_edge = r.right() - 10.0 * s;
+            let avail = (right_edge - name_x).max(0.0);
+            let gap = 8.0 * s;
+            let min_branch = 24.0 * s;
+            let git_base = (name_top + uh + line_gap + sa2).round();
+            let ts = self.ts();
+            let branch_w = if git.branch.is_empty() {
+                0.0
+            } else {
+                ts.measure(&git.branch, FontStyle::UiSmall)
+            };
+            let counters_w = if git.counters.is_empty() {
+                0.0
+            } else {
+                ts.measure(&git.counters, FontStyle::UiSmall)
+            };
+            let pr_w = git
+                .pr
+                .as_ref()
+                .map_or(0.0, |(label, _)| ts.measure(label, FontStyle::UiSmall));
+            let (branch_fit, show_counters, show_pr) =
+                git_line_fit(branch_w, counters_w, pr_w, gap, min_branch, avail);
+            let mut gx = name_x;
+            if branch_fit > 0.0 {
+                let w = l.text(
+                    ts,
+                    &git.branch,
+                    gx,
+                    git_base,
+                    FontStyle::UiSmall,
+                    c(t.text_dim),
+                    branch_fit,
+                );
+                gx += w + gap;
+            }
+            if show_counters {
+                let counters_color = if empty { c(t.text_dim) } else { c(t.text) };
+                let w = l.text(
+                    ts,
+                    &git.counters,
+                    gx,
+                    git_base,
+                    FontStyle::UiSmall,
+                    counters_color,
+                    (right_edge - gx + 0.5).max(0.0),
+                );
+                gx += w + gap;
+            }
+            if show_pr && let Some((label, color)) = &git.pr {
+                l.text(
+                    ts,
+                    label,
+                    gx,
+                    git_base,
+                    FontStyle::UiSmall,
+                    c(*color),
+                    (right_edge - gx + 0.5).max(0.0),
+                );
+            }
+        }
         if !empty {
             // Derecha: estado agregado + número de tabs.
             let cnt = format!("{}", item.ntabs);
             let ts = self.ts();
             let cw = ts.measure(&cnt, FontStyle::UiSmall);
-            let (sa2, sh2) = ts.ui_line(FontStyle::UiSmall);
             l.text(
                 ts,
                 &cnt,
                 r.right() - 10.0 * s - cw,
-                (r.y + (r.h - sh2) / 2.0 + sa2).round(),
+                (name_top + (uh - sh2) / 2.0 + sa2).round(),
                 FontStyle::UiSmall,
                 c(t.text_dim),
                 right_w,
@@ -286,7 +385,7 @@ impl App {
                 self.dot(
                     l,
                     r.right() - 22.0 * s - cw,
-                    r.y + r.h / 2.0,
+                    name_top + uh / 2.0,
                     7.0 * s,
                     status_color(self, st),
                     None,
@@ -370,13 +469,18 @@ impl App {
             .iter()
             .take(count)
             .enumerate()
-            .map(|(idx, w)| WsItem {
-                id: w.id,
-                idx,
-                name: w.name.clone(),
-                initials: w.initials(),
-                panes: w.all_tabs().flat_map(|t| t.tree.leaves()).collect(),
-                ntabs: w.all_tabs().count(),
+            .map(|(idx, w)| {
+                let prs = workspace_prs(w, |id| self.pr_states.get(id));
+                let git = project_git(self.git_status(&w.root), &prs, &self.theme);
+                WsItem {
+                    id: w.id,
+                    idx,
+                    name: w.name.clone(),
+                    initials: w.initials(),
+                    panes: w.all_tabs().flat_map(|t| t.tree.leaves()).collect(),
+                    ntabs: w.all_tabs().count(),
+                    git,
+                }
             })
             .collect()
     }
@@ -463,7 +567,7 @@ impl App {
             hits.push(HitBox {
                 rect: r,
                 hit: Hit::Workspace(item.idx),
-                tooltip: None,
+                tooltip: sidebar_workspace_tooltip(item.git.as_ref()),
             });
             if let Some((drag_id, offset_y)) = drag
                 && drag_id == item.id
@@ -687,7 +791,7 @@ impl App {
             hits.push(HitBox {
                 rect: r,
                 hit: Hit::Workspace(item.idx),
-                tooltip: Some(item.name.clone()),
+                tooltip: Some(rail_workspace_tooltip(&item.name, item.git.as_ref())),
             });
             if let Some((drag_id, offset_y)) = drag
                 && drag_id == item.id
@@ -804,11 +908,11 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use hw_core::{AgentStatus, PaneId, Session, TaskStatus};
+    use hw_core::{AgentStatus, PaneId, PrChecks, PrInfo, PrPhase, PrStatus, Session, TaskStatus};
 
     use super::{
-        agent_status_meta, dashboard_tooltip, open_tasks_count, rail_agent_tooltip,
-        sidebar_agent_tooltip,
+        ProjectGit, agent_status_meta, dashboard_tooltip, open_tasks_count, rail_agent_tooltip,
+        rail_workspace_tooltip, sidebar_agent_tooltip, sidebar_workspace_tooltip, workspace_prs,
     };
     use crate::view::AgentRow;
 
@@ -889,5 +993,82 @@ mod tests {
         assert_eq!(agent_status_meta("5s", 0), " · 5s");
         assert_eq!(agent_status_meta("5s", 1), " · 5s · 1 subagente");
         assert_eq!(agent_status_meta("2m", 3), " · 2m · 3 subagentes");
+    }
+
+    #[test]
+    fn tooltips_de_proyecto_en_sidebar_y_rail() {
+        assert_eq!(sidebar_workspace_tooltip(None), None);
+        assert_eq!(rail_workspace_tooltip("heavyweight", None), "heavyweight");
+
+        let empty_tip = ProjectGit {
+            branch: String::new(),
+            counters: String::new(),
+            pr: None,
+            tooltip: String::new(),
+        };
+        assert_eq!(sidebar_workspace_tooltip(Some(&empty_tip)), None);
+        assert_eq!(
+            rail_workspace_tooltip("heavyweight", Some(&empty_tip)),
+            "heavyweight"
+        );
+
+        let git = ProjectGit {
+            branch: "main".into(),
+            counters: "±2".into(),
+            pr: None,
+            tooltip: "main · 2 archivos sin commitear".into(),
+        };
+        assert_eq!(
+            sidebar_workspace_tooltip(Some(&git)),
+            Some("main · 2 archivos sin commitear".into())
+        );
+        assert_eq!(
+            rail_workspace_tooltip("heavyweight", Some(&git)),
+            "heavyweight · main · 2 archivos sin commitear"
+        );
+    }
+
+    #[test]
+    fn workspace_prs_filtra_solo_tareas_with_pr_con_pr() {
+        let mut session = Session::new();
+        session.add_workspace(PathBuf::from("/tmp/repo"));
+        let t_with_pr = session.add_task("Con PR".into(), String::new(), 1).unwrap();
+        let t_sin_pr = session.add_task("Sin PR".into(), String::new(), 2).unwrap();
+        let t_active = session.add_task("Activa".into(), String::new(), 3).unwrap();
+        let t_closed = session
+            .add_task("Cerrada".into(), String::new(), 4)
+            .unwrap();
+
+        let ws = &mut session.workspaces[0];
+        ws.tasks[0].status = TaskStatus::WithPr;
+        ws.tasks[0].pr = Some(PrInfo {
+            number: 9,
+            url: "https://example.com/9".into(),
+        });
+        ws.tasks[1].status = TaskStatus::WithPr;
+        ws.tasks[2].status = TaskStatus::Active;
+        ws.tasks[2].pr = Some(PrInfo {
+            number: 10,
+            url: "https://example.com/10".into(),
+        });
+        ws.tasks[3].status = TaskStatus::Closed;
+        ws.tasks[3].pr = Some(PrInfo {
+            number: 11,
+            url: "https://example.com/11".into(),
+        });
+
+        let status = PrStatus {
+            phase: PrPhase::Open,
+            draft: false,
+            checks: PrChecks::Passed,
+            list: Vec::new(),
+            changes_requested: false,
+            approved: false,
+            conflict: false,
+            head: String::new(),
+        };
+        let prs = workspace_prs(ws, |id| (id == t_with_pr).then_some(&status));
+        assert_eq!(prs, vec![(9, Some(&status))]);
+        let _ = (t_sin_pr, t_active, t_closed);
     }
 }

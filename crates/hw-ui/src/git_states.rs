@@ -156,6 +156,13 @@ impl App {
         self.git_states.get(dir)
     }
 
+    pub(crate) fn task_git(&self, task: &Task, root: &Path) -> Option<&GitStatus> {
+        if task.is_closed() || self.task_list.is_missing(task.id) {
+            return None;
+        }
+        self.git_status(task.workdir(root)?)
+    }
+
     fn task_git_target(&self, id: TaskId, default_base: &str) -> Option<GitTarget> {
         for ws in &self.session.workspaces {
             if let Some(task) = ws.tasks.iter().find(|task| task.id == id) {

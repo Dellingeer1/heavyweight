@@ -279,6 +279,9 @@ un tema:
   `request_review`, `stop_review`, `toggle_skip_review`, `cancel_review`,
   `forget_review`, `sweep_review_copies` y `remove_review_copies_on_exit`),
   apoyado en `hw_core::reviewer` (ver **Revisión por otro agente**).
+- `git_states` (`git_states.rs`): lectura en serie y caché del estado de Git
+  por proyecto y tarea abierta sin timers (`GitStates`, `GitView`; ver **Git a
+  la vista**).
 - `ipc`: peticiones del socket que atiende la UI. `stats`: contadores de
   `hw stats`. `session_io`: guardado de la sesión y recarga de la config.
 - `update`: búsqueda e instalación de actualizaciones en segundo plano por
@@ -668,6 +671,54 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   cambios y comentarios**). `App::open_task_pr` abre `pr.url` con
   `macos::open_url` o avisa `"La tarea no tiene PR"`.
 
+### Git a la vista
+
+`GitStates` (`hw-ui/src/git_states.rs`) y `hw_core::git_status`
+(`crates/hw-core/src/git_status.rs`) leen el estado de Git de cada proyecto y
+de las tareas abiertas visibles, sin timers ni hilos propios.
+
+- **Comando principal (`GitStep::Status`)**: ejecuta `git status
+  --porcelain=v2 --branch --untracked-files=all` (`git_status::status_args`) con
+  `GIT_OPTIONAL_LOCKS=0`, `git_env(&self.launches.effective_path())` y timeout
+  `GIT_STATUS_TIMEOUT` (10 s). `git_status::parse_status` exige
+  `# branch.head ` y saca de ahí `GitStatus`: `branch` (`None` si está
+  `(detached)`), `head` (`None` si `(initial)`), `upstream`, `ahead` y
+  `behind` de `# branch.ab` (`parse_ab`), más `changed`, que cuenta líneas `1 `,
+  `2 `, `u ` y `? ` (incluye archivos sin seguimiento e ignora `! `).
+  `GitStatus::counters` formatea `±`, `↑` y `↓` omitiendo ceros (con tope
+  `MAX_COUNTER` = `999+`) y `GitStatus::describe` los arma en palabras.
+- **Ramas sin upstream (`GitStep::Unpushed`)**: los worktrees se crean sin
+  upstream (`git worktree add --no-track`). Cuando `needs_unpushed_count` es
+  cierto (`head.is_some()`, `upstream.is_none()` y `ahead.is_none()`) y la base
+  no está vacía (`task.base` o `config.tasks.base` vía `task_base`), corre
+  `git rev-list --count HEAD --not <base> --remotes` (`unpushed_args`). Cuenta
+  los commits de `HEAD` que no están ni en la rama base ni en ninguna rama
+  remota, y guarda el número (`git::parse_count`) en `ahead`.
+- **Cola en serie**: `GitStates::next` solo entrega otro `GitTarget` cuando
+  `in_flight` está vacío: corre un único comando a la vez. `GitStates::enqueue`
+  no duplica carpetas ya presentes en `queue`, pero sí permite volver a encolar
+  la carpeta que está `in_flight` por si cambió mientras corría. `refresh_git`
+  poda con `retain` carpetas de proyectos o tareas cerradas, y prioriza el
+  proyecto activo, el resto de proyectos y las tareas abiertas visibles
+  (`visible_tasks`, `viewed_task` o `review.task`). `drain_reactor` despacha
+  el resultado con `git_states.has_command` → `git_command_done`.
+- **Cuándo se lee**: al arrancar (`resumed`) y al volver a la ventana
+  (`WindowEvent::Focused(true)` → `refresh_git` en `app.rs`); al cambiar de
+  vista o de tab (`after_layout_change` → `refresh_git_on_view_change`, que
+  evita relanzar si `GitView` no cambió); cuando un agente deja de trabajar
+  (`agent_changed` con `settled` → `refresh_pane_git` en `panes.rs`); al lanzar
+  una tarea (`start_task_session` → `refresh_task_git` en `task_launch.rs`); y
+  al terminar o descartar una tarea (`finish_close` → `refresh_git`) o crear o
+  actualizar su PR (`pr_command_done` → `refresh_task_git` en `task_close.rs`).
+  No hay timers ni vigilancia de archivos: un cambio hecho a mano en una
+  terminal se ve en la siguiente de esas ocasiones.
+- **Errores, timeouts y redibujo**: en `GitStates::finish`, si `git status`
+  falla sin vencer ni cancelarse (por ejemplo, la carpeta no es un repositorio),
+  quita la entrada de `known`. Si se agota `GIT_STATUS_TIMEOUT` o se cancela
+  (o falta `# branch.head `), conserva el estado anterior sin avisar en la UI.
+  `GitStates::store` compara `GitStatus` con el guardado en `known` y solo
+  devuelve `changed = true` (y activa `self.needs_redraw`) si cambió.
+
 ### Estado del PR y merge
 
 - **Modelo (`hw-core/src/pr.rs`)**: `PrStatus` guarda `phase` (`PrPhase::{Open,
@@ -682,14 +733,15 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   mergeado) o, si está abierto, `ChecksFailed`, `ChangesRequested`, `Conflict`.
 - **Consulta en segundo plano (`hw-ui/src/pr_status.rs`)**: `PrStates` mantiene
   `known`, `checked`, `queue` e `in_flight` sin timers. `App::refresh_pr_states`
-  (llamado en `WindowEvent::Focused(true)` y `after_layout_change`) solo corre
-  si `in_task_list()`, `self.review.is_some()` o la ficha de una tarea está a la
-  vista (en ese caso, solo esa tarea): encola las tareas `WithPr` con PR cuya
-  última consulta tenga al menos `PR_REFRESH_MIN` (60 s) y ejecuta un
-  único `gh pr view` por vez (`GH_PROMPT_DISABLED=1`, timeout `PR_STATUS_TIMEOUT`
-  de 20 s). `recheck_pr` encola saltando el mínimo de 60 s tras `PrDone::Created |
-  Updated` (y tras `MergeNext::Queued | Fail`). Si `gh` falla o la salida no es
-  válida, registra en `debug!` y conserva `known` sin avisar en la UI.
+  (llamado en `resumed`, `WindowEvent::Focused(true)` y `after_layout_change`)
+  corre en cualquier vista, porque la barra lateral muestra los PR: encola
+  primero `viewed_task()` si hay una tarea a la vista y luego el resto de
+  tareas `WithPr` con PR cuya última consulta tenga al menos `PR_REFRESH_MIN`
+  (60 s), y ejecuta un único `gh pr view` por vez (`GH_PROMPT_DISABLED=1`,
+  timeout `PR_STATUS_TIMEOUT` de 20 s). `recheck_pr` encola saltando el mínimo
+  de 60 s tras `PrDone::Created | Updated` (y tras `MergeNext::Queued | Fail`).
+  Si `gh` falla o la salida no es válida, registra en `debug!` y conserva
+  `known` sin avisar en la UI.
 - **Orden, columna PR y botones (`hw-core/src/task.rs`, `view/task_list.rs`)**:
   `list_rank` ordena las tareas abiertas de `0` a `10`: `Blocked` (0), `ready`
   (1), `ChecksFailed` (2), `ChangesRequested` (3), `Conflict` (4), `Merged` (5)
@@ -755,8 +807,8 @@ cambios; al llegar `ReactorEvent::CommandDone` en `hw-ui/src/panes.rs`,
   `ci_watching`.
 - **Ficha (`ci_view.rs`)**: `detail_sections` agrega «CI» después de
   «Verificación». Cada línea con enlace es un `Hit::TaskCheck { id, index }`
-  (clic o hint) que abre el navegador. `refresh_pr_states` corre también con la
-  ficha a la vista, solo para esa tarea.
+  (clic o hint) que abre el navegador. `refresh_pr_states` corre en cualquier
+  vista y prioriza `viewed_task()` cuando hay una ficha o tarea a la vista.
 - **El fallo vuelve al agente**: en `Settled`, `ci_end` decide entre `Passed`
   (`ci_failures` y `ci_sent` se limpian), `Person` (aviso: cancelados, checks que
   piden una acción o último intento), `Agent { attempt }` y `Nothing` (sin checks

@@ -219,6 +219,23 @@ terminales y lo quita del panel (en un proyecto sin terminales lo quita
 directamente; si hay un agente trabajando, pide repetir). Al arrancar, si la
 sesión no tiene ningún pane, se abre un tab en la raíz del proyecto activo.
 
+Cada proyecto que es un repositorio muestra una segunda línea en la barra
+lateral con su rama, su estado de Git y los PR abiertos de sus tareas:
+
+- `±3` archivos sin commitear (incluye los nuevos), `↑2` commits sin subir y
+  `↓1` por bajar (según el último `git fetch`: la app no baja nada por su
+  cuenta); lo que está en cero no se muestra.
+- `#9` con `✓`, `✗` o `…` según los checks si hay un PR abierto, o `3 PR` con
+  la marca del peor si hay varios.
+- Al dejar el puntero encima se lee en palabras; un proyecto que no es un
+  repositorio no tiene esa línea, y es solo para ver (los commits, `push` y
+  `pull` se hacen en la terminal).
+
+Se actualiza sin timers al volver a la ventana, cambiar de vista o de tab,
+cuando un agente deja de trabajar o al lanzar, terminar o actualizar el PR de
+una tarea (un cambio hecho a mano en la terminal se ve en la siguiente de esas
+ocasiones).
+
 `./scripts/bundle.sh --install` ejecuta `/System/Library/CoreServices/pbs -update`
 para registrar el servicio. Si **Abrir en Heavyweight** no aparece en Finder
 después de instalar, puedes ejecutar `/System/Library/CoreServices/pbs -update` o
@@ -363,8 +380,10 @@ título), el título, la etiqueta (`necesita input`, `verificando`, `en revisió
 `trabajando`, `en reposo`, `con PR`, `PR cerrado`, `falta el worktree` o
 `pendiente`; con `de un agente` junto al estado si la creó un agente, y
 `creada por un agente` en la ficha), la rama (`en el proyecto` si
-no usa worktree, o `sin lanzar`), el PR (`#12`, `borrador` y `✓`/`✗`/`…` según
-los checks mientras esté abierto) y la antigüedad. Una pendiente con refinador
+no usa worktree, o `sin lanzar`), los contadores de Git (`±`, `↑`, `↓`), el PR
+(`#12`, `borrador` y `✓`/`✗`/`…` según los checks mientras esté abierto) y la
+antigüedad; la ficha los dice en palabras en la sección **Git**. Una
+pendiente con refinador
 muestra `refinando`, `necesita input`, `refinador en espera` o `propuesta lista`
 en lugar de `pendiente` (ver [Refinar](#refinar)). Dentro de la lista:
 

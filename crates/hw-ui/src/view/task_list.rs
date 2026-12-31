@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use hw_core::git_status::GitStatus;
 use hw_core::theme::{Color, Theme};
 use hw_core::{
     AgentStatus, Conversation, DEFAULT_PROFILE, PaneId, PrChecks, PrNeed, PrPhase, PrStatus, Rect,
@@ -61,6 +62,9 @@ const PROPOSAL_READY_LABEL: &str = "propuesta lista";
 const REFINING_LABEL: &str = "refinando";
 const REFINER_IDLE_LABEL: &str = "refinador en espera";
 const SUMMARY_LABEL: &str = "Resumen del agente";
+const GIT_SECTION_LABEL: &str = "Git";
+const GIT_CLEAN_LABEL: &str = "Todo commiteado";
+const GIT_CLEAN_PUSHED_LABEL: &str = "Todo commiteado y subido";
 const VERIFICATION_LABEL: &str = "Verificación";
 const CI_SECTION_LABEL: &str = "CI";
 const CHECK_OPEN_TIP: &str = "Abrir el check";
@@ -842,6 +846,7 @@ fn verify_tone_kind(tone: VerifyTone) -> DetailLineKind {
 
 fn detail_sections(
     task: &Task,
+    git: Option<&GitStatus>,
     verify: Option<&VerifyInput<'_>>,
     ci: Option<&CiInput<'_>>,
     reviewer: Option<&ReviewerInput<'_>>,
@@ -875,6 +880,26 @@ fn detail_sections(
         .as_deref()
         .filter(|_| task.status == TaskStatus::Pending);
     let description_label = proposal.is_some().then_some(DESCRIPTION_LABEL);
+    let git_section = task.is_launched().then_some(git).flatten().map(|status| {
+        let (text, kind) = if status.is_clean() {
+            let text = if status.ahead == Some(0) {
+                GIT_CLEAN_PUSHED_LABEL
+            } else {
+                GIT_CLEAN_LABEL
+            };
+            (text.to_string(), DetailLineKind::Dim)
+        } else {
+            (status.describe().join(" · "), DetailLineKind::Body)
+        };
+        DetailSection {
+            label: Some(GIT_SECTION_LABEL),
+            lines: vec![DetailLine {
+                text,
+                kind,
+                hit: None,
+            }],
+        }
+    });
     let verify_section = (task.is_launched() || (task.is_closed() && task.verification.is_some()))
         .then_some(verify)
         .flatten()
@@ -921,6 +946,7 @@ fn detail_sections(
             task.summary.as_deref().unwrap_or_default(),
             DetailLineKind::Body,
         ),
+        git_section,
         verify_section,
         ci_section,
         reviewer_section,
@@ -1152,6 +1178,7 @@ struct TaskRowView {
     live: Option<AgentStatus>,
     flags: RowStatusFlags,
     branch: String,
+    git: String,
     pr: Option<(String, Color)>,
     age: String,
     by_agent: bool,
@@ -1297,17 +1324,21 @@ impl App {
             .task_groups()
             .into_iter()
             .map(|(ws_i, tasks)| {
-                let name = self
+                let (name, root) = self
                     .session
                     .workspaces
                     .get(ws_i)
-                    .map(|w| w.name.clone())
+                    .map(|w| (w.name.clone(), Some(w.root.as_path())))
                     .unwrap_or_default();
                 let task_rows = tasks
                     .into_iter()
                     .map(|(task, live)| {
                         let selected = selected_id == Some(task.id);
                         let branch = row_place(task).to_string();
+                        let git = root
+                            .and_then(|root| self.task_git(task, root))
+                            .map(GitStatus::counters)
+                            .unwrap_or_default();
                         let pr_status = self.pr_states.get(task.id);
                         let pr = task.pr.as_ref().map(|p| pr_column(p.number, pr_status, &t));
                         let verify_phase = (!task.is_closed())
@@ -1348,6 +1379,7 @@ impl App {
                                 verify,
                             },
                             branch,
+                            git,
                             pr,
                             age: task_age(task, now),
                             by_agent: task.by_agent,
@@ -1680,6 +1712,11 @@ impl App {
                 .pr
                 .as_ref()
                 .map_or(0.0, |(p, _)| ts.measure(p, FontStyle::UiSmall));
+            let git_w = if row.git.is_empty() {
+                0.0
+            } else {
+                ts.measure(&row.git, FontStyle::UiSmall)
+            };
             let branch_max_w = (rect.w * 0.24).clamp(64.0 * s, 200.0 * s);
             let branch_w = ts
                 .measure(&row.branch, FontStyle::UiSmall)
@@ -1716,6 +1753,19 @@ impl App {
                     pr_w + 1.0,
                 );
                 rx = px - meta_gap;
+            }
+            if !row.git.is_empty() && rx - git_w > min_left_end {
+                let gx = rx - git_w;
+                l.text(
+                    ts,
+                    &row.git,
+                    gx,
+                    meta_baseline,
+                    FontStyle::UiSmall,
+                    c(t.text),
+                    git_w + 1.0,
+                );
+                rx = gx - meta_gap;
             }
             if rx - branch_w > min_left_end {
                 let bx = rx - branch_w;
@@ -1825,9 +1875,10 @@ impl App {
                 ws.tasks
                     .iter()
                     .find(|task| task.id == id)
-                    .map(|task| (task, commands))
+                    .map(|task| (task, ws.root.as_path(), commands))
             })
-            .map(|(task, commands)| {
+            .map(|(task, root, commands)| {
+                let git = self.task_git(task, root);
                 let verify_input = VerifyInput {
                     phase: (!task.is_closed())
                         .then_some(verify_phase.as_ref())
@@ -1864,6 +1915,7 @@ impl App {
                     task.title.clone(),
                     detail_sections(
                         task,
+                        git,
                         Some(&verify_input),
                         Some(&ci_input),
                         Some(&reviewer_input),
@@ -2343,6 +2395,7 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
     use std::path::PathBuf;
 
+    use hw_core::git_status::GitStatus;
     use hw_core::theme::Theme;
     use hw_core::{
         AgentStatus, Conversation, DEFAULT_PROFILE, PaneId, PaneTree, PrChecks, PrInfo, PrNeed,
@@ -3380,9 +3433,11 @@ mod tests {
     }
 
     fn detail_lines(task: &Task) -> Vec<(String, DetailLineKind)> {
-        detail_text(&detail_sections(task, None, None, None), 12.0, |text| {
-            text.chars().count() as f32
-        })
+        detail_text(
+            &detail_sections(task, None, None, None, None),
+            12.0,
+            |text| text.chars().count() as f32,
+        )
         .into_iter()
         .map(|line| (line.text, line.kind))
         .collect()
@@ -5071,7 +5126,7 @@ mod tests {
 
         let render = |task: &Task, input: &VerifyInput<'_>| -> Vec<(String, DetailLineKind)> {
             detail_text(
-                &detail_sections(task, Some(input), None, None),
+                &detail_sections(task, None, Some(input), None, None),
                 120.0,
                 |text| text.chars().count() as f32,
             )
@@ -6017,7 +6072,7 @@ mod tests {
                       reviewer: &ReviewerInput<'_>|
          -> Vec<(String, DetailLineKind)> {
             detail_text(
-                &detail_sections(task, verify, None, Some(reviewer)),
+                &detail_sections(task, None, verify, None, Some(reviewer)),
                 120.0,
                 |text| text.chars().count() as f32,
             )
@@ -6330,6 +6385,7 @@ mod tests {
 
         let without_pr = detail_sections(
             &task,
+            None,
             Some(&verify_input),
             Some(&ci_input),
             Some(&reviewer_input),
@@ -6346,6 +6402,7 @@ mod tests {
         });
         let with_pr = detail_sections(
             &task,
+            None,
             Some(&verify_input),
             Some(&ci_input),
             Some(&reviewer_input),
@@ -6529,6 +6586,147 @@ mod tests {
             )
             .iter()
             .all(|b| !matches!(b.hit, Hit::TaskCiSend(_)))
+        );
+    }
+
+    #[test]
+    fn seccion_git_con_cambios() {
+        let task = launched_task(30, TaskStatus::Active);
+        let status = GitStatus {
+            branch: Some("feat/git".into()),
+            head: Some("deadbeef".into()),
+            upstream: Some("origin/feat/git".into()),
+            ahead: Some(2),
+            behind: Some(1),
+            changed: 3,
+        };
+        let sections = detail_sections(&task, Some(&status), None, None, None);
+        assert_eq!(
+            sections,
+            vec![super::DetailSection {
+                label: Some("Git"),
+                lines: vec![super::DetailLine {
+                    text: "3 archivos sin commitear · 2 commits sin subir · 1 commit por bajar"
+                        .into(),
+                    kind: DetailLineKind::Body,
+                    hit: None,
+                }],
+            }]
+        );
+    }
+
+    #[test]
+    fn seccion_git_limpia_y_subida() {
+        let task = launched_task(31, TaskStatus::WithPr);
+        let status = GitStatus {
+            branch: Some("feat/git".into()),
+            head: Some("deadbeef".into()),
+            upstream: Some("origin/feat/git".into()),
+            ahead: Some(0),
+            behind: Some(0),
+            changed: 0,
+        };
+        let sections = detail_sections(&task, Some(&status), None, None, None);
+        assert_eq!(
+            sections,
+            vec![super::DetailSection {
+                label: Some("Git"),
+                lines: vec![super::DetailLine {
+                    text: "Todo commiteado y subido".into(),
+                    kind: DetailLineKind::Dim,
+                    hit: None,
+                }],
+            }]
+        );
+    }
+
+    #[test]
+    fn seccion_git_limpia_sin_rama_remota() {
+        let task = launched_task(32, TaskStatus::Active);
+        let status = GitStatus {
+            branch: Some("feat/local".into()),
+            head: Some("deadbeef".into()),
+            upstream: None,
+            ahead: None,
+            behind: None,
+            changed: 0,
+        };
+        let sections = detail_sections(&task, Some(&status), None, None, None);
+        assert_eq!(
+            sections,
+            vec![super::DetailSection {
+                label: Some("Git"),
+                lines: vec![super::DetailLine {
+                    text: "Todo commiteado".into(),
+                    kind: DetailLineKind::Dim,
+                    hit: None,
+                }],
+            }]
+        );
+    }
+
+    #[test]
+    fn seccion_git_sin_estado() {
+        let task = launched_task(33, TaskStatus::Active);
+        let sections = detail_sections(&task, None, None, None, None);
+        assert!(sections.is_empty());
+    }
+
+    #[test]
+    fn seccion_git_en_tarea_pendiente() {
+        let task = Task::new(TaskId(34), "Pendiente".into(), String::new(), 10);
+        let status = GitStatus {
+            changed: 2,
+            ..GitStatus::default()
+        };
+        let sections = detail_sections(&task, Some(&status), None, None, None);
+        assert!(sections.is_empty());
+    }
+
+    #[test]
+    fn seccion_git_en_tarea_terminada() {
+        let task = launched_task(35, TaskStatus::Closed);
+        let status = GitStatus {
+            changed: 2,
+            ..GitStatus::default()
+        };
+        let sections = detail_sections(&task, Some(&status), None, None, None);
+        assert!(sections.is_empty());
+    }
+
+    #[test]
+    fn seccion_git_aparece_antes_de_verificacion() {
+        let mut task = launched_task(36, TaskStatus::Active);
+        task.summary = Some("Resumen listo".into());
+        let status = GitStatus {
+            ahead: Some(1),
+            changed: 0,
+            ..GitStatus::default()
+        };
+        let verify_input = VerifyInput {
+            phase: Some(&VerifyPhase::Running {
+                index: 0,
+                total: 1,
+                name: "Tests".into(),
+                started: std::time::Instant::now(),
+            }),
+            verification: None,
+            tree: None,
+            commands: Some(1),
+            projects_error: false,
+            ready: false,
+            failures: 0,
+            attempts: 0,
+        };
+        let sections = detail_sections(&task, Some(&status), Some(&verify_input), None, None);
+        let labels: Vec<Option<&str>> = sections.iter().map(|s| s.label).collect();
+        assert_eq!(
+            labels,
+            vec![
+                Some("Resumen del agente"),
+                Some("Git"),
+                Some("Verificación"),
+            ]
         );
     }
 }
